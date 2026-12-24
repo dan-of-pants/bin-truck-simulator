@@ -1,0 +1,389 @@
+import * as THREE from 'three';
+import * as CANNON from 'cannon-es';
+
+/**
+ * Shared coordinate & physics conventions across all modules:
+ * - Right-handed Y-up world; road surface is at y = 0.
+ * - Truck local coordinates:
+ *   - Forward (cab / front bumper): -Z  (front around z = -3.2)
+ *   - Rear (open hopper):           +Z  (rear around z = +3.2)
+ *   - Kerbside / Passenger side:    +X  (arm mounts at x = +1.18, reaches to +X)
+ *   - Driver side:                  -X
+ *   - Up:                           +Y
+ */
+
+export const COLLISION_GROUPS = {
+  GROUND: 1,
+  TRUCK: 2,
+  PROP: 4,
+  LOCAL: 8,
+  RUBBISH: 16,
+  STATIC: 32,
+  GRABBED: 64,
+  VEHICLE: 128,
+  DEBRIS: 256,
+} as const;
+
+export type GrabbableKind =
+  | 'bin_red'
+  | 'bin_yellow'
+  | 'bin_green'
+  | 'gnome'
+  | 'letterbox'
+  | 'flamingo'
+  | 'lawnmower'
+  | 'trolley'
+  | 'cone'
+  | 'local'
+  | 'police_officer'
+  | 'school_child'
+  | 'patient'
+  | 'ibis'
+  | 'bbq'
+  | 'debris';
+
+export interface GrabbableEntity {
+  id: string;
+  kind: GrabbableKind;
+  label: string;
+  body: CANNON.Body;
+  mesh: THREE.Object3D;
+  mass: number;
+  hopperFillValue: number;
+  cashValue: number;
+  menaceValue: number;
+  isBin: boolean;
+  isEmptied: boolean;
+  isTipped: boolean;
+  isInHopper: boolean;
+  isGrabbed: boolean;
+  homeHouseIndex: number;
+  /** World-space grab offset from body center (optional) */
+  grabOffsetY?: number;
+  onGrabStart?: () => void;
+  onGrabEnd?: (wasYeeted: boolean) => void;
+  /** Called when a bin is inverted and shaken over the hopper. Returns fill amount added. */
+  onShakeOverHopper?: (hopperWorldPos: THREE.Vector3) => number;
+  /** Called when an entity itself is dumped into the hopper (locals, props, or whole bins). */
+  onHoppered?: () => void;
+  /** Called when knocked over / tipped beyond threshold. */
+  onTipped?: () => void;
+}
+
+export interface TruckInputState {
+  throttle: number; // -1 (reverse) to +1 (forward)
+  steer: number; // -1 (left) to +1 (right)
+  brake: boolean;
+  horn: boolean;
+  armActionPressed: boolean; // Rising edge: Space / E / Gamepad A
+  yeetPressed: boolean; // Rising edge: Q / Gamepad X
+  compactPressed: boolean; // Rising edge: R / Gamepad B
+  cameraTogglePressed: boolean; // Rising edge: C / Gamepad Y
+  resetPressed: boolean; // Rising edge: Backspace / Select
+  checklistTogglePressed: boolean; // Rising edge: Tab / Start
+  /** Right-stick horizontal camera orbit (-1..+1) */
+  camOrbitX: number;
+  /** Right-stick vertical camera orbit (-1..+1) */
+  camOrbitY: number;
+  /** Recenter camera (R3 / V) */
+  camRecenterPressed: boolean;
+  /** Turbo Nitro Boost held (F / Gamepad LB) */
+  boost: boolean;
+  /** Cycle Time of Day rising edge (T) */
+  timeCyclePressed: boolean;
+}
+
+export interface TruckVisualRig {
+  root: THREE.Group;
+  /** Tilts with acceleration, braking, and cornering for bouncy arcade feel */
+  bodyGroup: THREE.Group;
+  /** Attachment group on the +X kerbside for the hydraulic arm */
+  armMount: THREE.Group;
+  /** Local position inside bodyGroup where dumped contents/objects enter the hopper */
+  hopperDropLocal: THREE.Vector3;
+  /** Animated compactor paddle inside the rear hopper */
+  compactorPaddle: THREE.Group;
+  /** Visual heap of squished rubbish inside the hopper (scale.y maps to fill %) */
+  hopperFillMesh: THREE.Mesh;
+  /** 4 wheels in order [FL, FR, RL, RR] */
+  wheelMeshes: THREE.Object3D[];
+  /** Front wheel steering pivots [FL, FR] */
+  frontSteerPivots: THREE.Object3D[];
+  /** Rotating amber warning beacon on the cab roof */
+  beaconPivot: THREE.Object3D;
+  /** Reverse light meshes to glow when in reverse */
+  reverseLightMats: THREE.MeshStandardMaterial[];
+  /** Brake light meshes */
+  brakeLightMats: THREE.MeshStandardMaterial[];
+  /** Exhaust pipe tip in bodyGroup local space */
+  exhaustLocal: THREE.Vector3;
+  /** Twin boost flame cones attached to exhaust (optional for backwards compatibility) */
+  boostFlameMeshes?: THREE.Mesh[];
+  /** Headlight emissive materials + SpotLights for sunset/night driving */
+  headlightMats?: THREE.MeshStandardMaterial[];
+  headlightSpots?: THREE.SpotLight[];
+}
+
+export interface TruckTelemetry {
+  speedKmh: number;
+  forwardSpeed: number; // m/s signed (+ forward, - reverse)
+  rpmNormalized: number; // 0..1
+  isReversing: boolean;
+  isHonking: boolean;
+  isBoosting: boolean;
+  boostLevel: number; // 0..100
+  isAirborne: boolean;
+  airTimeSeconds: number;
+  cameraMode: 'follow' | 'arm';
+  worldPosition: THREE.Vector3;
+  worldQuaternion: THREE.Quaternion;
+  forwardDir: THREE.Vector3;
+  rightDir: THREE.Vector3;
+}
+
+export type ArmPhase =
+  | 'idle'
+  | 'extending'
+  | 'clamping'
+  | 'lifting'
+  | 'dumping'
+  | 'returning';
+
+export interface ArmTelemetry {
+  phase: ArmPhase;
+  isMoving: boolean;
+  heldEntity: GrabbableEntity | null;
+  targetedEntity: GrabbableEntity | null;
+  hopperFill: number; // 0..100
+  /** Permanent compacted waste floor (0..100); compacting cannot reduce hopperFill below this */
+  compactedFloor: number;
+  /** True when hopperFill is basically equal to compactedFloor (no loose air left to squish) */
+  isFullyCompacted: boolean;
+  isCompacting: boolean;
+  reticleWorldPos: THREE.Vector3;
+}
+
+export interface HousePlot {
+  index: number;
+  /** Position on the kerb edge where wheelie bins sit */
+  kerbPos: THREE.Vector3;
+  /** Direction pointing from the road into the house lot */
+  lotNormal: THREE.Vector3;
+  /** Direction along the street (driving direction so kerb is on +X of truck) */
+  streetTangent: THREE.Vector3;
+  /** Center of the front lawn */
+  lawnCenter: THREE.Vector3;
+  /** Half-extents of the lawn area (for detecting lawn-driving mischief) */
+  lawnRadius: number;
+  /** House center position */
+  housePos: THREE.Vector3;
+  /** Street-side driveway position */
+  drivewayPos: THREE.Vector3;
+  color: number;
+  roofColor?: number;
+  width?: number;
+  depth?: number;
+  height?: number;
+  yaw?: number;
+}
+
+export interface TipZoneInfo {
+  center: THREE.Vector3;
+  radius: number;
+}
+
+export interface RoadNode {
+  id: number;
+  x: number;
+  z: number;
+  neighbors: number[];
+}
+
+export interface RoadSegment {
+  x1: number;
+  z1: number;
+  x2: number;
+  z2: number;
+  width: number;
+}
+
+export interface DestructibleSpawn {
+  kind: 'tree' | 'lamp' | 'fence' | 'house';
+  x: number;
+  z: number;
+  yaw: number;
+  houseIndex?: number;
+  width?: number;
+  depth?: number;
+  height?: number;
+  color?: number;
+  roofColor?: number;
+  treeVariant?: 'deciduous' | 'pine' | 'jacaranda';
+}
+
+export interface ParkedCarSpawn {
+  x: number;
+  z: number;
+  yaw: number;
+  color: number;
+}
+
+export interface SuburbLayout {
+  houses: HousePlot[];
+  tipZone: TipZoneInfo;
+  schoolZone: TipZoneInfo;
+  hospitalZone: TipZoneInfo;
+  truckSpawnPos: THREE.Vector3;
+  truckSpawnYaw: number;
+  /** Total playable half-extent (world runs approx -worldHalfExtent..+worldHalfExtent) */
+  worldHalfExtent: number;
+  /** Road graph nodes for AI traffic & police navigation */
+  roadNodes: RoadNode[];
+  /** Road centerlines for minimap rendering */
+  roadSegments: RoadSegment[];
+  /** Spawn blueprints for destructible trees, lamps, fences, and houses */
+  destructibleSpawns: DestructibleSpawn[];
+  /** Spawn blueprints for dynamic knockable parked cars */
+  parkedCarSpawns: ParkedCarSpawn[];
+  /** Checks whether a world XZ point is driving onto someone's lawn; returns houseIndex or -1 */
+  getHouseLawnAt(x: number, z: number): number;
+  /** Checks whether a world XZ point is inside the Tip / Dump Zone */
+  isInTipZone(x: number, z: number): boolean;
+  /** Checks whether a world XZ point is inside the School Drop-Off Zone */
+  isInSchoolZone(x: number, z: number): boolean;
+  /** Checks whether a world XZ point is inside the Hospital ER Drop-Off Zone */
+  isInHospitalZone(x: number, z: number): boolean;
+}
+
+export interface SpeechBubbleSource {
+  id: string;
+  text: string;
+  worldPos: THREE.Vector3;
+  mood: 'annoyed' | 'panic' | 'furious' | 'cheer' | 'police';
+  ttl: number;
+  maxTtl: number;
+}
+
+export interface ShiftObjective {
+  id: string;
+  label: string;
+  current: number;
+  target: number;
+  completed: boolean;
+  isMischief: boolean;
+}
+
+export interface MinimapState {
+  worldHalfExtent: number;
+  truckX: number;
+  truckZ: number;
+  truckYaw: number;
+  tipX: number;
+  tipZ: number;
+  schoolX: number;
+  schoolZ: number;
+  hospitalX: number;
+  hospitalZ: number;
+  roadSegments: RoadSegment[];
+  bins: Array<{ x: number; z: number; emptied: boolean }>;
+  police: Array<{ x: number; z: number }>;
+  passengers?: Array<{ x: number; z: number; kind: 'school_child' | 'patient' }>;
+}
+
+export type HopperPassengerHealth = 'healthy' | 'injured' | 'incapacitated';
+
+export interface HopperManifest {
+  kids: number;
+  patients: number;
+  locals: number;
+  cops: number;
+  injuredCount: number;
+  incapacitatedCount: number;
+}
+
+export type TimeOfDayMode = 'day' | 'sunset' | 'night';
+
+export interface WorldPopupSource {
+  id: string;
+  text: string;
+  worldPos: THREE.Vector3;
+  color: 'gold' | 'red' | 'cyan' | 'green';
+  age: number;
+  maxAge: number;
+}
+
+export interface GameHudState {
+  hopperFill: number; // 0..100
+  compactedFloor: number; // 0..100
+  isFullyCompacted: boolean;
+  hopperManifest?: HopperManifest;
+  cash: number;
+  menace: number; // 0..100
+  speedKmh: number;
+  isReversing: boolean;
+  boostLevel: number; // 0..100
+  isBoosting: boolean;
+  comboCount: number;
+  comboTimerRatio: number; // 0..1
+  timeOfDay: TimeOfDayMode;
+  cameraMode: 'follow' | 'arm';
+  armPhase: ArmPhase;
+  targetedLabel: string | null;
+  heldLabel: string | null;
+  inTipZone: boolean;
+  inSchoolZone: boolean;
+  inHospitalZone: boolean;
+  policeActive: boolean;
+  policeCount: number;
+  gamepadConnected: boolean;
+  audioMuted: boolean;
+  bloomEnabled: boolean;
+  objectives: ShiftObjective[];
+  shiftSummary: ShiftSummaryData | null;
+  minimap?: MinimapState;
+}
+
+export interface ShiftSummaryData {
+  binsEmptied: number;
+  officialPay: number;
+  mischiefBonus: number;
+  totalPay: number;
+  menaceRank: string;
+  localsBinned: number;
+  propsStolen: number;
+  structuresSmashed: number;
+}
+
+export type CrashKind = 'wood' | 'metal' | 'house' | 'car';
+
+export interface AudioSynth {
+  init(): void;
+  setMuted(muted: boolean): void;
+  isMuted(): boolean;
+  updateEngine(rpmNormalized: number, speedKmh: number): void;
+  setReverseBeep(active: boolean): void;
+  setHorn(active: boolean): void;
+  setHydraulicWhine(intensity: number): void; // 0..1
+  setPoliceSiren(active: boolean): void;
+  updatePoliceSiren(active: boolean, distance: number, pan: number): void;
+  setTurboBoost(active: boolean): void;
+  playSchoolBell(): void;
+  playSirenFail(): void;
+  playBinClatter(intensity?: number): void;
+  playRubbishSpill(): void;
+  playCompactorCrunch(hasNonBinItem: boolean): void;
+  playCompactorMaxed(): void;
+  playYeetWhoosh(): void;
+  playGrabClank(): void;
+  playAngryGibberish(panic?: boolean): void;
+  playProjectileHit(): void;
+  playCarHorn(): void;
+  playCrash(kind: CrashKind, intensity?: number): void;
+  playExplosion(): void;
+  playHydrantGeyser(): void;
+  playTrampolineBoing(): void;
+  playComboChime(combo: number): void;
+  playIbisSquawk(): void;
+  playCashRegister(): void;
+  playTipDumpFanfare(): void;
+}

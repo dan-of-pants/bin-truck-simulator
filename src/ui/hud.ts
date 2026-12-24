@@ -1,0 +1,2974 @@
+import * as THREE from 'three';
+import type {
+  GameHudState,
+  HopperManifest,
+  MinimapState,
+  ShiftObjective,
+  ShiftSummaryData,
+  SpeechBubbleSource,
+  TimeOfDayMode,
+  WorldPopupSource,
+} from '../types';
+
+export interface HudCallbacks {
+  onToggleMute?: () => void;
+  onContinueShift?: () => void;
+  onRestartShift?: () => void;
+  onCycleTimeOfDay?: () => void;
+  onToggleBloom?: () => void;
+}
+
+interface BubbleDomEntry {
+  wrapper: HTMLDivElement;
+  bubble: HTMLDivElement;
+  textEl: HTMLSpanElement;
+  mood: SpeechBubbleSource['mood'];
+  text: string;
+}
+
+interface PopupDomEntry {
+  wrapper: HTMLDivElement;
+  textEl: HTMLSpanElement;
+  color: WorldPopupSource['color'];
+  text: string;
+}
+
+const STYLE_ELEMENT_ID = 'bts-hud-styles';
+const MAX_VISIBLE_TOASTS = 5;
+
+function getMenaceTitle(menace: number): string {
+  if (menace < 20) return 'Model Citizen';
+  if (menace < 40) return 'Kerb Nuance';
+  if (menace < 60) return 'Bin Bandit';
+  if (menace < 80) return 'Council Nightmare';
+  return 'Suburban Menace';
+}
+
+function formatMoney(amount: number): string {
+  const rounded = Math.round(amount);
+  const sign = rounded < 0 ? '-' : '';
+  return `${sign}$${Math.abs(rounded).toLocaleString('en-US')}`;
+}
+
+function getComboSpiceLabel(comboCount: number): string {
+  if (comboCount >= 8) return 'PURE MENACE!';
+  if (comboCount >= 5) return 'UNHINGED!';
+  if (comboCount >= 3) return 'SPICY!';
+  return '';
+}
+
+function getTimeOfDayPillText(mode: TimeOfDayMode): string {
+  switch (mode) {
+    case 'sunset':
+      return '🌅 Sunset [T]';
+    case 'night':
+      return '🌙 Night [T]';
+    case 'day':
+    default:
+      return '☀️ Day [T]';
+  }
+}
+
+const HUD_CSS = `
+.bts-hud-root {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  pointer-events: none;
+  user-select: none;
+  font-family: 'Trebuchet MS', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  color: #1b1f2a;
+  overflow: hidden;
+}
+
+.bts-hud-root * {
+  box-sizing: border-box;
+}
+
+/* Subtle Cinematic Screen Vignette (strictly behind HUD cards) */
+.bts-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(10, 16, 28, 0) 60%,
+    rgba(10, 16, 28, 0.22) 100%
+  );
+}
+
+/* 3D Speech Bubble Layer */
+.bts-bubble-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 1;
+}
+
+/* 3D World Floating Score Popup Layer */
+.bts-popup-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 2;
+}
+
+.bts-world-popup-wrap {
+  position: absolute;
+  left: 0;
+  top: 0;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.bts-world-popup-text {
+  display: inline-block;
+  font-size: 22px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  line-height: 1.05;
+  white-space: nowrap;
+  -webkit-text-stroke: 2px #1b1f2a;
+  paint-order: stroke fill;
+  text-shadow:
+    -2px -2px 0 #1b1f2a,
+     2px -2px 0 #1b1f2a,
+    -2px  2px 0 #1b1f2a,
+     2px  2px 0 #1b1f2a,
+     0px  4px 0 #1b1f2a;
+}
+
+.bts-world-popup-text.color-gold {
+  color: #fde047;
+}
+
+.bts-world-popup-text.color-red {
+  color: #fb7185;
+}
+
+.bts-world-popup-text.color-cyan {
+  color: #22d3ee;
+}
+
+.bts-world-popup-text.color-green {
+  color: #4ade80;
+}
+
+.bts-bubble-wrap {
+  position: absolute;
+  left: 0;
+  top: 0;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.bts-bubble {
+  position: relative;
+  max-width: 240px;
+  padding: 7px 12px;
+  border-radius: 16px;
+  border: 3px solid #1b1f2a;
+  background: #ffffff;
+  color: #1b1f2a;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+  text-align: center;
+  box-shadow: 3px 3px 0 #1b1f2a;
+  animation: bts-bubble-pop 0.22s cubic-bezier(0.2, 1.45, 0.4, 1) forwards;
+}
+
+.bts-bubble::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -11px;
+  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  border-left: 8px solid transparent;
+  border-right: 8px solid transparent;
+  border-top: 11px solid #1b1f2a;
+}
+
+.bts-bubble::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -6px;
+  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-top: 8px solid #ffffff;
+}
+
+.bts-bubble.mood-annoyed {
+  background: #fffbeb;
+}
+.bts-bubble.mood-annoyed::after {
+  border-top-color: #fffbeb;
+}
+
+.bts-bubble.mood-panic {
+  background: #fef08a;
+  color: #991b1b;
+  animation: bts-bubble-pop 0.18s cubic-bezier(0.2, 1.45, 0.4, 1) forwards,
+             bts-bubble-jitter 0.16s linear infinite 0.18s;
+}
+.bts-bubble.mood-panic::after {
+  border-top-color: #fef08a;
+}
+
+.bts-bubble.mood-furious {
+  background: #fee2e2;
+  color: #7f1d1d;
+  border-color: #7f1d1d;
+  box-shadow: 3px 3px 0 #7f1d1d;
+  animation: bts-bubble-pop 0.18s cubic-bezier(0.2, 1.45, 0.4, 1) forwards,
+             bts-bubble-jitter 0.14s linear infinite 0.18s;
+}
+.bts-bubble.mood-furious::before {
+  border-top-color: #7f1d1d;
+}
+.bts-bubble.mood-furious::after {
+  border-top-color: #fee2e2;
+}
+
+.bts-bubble.mood-cheer {
+  background: #dcfce7;
+  color: #14532d;
+}
+.bts-bubble.mood-cheer::after {
+  border-top-color: #dcfce7;
+}
+
+.bts-bubble.mood-police {
+  background: #eff6ff;
+  color: #1e3a8a;
+  border-color: #1e3a8a;
+  animation: bts-bubble-pop 0.18s cubic-bezier(0.2, 1.45, 0.4, 1) forwards,
+             bts-police-bubble-glow 0.55s ease-in-out infinite 0.18s;
+}
+.bts-bubble.mood-police::before {
+  border-top-color: #1e3a8a;
+}
+.bts-bubble.mood-police::after {
+  border-top-color: #eff6ff;
+}
+.bts-bubble.mood-police .bts-bubble-text::before {
+  content: '📢 ';
+}
+
+@keyframes bts-police-bubble-glow {
+  0%, 100% {
+    box-shadow: 3px 3px 0 #1e3a8a, 0 0 12px rgba(239, 68, 68, 0.85);
+  }
+  50% {
+    box-shadow: 3px 3px 0 #1e3a8a, 0 0 14px rgba(37, 99, 235, 0.9);
+  }
+}
+
+@keyframes bts-bubble-pop {
+  0% { transform: scale(0.35); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+@keyframes bts-bubble-jitter {
+  0% { transform: translate(0, 0) rotate(0deg); }
+  25% { transform: translate(-2px, 1px) rotate(-1.5deg); }
+  50% { transform: translate(2px, -1px) rotate(1.5deg); }
+  75% { transform: translate(-1px, -2px) rotate(-1deg); }
+  100% { transform: translate(0, 0) rotate(0deg); }
+}
+
+/* HUD Card Base */
+.bts-card {
+  background: rgba(255, 255, 255, 0.95);
+  border: 3px solid #1b1f2a;
+  border-radius: 14px;
+  box-shadow: 4px 4px 0 #1b1f2a;
+}
+
+/* Top-Left Panel */
+.bts-top-left {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.bts-cash-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bts-cash-card {
+  min-width: 148px;
+  padding: 8px 13px;
+  background: linear-gradient(180deg, #f0fdf4 0%, #dcfce7 100%);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.bts-cash-label {
+  font-size: 11px;
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #166534;
+}
+
+.bts-cash-value {
+  font-size: 26px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  color: #14532d;
+  line-height: 1;
+  transition: transform 0.14s ease-out;
+}
+
+.bts-cash-value.pop {
+  animation: bts-cash-pop 0.34s cubic-bezier(0.2, 1.6, 0.4, 1);
+}
+
+@keyframes bts-cash-pop {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.28) rotate(-3deg); color: #15803d; }
+  100% { transform: scale(1); }
+}
+
+.bts-mute-btn {
+  pointer-events: auto;
+  cursor: pointer;
+  height: 48px;
+  min-width: 48px;
+  padding: 0 12px;
+  border: 3px solid #1b1f2a;
+  border-radius: 14px;
+  background: #fef9c3;
+  color: #1b1f2a;
+  font-size: 18px;
+  font-weight: 900;
+  box-shadow: 4px 4px 0 #1b1f2a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, background 0.15s ease;
+}
+
+.bts-mute-btn:hover {
+  background: #fde047;
+}
+
+.bts-mute-btn:active {
+  transform: translate(2px, 2px);
+  box-shadow: 2px 2px 0 #1b1f2a;
+}
+
+.bts-mute-btn.muted {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.bts-time-pill {
+  pointer-events: auto;
+  cursor: pointer;
+  height: 48px;
+  padding: 0 11px;
+  border: 3px solid #1b1f2a;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #e0f2fe 0%, #bae6fd 100%);
+  color: #0c4a6e;
+  font-size: 12.5px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  box-shadow: 4px 4px 0 #1b1f2a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, filter 0.14s ease, background 0.2s ease;
+}
+
+.bts-time-pill:hover {
+  filter: brightness(1.06);
+}
+
+.bts-time-pill:active {
+  transform: translate(2px, 2px);
+  box-shadow: 2px 2px 0 #1b1f2a;
+}
+
+.bts-time-pill.mode-sunset {
+  background: linear-gradient(180deg, #fed7aa 0%, #fb923c 100%);
+  color: #431407;
+}
+
+.bts-time-pill.mode-night {
+  background: linear-gradient(180deg, #312e81 0%, #1e1b4b 100%);
+  color: #e0e7ff;
+}
+
+.bts-bloom-pill {
+  pointer-events: auto;
+  cursor: pointer;
+  height: 48px;
+  padding: 0 11px;
+  border: 3px solid #f59e0b;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #fffbeb 0%, #fef08a 100%);
+  color: #78350f;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 12px rgba(251, 191, 36, 0.72);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.08s ease, box-shadow 0.14s ease, filter 0.14s ease, background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+
+.bts-bloom-pill:hover {
+  filter: brightness(1.06);
+}
+
+.bts-bloom-pill:active {
+  transform: translate(2px, 2px);
+  box-shadow: 2px 2px 0 #1b1f2a, 0 0 8px rgba(251, 191, 36, 0.55);
+}
+
+.bts-bloom-pill.bloom-off {
+  border-color: #475569;
+  background: linear-gradient(180deg, #e2e8f0 0%, #cbd5e1 100%);
+  color: #475569;
+  box-shadow: 4px 4px 0 #1b1f2a;
+}
+
+.bts-bloom-pill.bloom-off:active {
+  box-shadow: 2px 2px 0 #1b1f2a;
+}
+
+.bts-menace-card {
+  width: 344px;
+  padding: 10px 12px;
+  background: #ffffff;
+}
+
+.bts-menace-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.bts-menace-label {
+  font-size: 11px;
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: #9a3412;
+}
+
+.bts-menace-rank {
+  font-size: 12px;
+  font-weight: 900;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 2px solid #1b1f2a;
+  background: #ffedd5;
+  color: #7c2d12;
+  white-space: nowrap;
+}
+
+.bts-bar-track {
+  position: relative;
+  height: 16px;
+  width: 100%;
+  border-radius: 999px;
+  border: 2.5px solid #1b1f2a;
+  background: #e5e7eb;
+  overflow: hidden;
+}
+
+.bts-menace-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #4ade80 0%, #facc15 35%, #fb923c 65%, #ef4444 88%, #d946ef 100%);
+  transition: width 0.2s ease-out;
+}
+
+.bts-menace-pct {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 900;
+  color: #1b1f2a;
+  text-shadow: 0 0 3px rgba(255, 255, 255, 0.9);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Top-Center Audio Banner & Toast Feed */
+.bts-top-center {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: min(440px, 56vw);
+}
+
+.bts-audio-banner {
+  padding: 7px 16px;
+  border-radius: 999px;
+  border: 2.5px solid #1b1f2a;
+  background: rgba(254, 249, 195, 0.96);
+  box-shadow: 3px 3px 0 #1b1f2a;
+  font-size: 13px;
+  font-weight: 800;
+  color: #1b1f2a;
+  text-align: center;
+  transition: opacity 0.3s ease, transform 0.3s ease;
+}
+
+.bts-audio-banner.hidden {
+  opacity: 0;
+  transform: translateY(-10px);
+  display: none;
+}
+
+/* Police Pursuit Siren Banner */
+.bts-police-banner {
+  display: none;
+  pointer-events: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 18px;
+  border-radius: 999px;
+  border: 3px solid #1b1f2a;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  text-align: center;
+  text-shadow: 1.5px 1.5px 0 #0f172a;
+  white-space: nowrap;
+  animation: bts-police-siren-flash 0.52s linear infinite;
+}
+
+.bts-police-banner.visible {
+  display: inline-flex;
+}
+
+@keyframes bts-police-siren-flash {
+  0%, 49% {
+    background: linear-gradient(90deg, #dc2626 0%, #ef4444 65%, #1d4ed8 100%);
+    box-shadow: 4px 4px 0 #1b1f2a, 0 0 16px rgba(239, 68, 68, 0.85);
+    transform: scale(1.02);
+  }
+  50%, 100% {
+    background: linear-gradient(90deg, #1d4ed8 0%, #2563eb 65%, #dc2626 100%);
+    box-shadow: 4px 4px 0 #1b1f2a, 0 0 16px rgba(37, 99, 235, 0.85);
+    transform: scale(1);
+  }
+}
+
+/* Live Chaos Combo Meter */
+.bts-combo-card {
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 248px;
+  padding: 8px 14px 9px;
+  border-radius: 16px;
+  border: 3px solid #1b1f2a;
+  background: linear-gradient(135deg, #fff7ed 0%, #fef08a 52%, #fed7aa 100%);
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 16px rgba(249, 115, 22, 0.45);
+  pointer-events: none;
+}
+
+.bts-combo-card.visible {
+  display: flex;
+  animation: bts-combo-pop-in 0.24s cubic-bezier(0.2, 1.55, 0.4, 1) forwards;
+}
+
+.bts-combo-card.bump {
+  animation: bts-combo-bump 0.28s cubic-bezier(0.2, 1.65, 0.4, 1) forwards;
+}
+
+.bts-combo-card.tier-hot {
+  background: linear-gradient(135deg, #fef08a 0%, #fb923c 65%, #f87171 100%);
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 22px rgba(239, 68, 68, 0.65);
+}
+
+.bts-combo-card.tier-menace {
+  background: linear-gradient(135deg, #fde047 0%, #f97316 42%, #ef4444 76%, #d946ef 100%);
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 26px rgba(217, 70, 239, 0.75);
+}
+
+.bts-combo-header {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.bts-combo-title {
+  font-size: 16px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  color: #7c2d12;
+  text-shadow: 1px 1px 0 rgba(255, 255, 255, 0.75);
+  font-variant-numeric: tabular-nums;
+}
+
+.bts-combo-card.tier-menace .bts-combo-title {
+  color: #ffffff;
+  text-shadow: 2px 2px 0 #1b1f2a;
+}
+
+.bts-combo-spice {
+  display: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 2px solid #1b1f2a;
+  background: #dc2626;
+  color: #fef08a;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  box-shadow: 2px 2px 0 #1b1f2a;
+}
+
+.bts-combo-spice.visible {
+  display: inline-block;
+}
+
+.bts-combo-track {
+  height: 11px;
+  width: 100%;
+  border-radius: 999px;
+  border: 2px solid #1b1f2a;
+  background: rgba(27, 31, 42, 0.22);
+  overflow: hidden;
+}
+
+.bts-combo-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #fde047 0%, #fb923c 35%, #ef4444 70%, #fde047 100%);
+  background-size: 200% 100%;
+  animation: bts-fire-flow 0.9s linear infinite;
+  transform-origin: left center;
+}
+
+@keyframes bts-fire-flow {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
+
+@keyframes bts-combo-pop-in {
+  0% { opacity: 0; transform: scale(0.55) translateY(-8px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes bts-combo-bump {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.16) rotate(-1.5deg); }
+  70% { transform: scale(0.97) rotate(0.8deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+
+.bts-toast-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.bts-toast {
+  padding: 7px 16px;
+  border-radius: 999px;
+  border: 3px solid #1b1f2a;
+  box-shadow: 3px 3px 0 #1b1f2a;
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  text-align: center;
+  animation: bts-toast-in 0.25s cubic-bezier(0.2, 1.5, 0.4, 1) forwards;
+  transition: opacity 0.35s ease, transform 0.35s ease;
+}
+
+.bts-toast.variant-cash {
+  background: #86efac;
+  color: #14532d;
+}
+
+.bts-toast.variant-menace {
+  background: linear-gradient(90deg, #fdba74 0%, #fca5a5 100%);
+  color: #7f1d1d;
+}
+
+.bts-toast.variant-info {
+  background: #bae6fd;
+  color: #0c4a6e;
+}
+
+.bts-toast.leaving {
+  opacity: 0;
+  transform: translateY(-16px) scale(0.92);
+}
+
+@keyframes bts-toast-in {
+  0% { opacity: 0; transform: translateY(12px) scale(0.75); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* Top-Right Shift Checklist Clipboard */
+.bts-checklist-wrap {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 3;
+  width: 274px;
+}
+
+.bts-clipboard {
+  position: relative;
+  background: #fffbeb;
+  border: 3px solid #1b1f2a;
+  border-radius: 14px;
+  box-shadow: 4px 4px 0 #1b1f2a;
+  overflow: hidden;
+}
+
+.bts-clipboard-header {
+  pointer-events: auto;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  background: #d97706;
+  color: #ffffff;
+  border-bottom: 3px solid #1b1f2a;
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  text-shadow: 1px 1px 0 #1b1f2a;
+}
+
+.bts-clipboard-header:hover {
+  background: #b45309;
+}
+
+.bts-clipboard.collapsed .bts-clipboard-header {
+  border-bottom: none;
+}
+
+.bts-clipboard-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bts-clipboard-toggle {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(27, 31, 42, 0.35);
+  border: 1.5px solid rgba(255, 255, 255, 0.6);
+  text-shadow: none;
+}
+
+.bts-clipboard-body {
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent,
+    transparent 27px,
+    rgba(217, 119, 6, 0.13) 28px
+  );
+}
+
+.bts-clipboard.collapsed .bts-clipboard-body {
+  display: none;
+}
+
+.bts-objective-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 7px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 800;
+  line-height: 1.25;
+  background: rgba(255, 255, 255, 0.72);
+  border: 2px solid rgba(27, 31, 42, 0.14);
+}
+
+.bts-objective-row.is-mischief {
+  background: rgba(254, 226, 226, 0.65);
+  border-color: rgba(185, 28, 28, 0.25);
+}
+
+.bts-objective-row.completed {
+  background: rgba(220, 252, 231, 0.8);
+  border-color: rgba(22, 101, 52, 0.3);
+  color: #166534;
+}
+
+.bts-objective-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bts-obj-check {
+  font-size: 15px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.bts-obj-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bts-objective-row.completed .bts-obj-label {
+  text-decoration: line-through;
+  opacity: 0.78;
+}
+
+.bts-obj-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.bts-mischief-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #ffffff;
+  border: 1.5px solid #1b1f2a;
+}
+
+.bts-obj-progress {
+  font-size: 11.5px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #ffffff;
+  border: 1.5px solid #1b1f2a;
+}
+
+.bts-objective-empty {
+  font-size: 12px;
+  font-weight: 700;
+  color: #78716c;
+  text-align: center;
+  padding: 6px 0;
+}
+
+/* Bottom-Left Minimap + Controls Strip */
+.bts-bottom-left {
+  position: absolute;
+  bottom: 16px;
+  left: 16px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: min(490px, 48vw);
+}
+
+.bts-minimap-card {
+  display: none;
+  position: relative;
+  width: 166px;
+  height: 166px;
+  border-radius: 16px;
+  border: 3px solid #1b1f2a;
+  background: #1e293b;
+  box-shadow: 4px 4px 0 #1b1f2a;
+  overflow: hidden;
+}
+
+.bts-minimap-card.visible {
+  display: block;
+}
+
+.bts-minimap-canvas {
+  display: block;
+  width: 160px;
+  height: 160px;
+}
+
+.bts-minimap-tag {
+  position: absolute;
+  top: 4px;
+  left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1.5px solid rgba(255, 255, 255, 0.35);
+  color: #f8fafc;
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  pointer-events: none;
+}
+
+.bts-gamepad-pill {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 2.5px solid #1b1f2a;
+  background: #4ade80;
+  color: #052e16;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  box-shadow: 3px 3px 0 #1b1f2a, 0 0 12px rgba(74, 222, 128, 0.75);
+}
+
+.bts-gamepad-pill.visible {
+  display: inline-flex;
+}
+
+.bts-controls-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 8px 12px;
+  background: rgba(27, 31, 42, 0.88);
+  color: #f8fafc;
+  border: 3px solid #1b1f2a;
+  border-radius: 12px;
+  box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.35);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.bts-ctrl-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.bts-kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #fef08a;
+  color: #1b1f2a;
+  border: 1.5px solid #1b1f2a;
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+}
+
+/* Bottom-Center Context Prompt */
+.bts-context-prompt {
+  position: absolute;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%) translateY(10px);
+  z-index: 4;
+  padding: 10px 20px;
+  border-radius: 999px;
+  border: 3px solid #1b1f2a;
+  box-shadow: 4px 4px 0 #1b1f2a;
+  font-size: 15px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.bts-context-prompt.visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.bts-context-prompt.mode-tip {
+  background: #fde047;
+  color: #1b1f2a;
+  animation: bts-pulse-prompt 1.05s ease-in-out infinite;
+}
+
+.bts-context-prompt.mode-school {
+  background: linear-gradient(180deg, #fef08a 0%, #facc15 100%);
+  color: #1b1f2a;
+  animation: bts-pulse-prompt 1.05s ease-in-out infinite;
+}
+
+.bts-context-prompt.mode-hospital {
+  background: linear-gradient(135deg, #ef4444 0%, #dc2626 52%, #06b6d4 100%);
+  color: #ffffff;
+  text-shadow: 1.5px 1.5px 0 #1b1f2a;
+  animation: bts-pulse-prompt 1.05s ease-in-out infinite;
+}
+
+.bts-context-prompt.mode-school-hint {
+  background: rgba(254, 249, 195, 0.96);
+  color: #713f12;
+  font-size: 13.5px;
+}
+
+.bts-context-prompt.mode-hospital-hint {
+  background: rgba(236, 254, 255, 0.96);
+  color: #991b1b;
+  font-size: 13.5px;
+}
+
+.bts-context-prompt.mode-yeet {
+  background: #fb923c;
+  color: #1b1f2a;
+}
+
+.bts-context-prompt.mode-grab {
+  background: #67e8f9;
+  color: #083344;
+}
+
+@keyframes bts-pulse-prompt {
+  0%, 100% { transform: translateX(-50%) scale(1); }
+  50% { transform: translateX(-50%) scale(1.06); }
+}
+
+/* Bottom-Right Speedometer, Turbo Boost & Hopper Gauge */
+.bts-bottom-right {
+  position: absolute;
+  bottom: 16px;
+  right: 16px;
+  z-index: 3;
+  width: 326px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bts-speed-boost-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.bts-speed-card {
+  flex: 1.08;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: #ffffff;
+}
+
+.bts-boost-card {
+  flex: 1;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  background: linear-gradient(180deg, #f0f9ff 0%, #e0f2fe 100%);
+  transition: background 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.bts-boost-card.boosting {
+  background: linear-gradient(180deg, #fff7ed 0%, #fed7aa 100%);
+  border-color: #9a3412;
+  animation: bts-boost-pulse 0.32s ease-in-out infinite;
+}
+
+.bts-boost-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #0369a1;
+}
+
+.bts-boost-card.boosting .bts-boost-header {
+  color: #c2410c;
+}
+
+.bts-boost-pct {
+  font-variant-numeric: tabular-nums;
+}
+
+.bts-boost-track {
+  position: relative;
+  height: 15px;
+  width: 100%;
+  border-radius: 999px;
+  border: 2.5px solid #1b1f2a;
+  background: #0f172a;
+  overflow: hidden;
+}
+
+.bts-boost-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #06b6d4 0%, #22d3ee 42%, #f59e0b 78%, #f97316 100%);
+  transition: width 0.08s linear;
+}
+
+.bts-boost-card.boosting .bts-boost-fill {
+  background: linear-gradient(90deg, #fde047 0%, #fb923c 45%, #ef4444 100%);
+  box-shadow: 0 0 12px rgba(249, 115, 22, 0.9);
+}
+
+@keyframes bts-boost-pulse {
+  0%, 100% {
+    box-shadow: 4px 4px 0 #1b1f2a, 0 0 12px rgba(249, 115, 22, 0.7);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 4px 4px 0 #1b1f2a, 0 0 22px rgba(251, 146, 60, 0.98);
+    transform: scale(1.03);
+  }
+}
+
+.bts-speed-readout {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.bts-speed-num {
+  font-size: 32px;
+  font-weight: 900;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: #1b1f2a;
+}
+
+.bts-speed-unit {
+  font-size: 12px;
+  font-weight: 900;
+  color: #475569;
+  text-transform: uppercase;
+}
+
+.bts-speed-badges {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.bts-badge {
+  display: none;
+  padding: 2px 8px;
+  border-radius: 7px;
+  border: 2px solid #1b1f2a;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+}
+
+.bts-badge.visible {
+  display: inline-block;
+}
+
+.bts-badge-rev {
+  background: #ef4444;
+  color: #ffffff;
+}
+
+.bts-badge-cam {
+  background: #22d3ee;
+  color: #083344;
+}
+
+.bts-manifest-pill {
+  display: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  border: 3px solid #1b1f2a;
+  background: rgba(15, 23, 42, 0.92);
+  color: #f8fafc;
+  box-shadow: 4px 4px 0 #1b1f2a;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+}
+
+.bts-manifest-pill.visible {
+  display: flex;
+}
+
+.bts-manifest-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+.bts-manifest-item.kind-kids {
+  color: #fde047;
+}
+
+.bts-manifest-item.kind-patients {
+  color: #67e8f9;
+}
+
+.bts-manifest-item.kind-locals {
+  color: #fdba74;
+}
+
+.bts-manifest-item.kind-cops {
+  color: #93c5fd;
+}
+
+.bts-manifest-warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1.5px solid #1b1f2a;
+  font-size: 11px;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+.bts-manifest-warn.warn-injured {
+  background: #f59e0b;
+  color: #1b1f2a;
+}
+
+.bts-manifest-warn.warn-squished {
+  background: #ef4444;
+  color: #ffffff;
+}
+
+.bts-hopper-card {
+  padding: 10px 12px;
+  background: #ffffff;
+}
+
+.bts-hopper-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.bts-hopper-title {
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #334155;
+}
+
+.bts-hopper-pct {
+  font-variant-numeric: tabular-nums;
+}
+
+.bts-hopper-fill {
+  position: relative;
+  z-index: 1;
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: #22c55e;
+  transition: width 0.16s ease-out, background-color 0.2s ease;
+}
+
+.bts-hopper-fill.level-warn {
+  background: #f59e0b;
+}
+
+.bts-hopper-fill.level-full {
+  background: #ef4444;
+  animation: bts-hopper-pulse 0.65s ease-in-out infinite;
+}
+
+.bts-hopper-floor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  z-index: 2;
+  width: 0%;
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(15, 23, 42, 0.42),
+    rgba(15, 23, 42, 0.42) 5px,
+    rgba(15, 23, 42, 0.2) 5px,
+    rgba(15, 23, 42, 0.2) 10px
+  );
+  border-right: 2.5px solid #1b1f2a;
+  box-shadow: 1px 0 0 rgba(255, 255, 255, 0.65);
+  transition: width 0.18s ease-out;
+  pointer-events: none;
+}
+
+.bts-hopper-floor.empty {
+  border-right-color: transparent;
+  box-shadow: none;
+}
+
+@keyframes bts-hopper-pulse {
+  0%, 100% { filter: brightness(1); }
+  50% { filter: brightness(1.32); }
+}
+
+.bts-compact-alert {
+  display: none;
+  margin-top: 7px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 2px solid #1b1f2a;
+  background: #f59e0b;
+  color: #1b1f2a;
+  font-size: 11.5px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  text-align: center;
+  animation: bts-hopper-pulse 0.65s ease-in-out infinite;
+}
+
+.bts-compact-alert.packed-solid {
+  background: #ef4444;
+  color: #ffffff;
+}
+
+.bts-compact-alert.visible {
+  display: block;
+}
+
+/* End-of-Shift Summary Modal */
+.bts-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(15, 23, 42, 0.62);
+  backdrop-filter: blur(4px);
+  pointer-events: auto;
+}
+
+.bts-modal-backdrop.visible {
+  display: flex;
+}
+
+.bts-modal-card {
+  width: min(440px, 94vw);
+  background: #fffbeb;
+  border: 4px solid #1b1f2a;
+  border-radius: 20px;
+  box-shadow: 8px 8px 0 #1b1f2a;
+  overflow: hidden;
+  animation: bts-bubble-pop 0.24s cubic-bezier(0.2, 1.35, 0.4, 1) forwards;
+}
+
+.bts-modal-banner {
+  padding: 16px 20px;
+  background: linear-gradient(135deg, #f59e0b 0%, #ef4444 100%);
+  border-bottom: 4px solid #1b1f2a;
+  color: #ffffff;
+  text-align: center;
+}
+
+.bts-modal-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  text-shadow: 2px 2px 0 #1b1f2a;
+}
+
+.bts-modal-rank {
+  display: inline-block;
+  margin-top: 8px;
+  padding: 4px 14px;
+  border-radius: 999px;
+  border: 2.5px solid #1b1f2a;
+  background: #fef08a;
+  color: #1b1f2a;
+  font-size: 13px;
+  font-weight: 900;
+  text-shadow: none;
+}
+
+.bts-modal-body {
+  padding: 18px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.bts-receipt-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 2.5px solid #1b1f2a;
+  background: #ffffff;
+}
+
+.bts-receipt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.bts-receipt-row.total {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 2px dashed #94a3b8;
+  font-size: 19px;
+  font-weight: 900;
+  color: #15803d;
+}
+
+.bts-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.bts-stat-box {
+  padding: 10px 6px;
+  border-radius: 12px;
+  border: 2.5px solid #1b1f2a;
+  background: #f8fafc;
+  text-align: center;
+}
+
+.bts-stat-val {
+  font-size: 22px;
+  font-weight: 900;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.bts-stat-lbl {
+  margin-top: 3px;
+  font-size: 10.5px;
+  font-weight: 900;
+  text-transform: uppercase;
+  color: #475569;
+}
+
+.bts-modal-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.bts-btn {
+  flex: 1;
+  pointer-events: auto;
+  cursor: pointer;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 3px solid #1b1f2a;
+  box-shadow: 4px 4px 0 #1b1f2a;
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, filter 0.12s ease;
+}
+
+.bts-btn:hover {
+  filter: brightness(1.06);
+}
+
+.bts-btn:active {
+  transform: translate(2px, 2px);
+  box-shadow: 2px 2px 0 #1b1f2a;
+}
+
+.bts-btn-chaos {
+  background: #fb923c;
+  color: #1b1f2a;
+}
+
+.bts-btn-restart {
+  background: #4ade80;
+  color: #052e16;
+}
+`;
+
+export class HudOverlay {
+  private readonly rootElement: HTMLElement;
+  private readonly callbacks: HudCallbacks;
+  private readonly container: HTMLDivElement;
+
+  // Speech bubbles & 3D floating world popups
+  private readonly bubbleLayer: HTMLDivElement;
+  private readonly bubbleEntries = new Map<string, BubbleDomEntry>();
+  private readonly popupLayer: HTMLDivElement;
+  private readonly popupEntries = new Map<string, PopupDomEntry>();
+  private readonly projVec = new THREE.Vector3();
+
+  // Top-left elements
+  private readonly cashValueEl: HTMLSpanElement;
+  private readonly muteBtn: HTMLButtonElement;
+  private readonly timePillBtn: HTMLButtonElement;
+  private readonly bloomPillBtn: HTMLButtonElement;
+  private readonly menaceRankEl: HTMLSpanElement;
+  private readonly menaceFillEl: HTMLDivElement;
+  private readonly menacePctEl: HTMLSpanElement;
+
+  // Top-center elements
+  private readonly audioBannerEl: HTMLDivElement;
+  private readonly policeBannerEl: HTMLDivElement;
+  private readonly comboCardEl: HTMLDivElement;
+  private readonly comboTitleEl: HTMLSpanElement;
+  private readonly comboSpiceEl: HTMLSpanElement;
+  private readonly comboFillEl: HTMLDivElement;
+  private readonly toastStackEl: HTMLDivElement;
+
+  // Top-right checklist elements
+  private readonly clipboardEl: HTMLDivElement;
+  private readonly checklistToggleLabelEl: HTMLSpanElement;
+  private readonly checklistBodyEl: HTMLDivElement;
+
+  // Bottom-left elements
+  private readonly minimapCardEl: HTMLDivElement;
+  private readonly minimapCanvas: HTMLCanvasElement;
+  private readonly minimapCtx: CanvasRenderingContext2D | null;
+  private readonly gamepadPillEl: HTMLDivElement;
+  private readonly controlsStripEl: HTMLDivElement;
+
+  // Bottom-center context prompt
+  private readonly contextPromptEl: HTMLDivElement;
+
+  // Bottom-right elements
+  private readonly speedNumEl: HTMLSpanElement;
+  private readonly revBadgeEl: HTMLSpanElement;
+  private readonly armCamBadgeEl: HTMLSpanElement;
+  private readonly boostCardEl: HTMLDivElement;
+  private readonly boostLabelEl: HTMLSpanElement;
+  private readonly boostPctEl: HTMLSpanElement;
+  private readonly boostFillEl: HTMLDivElement;
+  private readonly manifestPillEl: HTMLDivElement;
+  private readonly hopperPctEl: HTMLSpanElement;
+  private readonly hopperFillEl: HTMLDivElement;
+  private readonly hopperFloorEl: HTMLDivElement;
+  private readonly compactAlertEl: HTMLDivElement;
+
+  // End-of-shift modal elements
+  private readonly modalBackdropEl: HTMLDivElement;
+  private readonly modalRankEl: HTMLSpanElement;
+  private readonly modalOfficialPayEl: HTMLSpanElement;
+  private readonly modalMischiefBonusEl: HTMLSpanElement;
+  private readonly modalTotalPayEl: HTMLSpanElement;
+  private readonly modalBinsEl: HTMLDivElement;
+  private readonly modalLocalsEl: HTMLDivElement;
+  private readonly modalPropsEl: HTMLDivElement;
+  private readonly modalStructuresEl: HTMLDivElement;
+
+  // Cached state to avoid unnecessary DOM work at 60fps
+  private lastCash = 0;
+  private lastAudioMuted: boolean | null = null;
+  private lastMenace = -1;
+  private lastMenaceRank = '';
+  private lastSpeedKmh = -1;
+  private lastIsReversing = false;
+  private lastCameraMode: 'follow' | 'arm' | null = null;
+  private lastBoostLevel = -1;
+  private lastIsBoosting = false;
+  private lastHopperFill = -1;
+  private lastCompactedFloor = -1;
+  private lastCompactAlertMode = '';
+  private lastComboCount = 0;
+  private lastComboTimerPct = -1;
+  private lastTimeOfDay: TimeOfDayMode | null = null;
+  private lastBloomEnabled: boolean | null = null;
+  private lastMinimapDrawMs = 0;
+  private lastMinimapVisible = false;
+  private checklistCollapsed = false;
+  private lastObjectivesSig = '';
+  private lastSummarySig = '';
+  private lastGamepadConnected: boolean | null = null;
+  private lastPoliceBannerSig = '';
+  private lastManifestSig = '';
+  private lastContextPromptSig = '';
+  private activeToastTimers = new Set<number>();
+
+  private readonly onKeyDown: (e: KeyboardEvent) => void;
+
+  public constructor(rootElement: HTMLElement, callbacks: HudCallbacks = {}) {
+    this.rootElement = rootElement;
+    this.callbacks = callbacks;
+
+    this.injectStyles();
+
+    // Main HUD root
+    this.container = document.createElement('div');
+    this.container.className = 'bts-hud-root';
+
+    // 0. Subtle Radial Screen Vignette (behind HUD cards)
+    const vignetteEl = document.createElement('div');
+    vignetteEl.className = 'bts-vignette';
+    this.container.appendChild(vignetteEl);
+
+    // 1. Speech Bubble Layer + 3D World Score Popup Layer
+    this.bubbleLayer = document.createElement('div');
+    this.bubbleLayer.className = 'bts-bubble-layer';
+    this.container.appendChild(this.bubbleLayer);
+
+    this.popupLayer = document.createElement('div');
+    this.popupLayer.className = 'bts-popup-layer';
+    this.container.appendChild(this.popupLayer);
+
+    // 2. Top-Left: Cash + Mute + Time-of-Day Pill + Menace Meter
+    const topLeft = document.createElement('div');
+    topLeft.className = 'bts-top-left';
+
+    const cashRow = document.createElement('div');
+    cashRow.className = 'bts-cash-row';
+
+    const cashCard = document.createElement('div');
+    cashCard.className = 'bts-card bts-cash-card';
+    const cashLabel = document.createElement('span');
+    cashLabel.className = 'bts-cash-label';
+    cashLabel.textContent = 'Cash';
+    this.cashValueEl = document.createElement('span');
+    this.cashValueEl.className = 'bts-cash-value';
+    this.cashValueEl.textContent = '$0';
+    cashCard.append(cashLabel, this.cashValueEl);
+
+    this.muteBtn = document.createElement('button');
+    this.muteBtn.type = 'button';
+    this.muteBtn.className = 'bts-mute-btn';
+    this.muteBtn.title = 'Toggle Audio';
+    this.muteBtn.textContent = '🔊';
+    this.muteBtn.addEventListener('click', () => {
+      this.callbacks.onToggleMute?.();
+    });
+
+    this.timePillBtn = document.createElement('button');
+    this.timePillBtn.type = 'button';
+    this.timePillBtn.className = 'bts-time-pill';
+    this.timePillBtn.title = 'Cycle Time of Day [T]';
+    this.timePillBtn.textContent = '☀️ Day [T]';
+    this.timePillBtn.addEventListener('click', () => {
+      this.callbacks.onCycleTimeOfDay?.();
+    });
+
+    this.bloomPillBtn = document.createElement('button');
+    this.bloomPillBtn.type = 'button';
+    this.bloomPillBtn.className = 'bts-bloom-pill';
+    this.bloomPillBtn.title = 'Toggle Selective Bloom';
+    this.bloomPillBtn.textContent = '✨ Bloom: ON';
+    this.bloomPillBtn.setAttribute('aria-pressed', 'true');
+    this.bloomPillBtn.addEventListener('click', () => {
+      this.callbacks.onToggleBloom?.();
+    });
+
+    cashRow.append(cashCard, this.muteBtn, this.timePillBtn, this.bloomPillBtn);
+
+    const menaceCard = document.createElement('div');
+    menaceCard.className = 'bts-card bts-menace-card';
+
+    const menaceHeader = document.createElement('div');
+    menaceHeader.className = 'bts-menace-header';
+    const menaceLabel = document.createElement('span');
+    menaceLabel.className = 'bts-menace-label';
+    menaceLabel.textContent = 'Menace';
+    this.menaceRankEl = document.createElement('span');
+    this.menaceRankEl.className = 'bts-menace-rank';
+    this.menaceRankEl.textContent = 'Model Citizen';
+    menaceHeader.append(menaceLabel, this.menaceRankEl);
+
+    const menaceTrack = document.createElement('div');
+    menaceTrack.className = 'bts-bar-track';
+    this.menaceFillEl = document.createElement('div');
+    this.menaceFillEl.className = 'bts-menace-fill';
+    this.menacePctEl = document.createElement('span');
+    this.menacePctEl.className = 'bts-menace-pct';
+    this.menacePctEl.textContent = '0%';
+    menaceTrack.append(this.menaceFillEl, this.menacePctEl);
+
+    menaceCard.append(menaceHeader, menaceTrack);
+    topLeft.append(cashRow, menaceCard);
+    this.container.appendChild(topLeft);
+
+    // 3. Top-Center: Audio Start Banner + Police Pursuit Banner + Chaos Combo Meter + Toast Feed
+    const topCenter = document.createElement('div');
+    topCenter.className = 'bts-top-center';
+
+    this.audioBannerEl = document.createElement('div');
+    this.audioBannerEl.className = 'bts-audio-banner';
+    this.audioBannerEl.textContent = 'Click or press any key to start engine audio';
+
+    this.policeBannerEl = document.createElement('div');
+    this.policeBannerEl.className = 'bts-police-banner';
+
+    this.comboCardEl = document.createElement('div');
+    this.comboCardEl.className = 'bts-combo-card';
+    const comboHeader = document.createElement('div');
+    comboHeader.className = 'bts-combo-header';
+    this.comboTitleEl = document.createElement('span');
+    this.comboTitleEl.className = 'bts-combo-title';
+    this.comboTitleEl.textContent = 'CHAOS COMBO ×2';
+    this.comboSpiceEl = document.createElement('span');
+    this.comboSpiceEl.className = 'bts-combo-spice';
+    comboHeader.append(this.comboTitleEl, this.comboSpiceEl);
+
+    const comboTrack = document.createElement('div');
+    comboTrack.className = 'bts-combo-track';
+    this.comboFillEl = document.createElement('div');
+    this.comboFillEl.className = 'bts-combo-fill';
+    comboTrack.appendChild(this.comboFillEl);
+    this.comboCardEl.append(comboHeader, comboTrack);
+
+    this.toastStackEl = document.createElement('div');
+    this.toastStackEl.className = 'bts-toast-stack';
+
+    topCenter.append(
+      this.audioBannerEl,
+      this.policeBannerEl,
+      this.comboCardEl,
+      this.toastStackEl,
+    );
+    this.container.appendChild(topCenter);
+
+    // 4. Top-Right: Collapsible Shift Checklist Clipboard
+    const checklistWrap = document.createElement('div');
+    checklistWrap.className = 'bts-checklist-wrap';
+
+    this.clipboardEl = document.createElement('div');
+    this.clipboardEl.className = 'bts-clipboard';
+
+    const clipboardHeader = document.createElement('div');
+    clipboardHeader.className = 'bts-clipboard-header';
+    clipboardHeader.addEventListener('click', () => this.toggleChecklist());
+
+    const clipboardTitle = document.createElement('span');
+    clipboardTitle.className = 'bts-clipboard-title';
+    clipboardTitle.textContent = '📋 Shift Checklist';
+
+    this.checklistToggleLabelEl = document.createElement('span');
+    this.checklistToggleLabelEl.className = 'bts-clipboard-toggle';
+    this.checklistToggleLabelEl.textContent = 'TAB ▾';
+
+    clipboardHeader.append(clipboardTitle, this.checklistToggleLabelEl);
+
+    this.checklistBodyEl = document.createElement('div');
+    this.checklistBodyEl.className = 'bts-clipboard-body';
+
+    this.clipboardEl.append(clipboardHeader, this.checklistBodyEl);
+    checklistWrap.appendChild(this.clipboardEl);
+    this.container.appendChild(checklistWrap);
+
+    // 5. Bottom-Left: Live Mini-Map Radar + Gamepad Indicator + Dynamic Controls Strip
+    const bottomLeft = document.createElement('div');
+    bottomLeft.className = 'bts-bottom-left';
+
+    this.minimapCardEl = document.createElement('div');
+    this.minimapCardEl.className = 'bts-minimap-card';
+
+    this.minimapCanvas = document.createElement('canvas');
+    this.minimapCanvas.className = 'bts-minimap-canvas';
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.minimapCanvas.width = Math.round(160 * dpr);
+    this.minimapCanvas.height = Math.round(160 * dpr);
+    this.minimapCtx = this.minimapCanvas.getContext('2d');
+    if (this.minimapCtx) {
+      this.minimapCtx.scale(dpr, dpr);
+    }
+
+    const minimapTag = document.createElement('span');
+    minimapTag.className = 'bts-minimap-tag';
+    minimapTag.textContent = 'RADAR';
+    this.minimapCardEl.append(this.minimapCanvas, minimapTag);
+
+    this.gamepadPillEl = document.createElement('div');
+    this.gamepadPillEl.className = 'bts-gamepad-pill';
+    this.gamepadPillEl.textContent = '🎮 CONTROLLER';
+
+    this.controlsStripEl = document.createElement('div');
+    this.controlsStripEl.className = 'bts-controls-strip';
+    this.renderControlsStrip(false);
+
+    bottomLeft.append(this.minimapCardEl, this.gamepadPillEl, this.controlsStripEl);
+    this.container.appendChild(bottomLeft);
+
+    // 6. Bottom-Center: Context Prompt
+    this.contextPromptEl = document.createElement('div');
+    this.contextPromptEl.className = 'bts-context-prompt';
+    this.container.appendChild(this.contextPromptEl);
+
+    // 7. Bottom-Right: Speedometer + Turbo Boost Gauge + Hopper Fill Gauge
+    const bottomRight = document.createElement('div');
+    bottomRight.className = 'bts-bottom-right';
+
+    const speedBoostRow = document.createElement('div');
+    speedBoostRow.className = 'bts-speed-boost-row';
+
+    const speedCard = document.createElement('div');
+    speedCard.className = 'bts-card bts-speed-card';
+
+    const speedReadout = document.createElement('div');
+    speedReadout.className = 'bts-speed-readout';
+    this.speedNumEl = document.createElement('span');
+    this.speedNumEl.className = 'bts-speed-num';
+    this.speedNumEl.textContent = '0';
+    const speedUnit = document.createElement('span');
+    speedUnit.className = 'bts-speed-unit';
+    speedUnit.textContent = 'km/h';
+    speedReadout.append(this.speedNumEl, speedUnit);
+
+    const speedBadges = document.createElement('div');
+    speedBadges.className = 'bts-speed-badges';
+    this.revBadgeEl = document.createElement('span');
+    this.revBadgeEl.className = 'bts-badge bts-badge-rev';
+    this.revBadgeEl.textContent = 'REV';
+    this.armCamBadgeEl = document.createElement('span');
+    this.armCamBadgeEl.className = 'bts-badge bts-badge-cam';
+    this.armCamBadgeEl.textContent = 'ARM CAM';
+    speedBadges.append(this.revBadgeEl, this.armCamBadgeEl);
+
+    speedCard.append(speedReadout, speedBadges);
+
+    this.boostCardEl = document.createElement('div');
+    this.boostCardEl.className = 'bts-card bts-boost-card';
+    const boostHeader = document.createElement('div');
+    boostHeader.className = 'bts-boost-header';
+    this.boostLabelEl = document.createElement('span');
+    this.boostLabelEl.textContent = 'TURBO [F]';
+    this.boostPctEl = document.createElement('span');
+    this.boostPctEl.className = 'bts-boost-pct';
+    this.boostPctEl.textContent = '100%';
+    boostHeader.append(this.boostLabelEl, this.boostPctEl);
+
+    const boostTrack = document.createElement('div');
+    boostTrack.className = 'bts-boost-track';
+    this.boostFillEl = document.createElement('div');
+    this.boostFillEl.className = 'bts-boost-fill';
+    boostTrack.appendChild(this.boostFillEl);
+    this.boostCardEl.append(boostHeader, boostTrack);
+
+    speedBoostRow.append(speedCard, this.boostCardEl);
+
+    this.manifestPillEl = document.createElement('div');
+    this.manifestPillEl.className = 'bts-manifest-pill';
+
+    const hopperCard = document.createElement('div');
+    hopperCard.className = 'bts-card bts-hopper-card';
+
+    const hopperHeader = document.createElement('div');
+    hopperHeader.className = 'bts-hopper-header';
+    const hopperTitle = document.createElement('span');
+    hopperTitle.className = 'bts-hopper-title';
+    hopperTitle.textContent = 'Hopper Fill';
+    this.hopperPctEl = document.createElement('span');
+    this.hopperPctEl.className = 'bts-hopper-pct';
+    this.hopperPctEl.textContent = '0%';
+    hopperHeader.append(hopperTitle, this.hopperPctEl);
+
+    const hopperTrack = document.createElement('div');
+    hopperTrack.className = 'bts-bar-track';
+    this.hopperFillEl = document.createElement('div');
+    this.hopperFillEl.className = 'bts-hopper-fill';
+    this.hopperFloorEl = document.createElement('div');
+    this.hopperFloorEl.className = 'bts-hopper-floor empty';
+    hopperTrack.append(this.hopperFillEl, this.hopperFloorEl);
+
+    this.compactAlertEl = document.createElement('div');
+    this.compactAlertEl.className = 'bts-compact-alert';
+    this.compactAlertEl.textContent = 'PRESS R TO COMPACT!';
+
+    hopperCard.append(hopperHeader, hopperTrack, this.compactAlertEl);
+    bottomRight.append(speedBoostRow, this.manifestPillEl, hopperCard);
+    this.container.appendChild(bottomRight);
+
+    // 8. End-of-Shift Summary Modal
+    this.modalBackdropEl = document.createElement('div');
+    this.modalBackdropEl.className = 'bts-modal-backdrop';
+
+    const modalCard = document.createElement('div');
+    modalCard.className = 'bts-modal-card';
+
+    const modalBanner = document.createElement('div');
+    modalBanner.className = 'bts-modal-banner';
+    const modalTitle = document.createElement('h2');
+    modalTitle.className = 'bts-modal-title';
+    modalTitle.textContent = 'SHIFT COMPLETE!';
+    this.modalRankEl = document.createElement('span');
+    this.modalRankEl.className = 'bts-modal-rank';
+    this.modalRankEl.textContent = 'Model Citizen';
+    modalBanner.append(modalTitle, this.modalRankEl);
+
+    const modalBody = document.createElement('div');
+    modalBody.className = 'bts-modal-body';
+
+    const receiptRows = document.createElement('div');
+    receiptRows.className = 'bts-receipt-rows';
+
+    const officialRow = this.createReceiptRow('Official Pay');
+    this.modalOfficialPayEl = officialRow.valueEl;
+    const mischiefRow = this.createReceiptRow('Mischief Bonus');
+    this.modalMischiefBonusEl = mischiefRow.valueEl;
+    const totalRow = this.createReceiptRow('Total Pay', true);
+    this.modalTotalPayEl = totalRow.valueEl;
+
+    receiptRows.append(officialRow.rowEl, mischiefRow.rowEl, totalRow.rowEl);
+
+    const statsGrid = document.createElement('div');
+    statsGrid.className = 'bts-stats-grid';
+
+    const binsStat = this.createStatBox('Bins Emptied');
+    this.modalBinsEl = binsStat.valueEl;
+    const localsStat = this.createStatBox('Locals Binned');
+    this.modalLocalsEl = localsStat.valueEl;
+    const propsStat = this.createStatBox('Props Stolen');
+    this.modalPropsEl = propsStat.valueEl;
+    const structuresStat = this.createStatBox('Structures Smashed');
+    this.modalStructuresEl = structuresStat.valueEl;
+
+    statsGrid.append(binsStat.boxEl, localsStat.boxEl, propsStat.boxEl, structuresStat.boxEl);
+
+    const modalActions = document.createElement('div');
+    modalActions.className = 'bts-modal-actions';
+
+    const chaosBtn = document.createElement('button');
+    chaosBtn.type = 'button';
+    chaosBtn.className = 'bts-btn bts-btn-chaos';
+    chaosBtn.textContent = 'Keep Causing Chaos';
+    chaosBtn.addEventListener('click', () => {
+      this.callbacks.onContinueShift?.();
+    });
+
+    const restartBtn = document.createElement('button');
+    restartBtn.type = 'button';
+    restartBtn.className = 'bts-btn bts-btn-restart';
+    restartBtn.textContent = 'New Shift';
+    restartBtn.addEventListener('click', () => {
+      this.callbacks.onRestartShift?.();
+    });
+
+    modalActions.append(chaosBtn, restartBtn);
+    modalBody.append(receiptRows, statsGrid, modalActions);
+    modalCard.append(modalBanner, modalBody);
+    this.modalBackdropEl.appendChild(modalCard);
+    this.container.appendChild(this.modalBackdropEl);
+
+    // Mount into host root
+    this.rootElement.appendChild(this.container);
+
+    // Tab shortcut to toggle Shift Checklist
+    this.onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        this.toggleChecklist();
+      }
+    };
+    window.addEventListener('keydown', this.onKeyDown);
+  }
+
+  public update(state: GameHudState): void {
+    // 1. Cash counter + pop animation on increase
+    const cashRounded = Math.round(state.cash);
+    if (cashRounded !== this.lastCash) {
+      this.cashValueEl.textContent = formatMoney(cashRounded);
+      if (cashRounded > this.lastCash) {
+        this.cashValueEl.classList.remove('pop');
+        // Force reflow so rapid cash gains re-trigger animation cleanly
+        void this.cashValueEl.offsetWidth;
+        this.cashValueEl.classList.add('pop');
+      }
+      this.lastCash = cashRounded;
+    }
+
+    // 2. Audio mute button & Time-of-Day toggle pill
+    if (state.audioMuted !== this.lastAudioMuted) {
+      this.lastAudioMuted = state.audioMuted;
+      this.muteBtn.classList.toggle('muted', state.audioMuted);
+      this.muteBtn.textContent = state.audioMuted ? '🔇' : '🔊';
+      this.muteBtn.setAttribute('aria-label', state.audioMuted ? 'Unmute audio' : 'Mute audio');
+    }
+
+    if (state.timeOfDay !== this.lastTimeOfDay) {
+      this.lastTimeOfDay = state.timeOfDay;
+      this.timePillBtn.textContent = getTimeOfDayPillText(state.timeOfDay);
+      this.timePillBtn.className = `bts-time-pill mode-${state.timeOfDay}`;
+    }
+
+    if (state.bloomEnabled !== this.lastBloomEnabled) {
+      this.lastBloomEnabled = state.bloomEnabled;
+      this.bloomPillBtn.textContent = state.bloomEnabled ? '✨ Bloom: ON' : '✨ Bloom: OFF';
+      this.bloomPillBtn.classList.toggle('bloom-off', !state.bloomEnabled);
+      this.bloomPillBtn.setAttribute('aria-pressed', state.bloomEnabled ? 'true' : 'false');
+    }
+
+    // 3. Menace meter & dynamic title
+    const menaceClamped = Math.max(0, Math.min(100, Math.round(state.menace)));
+    if (menaceClamped !== this.lastMenace) {
+      this.lastMenace = menaceClamped;
+      this.menaceFillEl.style.width = `${menaceClamped}%`;
+      this.menacePctEl.textContent = `${menaceClamped}%`;
+      const menaceRank = getMenaceTitle(menaceClamped);
+      if (menaceRank !== this.lastMenaceRank) {
+        this.lastMenaceRank = menaceRank;
+        this.menaceRankEl.textContent = menaceRank;
+      }
+    }
+
+    // 4. Speedometer, Turbo Boost gauge & status badges
+    const speedRounded = Math.round(Math.abs(state.speedKmh));
+    if (speedRounded !== this.lastSpeedKmh) {
+      this.lastSpeedKmh = speedRounded;
+      this.speedNumEl.textContent = `${speedRounded}`;
+    }
+    if (state.isReversing !== this.lastIsReversing) {
+      this.lastIsReversing = state.isReversing;
+      this.revBadgeEl.classList.toggle('visible', state.isReversing);
+    }
+    if (state.cameraMode !== this.lastCameraMode) {
+      this.lastCameraMode = state.cameraMode;
+      this.armCamBadgeEl.classList.toggle('visible', state.cameraMode === 'arm');
+    }
+
+    const boostRounded = Math.max(0, Math.min(100, Math.round(state.boostLevel)));
+    if (boostRounded !== this.lastBoostLevel) {
+      this.lastBoostLevel = boostRounded;
+      this.boostPctEl.textContent = `${boostRounded}%`;
+      this.boostFillEl.style.width = `${boostRounded}%`;
+    }
+    if (state.isBoosting !== this.lastIsBoosting) {
+      this.lastIsBoosting = state.isBoosting;
+      this.boostCardEl.classList.toggle('boosting', state.isBoosting);
+    }
+
+    // 5. Hopper manifest pill + fill gauge + compacted solid floor layer
+    this.updateHopperManifest(state.hopperManifest);
+
+    const fillClamped = Math.max(0, Math.min(100, Math.round(state.hopperFill)));
+    if (fillClamped !== this.lastHopperFill) {
+      this.lastHopperFill = fillClamped;
+      this.hopperPctEl.textContent = `${fillClamped}%`;
+      this.hopperFillEl.style.width = `${fillClamped}%`;
+      this.hopperFillEl.classList.toggle('level-warn', fillClamped >= 55 && fillClamped < 80);
+      this.hopperFillEl.classList.toggle('level-full', fillClamped >= 80);
+    }
+
+    const floorClamped = Math.max(0, Math.min(fillClamped, Math.round(state.compactedFloor)));
+    if (floorClamped !== this.lastCompactedFloor) {
+      this.lastCompactedFloor = floorClamped;
+      this.hopperFloorEl.style.width = `${floorClamped}%`;
+      this.hopperFloorEl.classList.toggle('empty', floorClamped <= 0);
+    }
+
+    let compactAlertMode = 'none';
+    if (state.isFullyCompacted && state.hopperFill >= 85) {
+      compactAlertMode = 'packed';
+    } else if (state.hopperFill >= 75 && !state.isFullyCompacted) {
+      compactAlertMode = state.gamepadConnected ? 'compact-gp' : 'compact-kb';
+    }
+    if (compactAlertMode !== this.lastCompactAlertMode) {
+      this.lastCompactAlertMode = compactAlertMode;
+      if (compactAlertMode === 'packed') {
+        this.compactAlertEl.textContent = 'PACKED SOLID! GO TO TIP!';
+        this.compactAlertEl.classList.add('visible', 'packed-solid');
+      } else if (compactAlertMode === 'compact-gp') {
+        this.compactAlertEl.textContent = 'PRESS B TO COMPACT!';
+        this.compactAlertEl.classList.add('visible');
+        this.compactAlertEl.classList.remove('packed-solid');
+      } else if (compactAlertMode === 'compact-kb') {
+        this.compactAlertEl.textContent = 'PRESS R TO COMPACT!';
+        this.compactAlertEl.classList.add('visible');
+        this.compactAlertEl.classList.remove('packed-solid');
+      } else {
+        this.compactAlertEl.classList.remove('visible', 'packed-solid');
+      }
+    }
+
+    // 6. Police Pursuit Banner & Live Chaos Combo Meter
+    const policeSig = state.policeActive ? `1:${state.policeCount}` : '0';
+    if (policeSig !== this.lastPoliceBannerSig) {
+      this.lastPoliceBannerSig = policeSig;
+      if (state.policeActive) {
+        this.policeBannerEl.textContent = `🚨 POLICE PURSUIT (${state.policeCount}) — OUTRUN OR BIN 'EM!`;
+        this.policeBannerEl.classList.add('visible');
+      } else {
+        this.policeBannerEl.classList.remove('visible');
+      }
+    }
+
+    this.updateComboMeter(state.comboCount, state.comboTimerRatio);
+
+    // 7. Gamepad indicator & dynamic controls strip
+    if (state.gamepadConnected !== this.lastGamepadConnected) {
+      this.boostLabelEl.textContent = state.gamepadConnected ? 'TURBO [LB]' : 'TURBO [F]';
+      this.gamepadPillEl.classList.toggle('visible', state.gamepadConnected);
+      this.renderControlsStrip(state.gamepadConnected);
+    }
+
+    // 8. Live Canvas Mini-Map / Radar (throttled to ~15 Hz)
+    if (state.minimap) {
+      if (!this.lastMinimapVisible) {
+        this.minimapCardEl.classList.add('visible');
+        this.lastMinimapVisible = true;
+        this.lastMinimapDrawMs = 0;
+      }
+      const now = performance.now();
+      if (now - this.lastMinimapDrawMs >= 65) {
+        this.lastMinimapDrawMs = now;
+        this.drawMinimap(state.minimap, now);
+      }
+    } else if (this.lastMinimapVisible) {
+      this.minimapCardEl.classList.remove('visible');
+      this.lastMinimapVisible = false;
+    }
+
+    // 9. Bottom-center context prompt
+    this.updateContextPrompt(state);
+
+    // 10. Shift Checklist (diffed to prevent DOM thrashing)
+    this.updateChecklist(state.objectives);
+
+    // 11. End-of-shift Summary Modal
+    this.updateShiftSummary(state.shiftSummary);
+  }
+
+  public updateSpeechBubbles(bubbles: SpeechBubbleSource[], camera: THREE.Camera): void {
+    if (bubbles.length === 0 && this.bubbleEntries.size === 0) {
+      return;
+    }
+    const rect = this.container.getBoundingClientRect();
+    const width = rect.width || window.innerWidth;
+    const height = rect.height || window.innerHeight;
+
+    const seenIds = new Set<string>();
+
+    for (const source of bubbles) {
+      if (source.ttl <= 0) {
+        continue;
+      }
+      seenIds.add(source.id);
+
+      let entry = this.bubbleEntries.get(source.id);
+      if (!entry) {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'bts-bubble-wrap';
+        const bubble = document.createElement('div');
+        bubble.className = `bts-bubble mood-${source.mood}`;
+        const textEl = document.createElement('span');
+        textEl.className = 'bts-bubble-text';
+        textEl.textContent = source.text;
+        bubble.appendChild(textEl);
+        wrapper.appendChild(bubble);
+        this.bubbleLayer.appendChild(wrapper);
+
+        entry = {
+          wrapper,
+          bubble,
+          textEl,
+          mood: source.mood,
+          text: source.text,
+        };
+        this.bubbleEntries.set(source.id, entry);
+      } else {
+        if (entry.text !== source.text) {
+          entry.textEl.textContent = source.text;
+          entry.text = source.text;
+        }
+        if (entry.mood !== source.mood) {
+          entry.bubble.className = `bts-bubble mood-${source.mood}`;
+          entry.mood = source.mood;
+        }
+      }
+
+      // Project 3D world position into normalized device coordinates
+      this.projVec.copy(source.worldPos).project(camera);
+
+      // Hide if behind camera or past far plane
+      if (this.projVec.z > 1 || this.projVec.z < -1) {
+        entry.wrapper.style.display = 'none';
+        continue;
+      }
+
+      const screenX = (this.projVec.x * 0.5 + 0.5) * width;
+      const screenY = (-this.projVec.y * 0.5 + 0.5) * height;
+
+      // Cull bubbles well outside the viewport
+      if (screenX < -180 || screenX > width + 180 || screenY < -140 || screenY > height + 140) {
+        entry.wrapper.style.display = 'none';
+        continue;
+      }
+
+      const fadeAlpha = source.ttl < 0.35 ? Math.max(0, source.ttl / 0.35) : 1;
+      entry.wrapper.style.display = 'block';
+      entry.wrapper.style.opacity = fadeAlpha.toFixed(3);
+      entry.wrapper.style.transform = `translate3d(${screenX.toFixed(1)}px, ${screenY.toFixed(1)}px, 0) translate(-50%, -100%)`;
+    }
+
+    // Remove expired or missing bubbles cleanly
+    for (const [id, entry] of this.bubbleEntries) {
+      if (!seenIds.has(id)) {
+        entry.wrapper.remove();
+        this.bubbleEntries.delete(id);
+      }
+    }
+  }
+
+  public updateWorldPopups(popups: WorldPopupSource[], camera: THREE.Camera): void {
+    if (popups.length === 0 && this.popupEntries.size === 0) {
+      return;
+    }
+    const rect = this.container.getBoundingClientRect();
+    const width = rect.width || window.innerWidth;
+    const height = rect.height || window.innerHeight;
+
+    const seenIds = new Set<string>();
+
+    for (const popup of popups) {
+      if (popup.maxAge <= 0 || popup.age >= popup.maxAge) {
+        continue;
+      }
+      seenIds.add(popup.id);
+
+      let entry = this.popupEntries.get(popup.id);
+      if (!entry) {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'bts-world-popup-wrap';
+        const textEl = document.createElement('span');
+        textEl.className = `bts-world-popup-text color-${popup.color}`;
+        textEl.textContent = popup.text;
+        wrapper.appendChild(textEl);
+        this.popupLayer.appendChild(wrapper);
+
+        entry = {
+          wrapper,
+          textEl,
+          color: popup.color,
+          text: popup.text,
+        };
+        this.popupEntries.set(popup.id, entry);
+      } else {
+        if (entry.text !== popup.text) {
+          entry.textEl.textContent = popup.text;
+          entry.text = popup.text;
+        }
+        if (entry.color !== popup.color) {
+          entry.textEl.className = `bts-world-popup-text color-${popup.color}`;
+          entry.color = popup.color;
+        }
+      }
+
+      const progress = Math.max(0, Math.min(1, popup.age / popup.maxAge));
+
+      // Project 3D world position with upward drift so popups rise cleanly into view
+      this.projVec.copy(popup.worldPos);
+      this.projVec.y += progress * 1.35;
+      this.projVec.project(camera);
+
+      if (this.projVec.z > 1 || this.projVec.z < -1) {
+        entry.wrapper.style.display = 'none';
+        continue;
+      }
+
+      const screenX = (this.projVec.x * 0.5 + 0.5) * width;
+      const screenY = (-this.projVec.y * 0.5 + 0.5) * height - progress * 34;
+
+      if (screenX < -200 || screenX > width + 200 || screenY < -140 || screenY > height + 140) {
+        entry.wrapper.style.display = 'none';
+        continue;
+      }
+
+      // Punchy arcade pop-in scale on spawn, settling to 1.0
+      let scale = 1;
+      if (progress < 0.14) {
+        const p = progress / 0.14;
+        scale = 0.5 + p * 0.82; // 0.50 -> 1.32
+      } else if (progress < 0.3) {
+        const p = (progress - 0.14) / 0.16;
+        scale = 1.32 - p * 0.32; // 1.32 -> 1.00
+      }
+
+      // Smooth fade-out near end of life
+      const alpha = progress > 0.58 ? Math.max(0, 1 - (progress - 0.58) / 0.42) : 1;
+
+      entry.wrapper.style.display = 'block';
+      entry.wrapper.style.opacity = alpha.toFixed(3);
+      entry.wrapper.style.transform = `translate3d(${screenX.toFixed(1)}px, ${screenY.toFixed(1)}px, 0) translate(-50%, -50%) scale(${scale.toFixed(3)})`;
+    }
+
+    // Remove expired or missing popups cleanly
+    for (const [id, entry] of this.popupEntries) {
+      if (!seenIds.has(id)) {
+        entry.wrapper.remove();
+        this.popupEntries.delete(id);
+      }
+    }
+  }
+
+  public showToast(text: string, variant: 'cash' | 'menace' | 'info' = 'info'): void {
+    // Keep stack tidy during high-chaos combos
+    while (this.toastStackEl.children.length >= MAX_VISIBLE_TOASTS) {
+      this.toastStackEl.firstElementChild?.remove();
+    }
+
+    const toast = document.createElement('div');
+    toast.className = `bts-toast variant-${variant}`;
+    toast.textContent = text;
+    this.toastStackEl.appendChild(toast);
+
+    const leaveTimer = window.setTimeout(() => {
+      this.activeToastTimers.delete(leaveTimer);
+      toast.classList.add('leaving');
+      const removeTimer = window.setTimeout(() => {
+        this.activeToastTimers.delete(removeTimer);
+        toast.remove();
+      }, 360);
+      this.activeToastTimers.add(removeTimer);
+    }, 2400);
+
+    this.activeToastTimers.add(leaveTimer);
+  }
+
+  public hideAudioPrompt(): void {
+    this.audioBannerEl.classList.add('hidden');
+  }
+
+  public toggleChecklist(): void {
+    this.checklistCollapsed = !this.checklistCollapsed;
+    this.clipboardEl.classList.toggle('collapsed', this.checklistCollapsed);
+    this.checklistToggleLabelEl.textContent = this.checklistCollapsed ? 'TAB ▸' : 'TAB ▾';
+  }
+
+  public dispose(): void {
+    window.removeEventListener('keydown', this.onKeyDown);
+
+    for (const timer of this.activeToastTimers) {
+      window.clearTimeout(timer);
+    }
+    this.activeToastTimers.clear();
+    this.bubbleEntries.clear();
+    this.popupEntries.clear();
+    this.container.remove();
+  }
+
+  // ---- Internal Helpers ----
+
+  private injectStyles(): void {
+    if (document.getElementById(STYLE_ELEMENT_ID)) {
+      return;
+    }
+    const style = document.createElement('style');
+    style.id = STYLE_ELEMENT_ID;
+    style.textContent = HUD_CSS;
+    document.head.appendChild(style);
+  }
+
+  private renderControlsStrip(gamepadConnected: boolean): void {
+    this.lastGamepadConnected = gamepadConnected;
+    this.controlsStripEl.replaceChildren();
+
+    const hints: Array<[string, string]> = gamepadConnected
+      ? [
+          ['LS', 'Steer'],
+          ['RT/LT', 'Gas/Rev'],
+          ['RS', 'Camera'],
+          ['A', 'Grab'],
+          ['X', 'Yeet'],
+          ['B', 'Compact'],
+          ['Y', 'Arm Cam'],
+          ['LB', 'Boost'],
+          ['RB', 'Horn'],
+          ['R3', 'Recenter'],
+        ]
+      : [
+          ['WASD', 'Drive'],
+          ['Mouse Drag / Scroll', 'Camera'],
+          ['SPACE/E', 'Grab'],
+          ['Q', 'Yeet'],
+          ['R', 'Compact'],
+          ['F', 'Boost'],
+          ['H', 'Horn'],
+          ['C', 'Arm Cam'],
+          ['T', 'Sky'],
+          ['V', 'Recenter'],
+        ];
+
+    for (const [key, label] of hints) {
+      const item = document.createElement('span');
+      item.className = 'bts-ctrl-item';
+      const kbd = document.createElement('span');
+      kbd.className = 'bts-kbd';
+      kbd.textContent = key;
+      item.append(kbd, document.createTextNode(label));
+      this.controlsStripEl.appendChild(item);
+    }
+  }
+
+  private drawMinimap(minimap: MinimapState, nowMs = performance.now()): void {
+    const ctx = this.minimapCtx;
+    if (!ctx) {
+      return;
+    }
+
+    const size = 160;
+    const pad = 10;
+    const span = Math.max(1, minimap.worldHalfExtent * 2);
+    const scale = (size - pad * 2) / span;
+    const half = size * 0.5;
+
+    const toMapX = (wx: number): number => half + wx * scale;
+    const toMapY = (wz: number): number => half + wz * scale;
+
+    // 1. Suburban turf backdrop
+    ctx.clearRect(0, 0, size, size);
+    ctx.fillStyle = '#2d4f38';
+    ctx.fillRect(0, 0, size, size);
+
+    // Subtle radar grid
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let g = 40; g < size; g += 40) {
+      ctx.moveTo(g, 0);
+      ctx.lineTo(g, size);
+      ctx.moveTo(0, g);
+      ctx.lineTo(size, g);
+    }
+    ctx.stroke();
+
+    // 2. Road grid segments
+    ctx.lineCap = 'round';
+    for (const seg of minimap.roadSegments) {
+      const x1 = toMapX(seg.x1);
+      const y1 = toMapY(seg.z1);
+      const x2 = toMapX(seg.x2);
+      const y2 = toMapY(seg.z2);
+      const roadW = Math.max(3.5, seg.width * scale);
+
+      // Kerb edge
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = roadW + 1.8;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+
+      // Asphalt surface
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = roadW;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    }
+
+    const pulse = 0.5 + 0.5 * Math.sin(nowMs * 0.007);
+
+    // 3. Civic Landmarks: Tip Zone, Sunnyvale School, Suburb Hospital
+    // 3a. Tip Zone glowing green diamond
+    const tipX = toMapX(minimap.tipX);
+    const tipY = toMapY(minimap.tipZ);
+
+    ctx.save();
+    ctx.translate(tipX, tipY);
+    ctx.beginPath();
+    ctx.arc(0, 0, 7.5 + pulse * 2.5, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(74, 222, 128, ${(0.26 + pulse * 0.2).toFixed(2)})`;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(0, -6);
+    ctx.lineTo(6, 0);
+    ctx.lineTo(0, 6);
+    ctx.lineTo(-6, 0);
+    ctx.closePath();
+    ctx.fillStyle = '#4ade80';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#052e16';
+    ctx.stroke();
+
+    ctx.font = '900 7.5px "Trebuchet MS", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#dcfce7';
+    ctx.fillText('TIP', 0, 7);
+    ctx.restore();
+
+    // 3b. Sunnyvale Primary School bright yellow square badge (SCH)
+    if (Number.isFinite(minimap.schoolX) && Number.isFinite(minimap.schoolZ)) {
+      const schX = toMapX(minimap.schoolX);
+      const schY = toMapY(minimap.schoolZ);
+
+      ctx.save();
+      ctx.translate(schX, schY);
+      ctx.beginPath();
+      ctx.arc(0, 0, 8.5 + pulse * 2.2, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(250, 204, 21, ${(0.22 + pulse * 0.16).toFixed(2)})`;
+      ctx.fill();
+
+      ctx.fillStyle = '#facc15';
+      ctx.strokeStyle = '#1b1f2a';
+      ctx.lineWidth = 1.6;
+      ctx.fillRect(-8, -7, 16, 14);
+      ctx.strokeRect(-8, -7, 16, 14);
+
+      ctx.font = '900 6.8px "Trebuchet MS", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#1b1f2a';
+      ctx.fillText('SCH', 0, 0.5);
+      ctx.restore();
+    }
+
+    // 3c. Suburb Hospital crisp white square with bold RED CROSS (+)
+    if (Number.isFinite(minimap.hospitalX) && Number.isFinite(minimap.hospitalZ)) {
+      const hospX = toMapX(minimap.hospitalX);
+      const hospY = toMapY(minimap.hospitalZ);
+
+      ctx.save();
+      ctx.translate(hospX, hospY);
+      ctx.beginPath();
+      ctx.arc(0, 0, 8.5 + pulse * 2.2, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(239, 68, 68, ${(0.2 + pulse * 0.16).toFixed(2)})`;
+      ctx.fill();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#1b1f2a';
+      ctx.lineWidth = 1.6;
+      ctx.fillRect(-7, -7, 14, 14);
+      ctx.strokeRect(-7, -7, 14, 14);
+
+      // Bold red cross (+)
+      ctx.fillStyle = '#ef4444';
+      ctx.fillRect(-1.8, -4.8, 3.6, 9.6);
+      ctx.fillRect(-4.8, -1.8, 9.6, 3.6);
+      ctx.restore();
+    }
+
+    // 4. Wheelie bins (emptied faded, remaining bright orange)
+    for (const bin of minimap.bins) {
+      const bx = toMapX(bin.x);
+      const by = toMapY(bin.z);
+      ctx.beginPath();
+      if (bin.emptied) {
+        ctx.arc(bx, by, 1.8, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(203, 213, 225, 0.36)';
+        ctx.fill();
+      } else {
+        ctx.arc(bx, by, 2.7, 0, Math.PI * 2);
+        ctx.fillStyle = '#fb923c';
+        ctx.fill();
+        ctx.lineWidth = 0.9;
+        ctx.strokeStyle = '#1b1f2a';
+        ctx.stroke();
+      }
+    }
+
+    // 5. Waiting Side-Job Passengers (pulsing school children & hospital patients)
+    if (minimap.passengers && minimap.passengers.length > 0) {
+      const paxPulse = 0.5 + 0.5 * Math.sin(nowMs * 0.01);
+      for (const pax of minimap.passengers) {
+        const px = toMapX(pax.x);
+        const py = toMapY(pax.z);
+
+        if (pax.kind === 'school_child') {
+          // Pulsing bright yellow dot with dark outline
+          ctx.beginPath();
+          ctx.arc(px, py, 4.6 + paxPulse * 2.2, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(250, 204, 21, ${(0.25 + paxPulse * 0.25).toFixed(2)})`;
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(px, py, 3.1 + paxPulse * 0.5, 0, Math.PI * 2);
+          ctx.fillStyle = '#fde047';
+          ctx.fill();
+          ctx.lineWidth = 1.3;
+          ctx.strokeStyle = '#1b1f2a';
+          ctx.stroke();
+        } else {
+          // Pulsing red/white dot for hospital patient
+          ctx.beginPath();
+          ctx.arc(px, py, 4.8 + paxPulse * 2.4, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(239, 68, 68, ${(0.28 + paxPulse * 0.28).toFixed(2)})`;
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(px, py, 3.3 + paxPulse * 0.5, 0, Math.PI * 2);
+          ctx.fillStyle = paxPulse > 0.5 ? '#ef4444' : '#ffffff';
+          ctx.fill();
+          ctx.lineWidth = 1.3;
+          ctx.strokeStyle = paxPulse > 0.5 ? '#ffffff' : '#ef4444';
+          ctx.stroke();
+        }
+      }
+    }
+
+    // 6. Active Police Cruisers (flashing red / blue)
+    const sirenFlashBlue = Math.floor(nowMs / 160) % 2 === 0;
+    for (const cop of minimap.police) {
+      const px = toMapX(cop.x);
+      const py = toMapY(cop.z);
+      const coreColor = sirenFlashBlue ? '#3b82f6' : '#ef4444';
+      const glowColor = sirenFlashBlue ? 'rgba(59, 130, 246, 0.45)' : 'rgba(239, 68, 68, 0.45)';
+
+      ctx.beginPath();
+      ctx.arc(px, py, 6.2, 0, Math.PI * 2);
+      ctx.fillStyle = glowColor;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(px, py, 3.6, 0, Math.PI * 2);
+      ctx.fillStyle = coreColor;
+      ctx.fill();
+      ctx.lineWidth = 1.25;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+    }
+
+    // 7. Player Truck directional yellow arrow
+    const tx = toMapX(minimap.truckX);
+    const ty = toMapY(minimap.truckZ);
+    ctx.save();
+    ctx.translate(tx, ty);
+    ctx.rotate(-minimap.truckYaw);
+    ctx.beginPath();
+    ctx.moveTo(0, -7.5);
+    ctx.lineTo(5.2, 5.5);
+    ctx.lineTo(0, 2.8);
+    ctx.lineTo(-5.2, 5.5);
+    ctx.closePath();
+    ctx.fillStyle = '#fde047';
+    ctx.fill();
+    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = '#1b1f2a';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private updateComboMeter(comboCount: number, comboTimerRatio: number): void {
+    if (comboCount < 2) {
+      if (this.lastComboCount >= 2) {
+        this.comboCardEl.classList.remove('visible', 'bump', 'tier-hot', 'tier-menace');
+      }
+      this.lastComboCount = comboCount;
+      this.lastComboTimerPct = -1;
+      return;
+    }
+
+    const comboPct = Math.max(0, Math.min(100, Math.round(comboTimerRatio * 100)));
+    if (comboPct !== this.lastComboTimerPct) {
+      this.lastComboTimerPct = comboPct;
+      this.comboFillEl.style.width = `${comboPct}%`;
+    }
+
+    if (comboCount !== this.lastComboCount) {
+      const wasActive = this.lastComboCount >= 2;
+      const incremented = comboCount > this.lastComboCount;
+      this.lastComboCount = comboCount;
+
+      this.comboTitleEl.textContent = `CHAOS COMBO ×${comboCount}`;
+
+      const spice = getComboSpiceLabel(comboCount);
+      this.comboSpiceEl.textContent = spice;
+      this.comboSpiceEl.classList.toggle('visible', spice !== '');
+
+      this.comboCardEl.classList.add('visible');
+      this.comboCardEl.classList.toggle('tier-hot', comboCount >= 3 && comboCount < 8);
+      this.comboCardEl.classList.toggle('tier-menace', comboCount >= 8);
+
+      if (wasActive && incremented) {
+        this.comboCardEl.classList.remove('bump');
+        // Force reflow so rapid combo increments re-trigger the scale bump cleanly
+        void this.comboCardEl.offsetWidth;
+        this.comboCardEl.classList.add('bump');
+      }
+    }
+  }
+
+  private updateHopperManifest(manifest?: HopperManifest): void {
+    const kids = manifest ? Math.max(0, Math.floor(manifest.kids)) : 0;
+    const patients = manifest ? Math.max(0, Math.floor(manifest.patients)) : 0;
+    const locals = manifest ? Math.max(0, Math.floor(manifest.locals)) : 0;
+    const cops = manifest ? Math.max(0, Math.floor(manifest.cops)) : 0;
+    const injured = manifest ? Math.max(0, Math.floor(manifest.injuredCount)) : 0;
+    const squished = manifest ? Math.max(0, Math.floor(manifest.incapacitatedCount)) : 0;
+
+    const totalRiders = kids + patients + locals + cops;
+    const sig =
+      totalRiders > 0
+        ? `${kids}|${patients}|${locals}|${cops}|${injured}|${squished}`
+        : '';
+
+    if (sig === this.lastManifestSig) {
+      return;
+    }
+    this.lastManifestSig = sig;
+
+    if (totalRiders <= 0) {
+      this.manifestPillEl.classList.remove('visible');
+      this.manifestPillEl.replaceChildren();
+      return;
+    }
+
+    this.manifestPillEl.replaceChildren();
+
+    const addItem = (kindClass: string, text: string): void => {
+      const span = document.createElement('span');
+      span.className = `bts-manifest-item ${kindClass}`;
+      span.textContent = text;
+      this.manifestPillEl.appendChild(span);
+    };
+
+    if (kids > 0) {
+      addItem('kind-kids', `🧒 ${kids} ${kids === 1 ? 'Kid' : 'Kids'}`);
+    }
+    if (patients > 0) {
+      addItem('kind-patients', `🏥 ${patients} ${patients === 1 ? 'Patient' : 'Patients'}`);
+    }
+    if (locals > 0) {
+      addItem('kind-locals', `😠 ${locals} ${locals === 1 ? 'Local' : 'Locals'}`);
+    }
+    if (cops > 0) {
+      addItem('kind-cops', `👮 ${cops} ${cops === 1 ? 'Cop' : 'Cops'}`);
+    }
+
+    if (injured > 0) {
+      const badge = document.createElement('span');
+      badge.className = 'bts-manifest-warn warn-injured';
+      badge.textContent = `🩹 ${injured} Injured`;
+      this.manifestPillEl.appendChild(badge);
+    }
+    if (squished > 0) {
+      const badge = document.createElement('span');
+      badge.className = 'bts-manifest-warn warn-squished';
+      badge.textContent = `💀 ${squished} Squished`;
+      this.manifestPillEl.appendChild(badge);
+    }
+
+    this.manifestPillEl.classList.add('visible');
+  }
+
+  private updateContextPrompt(state: GameHudState): void {
+    let text = '';
+    let modeClass = '';
+    const grabKey = state.gamepadConnected ? 'A' : 'SPACE / E';
+    const yeetKey = state.gamepadConnected ? 'X' : 'Q';
+    const hornKey = state.gamepadConnected ? 'RB' : 'H';
+    const kidsInHopper = state.hopperManifest?.kids ?? 0;
+    const patientsInHopper = state.hopperManifest?.patients ?? 0;
+
+    if (state.inTipZone) {
+      text = `PRESS [${grabKey}] TO DUMP AT TIP!`;
+      modeClass = 'mode-tip';
+    } else if (state.inSchoolZone && kidsInHopper > 0) {
+      text = `STOP & HONK [${hornKey}] TO DROP OFF KIDS AT SCHOOL!`;
+      modeClass = 'mode-school';
+    } else if (state.inHospitalZone && patientsInHopper > 0) {
+      text = `STOP & HONK [${hornKey}] TO UNLOAD PATIENTS AT HOSPITAL!`;
+      modeClass = 'mode-hospital';
+    } else if (state.heldLabel) {
+      text = `[${yeetKey}] YEET ${state.heldLabel}!`;
+      modeClass = 'mode-yeet';
+    } else if (state.targetedLabel) {
+      text = `[${grabKey}] Grab ${state.targetedLabel}`;
+      modeClass = 'mode-grab';
+    } else if (state.inSchoolZone) {
+      text = '🏫 SCHOOL DROP-OFF BAY — Bring Kids Here!';
+      modeClass = 'mode-school-hint';
+    } else if (state.inHospitalZone) {
+      text = '🏥 HOSPITAL ER BAY — Bring Patients Here!';
+      modeClass = 'mode-hospital-hint';
+    }
+
+    const sig = `${text}|${modeClass}`;
+    if (sig === this.lastContextPromptSig) {
+      return;
+    }
+    this.lastContextPromptSig = sig;
+
+    if (text) {
+      this.contextPromptEl.textContent = text;
+      this.contextPromptEl.className = `bts-context-prompt visible ${modeClass}`;
+    } else {
+      this.contextPromptEl.className = 'bts-context-prompt';
+    }
+  }
+
+  private updateChecklist(objectives: ShiftObjective[]): void {
+    let sig = '';
+    for (const obj of objectives) {
+      sig += `${obj.id}:${obj.current}/${obj.target}:${obj.completed ? 1 : 0}:${obj.isMischief ? 1 : 0}|`;
+    }
+    if (sig === this.lastObjectivesSig) {
+      return;
+    }
+    this.lastObjectivesSig = sig;
+
+    this.checklistBodyEl.replaceChildren();
+
+    if (objectives.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'bts-objective-empty';
+      empty.textContent = 'No shift tasks yet.';
+      this.checklistBodyEl.appendChild(empty);
+      return;
+    }
+
+    for (const obj of objectives) {
+      const row = document.createElement('div');
+      row.className = 'bts-objective-row';
+      if (obj.isMischief) {
+        row.classList.add('is-mischief');
+      }
+      if (obj.completed) {
+        row.classList.add('completed');
+      }
+
+      const left = document.createElement('div');
+      left.className = 'bts-objective-left';
+
+      const check = document.createElement('span');
+      check.className = 'bts-obj-check';
+      check.textContent = obj.completed ? '☑' : '☐';
+
+      const label = document.createElement('span');
+      label.className = 'bts-obj-label';
+      label.textContent = obj.label;
+
+      left.append(check, label);
+
+      const right = document.createElement('div');
+      right.className = 'bts-obj-right';
+
+      if (obj.isMischief) {
+        const tag = document.createElement('span');
+        tag.className = 'bts-mischief-tag';
+        tag.title = 'Mischief Objective';
+        tag.textContent = '😈';
+        right.appendChild(tag);
+      }
+
+      const progress = document.createElement('span');
+      progress.className = 'bts-obj-progress';
+      progress.textContent = `${Math.min(obj.current, obj.target)} / ${obj.target}`;
+      right.appendChild(progress);
+
+      row.append(left, right);
+      this.checklistBodyEl.appendChild(row);
+    }
+  }
+
+  private updateShiftSummary(summary: ShiftSummaryData | null): void {
+    if (!summary) {
+      if (this.lastSummarySig !== '') {
+        this.lastSummarySig = '';
+        this.modalBackdropEl.classList.remove('visible');
+      }
+      return;
+    }
+
+    const sig = `${summary.binsEmptied}|${summary.officialPay}|${summary.mischiefBonus}|${summary.totalPay}|${summary.menaceRank}|${summary.localsBinned}|${summary.propsStolen}|${summary.structuresSmashed}`;
+    if (sig === this.lastSummarySig) {
+      return;
+    }
+    this.lastSummarySig = sig;
+
+    this.modalRankEl.textContent = summary.menaceRank;
+    this.modalOfficialPayEl.textContent = formatMoney(summary.officialPay);
+    this.modalMischiefBonusEl.textContent = `+${formatMoney(summary.mischiefBonus)}`;
+    this.modalTotalPayEl.textContent = formatMoney(summary.totalPay);
+    this.modalBinsEl.textContent = `${summary.binsEmptied}`;
+    this.modalLocalsEl.textContent = `${summary.localsBinned}`;
+    this.modalPropsEl.textContent = `${summary.propsStolen}`;
+    this.modalStructuresEl.textContent = `${summary.structuresSmashed}`;
+
+    this.modalBackdropEl.classList.add('visible');
+  }
+
+  private createReceiptRow(
+    label: string,
+    isTotal = false,
+  ): { rowEl: HTMLDivElement; valueEl: HTMLSpanElement } {
+    const rowEl = document.createElement('div');
+    rowEl.className = isTotal ? 'bts-receipt-row total' : 'bts-receipt-row';
+    const lblEl = document.createElement('span');
+    lblEl.textContent = label;
+    const valueEl = document.createElement('span');
+    valueEl.textContent = '$0';
+    rowEl.append(lblEl, valueEl);
+    return { rowEl, valueEl };
+  }
+
+  private createStatBox(label: string): { boxEl: HTMLDivElement; valueEl: HTMLDivElement } {
+    const boxEl = document.createElement('div');
+    boxEl.className = 'bts-stat-box';
+    const valueEl = document.createElement('div');
+    valueEl.className = 'bts-stat-val';
+    valueEl.textContent = '0';
+    const lblEl = document.createElement('div');
+    lblEl.className = 'bts-stat-lbl';
+    lblEl.textContent = label;
+    boxEl.append(valueEl, lblEl);
+    return { boxEl, valueEl };
+  }
+}

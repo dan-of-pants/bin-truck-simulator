@@ -1,0 +1,3027 @@
+import * as THREE from 'three';
+import * as CANNON from 'cannon-es';
+import {
+  COLLISION_GROUPS,
+  type ParkedCarSpawn,
+  type RoadNode,
+  type SpeechBubbleSource,
+  type SuburbLayout,
+} from '../types';
+import { mergeStaticChildren } from '../utils/optimize';
+
+export interface TrafficCallbacks {
+  onVehicleCrash?: (pos: THREE.Vector3, intensity: number, isPolice: boolean) => void;
+  onCarHorn?: () => void;
+  onDriverEject?: (
+    pos: THREE.Vector3,
+    driverLabel: string,
+    quote: string,
+    truckPos: THREE.Vector3
+  ) => void;
+  onPoliceDispatched?: (count: number) => void;
+  onPoliceSpeak?: (bubble: SpeechBubbleSource) => void;
+  onOfficerDeploy?: (pos: THREE.Vector3, truckPos: THREE.Vector3) => string | void;
+  onCouncilFine?: (amount: number, reason: string) => void;
+  onPoliceSirenBroken?: (pos: THREE.Vector3) => void;
+  onPolicePursuitEnded?: (reason: 'evaded' | 'disabled' | 'officers_binned') => void;
+}
+
+type CivilianCarStyle = 'sedan' | 'hatchback' | 'wagon' | 'ute' | 'van';
+type ParkedCarStyle = 'sedan' | 'hatchback' | 'ute';
+type TrafficAIState = 'driving' | 'wrecked';
+
+interface CollideEventLike {
+  body: CANNON.Body;
+  contact?: CANNON.ContactEquation;
+}
+
+interface PendingImpact {
+  otherGroup: number;
+  impactSpeed: number;
+}
+
+interface WheelMount {
+  x: number;
+  y: number;
+  z: number;
+  isFront: boolean;
+}
+
+interface VehicleVisualRig {
+  root: THREE.Group;
+  wheelMounts: WheelMount[];
+  headlightMats: THREE.MeshStandardMaterial[];
+  hazardMats: THREE.MeshStandardMaterial[];
+  redBeaconMat?: THREE.MeshStandardMaterial;
+  blueBeaconMat?: THREE.MeshStandardMaterial;
+  sirenLight?: THREE.PointLight;
+  hoodLocalZ: number;
+  shadowWidth: number;
+  shadowLength: number;
+}
+
+interface ParkedCarEntity {
+  id: string;
+  body: CANNON.Body;
+  rig: VehicleVisualRig;
+  pendingImpacts: PendingImpact[];
+  prevVel: THREE.Vector3;
+  crashCooldown: number;
+  alarmTimer: number;
+  alarmChirpTimer: number;
+  smokeTimer: number;
+  smokeSpawnAccum: number;
+  wheelSpin: number;
+}
+
+interface TrafficCarEntity {
+  id: string;
+  style: CivilianCarStyle;
+  body: CANNON.Body;
+  rig: VehicleVisualRig;
+  state: TrafficAIState;
+  prevNodeId: number;
+  targetNodeId: number;
+  cruiseSpeed: number;
+  currentSteer: number;
+  wheelSpin: number;
+  pendingImpacts: PendingImpact[];
+  prevVel: THREE.Vector3;
+  spawnGraceTimer: number;
+  crashCooldown: number;
+  hornCooldown: number;
+  wreckTimer: number;
+  respawnTimer: number;
+  flippedTimer: number;
+  stuckTimer: number;
+  reverseTimer: number;
+  reverseSteerDir: number;
+  driverEjected: boolean;
+  smokeSpawnAccum: number;
+  headlightFlashTimer: number;
+}
+
+interface PoliceCruiserEntity {
+  id: string;
+  body: CANNON.Body;
+  rig: VehicleVisualRig;
+  pendingImpacts: PendingImpact[];
+  prevVel: THREE.Vector3;
+  spawnGraceTimer: number;
+  crashCooldown: number;
+  damageCooldown: number;
+  hp: number;
+  sirenBroken: boolean;
+  disabled: boolean;
+  driverless: boolean;
+  deployedOfficerIds: string[];
+  wreckCleanupTimer: number;
+  topSpeed: number;
+  currentSteer: number;
+  wheelSpin: number;
+  stunTimer: number;
+  flippedTimer: number;
+  stuckTimer: number;
+  reverseTimer: number;
+  reverseSteerDir: number;
+  backoffTimer: number;
+  disengaging: boolean;
+  disengageTimer: number;
+  strobePhase: number;
+  speakCooldown: number;
+  officerDeployCooldown: number;
+  pinTimer: number;
+  activeBubble: SpeechBubbleSource | null;
+  smokeSpawnAccum: number;
+}
+
+interface SparkParticle {
+  matIdx: number;
+  instanceIdx: number;
+  active: boolean;
+  pos: THREE.Vector3;
+  rot: THREE.Euler;
+  scale: number;
+  vel: THREE.Vector3;
+  age: number;
+  maxAge: number;
+}
+
+interface SmokePuff {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshStandardMaterial;
+  active: boolean;
+  vel: THREE.Vector3;
+  age: number;
+  maxAge: number;
+  baseScale: number;
+}
+
+const CAR_CENTER_Y = 0.72;
+const WHEEL_RADIUS = 0.34;
+const LANE_OFFSET = 2.35;
+const TRAFFIC_CAR_COUNT = 10;
+const SMOKE_POOL_SIZE = 28;
+const SPARK_POOL_SIZE = 20;
+const HORN_HEAR_RADIUS = 28.0;
+const CRASH_HEAR_RADIUS = 65.0;
+
+const VEHICLE_COLLISION_MASK =
+  COLLISION_GROUPS.GROUND |
+  COLLISION_GROUPS.TRUCK |
+  COLLISION_GROUPS.VEHICLE |
+  COLLISION_GROUPS.PROP |
+  COLLISION_GROUPS.LOCAL |
+  COLLISION_GROUPS.STATIC |
+  COLLISION_GROUPS.DEBRIS;
+
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
+const LOCAL_FORWARD = new THREE.Vector3(0, 0, -1);
+const LOCAL_RIGHT = new THREE.Vector3(1, 0, 0);
+
+const TRAFFIC_CAR_SPECS: ReadonlyArray<{ style: CivilianCarStyle; color: number }> = [
+  { style: 'sedan', color: 0xe63946 }, // Cherry red
+  { style: 'hatchback', color: 0x3a86ff }, // Bright sky blue
+  { style: 'wagon', color: 0x2a9d8f }, // Mint teal
+  { style: 'ute', color: 0xfb8500 }, // Tangerine orange
+  { style: 'van', color: 0xf4f1de }, // Cream delivery van
+  { style: 'sedan', color: 0xffbe0b }, // Sunny yellow
+  { style: 'hatchback', color: 0x9b5de5 }, // Lavender purple
+  { style: 'ute', color: 0x52b788 }, // Leafy green
+];
+
+const PARKED_STYLES: readonly ParkedCarStyle[] = ['sedan', 'hatchback', 'ute'];
+
+const DRIVER_LABELS: readonly string[] = [
+  'Angry Commuter',
+  'Furious Karen',
+  'Suburban Dad',
+  'Late Tradie',
+  'Grumpy Boomer',
+  'Sunday Driver',
+  'Soccer Mum',
+  'Flustered Postie',
+];
+
+const DRIVER_EJECT_QUOTES: readonly string[] = [
+  'MY NO-CLAIMS BONUS!',
+  'WATCH THE PAINTWORK!',
+  'WHO GAVE YOU A LICENCE?!',
+  'I JUST WASHED THIS!',
+  'MY INSURANCE PREMIUM!',
+  'ARE YOU BLIND, MATE?!',
+  'MY BRAND NEW BUMPER!',
+  "I'M LATE FOR BINGO!",
+];
+
+const POLICE_PURSUIT_QUOTES: readonly string[] = [
+  'PULL OVER, BIN BANDIT!',
+  'DROP THE GARDEN GNOME!',
+  'COUNCIL ENFORCEMENT! HALT!',
+  'STEP AWAY FROM THE CLAW!',
+  'RETURN THAT WHEELIE BIN!',
+  'CEASE ALL BIN MISCHIEF!',
+  'HAND OVER THE HYDRAULICS!',
+  'YOU ARE ON COUNCIL WATCHLIST!',
+];
+
+function flatMat(
+  color: number,
+  roughness = 0.65,
+  metalness = 0.12,
+  extra?: Partial<THREE.MeshStandardMaterialParameters>
+): THREE.MeshStandardMaterial {
+  return new THREE.MeshStandardMaterial({
+    color,
+    roughness,
+    metalness,
+    flatShading: true,
+    ...extra,
+  });
+}
+
+// Shared static vehicle materials to avoid per-car material allocations
+const SHARED_BUMPER_MAT = flatMat(0x2d323a, 0.58, 0.18);
+const SHARED_DARK_TRIM_MAT = flatMat(0x22262e, 0.6, 0.2);
+const SHARED_BULLBAR_MAT = flatMat(0x1b1f26, 0.55, 0.25);
+const SHARED_CIV_GLASS_MAT = flatMat(0x8ecae6, 0.14, 0.38);
+const SHARED_POLICE_GLASS_MAT = flatMat(0x26384d, 0.14, 0.38);
+const SHARED_POLICE_WHITE_MAT = flatMat(0xf4f7fb, 0.42, 0.18);
+const SHARED_CHECK_BLUE_MAT = flatMat(0x1d4ed8, 0.42, 0.18);
+const SHARED_VAN_STRIPE_MAT = flatMat(0xe76f51, 0.42, 0.18);
+const SHARED_TAIL_MAT = flatMat(0xe63946, 0.3, 0.1, {
+  emissive: 0xc1121f,
+  emissiveIntensity: 0.25,
+});
+const SHARED_PARKED_HEADLIGHT_MAT = flatMat(0xfff5c2, 0.2, 0.1, {
+  emissive: 0xffe082,
+  emissiveIntensity: 0.28,
+});
+const SHARED_POLICE_HEADLIGHT_MAT = flatMat(0xfff5c2, 0.2, 0.1, {
+  emissive: 0xffe082,
+  emissiveIntensity: 0.55,
+});
+const SHARED_CENTER_BEACON_MAT = flatMat(0xf8fafc, 0.25, 0.1, {
+  emissive: 0xffffff,
+  emissiveIntensity: 0.45,
+});
+
+function createMergedWheelAsset(): {
+  geometry: THREE.BufferGeometry;
+  material: THREE.Material;
+} {
+  const tmpGroup = new THREE.Group();
+  const tireGeo = new THREE.CylinderGeometry(WHEEL_RADIUS, WHEEL_RADIUS, 0.24, 10);
+  tireGeo.rotateZ(Math.PI / 2);
+  const hubGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.26, 6);
+  hubGeo.rotateZ(Math.PI / 2);
+
+  // Align roughness/metalness to one bucket so tire + hub merge into 1 single vertex-colored mesh
+  const tireMat = flatMat(0x1f2228, 0.72, 0.08);
+  const hubMat = flatMat(0xdce1e5, 0.65, 0.12);
+  tmpGroup.add(new THREE.Mesh(tireGeo, tireMat), new THREE.Mesh(hubGeo, hubMat));
+  mergeStaticChildren(tmpGroup, { castShadow: false, receiveShadow: false });
+
+  const merged = tmpGroup.children[0] as THREE.Mesh;
+  return {
+    geometry: merged.geometry,
+    material: merged.material as THREE.Material,
+  };
+}
+
+let cachedWheelAsset: { geometry: THREE.BufferGeometry; material: THREE.Material } | null = null;
+function getSharedWheelAsset(): { geometry: THREE.BufferGeometry; material: THREE.Material } {
+  if (!cachedWheelAsset) {
+    cachedWheelAsset = createMergedWheelAsset();
+  }
+  return cachedWheelAsset;
+}
+
+let cachedVehicleShadowTex: THREE.CanvasTexture | null = null;
+function getVehicleContactShadowTexture(): THREE.CanvasTexture | null {
+  if (cachedVehicleShadowTex) return cachedVehicleShadowTex;
+  if (typeof document === 'undefined') return null;
+
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const half = size * 0.5;
+    const grad = ctx.createRadialGradient(half, half, size * 0.12, half, half, half);
+    grad.addColorStop(0.0, 'rgba(6, 10, 18, 0.96)');
+    grad.addColorStop(0.46, 'rgba(8, 12, 22, 0.72)');
+    grad.addColorStop(0.8, 'rgba(10, 14, 24, 0.22)');
+    grad.addColorStop(1.0, 'rgba(10, 14, 24, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  cachedVehicleShadowTex = tex;
+  return tex;
+}
+
+function mergeBoxSpecs(
+  specs: ReadonlyArray<{ w: number; h: number; d: number; x: number; y: number; z: number }>
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  for (let i = 0; i < specs.length; i++) {
+    const s = specs[i];
+    const box = new THREE.BoxGeometry(s.w, s.h, s.d);
+    const nonIdx = box.toNonIndexed();
+    box.dispose();
+    const pos = nonIdx.getAttribute('position');
+    const norm = nonIdx.getAttribute('normal');
+    for (let v = 0; v < pos.count; v++) {
+      positions.push(pos.getX(v) + s.x, pos.getY(v) + s.y, pos.getZ(v) + s.z);
+      normals.push(norm.getX(v), norm.getY(v), norm.getZ(v));
+    }
+    nonIdx.dispose();
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+function pickRandom<T>(arr: readonly T[]): T {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+function getVehicleDimensions(style: CivilianCarStyle | 'police'): {
+  width: number;
+  length: number;
+  cabinLength: number;
+  cabinHeight: number;
+  cabinOffsetZ: number;
+  wheelBaseHalf: number;
+} {
+  switch (style) {
+    case 'hatchback':
+      return {
+        width: 1.82,
+        length: 3.55,
+        cabinLength: 2.05,
+        cabinHeight: 0.64,
+        cabinOffsetZ: 0.34,
+        wheelBaseHalf: 1.08,
+      };
+    case 'wagon':
+      return {
+        width: 1.88,
+        length: 4.35,
+        cabinLength: 2.65,
+        cabinHeight: 0.66,
+        cabinOffsetZ: 0.42,
+        wheelBaseHalf: 1.32,
+      };
+    case 'ute':
+      return {
+        width: 1.92,
+        length: 4.35,
+        cabinLength: 1.45,
+        cabinHeight: 0.68,
+        cabinOffsetZ: -0.42,
+        wheelBaseHalf: 1.34,
+      };
+    case 'van':
+      return {
+        width: 1.98,
+        length: 4.45,
+        cabinLength: 3.55,
+        cabinHeight: 1.04,
+        cabinOffsetZ: 0.24,
+        wheelBaseHalf: 1.35,
+      };
+    case 'police':
+      return {
+        width: 1.92,
+        length: 4.3,
+        cabinLength: 2.15,
+        cabinHeight: 0.64,
+        cabinOffsetZ: 0.14,
+        wheelBaseHalf: 1.3,
+      };
+    case 'sedan':
+    default:
+      return {
+        width: 1.86,
+        length: 4.1,
+        cabinLength: 2.08,
+        cabinHeight: 0.62,
+        cabinOffsetZ: 0.14,
+        wheelBaseHalf: 1.24,
+      };
+  }
+}
+
+/**
+ * Builds a low-poly flat-shaded car mesh facing local -Z (matching truck coordinate convention).
+ * Child meshes are shifted by -CAR_CENTER_Y so the visual root matches the CANNON.Body center 1:1.
+ */
+function createVehicleVisual(
+  style: CivilianCarStyle | 'police',
+  color: number,
+  dynamicHeadlights = false
+): VehicleVisualRig {
+  const root = new THREE.Group();
+  const bodyGroup = new THREE.Group();
+  bodyGroup.position.y = -CAR_CENTER_Y;
+  root.add(bodyGroup);
+
+  const dims = getVehicleDimensions(style);
+  const halfW = dims.width * 0.5;
+  const halfL = dims.length * 0.5;
+  const isPolice = style === 'police';
+
+  const bodyMat = flatMat(isPolice ? 0x13203d : color, 0.42, 0.18);
+  const policeWhiteMat = isPolice ? SHARED_POLICE_WHITE_MAT : bodyMat;
+  const glassMat = isPolice ? SHARED_POLICE_GLASS_MAT : SHARED_CIV_GLASS_MAT;
+  const bumperMat = SHARED_BUMPER_MAT;
+  const darkTrimMat = SHARED_DARK_TRIM_MAT;
+
+  const headlightMat = dynamicHeadlights
+    ? flatMat(0xfff5c2, 0.2, 0.1, {
+        emissive: 0xffe082,
+        emissiveIntensity: 0.28,
+      })
+    : isPolice
+      ? SHARED_POLICE_HEADLIGHT_MAT
+      : SHARED_PARKED_HEADLIGHT_MAT;
+  const hazardMat = flatMat(0xff9f1c, 0.35, 0.1, {
+    emissive: 0xff9f1c,
+    emissiveIntensity: 0.0,
+  });
+
+  // Track animated/emissive objects that must be skipped during static body merge
+  const dynamicSet = new Set<THREE.Object3D>();
+
+  // Lower chassis hull
+  const lowerH = style === 'van' ? 0.72 : 0.64;
+  const lower = new THREE.Mesh(
+    new THREE.BoxGeometry(dims.width, lowerH, dims.length),
+    bodyMat
+  );
+  lower.position.y = 0.3 + lowerH * 0.5;
+  lower.castShadow = true;
+  lower.receiveShadow = true;
+  bodyGroup.add(lower);
+
+  // Police white side doors + battenburg checker stripe
+  if (isPolice) {
+    const whiteMid = new THREE.Mesh(
+      new THREE.BoxGeometry(dims.width + 0.03, lowerH * 0.92, dims.cabinLength * 0.96),
+      policeWhiteMat
+    );
+    whiteMid.position.set(0, 0.3 + lowerH * 0.5, dims.cabinOffsetZ);
+    whiteMid.castShadow = true;
+    bodyGroup.add(whiteMid);
+
+    // Blue & white checker stripe along both sides
+    const checkCount = 10;
+    const segLen = (dims.length - 0.55) / checkCount;
+    for (let i = 0; i < checkCount; i++) {
+      const zPos = -halfL + 0.3 + (i + 0.5) * segLen;
+      const mat = i % 2 === 0 ? SHARED_CHECK_BLUE_MAT : policeWhiteMat;
+      for (const sx of [-1, 1]) {
+        const tile = new THREE.Mesh(
+          new THREE.BoxGeometry(0.05, 0.17, segLen * 0.94),
+          mat
+        );
+        tile.position.set(sx * (halfW + 0.025), 0.64, zPos);
+        bodyGroup.add(tile);
+      }
+    }
+  }
+
+  // Delivery van accent stripe
+  if (style === 'van') {
+    const stripe = new THREE.Mesh(
+      new THREE.BoxGeometry(dims.width + 0.04, 0.24, dims.length - 0.35),
+      SHARED_VAN_STRIPE_MAT
+    );
+    stripe.position.set(0, 0.88, 0.1);
+    bodyGroup.add(stripe);
+  }
+
+  // Upper cabin
+  const cabinW = style === 'van' ? dims.width - 0.08 : dims.width - 0.22;
+  const cabinY = 0.3 + lowerH + dims.cabinHeight * 0.5 - 0.03;
+  const cabin = new THREE.Mesh(
+    new THREE.BoxGeometry(cabinW, dims.cabinHeight, dims.cabinLength),
+    isPolice ? policeWhiteMat : bodyMat
+  );
+  cabin.position.set(0, cabinY, dims.cabinOffsetZ);
+  cabin.castShadow = true;
+  cabin.receiveShadow = true;
+  bodyGroup.add(cabin);
+
+  // Windows band
+  if (style === 'van') {
+    // Front windshield & side cab windows only on van
+    const frontGlass = new THREE.Mesh(
+      new THREE.BoxGeometry(cabinW + 0.04, 0.52, 0.92),
+      glassMat
+    );
+    frontGlass.position.set(0, cabinY + 0.08, -halfL + 0.82);
+    bodyGroup.add(frontGlass);
+  } else {
+    const winBand = new THREE.Mesh(
+      new THREE.BoxGeometry(cabinW + 0.04, dims.cabinHeight * 0.68, dims.cabinLength - 0.24),
+      glassMat
+    );
+    winBand.position.set(0, cabinY + 0.01, dims.cabinOffsetZ);
+    bodyGroup.add(winBand);
+
+    // Front & rear sloped glass inset look
+    const frontRearGlass = new THREE.Mesh(
+      new THREE.BoxGeometry(cabinW - 0.18, dims.cabinHeight * 0.66, dims.cabinLength + 0.04),
+      glassMat
+    );
+    frontRearGlass.position.set(0, cabinY + 0.01, dims.cabinOffsetZ);
+    bodyGroup.add(frontRearGlass);
+  }
+
+  // Style-specific details
+  if (style === 'ute') {
+    // Dark bed liner recessed look in rear tray
+    const bedLiner = new THREE.Mesh(
+      new THREE.BoxGeometry(dims.width - 0.26, 0.14, 1.65),
+      darkTrimMat
+    );
+    bedLiner.position.set(0, 0.95, 1.15);
+    bodyGroup.add(bedLiner);
+
+    // Rollbar hoop behind cab
+    const hoopTop = new THREE.Mesh(
+      new THREE.BoxGeometry(dims.width - 0.3, 0.1, 0.1),
+      darkTrimMat
+    );
+    hoopTop.position.set(0, 1.54, 0.36);
+    bodyGroup.add(hoopTop);
+    for (const sx of [-1, 1]) {
+      const post = new THREE.Mesh(
+        new THREE.BoxGeometry(0.1, 0.58, 0.1),
+        darkTrimMat
+      );
+      post.position.set(sx * (halfW - 0.2), 1.25, 0.36);
+      bodyGroup.add(post);
+    }
+  } else if (style === 'wagon') {
+    // Cute roof rack bars
+    for (const sx of [-0.58, 0.58]) {
+      const rail = new THREE.Mesh(
+        new THREE.BoxGeometry(0.08, 0.08, dims.cabinLength - 0.4),
+        darkTrimMat
+      );
+      rail.position.set(sx, cabinY + dims.cabinHeight * 0.5 + 0.06, dims.cabinOffsetZ);
+      bodyGroup.add(rail);
+    }
+  }
+
+  // Front & rear bumpers (Front is -Z, Rear is +Z)
+  const frontBumper = new THREE.Mesh(
+    new THREE.BoxGeometry(dims.width + 0.06, 0.22, 0.18),
+    bumperMat
+  );
+  frontBumper.position.set(0, 0.38, -halfL - 0.04);
+  bodyGroup.add(frontBumper);
+
+  const rearBumper = new THREE.Mesh(
+    new THREE.BoxGeometry(dims.width + 0.06, 0.22, 0.18),
+    bumperMat
+  );
+  rearBumper.position.set(0, 0.38, halfL + 0.04);
+  bodyGroup.add(rearBumper);
+
+  // Grille on front (-Z)
+  const grille = new THREE.Mesh(
+    new THREE.BoxGeometry(0.76, 0.24, 0.07),
+    darkTrimMat
+  );
+  grille.position.set(0, 0.62, -halfL - 0.01);
+  bodyGroup.add(grille);
+
+  // Combined Headlights (-Z), Taillights (+Z), and corner hazard indicators (3 meshes instead of 8!)
+  const lightX = halfW - 0.3;
+  const headlightsMesh = new THREE.Mesh(
+    mergeBoxSpecs([
+      { w: 0.32, h: 0.18, d: 0.08, x: -lightX, y: 0.68, z: -halfL - 0.01 },
+      { w: 0.32, h: 0.18, d: 0.08, x: lightX, y: 0.68, z: -halfL - 0.01 },
+    ]),
+    headlightMat
+  );
+  headlightsMesh.castShadow = false;
+  headlightsMesh.receiveShadow = false;
+  bodyGroup.add(headlightsMesh);
+  dynamicSet.add(headlightsMesh);
+
+  const taillightsMesh = new THREE.Mesh(
+    mergeBoxSpecs([
+      { w: 0.34, h: 0.18, d: 0.08, x: -lightX, y: 0.68, z: halfL + 0.01 },
+      { w: 0.34, h: 0.18, d: 0.08, x: lightX, y: 0.68, z: halfL + 0.01 },
+    ]),
+    SHARED_TAIL_MAT
+  );
+  taillightsMesh.castShadow = false;
+  taillightsMesh.receiveShadow = false;
+  bodyGroup.add(taillightsMesh);
+  dynamicSet.add(taillightsMesh);
+
+  const hazX = halfW - 0.12;
+  const hazardsMesh = new THREE.Mesh(
+    mergeBoxSpecs([
+      { w: 0.14, h: 0.12, d: 0.09, x: -hazX, y: 0.56, z: -halfL - 0.01 },
+      { w: 0.14, h: 0.12, d: 0.09, x: hazX, y: 0.56, z: -halfL - 0.01 },
+      { w: 0.14, h: 0.12, d: 0.09, x: -hazX, y: 0.56, z: halfL + 0.01 },
+      { w: 0.14, h: 0.12, d: 0.09, x: hazX, y: 0.56, z: halfL + 0.01 },
+    ]),
+    hazardMat
+  );
+  hazardsMesh.castShadow = false;
+  hazardsMesh.receiveShadow = false;
+  bodyGroup.add(hazardsMesh);
+  dynamicSet.add(hazardsMesh);
+
+  // Police bullbar, roof lightbar, siren point light & radio whip antenna
+  let redBeaconMat: THREE.MeshStandardMaterial | undefined;
+  let blueBeaconMat: THREE.MeshStandardMaterial | undefined;
+  let sirenLight: THREE.PointLight | undefined;
+
+  if (isPolice) {
+    // Upright push bars
+    for (const sx of [-0.46, 0.46]) {
+      const upright = new THREE.Mesh(
+        new THREE.BoxGeometry(0.11, 0.62, 0.14),
+        SHARED_BULLBAR_MAT
+      );
+      upright.position.set(sx, 0.6, -halfL - 0.18);
+      upright.castShadow = true;
+      bodyGroup.add(upright);
+    }
+    // Crossbars
+    for (const cy of [0.46, 0.78]) {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.09, 0.1), SHARED_BULLBAR_MAT);
+      bar.position.set(0, cy, -halfL - 0.22);
+      bodyGroup.add(bar);
+    }
+
+    // Roof lightbar
+    const roofTopY = cabinY + dims.cabinHeight * 0.5;
+    const barBase = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.08, 0.28), darkTrimMat);
+    barBase.position.set(0, roofTopY + 0.05, dims.cabinOffsetZ - 0.1);
+    bodyGroup.add(barBase);
+
+    redBeaconMat = new THREE.MeshStandardMaterial({
+      color: 0xff263b,
+      emissive: 0xff1122,
+      emissiveIntensity: 2.4,
+      roughness: 0.2,
+      metalness: 0.1,
+      flatShading: true,
+    });
+    blueBeaconMat = new THREE.MeshStandardMaterial({
+      color: 0x2575ff,
+      emissive: 0x1155ff,
+      emissiveIntensity: 2.4,
+      roughness: 0.2,
+      metalness: 0.1,
+      flatShading: true,
+    });
+
+    const redBeacon = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.18, 0.24), redBeaconMat);
+    redBeacon.position.set(-0.36, roofTopY + 0.17, dims.cabinOffsetZ - 0.1);
+    redBeacon.castShadow = false;
+    bodyGroup.add(redBeacon);
+    dynamicSet.add(redBeacon);
+
+    const centerBeacon = new THREE.Mesh(
+      new THREE.BoxGeometry(0.24, 0.16, 0.22),
+      SHARED_CENTER_BEACON_MAT
+    );
+    centerBeacon.position.set(0, roofTopY + 0.16, dims.cabinOffsetZ - 0.1);
+    centerBeacon.castShadow = false;
+    bodyGroup.add(centerBeacon);
+    dynamicSet.add(centerBeacon);
+
+    const blueBeacon = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.18, 0.24), blueBeaconMat);
+    blueBeacon.position.set(0.36, roofTopY + 0.17, dims.cabinOffsetZ - 0.1);
+    blueBeacon.castShadow = false;
+    bodyGroup.add(blueBeacon);
+    dynamicSet.add(blueBeacon);
+
+    // Subtle flashing point light glow
+    sirenLight = new THREE.PointLight(0xff2233, 2.2, 14, 1.6);
+    sirenLight.position.set(0, roofTopY + 0.65, dims.cabinOffsetZ - 0.1);
+    bodyGroup.add(sirenLight);
+    dynamicSet.add(sirenLight);
+
+    // Rear whip antenna
+    const antenna = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.015, 0.025, 0.85, 5),
+      darkTrimMat
+    );
+    antenna.position.set(halfW - 0.2, 1.35, halfL - 0.32);
+    bodyGroup.add(antenna);
+  }
+
+  // Merge all static chassis/cabin/window/bumper/stripe/bullbar meshes into 1 draw call per car!
+  mergeStaticChildren(bodyGroup, {
+    castShadow: true,
+    receiveShadow: true,
+    skip: (o) => dynamicSet.has(o),
+  });
+
+  // Wheel mounts in root local space (rendered via shared InstancedMesh across all vehicles)
+  const wheelY = WHEEL_RADIUS - CAR_CENTER_Y;
+  const wheelMounts: WheelMount[] = [
+    { x: -(halfW + 0.01), y: wheelY, z: -dims.wheelBaseHalf, isFront: true },
+    { x: halfW + 0.01, y: wheelY, z: -dims.wheelBaseHalf, isFront: true },
+    { x: -(halfW + 0.01), y: wheelY, z: dims.wheelBaseHalf, isFront: false },
+    { x: halfW + 0.01, y: wheelY, z: dims.wheelBaseHalf, isFront: false },
+  ];
+
+  return {
+    root,
+    wheelMounts,
+    headlightMats: dynamicHeadlights ? [headlightMat] : [],
+    hazardMats: [hazardMat],
+    redBeaconMat,
+    blueBeaconMat,
+    sirenLight,
+    hoodLocalZ: -halfL + 0.55,
+    shadowWidth: dims.width * 1.28,
+    shadowLength: dims.length * 1.15,
+  };
+}
+
+function createVehicleBody(
+  style: CivilianCarStyle | 'police',
+  mass: number,
+  material: CANNON.Material,
+  linearDamping: number,
+  angularDamping: number,
+  allowSleep: boolean
+): CANNON.Body {
+  const dims = getVehicleDimensions(style);
+  const body = new CANNON.Body({
+    mass,
+    material,
+    linearDamping,
+    angularDamping,
+    allowSleep,
+    sleepSpeedLimit: allowSleep ? 0.28 : 0.1,
+    sleepTimeLimit: allowSleep ? 0.65 : 1.0,
+    collisionFilterGroup: COLLISION_GROUPS.VEHICLE,
+    collisionFilterMask: VEHICLE_COLLISION_MASK,
+  });
+
+  // Lower hull box (starts at y = 0.26 above ground so bumpers glide cleanly over low kerbs)
+  const lowerHalfH = style === 'van' ? 0.36 : 0.32;
+  body.addShape(
+    new CANNON.Box(new CANNON.Vec3(dims.width * 0.5, lowerHalfH, dims.length * 0.5)),
+    new CANNON.Vec3(0, 0.28 + lowerHalfH - CAR_CENTER_Y, 0)
+  );
+
+  // Upper cabin box
+  const cabinHalfH = dims.cabinHeight * 0.5;
+  body.addShape(
+    new CANNON.Box(
+      new CANNON.Vec3((dims.width - 0.18) * 0.5, cabinHalfH, dims.cabinLength * 0.5)
+    ),
+    new CANNON.Vec3(0, 0.28 + lowerHalfH * 2 + cabinHalfH - 0.04 - CAR_CENTER_Y, dims.cabinOffsetZ)
+  );
+
+  // 4 smooth wheel spheres touching y = 0 for stable, snag-free driving
+  const wheelShape = new CANNON.Sphere(WHEEL_RADIUS);
+  const wheelY = WHEEL_RADIUS - CAR_CENTER_Y;
+  const wheelX = dims.width * 0.46;
+  body.addShape(wheelShape, new CANNON.Vec3(-wheelX, wheelY, -dims.wheelBaseHalf));
+  body.addShape(wheelShape, new CANNON.Vec3(wheelX, wheelY, -dims.wheelBaseHalf));
+  body.addShape(wheelShape, new CANNON.Vec3(-wheelX, wheelY, dims.wheelBaseHalf));
+  body.addShape(wheelShape, new CANNON.Vec3(wheelX, wheelY, dims.wheelBaseHalf));
+
+  return body;
+}
+
+export class TrafficAndPoliceManager {
+  private readonly scene: THREE.Scene;
+  private readonly world: CANNON.World;
+  private readonly layout: SuburbLayout;
+  private readonly vehicleMaterial: CANNON.Material;
+  private readonly callbacks: TrafficCallbacks;
+
+  private readonly nodeMap = new Map<number, RoadNode>();
+  private readonly parkedCars: ParkedCarEntity[] = [];
+  private readonly trafficCars: TrafficCarEntity[] = [];
+  private readonly policeCars: PoliceCruiserEntity[] = [];
+  private readonly smokePool: SmokePuff[] = [];
+  private readonly sparkPool: SparkParticle[] = [];
+  private readonly sparkInstancedMeshes: THREE.InstancedMesh[] = [];
+  private readonly sparkActiveCounts: number[] = [0, 0];
+  private readonly sparkDirty: boolean[] = [false, false];
+  private wheelInstancedMesh!: THREE.InstancedMesh;
+  private maxWheelInstances = 0;
+  private shadowInstancedMesh!: THREE.InstancedMesh;
+  private maxShadowInstances = 0;
+
+  private policeIdCounter = 0;
+  private bubbleCounter = 0;
+  private globalFineCooldown = 0;
+  private globalHornCooldown = 0;
+  private policeDispatchCooldown = 0;
+  private evadeTimer = 0;
+  private hadActivePursuit = false;
+  private readonly lastTruckPos = new THREE.Vector3();
+
+  // Scratch vectors & quaternions to avoid per-frame allocations
+  private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpWheelLocalQuat = new THREE.Quaternion();
+  private readonly tmpWheelWorldQuat = new THREE.Quaternion();
+  private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly tmpScale = new THREE.Vector3(1, 1, 1);
+  private readonly oneScale = new THREE.Vector3(1, 1, 1);
+  private readonly tmpMat4 = new THREE.Matrix4();
+  private readonly zeroMat4 = new THREE.Matrix4().makeScale(0, 0, 0);
+  private readonly tmpForward = new THREE.Vector3();
+  private readonly tmpRight = new THREE.Vector3();
+  private readonly tmpUp = new THREE.Vector3();
+  private readonly tmpForwardXZ = new THREE.Vector3();
+  private readonly tmpRightXZ = new THREE.Vector3();
+  private readonly tmpTiltAxis = new THREE.Vector3();
+  private readonly tmpVecA = new THREE.Vector3();
+  private readonly tmpVecB = new THREE.Vector3();
+  private readonly tmpPos = new THREE.Vector3();
+
+  constructor(
+    scene: THREE.Scene,
+    world: CANNON.World,
+    layout: SuburbLayout,
+    vehicleMaterial: CANNON.Material,
+    callbacks: TrafficCallbacks = {}
+  ) {
+    this.scene = scene;
+    this.world = world;
+    this.layout = layout;
+    this.vehicleMaterial = vehicleMaterial;
+    this.callbacks = callbacks;
+
+    for (const node of layout.roadNodes ?? []) {
+      this.nodeMap.set(node.id, node);
+    }
+
+    const parkedCount = (layout.parkedCarSpawns ?? []).length;
+    this.initWheelInstancedMesh(parkedCount);
+    this.initContactShadowInstancedMesh(parkedCount);
+    this.initSmokePool();
+    this.initSparkPool();
+    this.spawnParkedCars(layout.parkedCarSpawns ?? []);
+    this.spawnTrafficCars();
+    this.syncAllVehicleWheels();
+    this.syncAllVehicleContactShadows();
+  }
+
+  private initContactShadowInstancedMesh(parkedCount: number): void {
+    const tex = getVehicleContactShadowTexture();
+    const geo = new THREE.PlaneGeometry(1, 1);
+    geo.rotateX(-Math.PI / 2);
+    const mat = new THREE.MeshBasicMaterial({
+      color: tex ? 0xffffff : 0x0a0e18,
+      map: tex,
+      transparent: true,
+      opacity: 0.38,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+    this.maxShadowInstances = Math.max(32, parkedCount + TRAFFIC_CAR_COUNT + 6);
+    this.shadowInstancedMesh = new THREE.InstancedMesh(geo, mat, this.maxShadowInstances);
+    this.shadowInstancedMesh.name = 'VehicleContactShadows';
+    this.shadowInstancedMesh.castShadow = false;
+    this.shadowInstancedMesh.receiveShadow = false;
+    this.shadowInstancedMesh.frustumCulled = false;
+    this.shadowInstancedMesh.count = 0;
+    this.scene.add(this.shadowInstancedMesh);
+  }
+
+  private syncAllVehicleContactShadows(): void {
+    let idx = 0;
+    const writeShadow = (body: CANNON.Body, rig: VehicleVisualRig): void => {
+      if (idx >= this.maxShadowInstances) return;
+      this.tmpQuat.set(
+        body.quaternion.x,
+        body.quaternion.y,
+        body.quaternion.z,
+        body.quaternion.w
+      );
+      this.tmpUp.copy(WORLD_UP).applyQuaternion(this.tmpQuat);
+      // Hide shadow when flipped or airborne
+      if (this.tmpUp.y < 0.65 || body.position.y > CAR_CENTER_Y + 0.55) {
+        return;
+      }
+
+      this.tmpForward.copy(LOCAL_FORWARD).applyQuaternion(this.tmpQuat);
+      const yaw = Math.atan2(-this.tmpForward.x, -this.tmpForward.z);
+      this.tmpWheelLocalQuat.setFromAxisAngle(WORLD_UP, yaw);
+      this.tmpPos.set(body.position.x, 0.036, body.position.z);
+      this.tmpScale.set(rig.shadowWidth, 1, rig.shadowLength);
+      this.tmpMat4.compose(this.tmpPos, this.tmpWheelLocalQuat, this.tmpScale);
+      this.shadowInstancedMesh.setMatrixAt(idx++, this.tmpMat4);
+    };
+
+    for (let i = 0; i < this.parkedCars.length; i++) {
+      const c = this.parkedCars[i];
+      writeShadow(c.body, c.rig);
+    }
+    for (let i = 0; i < this.trafficCars.length; i++) {
+      const c = this.trafficCars[i];
+      writeShadow(c.body, c.rig);
+    }
+    for (let i = 0; i < this.policeCars.length; i++) {
+      const c = this.policeCars[i];
+      writeShadow(c.body, c.rig);
+    }
+
+    this.shadowInstancedMesh.count = idx;
+    this.shadowInstancedMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private initWheelInstancedMesh(parkedCount: number): void {
+    const asset = getSharedWheelAsset();
+    this.maxWheelInstances = Math.max(128, (parkedCount + TRAFFIC_CAR_COUNT + 6) * 4);
+    this.wheelInstancedMesh = new THREE.InstancedMesh(
+      asset.geometry,
+      asset.material,
+      this.maxWheelInstances
+    );
+    this.wheelInstancedMesh.castShadow = false;
+    this.wheelInstancedMesh.receiveShadow = false;
+    this.wheelInstancedMesh.frustumCulled = false;
+    this.wheelInstancedMesh.count = 0;
+    this.scene.add(this.wheelInstancedMesh);
+  }
+
+  private syncAllVehicleWheels(): void {
+    let idx = 0;
+    const writeVehicle = (
+      body: CANNON.Body,
+      mounts: WheelMount[],
+      steer: number,
+      wheelSpin: number
+    ): void => {
+      this.tmpQuat.set(
+        body.quaternion.x,
+        body.quaternion.y,
+        body.quaternion.z,
+        body.quaternion.w
+      );
+      for (let w = 0; w < mounts.length; w++) {
+        if (idx >= this.maxWheelInstances) return;
+        const m = mounts[w];
+        this.tmpPos.set(m.x, m.y, m.z).applyQuaternion(this.tmpQuat);
+        this.tmpPos.x += body.position.x;
+        this.tmpPos.y += body.position.y;
+        this.tmpPos.z += body.position.z;
+
+        this.tmpEuler.set(-wheelSpin, m.isFront ? steer : 0, 0, 'YXZ');
+        this.tmpWheelLocalQuat.setFromEuler(this.tmpEuler);
+        this.tmpWheelWorldQuat.copy(this.tmpQuat).multiply(this.tmpWheelLocalQuat);
+
+        this.tmpMat4.compose(this.tmpPos, this.tmpWheelWorldQuat, this.oneScale);
+        this.wheelInstancedMesh.setMatrixAt(idx++, this.tmpMat4);
+      }
+    };
+
+    for (let i = 0; i < this.parkedCars.length; i++) {
+      const c = this.parkedCars[i];
+      writeVehicle(c.body, c.rig.wheelMounts, 0, c.wheelSpin);
+    }
+    for (let i = 0; i < this.trafficCars.length; i++) {
+      const c = this.trafficCars[i];
+      writeVehicle(c.body, c.rig.wheelMounts, c.currentSteer, c.wheelSpin);
+    }
+    for (let i = 0; i < this.policeCars.length; i++) {
+      const c = this.policeCars[i];
+      writeVehicle(c.body, c.rig.wheelMounts, c.currentSteer, c.wheelSpin);
+    }
+
+    this.wheelInstancedMesh.count = idx;
+    this.wheelInstancedMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private initSmokePool(): void {
+    const geo = new THREE.IcosahedronGeometry(0.28, 0);
+    for (let i = 0; i < SMOKE_POOL_SIZE; i++) {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xd8dee6,
+        roughness: 0.95,
+        metalness: 0.0,
+        flatShading: true,
+        transparent: true,
+        opacity: 0.72,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.smokePool.push({
+        mesh,
+        mat,
+        active: false,
+        vel: new THREE.Vector3(),
+        age: 0,
+        maxAge: 1.0,
+        baseScale: 1.0,
+      });
+    }
+  }
+
+  private emitSmokePuff(worldPos: THREE.Vector3, dark = false): void {
+    for (let i = 0; i < this.smokePool.length; i++) {
+      const p = this.smokePool[i];
+      if (!p.active) {
+        p.active = true;
+        p.age = 0;
+        p.maxAge = 0.85 + Math.random() * 0.55;
+        p.baseScale = 0.65 + Math.random() * 0.45;
+        p.mat.color.setHex(dark ? 0x6b7280 : 0xdde3ea);
+        p.mat.opacity = 0.72;
+        p.mesh.position.set(
+          worldPos.x + (Math.random() - 0.5) * 0.35,
+          worldPos.y + 0.15,
+          worldPos.z + (Math.random() - 0.5) * 0.35
+        );
+        p.mesh.scale.setScalar(p.baseScale);
+        p.mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+        p.mesh.visible = true;
+        p.vel.set(
+          (Math.random() - 0.5) * 0.9,
+          1.7 + Math.random() * 1.1,
+          (Math.random() - 0.5) * 0.9
+        );
+        return;
+      }
+    }
+  }
+
+  private emitHoodSmoke(body: CANNON.Body, hoodLocalZ: number, dark = false): void {
+    this.tmpQuat.set(body.quaternion.x, body.quaternion.y, body.quaternion.z, body.quaternion.w);
+    this.tmpPos.set(0, 0.36, hoodLocalZ).applyQuaternion(this.tmpQuat);
+    this.tmpPos.x += body.position.x;
+    this.tmpPos.y += body.position.y;
+    this.tmpPos.z += body.position.z;
+    this.emitSmokePuff(this.tmpPos, dark);
+  }
+
+  private initSparkPool(): void {
+    const geo = new THREE.BoxGeometry(0.11, 0.11, 0.24);
+    const mats = [
+      new THREE.MeshStandardMaterial({
+        color: 0xffd166,
+        emissive: 0xffae00,
+        emissiveIntensity: 2.2,
+        roughness: 0.2,
+        metalness: 0.1,
+        flatShading: true,
+      }),
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        emissive: 0x60a5fa,
+        emissiveIntensity: 2.2,
+        roughness: 0.2,
+        metalness: 0.1,
+        flatShading: true,
+      }),
+    ];
+
+    const counts = [0, 0];
+    for (let i = 0; i < SPARK_POOL_SIZE; i++) {
+      counts[i % 3 === 0 ? 1 : 0]++;
+    }
+
+    for (let m = 0; m < 2; m++) {
+      const im = new THREE.InstancedMesh(geo, mats[m], counts[m]);
+      im.castShadow = false;
+      im.receiveShadow = false;
+      im.frustumCulled = false;
+      im.visible = false;
+      for (let j = 0; j < counts[m]; j++) {
+        im.setMatrixAt(j, this.zeroMat4);
+      }
+      im.instanceMatrix.needsUpdate = true;
+      this.scene.add(im);
+      this.sparkInstancedMeshes.push(im);
+    }
+
+    const assigned = [0, 0];
+    for (let i = 0; i < SPARK_POOL_SIZE; i++) {
+      const matIdx = i % 3 === 0 ? 1 : 0;
+      const instanceIdx = assigned[matIdx]++;
+      this.sparkPool.push({
+        matIdx,
+        instanceIdx,
+        active: false,
+        pos: new THREE.Vector3(),
+        rot: new THREE.Euler(),
+        scale: 1,
+        vel: new THREE.Vector3(),
+        age: 0,
+        maxAge: 0.55,
+      });
+    }
+  }
+
+  private writeSparkMatrix(s: SparkParticle): void {
+    this.tmpQuat.setFromEuler(s.rot);
+    this.tmpScale.setScalar(s.scale);
+    this.tmpMat4.compose(s.pos, this.tmpQuat, this.tmpScale);
+    this.sparkInstancedMeshes[s.matIdx].setMatrixAt(s.instanceIdx, this.tmpMat4);
+    this.sparkDirty[s.matIdx] = true;
+  }
+
+  private flushSparkInstances(): void {
+    for (let m = 0; m < this.sparkInstancedMeshes.length; m++) {
+      if (this.sparkDirty[m]) {
+        this.sparkInstancedMeshes[m].instanceMatrix.needsUpdate = true;
+        this.sparkDirty[m] = false;
+      }
+      this.sparkInstancedMeshes[m].visible = this.sparkActiveCounts[m] > 0;
+    }
+  }
+
+  private emitRoofSparks(body: CANNON.Body, count = 10): void {
+    this.tmpQuat.set(body.quaternion.x, body.quaternion.y, body.quaternion.z, body.quaternion.w);
+    this.tmpPos.set(0, 1.05, 0.04).applyQuaternion(this.tmpQuat);
+    const originX = body.position.x + this.tmpPos.x;
+    const originY = body.position.y + this.tmpPos.y;
+    const originZ = body.position.z + this.tmpPos.z;
+
+    let emitted = 0;
+    for (let i = 0; i < this.sparkPool.length && emitted < count; i++) {
+      const s = this.sparkPool[i];
+      if (s.active) continue;
+      s.active = true;
+      this.sparkActiveCounts[s.matIdx]++;
+      s.age = 0;
+      s.maxAge = 0.42 + Math.random() * 0.35;
+      s.pos.set(
+        originX + (Math.random() - 0.5) * 0.65,
+        originY + (Math.random() - 0.5) * 0.15,
+        originZ + (Math.random() - 0.5) * 0.25
+      );
+      s.scale = 0.8 + Math.random() * 0.6;
+      s.rot.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+      this.writeSparkMatrix(s);
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 2.6 + Math.random() * 4.4;
+      s.vel.set(
+        Math.cos(angle) * speed,
+        2.8 + Math.random() * 3.8,
+        Math.sin(angle) * speed
+      );
+      emitted++;
+    }
+    this.flushSparkInstances();
+  }
+
+  private updateSparkPool(dt: number): void {
+    for (let i = 0; i < this.sparkPool.length; i++) {
+      const s = this.sparkPool[i];
+      if (!s.active) continue;
+      s.age += dt;
+      if (s.age >= s.maxAge) {
+        s.active = false;
+        this.sparkActiveCounts[s.matIdx] = Math.max(0, this.sparkActiveCounts[s.matIdx] - 1);
+        this.sparkInstancedMeshes[s.matIdx].setMatrixAt(s.instanceIdx, this.zeroMat4);
+        this.sparkDirty[s.matIdx] = true;
+        continue;
+      }
+      s.vel.y -= 14.5 * dt;
+      s.pos.addScaledVector(s.vel, dt);
+      if (s.pos.y < 0.06) {
+        s.pos.y = 0.06;
+        s.vel.y = Math.abs(s.vel.y) * 0.35;
+        s.vel.x *= 0.65;
+        s.vel.z *= 0.65;
+      }
+      s.rot.x += dt * 12;
+      s.rot.y += dt * 10;
+      const remain = 1 - s.age / s.maxAge;
+      s.scale = Math.max(0.05, remain);
+      this.writeSparkMatrix(s);
+    }
+    this.flushSparkInstances();
+  }
+
+  private updateSmokePool(dt: number): void {
+    for (let i = 0; i < this.smokePool.length; i++) {
+      const p = this.smokePool[i];
+      if (!p.active) continue;
+      p.age += dt;
+      if (p.age >= p.maxAge) {
+        p.active = false;
+        p.mesh.visible = false;
+        continue;
+      }
+      const t = p.age / p.maxAge;
+      p.mesh.position.addScaledVector(p.vel, dt);
+      p.vel.x *= Math.exp(-1.5 * dt);
+      p.vel.z *= Math.exp(-1.5 * dt);
+      const scale = p.baseScale * (1 + t * 2.1);
+      p.mesh.scale.setScalar(scale);
+      p.mesh.rotation.y += dt * 1.1;
+      p.mat.opacity = 0.72 * (1 - t);
+    }
+  }
+
+  // =========================================================================
+  // 1. Dynamic Knockable Parked Cars
+  // =========================================================================
+  private spawnParkedCars(spawns: ParkedCarSpawn[]): void {
+    for (let i = 0; i < spawns.length; i++) {
+      const spawn = spawns[i];
+      const style = PARKED_STYLES[i % PARKED_STYLES.length];
+      const rig = createVehicleVisual(style, spawn.color);
+      this.scene.add(rig.root);
+
+      const body = createVehicleBody(style, 1150, this.vehicleMaterial, 0.32, 0.55, true);
+      body.position.set(spawn.x, CAR_CENTER_Y, spawn.z);
+      body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), spawn.yaw);
+      this.world.addBody(body);
+      body.sleep();
+
+      const entity: ParkedCarEntity = {
+        id: `parked_car_${i}`,
+        body,
+        rig,
+        pendingImpacts: [],
+        prevVel: new THREE.Vector3(),
+        crashCooldown: 0,
+        alarmTimer: 0,
+        alarmChirpTimer: 0,
+        smokeTimer: 0,
+        smokeSpawnAccum: 0,
+        wheelSpin: 0,
+      };
+
+      body.addEventListener('collide', (event: CollideEventLike) => {
+        const otherGroup = event.body ? event.body.collisionFilterGroup : 0;
+        if (otherGroup === COLLISION_GROUPS.GROUND) return;
+        const impactSpeed = event.contact
+          ? Math.abs(event.contact.getImpactVelocityAlongNormal())
+          : 0;
+        if (impactSpeed > 1.8) {
+          entity.pendingImpacts.push({ otherGroup, impactSpeed });
+        }
+      });
+
+      this.syncMeshToBody(rig.root, body);
+      this.parkedCars.push(entity);
+    }
+  }
+
+  private updateParkedCars(dt: number, truckPos: THREE.Vector3): void {
+    for (let i = 0; i < this.parkedCars.length; i++) {
+      const car = this.parkedCars[i];
+      const { body, rig } = car;
+
+      if (car.crashCooldown > 0) car.crashCooldown = Math.max(0, car.crashCooldown - dt);
+
+      // Process queued collision events safely outside cannon-es step
+      let maxImpact = 0;
+      let hitByTruckOrVehicle = false;
+      for (let j = 0; j < car.pendingImpacts.length; j++) {
+        const imp = car.pendingImpacts[j];
+        if (
+          imp.otherGroup === COLLISION_GROUPS.TRUCK ||
+          imp.otherGroup === COLLISION_GROUPS.VEHICLE
+        ) {
+          hitByTruckOrVehicle = true;
+          if (imp.impactSpeed > maxImpact) maxImpact = imp.impactSpeed;
+        }
+      }
+      car.pendingImpacts.length = 0;
+
+      // Also check velocity jump in case body just woke up from a heavy shove
+      const dv = Math.hypot(
+        body.velocity.x - car.prevVel.x,
+        body.velocity.y - car.prevVel.y,
+        body.velocity.z - car.prevVel.z
+      );
+      car.prevVel.set(body.velocity.x, body.velocity.y, body.velocity.z);
+
+      const effectiveImpact = Math.max(maxImpact, dv);
+      if ((hitByTruckOrVehicle || effectiveImpact > 3.6) && effectiveImpact > 2.4) {
+        if (car.crashCooldown <= 0) {
+          car.crashCooldown = 0.65;
+          const intensity = THREE.MathUtils.clamp((effectiveImpact - 2.0) / 10.0, 0.25, 1.0);
+          const pos = new THREE.Vector3(body.position.x, body.position.y, body.position.z);
+          const distToTruck = Math.hypot(pos.x - truckPos.x, pos.z - truckPos.z);
+          if (distToTruck <= CRASH_HEAR_RADIUS) {
+            this.callbacks.onVehicleCrash?.(pos, intensity, false);
+          }
+
+          // Trigger car alarm & horn chirp!
+          if (effectiveImpact > 3.2) {
+            car.alarmTimer = Math.max(car.alarmTimer, 4.2);
+            car.alarmChirpTimer = 0;
+            this.triggerCarHorn(body, truckPos);
+          }
+          if (effectiveImpact > 5.2) {
+            car.smokeTimer = Math.max(car.smokeTimer, 5.5);
+          }
+        }
+      }
+
+      // Gentle skid/braking drag on zero-friction ground once awake so it slides then stops naturally
+      if (body.sleepState !== CANNON.Body.SLEEPING) {
+        if (body.position.y < CAR_CENTER_Y + 0.65) {
+          const drag = Math.exp(-1.75 * dt);
+          body.velocity.x *= drag;
+          body.velocity.z *= drag;
+        }
+
+        // Spin wheels visually as it slides/rolls
+        this.extractBasis(body);
+        const fwdSpeed =
+          body.velocity.x * this.tmpForwardXZ.x + body.velocity.z * this.tmpForwardXZ.z;
+        car.wheelSpin += (fwdSpeed / WHEEL_RADIUS) * dt;
+      }
+
+      // Car alarm flashing hazard lights & periodic horn chirps
+      if (car.alarmTimer > 0) {
+        car.alarmTimer = Math.max(0, car.alarmTimer - dt);
+        car.alarmChirpTimer -= dt;
+        const flashOn = Math.floor(car.alarmTimer * 6) % 2 === 0;
+        const emissive = car.alarmTimer > 0 && flashOn ? 1.5 : 0.0;
+        for (const m of rig.hazardMats) {
+          m.emissiveIntensity = emissive;
+        }
+        if (car.alarmChirpTimer <= 0 && car.alarmTimer > 0.6) {
+          car.alarmChirpTimer = 1.65;
+          this.triggerCarHorn(body, truckPos);
+        }
+      } else {
+        for (const m of rig.hazardMats) {
+          if (m.emissiveIntensity !== 0) m.emissiveIntensity = 0;
+        }
+      }
+
+      // Hood steam if hit hard
+      if (car.smokeTimer > 0) {
+        car.smokeTimer = Math.max(0, car.smokeTimer - dt);
+        car.smokeSpawnAccum += dt;
+        if (car.smokeSpawnAccum >= 0.24) {
+          car.smokeSpawnAccum = 0;
+          this.emitHoodSmoke(body, rig.hoodLocalZ, false);
+        }
+      }
+
+      this.syncMeshToBody(rig.root, body);
+    }
+  }
+
+  // =========================================================================
+  // 2. AI Traffic Cars Driving on the Road Network
+  // =========================================================================
+  private spawnTrafficCars(): void {
+    const nodes = this.layout.roadNodes ?? [];
+    if (nodes.length < 2) return;
+
+    // Gather directed valid road edges (prevNode -> targetNode)
+    const edges: Array<{ from: RoadNode; to: RoadNode }> = [];
+    for (const node of nodes) {
+      for (const nId of node.neighbors) {
+        const neighbor = this.nodeMap.get(nId);
+        if (neighbor && neighbor.id !== node.id) {
+          edges.push({ from: node, to: neighbor });
+        }
+      }
+    }
+    if (edges.length === 0) return;
+
+    const truckSpawn = this.layout.truckSpawnPos;
+    const spawnedPositions: THREE.Vector3[] = [];
+
+    for (let i = 0; i < TRAFFIC_CAR_COUNT; i++) {
+      const spec = TRAFFIC_CAR_SPECS[i % TRAFFIC_CAR_SPECS.length];
+
+      // Pick a well-spaced edge: put the first 2 cars visibly near the player's starting avenue, spread the rest across the grid
+      let chosen = edges[(i * Math.max(1, Math.floor(edges.length / TRAFFIC_CAR_COUNT))) % edges.length];
+      let bestScore = -Infinity;
+      const attempts = Math.min(edges.length, 28);
+      for (let a = 0; a < attempts; a++) {
+        const candidate = edges[(i * 7 + a * 3) % edges.length];
+        const midX = (candidate.from.x + candidate.to.x) * 0.5;
+        const midZ = (candidate.from.z + candidate.to.z) * 0.5;
+        const distTruck = Math.hypot(midX - truckSpawn.x, midZ - truckSpawn.z);
+        if (distTruck < 22) continue;
+
+        let minOther = 999;
+        for (const sp of spawnedPositions) {
+          const d = Math.hypot(midX - sp.x, midZ - sp.z);
+          if (d < minOther) minOther = d;
+        }
+        const proximityBonus = i < 2 ? -Math.abs(distTruck - 38) * 1.1 : Math.min(distTruck, 55) * 0.2;
+        const score = Math.min(minOther, 35) + proximityBonus;
+        if (score > bestScore) {
+          bestScore = score;
+          chosen = candidate;
+        }
+      }
+
+      const rig = createVehicleVisual(spec.style, spec.color, true);
+      this.scene.add(rig.root);
+
+      const body = createVehicleBody(spec.style, 1200, this.vehicleMaterial, 0.28, 0.65, false);
+      this.placeCarOnEdge(body, chosen.from, chosen.to, 0.45);
+      this.world.addBody(body);
+
+      spawnedPositions.push(new THREE.Vector3(body.position.x, 0, body.position.z));
+
+      const entity: TrafficCarEntity = {
+        id: `traffic_car_${i}`,
+        style: spec.style,
+        body,
+        rig,
+        state: 'driving',
+        prevNodeId: chosen.from.id,
+        targetNodeId: chosen.to.id,
+        cruiseSpeed: 8.2 + (i % 4) * 0.85 + Math.random() * 0.5,
+        currentSteer: 0,
+        wheelSpin: 0,
+        pendingImpacts: [],
+        prevVel: new THREE.Vector3(body.velocity.x, body.velocity.y, body.velocity.z),
+        spawnGraceTimer: 1.5,
+        crashCooldown: 0,
+        hornCooldown: 1.5 + Math.random() * 2.5,
+        wreckTimer: 0,
+        respawnTimer: 0,
+        flippedTimer: 0,
+        stuckTimer: 0,
+        reverseTimer: 0,
+        reverseSteerDir: 1,
+        driverEjected: false,
+        smokeSpawnAccum: 0,
+        headlightFlashTimer: 0,
+      };
+
+      body.addEventListener('collide', (event: CollideEventLike) => {
+        const otherGroup = event.body ? event.body.collisionFilterGroup : 0;
+        if (otherGroup === COLLISION_GROUPS.GROUND) return;
+        const impactSpeed = event.contact
+          ? Math.abs(event.contact.getImpactVelocityAlongNormal())
+          : 0;
+        if (impactSpeed > 2.0) {
+          entity.pendingImpacts.push({ otherGroup, impactSpeed });
+        }
+      });
+
+      this.syncMeshToBody(rig.root, body);
+      this.trafficCars.push(entity);
+    }
+  }
+
+  private placeCarOnEdge(body: CANNON.Body, from: RoadNode, to: RoadNode, t = 0.35): void {
+    const dx = to.x - from.x;
+    const dz = to.z - from.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const dirX = dx / len;
+    const dirZ = dz / len;
+    // Right-hand lane offset: right of (dirX, dirZ) in Y-up XZ plane is (-dirZ, dirX)
+    const rightX = -dirZ;
+    const rightZ = dirX;
+
+    const px = from.x + dx * t + rightX * LANE_OFFSET;
+    const pz = from.z + dz * t + rightZ * LANE_OFFSET;
+    // Local forward is -Z => yaw = atan2(-dirX, -dirZ)
+    const yaw = Math.atan2(-dirX, -dirZ);
+
+    body.position.set(px, CAR_CENTER_Y, pz);
+    body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), yaw);
+    body.velocity.set(dirX * 5.0, 0, dirZ * 5.0);
+    body.angularVelocity.set(0, 0, 0);
+    body.force.set(0, 0, 0);
+    body.torque.set(0, 0, 0);
+  }
+
+  private chooseNextRoadNode(prevNodeId: number, currentNode: RoadNode): number {
+    const validNeighbors: RoadNode[] = [];
+    for (const id of currentNode.neighbors) {
+      const n = this.nodeMap.get(id);
+      if (n && n.id !== currentNode.id) validNeighbors.push(n);
+    }
+    if (validNeighbors.length === 0) return currentNode.id;
+
+    const nonUTurn = validNeighbors.filter((n) => n.id !== prevNodeId);
+    const candidates = nonUTurn.length > 0 ? nonUTurn : validNeighbors;
+    if (candidates.length === 1) return candidates[0].id;
+
+    const prevNode = this.nodeMap.get(prevNodeId);
+    if (!prevNode) {
+      return pickRandom(candidates).id;
+    }
+
+    // Weight candidates so going straight or smooth turns are favored over sharp reversals
+    const inDx = currentNode.x - prevNode.x;
+    const inDz = currentNode.z - prevNode.z;
+    const inLen = Math.hypot(inDx, inDz) || 1;
+    const inX = inDx / inLen;
+    const inZ = inDz / inLen;
+
+    let totalWeight = 0;
+    const weights: number[] = [];
+    for (const cand of candidates) {
+      const outDx = cand.x - currentNode.x;
+      const outDz = cand.z - currentNode.z;
+      const outLen = Math.hypot(outDx, outDz) || 1;
+      const dot = (outDx / outLen) * inX + (outDz / outLen) * inZ;
+      // Straight (dot ~ 1) gets ~2.2, 90-deg turn (dot ~ 0) gets ~1.2
+      const w = Math.max(0.25, dot + 1.2);
+      weights.push(w);
+      totalWeight += w;
+    }
+
+    let r = Math.random() * totalWeight;
+    for (let i = 0; i < candidates.length; i++) {
+      r -= weights[i];
+      if (r <= 0) return candidates[i].id;
+    }
+    return candidates[candidates.length - 1].id;
+  }
+
+  private updateTrafficCars(dt: number, truckPos: THREE.Vector3): void {
+    for (let i = 0; i < this.trafficCars.length; i++) {
+      const car = this.trafficCars[i];
+      const { body, rig } = car;
+
+      if (car.spawnGraceTimer > 0) car.spawnGraceTimer = Math.max(0, car.spawnGraceTimer - dt);
+      if (car.crashCooldown > 0) car.crashCooldown = Math.max(0, car.crashCooldown - dt);
+      if (car.hornCooldown > 0) car.hornCooldown = Math.max(0, car.hornCooldown - dt);
+      if (car.headlightFlashTimer > 0) {
+        car.headlightFlashTimer = Math.max(0, car.headlightFlashTimer - dt);
+      }
+
+      this.extractBasis(body);
+      const isUpright = this.tmpUp.y > 0.48;
+      const isGrounded = body.position.y < CAR_CENTER_Y + 0.65 && isUpright;
+
+      // Process queued collision events & delta-V check
+      let maxImpact = 0;
+      let hitByTruck = false;
+      for (let j = 0; j < car.pendingImpacts.length; j++) {
+        const imp = car.pendingImpacts[j];
+        if (imp.otherGroup === COLLISION_GROUPS.TRUCK) {
+          hitByTruck = true;
+        }
+        if (imp.impactSpeed > maxImpact) {
+          maxImpact = imp.impactSpeed;
+        }
+      }
+      car.pendingImpacts.length = 0;
+
+      const deltaV = Math.hypot(
+        body.velocity.x - car.prevVel.x,
+        body.velocity.y - car.prevVel.y,
+        body.velocity.z - car.prevVel.z
+      );
+      car.prevVel.set(body.velocity.x, body.velocity.y, body.velocity.z);
+
+      const hardHit =
+        car.spawnGraceTimer <= 0 &&
+        ((hitByTruck && (maxImpact > 3.2 || deltaV > 3.5)) || deltaV > 4.5 || maxImpact > 5.8);
+
+      if (hardHit) {
+        const intensity = THREE.MathUtils.clamp(
+          Math.max(maxImpact, deltaV) / 11.5,
+          0.3,
+          1.0
+        );
+        if (car.crashCooldown <= 0) {
+          car.crashCooldown = 0.6;
+          const crashDist = Math.hypot(
+            body.position.x - truckPos.x,
+            body.position.z - truckPos.z
+          );
+          if (crashDist <= CRASH_HEAR_RADIUS) {
+            this.callbacks.onVehicleCrash?.(
+              new THREE.Vector3(body.position.x, body.position.y, body.position.z),
+              intensity,
+              false
+            );
+          }
+          this.emitHoodSmoke(body, rig.hoodLocalZ, true);
+          this.emitHoodSmoke(body, rig.hoodLocalZ, false);
+        }
+
+        // Enter wrecked/stunned state so physics spins/rolls it freely
+        car.state = 'wrecked';
+        car.wreckTimer = Math.max(car.wreckTimer, 10.0);
+        car.respawnTimer = Math.max(car.respawnTimer, 14.0);
+
+        // Eject angry driver once per wreck!
+        if (!car.driverEjected) {
+          car.driverEjected = true;
+          const doorPos = this.computeDoorWorldPos(body, -1.45);
+          const label = pickRandom(DRIVER_LABELS);
+          const quote = pickRandom(DRIVER_EJECT_QUOTES);
+          this.callbacks.onDriverEject?.(doorPos, label, quote, truckPos.clone());
+        }
+      }
+
+      // Check flipped state
+      if (!isUpright) {
+        car.flippedTimer += dt;
+        if (car.flippedTimer > 1.2 && car.state === 'driving') {
+          car.state = 'wrecked';
+          car.wreckTimer = Math.max(car.wreckTimer, 10.0);
+          car.respawnTimer = Math.max(car.respawnTimer, 14.0);
+          if (!car.driverEjected) {
+            car.driverEjected = true;
+            const doorPos = this.computeDoorWorldPos(body, -1.45);
+            this.callbacks.onDriverEject?.(
+              doorPos,
+              pickRandom(DRIVER_LABELS),
+              pickRandom(DRIVER_EJECT_QUOTES),
+              truckPos.clone()
+            );
+          }
+        }
+      } else {
+        car.flippedTimer = Math.max(0, car.flippedTimer - dt * 2);
+      }
+
+      if (car.state === 'wrecked') {
+        this.updateWreckedTrafficCar(car, dt, truckPos, isUpright);
+      } else {
+        this.updateDrivingTrafficCar(car, dt, truckPos, isGrounded);
+      }
+
+      // Update headlight flash & hazard blinkers
+      const hlIntensity =
+        car.headlightFlashTimer > 0 && Math.floor(car.headlightFlashTimer * 10) % 2 === 0
+          ? 1.4
+          : 0.28;
+      for (const m of rig.headlightMats) {
+        m.emissiveIntensity = hlIntensity;
+      }
+      const hazEmissive =
+        car.state === 'wrecked' && Math.floor((car.wreckTimer + car.respawnTimer) * 4) % 2 === 0
+          ? 1.4
+          : 0.0;
+      for (const m of rig.hazardMats) {
+        m.emissiveIntensity = hazEmissive;
+      }
+
+      this.syncMeshToBody(rig.root, body);
+    }
+  }
+
+  private updateWreckedTrafficCar(
+    car: TrafficCarEntity,
+    dt: number,
+    truckPos: THREE.Vector3,
+    isUpright: boolean
+  ): void {
+    const { body, rig } = car;
+    car.wreckTimer = Math.max(0, car.wreckTimer - dt);
+    car.respawnTimer = Math.max(0, car.respawnTimer - dt);
+
+    // Gentle ground friction so wrecked cars skid realistically and settle
+    if (body.position.y < CAR_CENTER_Y + 0.75) {
+      const drag = Math.exp(-1.45 * dt);
+      body.velocity.x *= drag;
+      body.velocity.z *= drag;
+    }
+
+    // Hood smoke / steam while wrecked
+    car.smokeSpawnAccum += dt;
+    if (car.smokeSpawnAccum >= 0.28) {
+      car.smokeSpawnAccum = 0;
+      this.emitHoodSmoke(body, rig.hoodLocalZ, car.wreckTimer > 5.0);
+    }
+
+    // Check respawn conditions: after ~14s or stuck upside down > 10s, once > 40m from truck
+    const distToTruck = Math.hypot(
+      body.position.x - truckPos.x,
+      body.position.z - truckPos.z
+    );
+    const readyToRespawn =
+      (car.respawnTimer <= 0 || car.flippedTimer > 10.0) && distToTruck > 40.0;
+
+    if (readyToRespawn) {
+      this.respawnTrafficCar(car, truckPos);
+      return;
+    }
+
+    // If upright and wreck timer finished (and still near truck), gently resume driving
+    if (car.wreckTimer <= 0 && isUpright && body.position.y < CAR_CENTER_Y + 0.5) {
+      car.state = 'driving';
+      car.stuckTimer = 0;
+      car.reverseTimer = 0;
+      this.retargetNearestRoadNode(car);
+    }
+  }
+
+  private respawnTrafficCar(car: TrafficCarEntity, truckPos: THREE.Vector3): void {
+    const nodes = this.layout.roadNodes ?? [];
+    if (nodes.length < 2) return;
+
+    let bestFrom: RoadNode | null = null;
+    let bestTo: RoadNode | null = null;
+    let bestScore = -Infinity;
+
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      if (node.neighbors.length === 0) continue;
+      const distTruck = Math.hypot(node.x - truckPos.x, node.z - truckPos.z);
+      if (distTruck < 42) continue;
+
+      const neighbor = this.nodeMap.get(pickRandom(node.neighbors));
+      if (!neighbor) continue;
+
+      // Avoid spawning right on top of another vehicle
+      const midX = (node.x + neighbor.x) * 0.5;
+      const midZ = (node.z + neighbor.z) * 0.5;
+      if (this.isPointOccupiedByVehicle(midX, midZ, 8.0, car.body)) continue;
+
+      const score = -Math.abs(distTruck - 65) + Math.random() * 12;
+      if (score > bestScore) {
+        bestScore = score;
+        bestFrom = node;
+        bestTo = neighbor;
+      }
+    }
+
+    if (!bestFrom || !bestTo) return;
+
+    this.placeCarOnEdge(car.body, bestFrom, bestTo, 0.35);
+    car.prevNodeId = bestFrom.id;
+    car.targetNodeId = bestTo.id;
+    car.state = 'driving';
+    car.driverEjected = false;
+    car.wreckTimer = 0;
+    car.respawnTimer = 0;
+    car.flippedTimer = 0;
+    car.stuckTimer = 0;
+    car.reverseTimer = 0;
+    car.spawnGraceTimer = 1.6;
+    car.prevVel.set(car.body.velocity.x, car.body.velocity.y, car.body.velocity.z);
+  }
+
+  private retargetNearestRoadNode(car: TrafficCarEntity): void {
+    const nodes = this.layout.roadNodes ?? [];
+    if (nodes.length < 2) return;
+
+    let nearest: RoadNode = nodes[0];
+    let nearestDistSq = Infinity;
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      const dx = n.x - car.body.position.x;
+      const dz = n.z - car.body.position.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < nearestDistSq) {
+        nearestDistSq = dSq;
+        nearest = n;
+      }
+    }
+    if (nearest.neighbors.length > 0) {
+      car.prevNodeId = nearest.id;
+      car.targetNodeId = pickRandom(nearest.neighbors);
+    }
+  }
+
+  private updateDrivingTrafficCar(
+    car: TrafficCarEntity,
+    dt: number,
+    truckPos: THREE.Vector3,
+    isGrounded: boolean
+  ): void {
+    const { body } = car;
+    const prevNode = this.nodeMap.get(car.prevNodeId);
+    const targetNode = this.nodeMap.get(car.targetNodeId);
+
+    if (!targetNode) {
+      this.retargetNearestRoadNode(car);
+      return;
+    }
+
+    // Compute road segment direction & right-hand lane offset
+    let segDirX = targetNode.x - (prevNode ? prevNode.x : body.position.x);
+    let segDirZ = targetNode.z - (prevNode ? prevNode.z : body.position.z);
+    const segLen = Math.hypot(segDirX, segDirZ);
+    if (segLen > 0.01) {
+      segDirX /= segLen;
+      segDirZ /= segLen;
+    } else {
+      segDirX = this.tmpForwardXZ.x;
+      segDirZ = this.tmpForwardXZ.z;
+    }
+    const laneRightX = -segDirZ * LANE_OFFSET;
+    const laneRightZ = segDirX * LANE_OFFSET;
+
+    const targetLaneX = targetNode.x + laneRightX;
+    const targetLaneZ = targetNode.z + laneRightZ;
+
+    // Advance to next node when arriving within ~6m
+    const distToTargetNode = Math.hypot(
+      targetNode.x - body.position.x,
+      targetNode.z - body.position.z
+    );
+    const distToTargetLane = Math.hypot(
+      targetLaneX - body.position.x,
+      targetLaneZ - body.position.z
+    );
+
+    if (distToTargetLane < 6.0 || distToTargetNode < 6.0) {
+      const nextId = this.chooseNextRoadNode(car.prevNodeId, targetNode);
+      car.prevNodeId = targetNode.id;
+      car.targetNodeId = nextId;
+    }
+
+    // Compute carrot point along current lane so cars stay neatly in their lane
+    let aimX = targetLaneX;
+    let aimZ = targetLaneZ;
+    if (prevNode && segLen > 2.0) {
+      const startLaneX = prevNode.x + laneRightX;
+      const startLaneZ = prevNode.z + laneRightZ;
+      const relX = body.position.x - startLaneX;
+      const relZ = body.position.z - startLaneZ;
+      const along = THREE.MathUtils.clamp(relX * segDirX + relZ * segDirZ, 0, segLen);
+      const lookAhead = Math.min(along + 8.5, segLen);
+      aimX = startLaneX + segDirX * lookAhead;
+      aimZ = startLaneZ + segDirZ * lookAhead;
+    }
+
+    const toAimX = aimX - body.position.x;
+    const toAimZ = aimZ - body.position.z;
+    const toAimLen = Math.hypot(toAimX, toAimZ) || 1;
+    const dirToAimX = toAimX / toAimLen;
+    const dirToAimZ = toAimZ / toAimLen;
+
+    // Exact signed yaw error (positive = turn left, negative = turn right)
+    const crossY = this.tmpForwardXZ.z * dirToAimX - this.tmpForwardXZ.x * dirToAimZ;
+    const dot = this.tmpForwardXZ.x * dirToAimX + this.tmpForwardXZ.z * dirToAimZ;
+    const yawError = Math.atan2(crossY, dot);
+
+    // Obstacle awareness: check truck & vehicles directly in this lane within 10m
+    const obstacle = this.detectForwardObstacle(body, truckPos, 10.0, 1.15);
+    let desiredSpeed = car.cruiseSpeed;
+
+    // Corner speed tapering
+    const turnSlowdown = THREE.MathUtils.clamp(1.0 - Math.abs(yawError) * 0.45, 0.45, 1.0);
+    desiredSpeed *= turnSlowdown;
+
+    if (obstacle.blocked) {
+      if (obstacle.distance < 4.5) {
+        desiredSpeed = 0;
+      } else {
+        const factor = THREE.MathUtils.clamp((obstacle.distance - 4.5) / 5.5, 0, 1);
+        desiredSpeed = Math.min(desiredSpeed, car.cruiseSpeed * factor);
+      }
+
+      // Honk ONLY when blocked by the player's bin truck (or right next to the player), never offscreen!
+      if (car.hornCooldown <= 0 && obstacle.distance < 9.0 && obstacle.isTruck) {
+        car.hornCooldown = 3.2 + Math.random() * 2.5;
+        car.headlightFlashTimer = 0.65;
+        this.triggerCarHorn(body, truckPos);
+      }
+    }
+
+    // Stuck recovery if wedged against an obstacle (not just politely waiting in traffic)
+    const horizSpeed = Math.hypot(body.velocity.x, body.velocity.z);
+    if (!obstacle.blocked && horizSpeed < 0.7 && desiredSpeed > 2.0) {
+      car.stuckTimer += dt;
+      if (car.stuckTimer > 3.2) {
+        car.stuckTimer = 0;
+        car.reverseTimer = 1.1;
+        car.reverseSteerDir = yawError >= 0 ? -1 : 1;
+      }
+    } else {
+      car.stuckTimer = Math.max(0, car.stuckTimer - dt * 1.5);
+    }
+
+    let forwardSpeed =
+      body.velocity.x * this.tmpForwardXZ.x + body.velocity.z * this.tmpForwardXZ.z;
+    let lateralSpeed =
+      body.velocity.x * this.tmpRightXZ.x + body.velocity.z * this.tmpRightXZ.z;
+
+    if (isGrounded) {
+      let targetYawRate = 0;
+      if (car.reverseTimer > 0) {
+        car.reverseTimer = Math.max(0, car.reverseTimer - dt);
+        const revTarget = -3.8;
+        forwardSpeed += THREE.MathUtils.clamp(revTarget - forwardSpeed, -9 * dt, 9 * dt);
+        targetYawRate = car.reverseSteerDir * 1.3;
+      } else {
+        const accel = forwardSpeed < desiredSpeed ? 6.5 : 14.0;
+        forwardSpeed += THREE.MathUtils.clamp(
+          desiredSpeed - forwardSpeed,
+          -accel * dt,
+          accel * dt
+        );
+        const speedFactor = THREE.MathUtils.smoothstep(Math.abs(forwardSpeed), 0.15, 2.5);
+        targetYawRate = THREE.MathUtils.clamp(yawError * 3.0, -2.3, 2.3) * speedFactor;
+      }
+
+      lateralSpeed *= Math.exp(-8.5 * dt);
+      body.velocity.x =
+        this.tmpForwardXZ.x * forwardSpeed + this.tmpRightXZ.x * lateralSpeed;
+      body.velocity.z =
+        this.tmpForwardXZ.z * forwardSpeed + this.tmpRightXZ.z * lateralSpeed;
+
+      const yawBlend = 1 - Math.exp(-9.0 * dt);
+      body.angularVelocity.y += (targetYawRate - body.angularVelocity.y) * yawBlend;
+
+      // Gentle upright stabilization ONLY while upright & driving
+      this.applyUprightStabilization(body, dt, 10.0, 4.0);
+    }
+
+    // Visual steering & wheel rotation (applied via shared instanced wheel renderer)
+    const targetVisualSteer = THREE.MathUtils.clamp(yawError * 0.55, -0.45, 0.45);
+    car.currentSteer += (targetVisualSteer - car.currentSteer) * (1 - Math.exp(-10 * dt));
+    car.wheelSpin += (forwardSpeed / WHEEL_RADIUS) * dt;
+  }
+
+  private detectForwardObstacle(
+    selfBody: CANNON.Body,
+    truckPos: THREE.Vector3,
+    maxDist: number,
+    halfWidth: number
+  ): { blocked: boolean; distance: number; isTruck: boolean } {
+    let blocked = false;
+    let closest = maxDist;
+    let isTruck = false;
+
+    const checkPoint = (px: number, pz: number, radiusPad: number, truckFlag: boolean): void => {
+      const dx = px - selfBody.position.x;
+      const dz = pz - selfBody.position.z;
+      const fwd = dx * this.tmpForwardXZ.x + dz * this.tmpForwardXZ.z;
+      if (fwd <= 1.2 || fwd >= closest + radiusPad) return;
+      const lat = Math.abs(dx * this.tmpRightXZ.x + dz * this.tmpRightXZ.z);
+      if (lat < halfWidth + radiusPad * 0.55) {
+        const effDist = Math.max(0, fwd - radiusPad);
+        if (effDist < closest) {
+          closest = effDist;
+          blocked = true;
+          isTruck = truckFlag;
+        }
+      }
+    };
+
+    checkPoint(truckPos.x, truckPos.z, 1.8, true);
+
+    for (let i = 0; i < this.trafficCars.length; i++) {
+      const other = this.trafficCars[i].body;
+      if (other === selfBody) continue;
+      checkPoint(other.position.x, other.position.z, 1.0, false);
+    }
+    for (let i = 0; i < this.policeCars.length; i++) {
+      const other = this.policeCars[i].body;
+      if (other === selfBody) continue;
+      checkPoint(other.position.x, other.position.z, 1.0, false);
+    }
+    for (let i = 0; i < this.parkedCars.length; i++) {
+      const other = this.parkedCars[i].body;
+      if (other === selfBody) continue;
+      // Only treat kerb-parked cars as obstacles if knocked into the active travel lane
+      const dx = other.position.x - selfBody.position.x;
+      const dz = other.position.z - selfBody.position.z;
+      const lat = Math.abs(dx * this.tmpRightXZ.x + dz * this.tmpRightXZ.z);
+      if (lat < 1.25) {
+        checkPoint(other.position.x, other.position.z, 0.9, false);
+      }
+    }
+
+    return { blocked, distance: closest, isTruck };
+  }
+
+  // =========================================================================
+  // 3. Police Cruisers at High Menace Level
+  // =========================================================================
+  private isCruiserPursuing(cruiser: PoliceCruiserEntity): boolean {
+    return !cruiser.disabled && !cruiser.driverless && !cruiser.disengaging;
+  }
+
+  private turnOffCruiserSirenVisuals(cruiser: PoliceCruiserEntity): void {
+    const { rig } = cruiser;
+    if (rig.redBeaconMat) rig.redBeaconMat.emissiveIntensity = 0.05;
+    if (rig.blueBeaconMat) rig.blueBeaconMat.emissiveIntensity = 0.05;
+    if (rig.sirenLight) rig.sirenLight.intensity = 0;
+  }
+
+  private breakCruiserSiren(cruiser: PoliceCruiserEntity, shout = true): void {
+    if (cruiser.sirenBroken) return;
+    cruiser.sirenBroken = true;
+    this.turnOffCruiserSirenVisuals(cruiser);
+
+    const { body, rig } = cruiser;
+    this.emitHoodSmoke(body, rig.hoodLocalZ, true);
+    this.emitRoofSparks(body, 12);
+
+    const sirenPos = new THREE.Vector3(body.position.x, body.position.y + 1.05, body.position.z);
+    this.emitSmokePuff(sirenPos, true);
+    this.callbacks.onPoliceSirenBroken?.(sirenPos);
+
+    if (shout) {
+      this.policeSpeak(cruiser, "MY SIREN! IT'S BUSTED!", 3.8, true);
+    }
+  }
+
+  private disableCruiser(cruiser: PoliceCruiserEntity, quote: string): void {
+    if (cruiser.disabled) return;
+    cruiser.hp = 0;
+    cruiser.disabled = true;
+    cruiser.pinTimer = 0;
+    cruiser.wreckCleanupTimer = Math.max(cruiser.wreckCleanupTimer, 22.0);
+    if (!cruiser.sirenBroken) {
+      this.breakCruiserSiren(cruiser, false);
+    } else {
+      this.turnOffCruiserSirenVisuals(cruiser);
+    }
+    this.emitHoodSmoke(cruiser.body, cruiser.rig.hoodLocalZ, true);
+    this.emitRoofSparks(cruiser.body, 8);
+    this.policeSpeak(cruiser, quote, 3.8, true);
+    this.checkAllCruisersNeutralized('disabled');
+  }
+
+  private checkAllCruisersNeutralized(reason: 'disabled' | 'officers_binned'): void {
+    if (!this.hadActivePursuit || this.policeCars.length === 0) return;
+    for (let i = 0; i < this.policeCars.length; i++) {
+      if (this.isCruiserPursuing(this.policeCars[i])) {
+        return;
+      }
+    }
+    this.hadActivePursuit = false;
+    this.evadeTimer = 0;
+    this.policeDispatchCooldown = 25.0;
+    for (let i = 0; i < this.policeCars.length; i++) {
+      const c = this.policeCars[i];
+      if (c.disabled || c.driverless) {
+        c.wreckCleanupTimer = Math.max(c.wreckCleanupTimer, 18.0);
+      }
+    }
+    this.callbacks.onPolicePursuitEnded?.(reason);
+  }
+
+  private updatePoliceDispatch(menace: number, truckPos: THREE.Vector3): void {
+    // If menace drops below 45, disengage all police cruisers
+    if (menace < 45) {
+      for (let i = 0; i < this.policeCars.length; i++) {
+        this.policeCars[i].disengaging = true;
+      }
+      this.hadActivePursuit = false;
+      this.evadeTimer = 0;
+      return;
+    }
+
+    // Respect cooldown after evading or neutralizing all police cruisers
+    if (this.policeDispatchCooldown > 0) {
+      return;
+    }
+
+    // If menace rises back >= 65 while an intact cruiser is still disengaging, re-engage it!
+    if (menace >= 65) {
+      let reengagedAny = false;
+      let firstReengaged: PoliceCruiserEntity | null = null;
+      for (let i = 0; i < this.policeCars.length; i++) {
+        const c = this.policeCars[i];
+        if (c.disengaging && !c.disabled && !c.driverless) {
+          c.disengaging = false;
+          c.disengageTimer = 0;
+          reengagedAny = true;
+          if (!firstReengaged) firstReengaged = c;
+        }
+      }
+      if (reengagedAny && firstReengaged) {
+        this.hadActivePursuit = true;
+        this.evadeTimer = 0;
+        this.callbacks.onPoliceDispatched?.(this.getPoliceCount());
+        this.policeSpeak(firstReengaged, 'STOP THE BIN TRUCK!', 4.0, true);
+      }
+    }
+
+    const activeCount = this.getPoliceCount();
+    const desiredCount = menace >= 85 ? 2 : menace >= 65 ? 1 : activeCount;
+    while (this.getPoliceCount() < desiredCount) {
+      // Keep total cruiser/wreck bodies bounded
+      if (this.policeCars.length >= 4) {
+        const wreckIdx = this.policeCars.findIndex((c) => c.disabled || c.driverless);
+        if (wreckIdx !== -1) {
+          this.despawnPoliceCruiser(wreckIdx);
+        }
+      }
+      const cruiser = this.spawnPoliceCruiser(truckPos);
+      if (!cruiser) break;
+      this.policeCars.push(cruiser);
+      this.hadActivePursuit = true;
+      this.evadeTimer = 0;
+      const count = this.getPoliceCount();
+      this.callbacks.onPoliceDispatched?.(count);
+      const introQuote =
+        count === 1 ? 'STOP THE BIN TRUCK!' : 'BACKUP HAS ARRIVED! PULL OVER!';
+      this.policeSpeak(cruiser, introQuote, 4.0, true);
+    }
+  }
+
+  private spawnPoliceCruiser(truckPos: THREE.Vector3): PoliceCruiserEntity | null {
+    const nodes = this.layout.roadNodes ?? [];
+
+    let spawnX = truckPos.x + 65;
+    let spawnZ = truckPos.z;
+    let aimX = truckPos.x;
+    let aimZ = truckPos.z;
+
+    if (nodes.length > 0) {
+      let bestNode: RoadNode | null = null;
+      let bestScore = -Infinity;
+
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        const distTruck = Math.hypot(n.x - truckPos.x, n.z - truckPos.z);
+
+        // Prefer nodes 55-85m away from the truck
+        let score = 0;
+        if (distTruck >= 55 && distTruck <= 85) {
+          score = 100 - Math.abs(distTruck - 68);
+        } else {
+          score = 50 - Math.abs(distTruck - 68);
+        }
+
+        // Penalize spawning close to existing police cruisers
+        for (let p = 0; p < this.policeCars.length; p++) {
+          const pc = this.policeCars[p].body;
+          const dPolice = Math.hypot(n.x - pc.position.x, n.z - pc.position.z);
+          if (dPolice < 22) score -= 45;
+        }
+
+        if (this.isPointOccupiedByVehicle(n.x, n.z, 6.0, null)) {
+          score -= 60;
+        }
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestNode = n;
+        }
+      }
+
+      if (bestNode) {
+        spawnX = bestNode.x;
+        spawnZ = bestNode.z;
+        // Face along the neighbor heading closest to the truck
+        let bestDot = -2;
+        const toTruckX = truckPos.x - spawnX;
+        const toTruckZ = truckPos.z - spawnZ;
+        const toTruckLen = Math.hypot(toTruckX, toTruckZ) || 1;
+        for (const nId of bestNode.neighbors) {
+          const nb = this.nodeMap.get(nId);
+          if (!nb) continue;
+          const dx = nb.x - spawnX;
+          const dz = nb.z - spawnZ;
+          const len = Math.hypot(dx, dz) || 1;
+          const dot = (dx / len) * (toTruckX / toTruckLen) + (dz / len) * (toTruckZ / toTruckLen);
+          if (dot > bestDot) {
+            bestDot = dot;
+            aimX = nb.x;
+            aimZ = nb.z;
+          }
+        }
+      }
+    } else {
+      const bound = Math.max(30, this.layout.worldHalfExtent - 10);
+      spawnX = THREE.MathUtils.clamp(truckPos.x + (truckPos.x > 0 ? -60 : 60), -bound, bound);
+      spawnZ = THREE.MathUtils.clamp(truckPos.z + (truckPos.z > 0 ? -40 : 40), -bound, bound);
+    }
+
+    const dirX = aimX - spawnX;
+    const dirZ = aimZ - spawnZ;
+    const len = Math.hypot(dirX, dirZ) || 1;
+    const yaw = Math.atan2(-(dirX / len), -(dirZ / len));
+
+    const rig = createVehicleVisual('police', 0x13203d);
+    this.scene.add(rig.root);
+
+    const body = createVehicleBody('police', 1450, this.vehicleMaterial, 0.24, 0.65, false);
+    body.position.set(spawnX, CAR_CENTER_Y, spawnZ);
+    body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), yaw);
+    body.velocity.set((dirX / len) * 8.0, 0, (dirZ / len) * 8.0);
+    this.world.addBody(body);
+
+    const cruiser: PoliceCruiserEntity = {
+      id: `police_cruiser_${++this.policeIdCounter}`,
+      body,
+      rig,
+      pendingImpacts: [],
+      prevVel: new THREE.Vector3(body.velocity.x, body.velocity.y, body.velocity.z),
+      spawnGraceTimer: 1.5,
+      crashCooldown: 0,
+      damageCooldown: 0,
+      hp: 3,
+      sirenBroken: false,
+      disabled: false,
+      driverless: false,
+      deployedOfficerIds: [],
+      wreckCleanupTimer: 0,
+      topSpeed: 15.6 + (this.policeIdCounter % 2) * 1.1, // ~15.6-16.7 m/s (slower than truck's 18 m/s)
+      currentSteer: 0,
+      wheelSpin: 0,
+      stunTimer: 0,
+      flippedTimer: 0,
+      stuckTimer: 0,
+      reverseTimer: 0,
+      reverseSteerDir: 1,
+      backoffTimer: 0,
+      disengaging: false,
+      disengageTimer: 0,
+      strobePhase: Math.random() * Math.PI * 2,
+      speakCooldown: 4.5 + Math.random() * 3.0,
+      officerDeployCooldown: 2.0,
+      pinTimer: 0,
+      activeBubble: null,
+      smokeSpawnAccum: 0,
+    };
+
+    body.addEventListener('collide', (event: CollideEventLike) => {
+      const otherGroup = event.body ? event.body.collisionFilterGroup : 0;
+      if (otherGroup === COLLISION_GROUPS.GROUND) return;
+      const impactSpeed = event.contact
+        ? Math.abs(event.contact.getImpactVelocityAlongNormal())
+        : 0;
+      if (impactSpeed > 2.2) {
+        cruiser.pendingImpacts.push({ otherGroup, impactSpeed });
+      }
+    });
+
+    this.syncMeshToBody(rig.root, body);
+    return cruiser;
+  }
+
+  private despawnPoliceCruiser(index: number): void {
+    const cruiser = this.policeCars[index];
+    this.scene.remove(cruiser.rig.root);
+    this.world.removeBody(cruiser.body);
+    this.policeCars.splice(index, 1);
+  }
+
+  private policeSpeak(
+    cruiser: PoliceCruiserEntity,
+    text: string,
+    duration = 3.4,
+    force = false
+  ): void {
+    if (!force && cruiser.speakCooldown > 0) return;
+    cruiser.speakCooldown = 6.5 + Math.random() * 4.0;
+
+    const bubble: SpeechBubbleSource = {
+      id: `police_bubble_${++this.bubbleCounter}`,
+      text,
+      worldPos: new THREE.Vector3(
+        cruiser.body.position.x,
+        cruiser.body.position.y + 2.2,
+        cruiser.body.position.z
+      ),
+      mood: 'police',
+      ttl: duration,
+      maxTtl: duration,
+    };
+    cruiser.activeBubble = bubble;
+    this.callbacks.onPoliceSpeak?.(bubble);
+  }
+
+  private tryDeployOfficer(
+    cruiser: PoliceCruiserEntity,
+    truckPos: THREE.Vector3,
+    fromWreck: boolean
+  ): void {
+    if (
+      cruiser.officerDeployCooldown > 0 ||
+      cruiser.disengaging ||
+      cruiser.disabled ||
+      cruiser.driverless
+    ) {
+      return;
+    }
+    cruiser.officerDeployCooldown = 25.0;
+
+    // Pick side door facing away from obstacles / slightly toward the truck
+    this.extractBasis(cruiser.body);
+    const toTruckX = truckPos.x - cruiser.body.position.x;
+    const toTruckZ = truckPos.z - cruiser.body.position.z;
+    const sideDot = toTruckX * this.tmpRightXZ.x + toTruckZ * this.tmpRightXZ.z;
+    const sideSign = sideDot >= 0 ? 1 : -1;
+    const doorPos = this.computeDoorWorldPos(cruiser.body, sideSign * 1.6);
+
+    const officerId = this.callbacks.onOfficerDeploy?.(doorPos, truckPos.clone());
+    if (typeof officerId === 'string' && officerId.length > 0) {
+      cruiser.deployedOfficerIds.push(officerId);
+    }
+    this.policeSpeak(
+      cruiser,
+      fromWreck ? 'BAILING OUT! FOOT PURSUIT!' : 'OFFICER ON FOOT! HOLD IT!',
+      3.4,
+      true
+    );
+  }
+
+  private updatePoliceCruisers(
+    dt: number,
+    truckPos: THREE.Vector3,
+    truckVel: THREE.Vector3,
+    truckSpeedKmh: number
+  ): void {
+    for (let i = this.policeCars.length - 1; i >= 0; i--) {
+      const cruiser = this.policeCars[i];
+      const { body, rig } = cruiser;
+
+      if (cruiser.spawnGraceTimer > 0) {
+        cruiser.spawnGraceTimer = Math.max(0, cruiser.spawnGraceTimer - dt);
+      }
+      if (cruiser.crashCooldown > 0) {
+        cruiser.crashCooldown = Math.max(0, cruiser.crashCooldown - dt);
+      }
+      if (cruiser.damageCooldown > 0) {
+        cruiser.damageCooldown = Math.max(0, cruiser.damageCooldown - dt);
+      }
+      if (cruiser.speakCooldown > 0) {
+        cruiser.speakCooldown = Math.max(0, cruiser.speakCooldown - dt);
+      }
+      if (cruiser.officerDeployCooldown > 0) {
+        cruiser.officerDeployCooldown = Math.max(0, cruiser.officerDeployCooldown - dt);
+      }
+      if (cruiser.backoffTimer > 0) {
+        cruiser.backoffTimer = Math.max(0, cruiser.backoffTimer - dt);
+      }
+
+      this.extractBasis(body);
+      const isUpright = this.tmpUp.y > 0.45;
+      const isGrounded = body.position.y < CAR_CENTER_Y + 0.7 && isUpright;
+      const distToTruck = Math.hypot(
+        truckPos.x - body.position.x,
+        truckPos.z - body.position.z
+      );
+
+      // Update roof lightbar strobe & subtle point light
+      cruiser.strobePhase += dt * 16.0;
+      if (rig.redBeaconMat && rig.blueBeaconMat && rig.sirenLight) {
+        if (cruiser.sirenBroken || cruiser.disabled || cruiser.driverless) {
+          rig.redBeaconMat.emissiveIntensity = 0.05;
+          rig.blueBeaconMat.emissiveIntensity = 0.05;
+          rig.sirenLight.intensity = 0;
+        } else if (cruiser.disengaging) {
+          rig.redBeaconMat.emissiveIntensity = 0.2;
+          rig.blueBeaconMat.emissiveIntensity = 0.2;
+          rig.sirenLight.intensity = 0;
+        } else {
+          const redActive = Math.sin(cruiser.strobePhase) >= 0;
+          const pulse = 0.55 + 0.45 * Math.abs(Math.sin(cruiser.strobePhase * 2.0));
+          const litEmissive = 2.4 + 1.0 * Math.abs(Math.sin(cruiser.strobePhase * 2.0));
+          rig.redBeaconMat.emissiveIntensity = redActive ? litEmissive : 0.18;
+          rig.blueBeaconMat.emissiveIntensity = redActive ? 0.18 : litEmissive;
+          rig.sirenLight.color.setHex(redActive ? 0xff1e2d : 0x1e6bff);
+          rig.sirenLight.intensity = 2.4 * pulse;
+        }
+      }
+
+      // Hazard blinkers for disabled/driverless cruisers
+      const hazardIntensity =
+        (cruiser.disabled || cruiser.driverless) &&
+        Math.floor(cruiser.strobePhase * 0.35) % 2 === 0
+          ? 1.45
+          : 0.0;
+      for (const m of rig.hazardMats) {
+        m.emissiveIntensity = hazardIntensity;
+      }
+
+      // Process queued impacts & delta-V
+      let maxImpact = 0;
+      let hitByTruck = false;
+      for (let j = 0; j < cruiser.pendingImpacts.length; j++) {
+        const imp = cruiser.pendingImpacts[j];
+        if (imp.otherGroup === COLLISION_GROUPS.TRUCK) hitByTruck = true;
+        if (imp.impactSpeed > maxImpact) maxImpact = imp.impactSpeed;
+      }
+      cruiser.pendingImpacts.length = 0;
+
+      const deltaV = Math.hypot(
+        body.velocity.x - cruiser.prevVel.x,
+        body.velocity.y - cruiser.prevVel.y,
+        body.velocity.z - cruiser.prevVel.z
+      );
+      cruiser.prevVel.set(body.velocity.x, body.velocity.y, body.velocity.z);
+
+      const hardHit =
+        cruiser.spawnGraceTimer <= 0 &&
+        ((hitByTruck && (maxImpact > 4.2 || deltaV > 4.5)) || deltaV > 6.0);
+
+      if (hardHit) {
+        const intensity = THREE.MathUtils.clamp(
+          Math.max(maxImpact, deltaV) / 12.0,
+          0.35,
+          1.0
+        );
+        if (cruiser.crashCooldown <= 0) {
+          cruiser.crashCooldown = 0.55;
+          this.callbacks.onVehicleCrash?.(
+            new THREE.Vector3(body.position.x, body.position.y, body.position.z),
+            intensity,
+            true
+          );
+          this.emitHoodSmoke(body, rig.hoodLocalZ, true);
+        }
+
+        // Cruiser ram damage (hp = 3 -> siren breaks at hp <= 1 -> disabled at hp <= 0)
+        if (
+          hitByTruck &&
+          !cruiser.disabled &&
+          cruiser.damageCooldown <= 0 &&
+          (maxImpact > 4.5 || deltaV > 4.5)
+        ) {
+          cruiser.damageCooldown = 0.85;
+          cruiser.hp = Math.max(0, cruiser.hp - 1);
+          if (cruiser.hp <= 0) {
+            this.disableCruiser(cruiser, 'CRUISER DISABLED! ENGINE FRIED!');
+          } else if (cruiser.hp <= 1 && !cruiser.sirenBroken) {
+            this.breakCruiserSiren(cruiser, true);
+          }
+        }
+
+        // Very heavy ram stuns cruiser so player can send cops tumbling!
+        if (!cruiser.disabled && !cruiser.driverless && Math.max(maxImpact, deltaV) > 6.5) {
+          cruiser.stunTimer = Math.max(cruiser.stunTimer, 4.5);
+          this.tryDeployOfficer(cruiser, truckPos, true);
+        }
+      }
+
+      // Track flipped cruiser (upside down > 4s disables cruiser!)
+      if (!isUpright) {
+        cruiser.flippedTimer += dt;
+        if (cruiser.flippedTimer > 0.9 && !cruiser.disabled && !cruiser.driverless) {
+          this.tryDeployOfficer(cruiser, truckPos, true);
+        }
+        if (cruiser.flippedTimer > 4.0 && !cruiser.disabled) {
+          this.disableCruiser(cruiser, 'CRUISER TURTLED! WE ARE OUT!');
+        }
+      } else {
+        cruiser.flippedTimer = Math.max(0, cruiser.flippedTimer - dt * 2);
+      }
+
+      // Update active speech bubble TTL & position
+      if (cruiser.activeBubble) {
+        cruiser.activeBubble.ttl -= dt;
+        if (cruiser.activeBubble.ttl <= 0) {
+          cruiser.activeBubble = null;
+        } else {
+          cruiser.activeBubble.worldPos.set(
+            body.position.x,
+            body.position.y + 2.25,
+            body.position.z
+          );
+        }
+      }
+
+      // Disabled or driverless wreck: stops pursuing, emits heavy smoke if disabled, then cleans up cleanly
+      if (cruiser.disabled || cruiser.driverless) {
+        if (body.position.y < CAR_CENTER_Y + 0.75) {
+          const drag = Math.exp(-1.65 * dt);
+          body.velocity.x *= drag;
+          body.velocity.z *= drag;
+        }
+        if (cruiser.disabled) {
+          cruiser.smokeSpawnAccum += dt;
+          if (cruiser.smokeSpawnAccum >= 0.16) {
+            cruiser.smokeSpawnAccum = 0;
+            this.emitHoodSmoke(body, rig.hoodLocalZ, true);
+          }
+        }
+        cruiser.wreckCleanupTimer = Math.max(0, cruiser.wreckCleanupTimer - dt);
+        if (
+          (cruiser.wreckCleanupTimer <= 0 && distToTruck > 38) ||
+          (cruiser.wreckCleanupTimer <= 12 && distToTruck > 85)
+        ) {
+          this.despawnPoliceCruiser(i);
+          continue;
+        }
+        this.syncMeshToBody(rig.root, body);
+        continue;
+      }
+
+      // Handle disengagement & clean despawn (for intact disengaging cruisers)
+      if (cruiser.disengaging) {
+        cruiser.disengageTimer += dt;
+        if (distToTruck > 68 || cruiser.disengageTimer > 12.0) {
+          this.despawnPoliceCruiser(i);
+          continue;
+        }
+      }
+
+      // Light damage smoke if siren is busted (hp === 1)
+      if (cruiser.sirenBroken && cruiser.stunTimer <= 0) {
+        cruiser.smokeSpawnAccum += dt;
+        if (cruiser.smokeSpawnAccum >= 0.42) {
+          cruiser.smokeSpawnAccum = 0;
+          this.emitHoodSmoke(body, rig.hoodLocalZ, true);
+        }
+      }
+
+      // Stunned / tumbling physics
+      if (cruiser.stunTimer > 0) {
+        cruiser.stunTimer = Math.max(0, cruiser.stunTimer - dt);
+        if (body.position.y < CAR_CENTER_Y + 0.75) {
+          const drag = Math.exp(-1.5 * dt);
+          body.velocity.x *= drag;
+          body.velocity.z *= drag;
+        }
+        cruiser.smokeSpawnAccum += dt;
+        if (cruiser.smokeSpawnAccum >= 0.25) {
+          cruiser.smokeSpawnAccum = 0;
+          this.emitHoodSmoke(body, rig.hoodLocalZ, true);
+        }
+        this.syncMeshToBody(rig.root, body);
+        continue;
+      }
+
+      // Pursuit / Disengage Steering Target
+      let targetX: number;
+      let targetZ: number;
+      if (cruiser.disengaging) {
+        // Cruise away from the truck
+        const awayX = body.position.x - truckPos.x;
+        const awayZ = body.position.z - truckPos.z;
+        const awayLen = Math.hypot(awayX, awayZ) || 1;
+        targetX = body.position.x + (awayX / awayLen) * 40;
+        targetZ = body.position.z + (awayZ / awayLen) * 40;
+      } else {
+        // Intercept point slightly ahead of the truck: truckPos + truckVel * 0.6
+        const leadX = THREE.MathUtils.clamp(truckVel.x * 0.6, -11, 11);
+        const leadZ = THREE.MathUtils.clamp(truckVel.z * 0.6, -11, 11);
+        targetX = truckPos.x + leadX;
+        targetZ = truckPos.z + leadZ;
+
+        // Slight flanking separation if 2 police cruisers are close together
+        if (this.policeCars.length > 1) {
+          for (let otherIdx = 0; otherIdx < this.policeCars.length; otherIdx++) {
+            if (otherIdx === i) continue;
+            const other = this.policeCars[otherIdx].body;
+            const sepX = body.position.x - other.position.x;
+            const sepZ = body.position.z - other.position.z;
+            const sepDist = Math.hypot(sepX, sepZ);
+            if (sepDist > 0.01 && sepDist < 7.0) {
+              const push = (7.0 - sepDist) * 1.4;
+              targetX += (sepX / sepDist) * push;
+              targetZ += (sepZ / sepDist) * push;
+            }
+          }
+        }
+      }
+
+      const toTargetX = targetX - body.position.x;
+      const toTargetZ = targetZ - body.position.z;
+      const toTargetLen = Math.hypot(toTargetX, toTargetZ) || 1;
+      const dirX = toTargetX / toTargetLen;
+      const dirZ = toTargetZ / toTargetLen;
+
+      const crossY = this.tmpForwardXZ.z * dirX - this.tmpForwardXZ.x * dirZ;
+      const dot = this.tmpForwardXZ.x * dirX + this.tmpForwardXZ.z * dirZ;
+      const yawError = Math.atan2(crossY, dot);
+
+      // Stuck recovery (reverses briefly if wedged against a house/wall/tree)
+      const horizSpeed = Math.hypot(body.velocity.x, body.velocity.z);
+      const isClosePinning = !cruiser.disengaging && distToTruck < 9.5;
+      if (!isClosePinning && cruiser.backoffTimer <= 0 && horizSpeed < 1.15) {
+        cruiser.stuckTimer += dt;
+        if (cruiser.stuckTimer > 1.35) {
+          cruiser.stuckTimer = 0;
+          cruiser.reverseTimer = 1.05;
+          cruiser.reverseSteerDir = yawError >= 0 ? -1 : 1;
+        }
+      } else {
+        cruiser.stuckTimer = Math.max(0, cruiser.stuckTimer - dt * 2.0);
+      }
+
+      let forwardSpeed =
+        body.velocity.x * this.tmpForwardXZ.x + body.velocity.z * this.tmpForwardXZ.z;
+      let lateralSpeed =
+        body.velocity.x * this.tmpRightXZ.x + body.velocity.z * this.tmpRightXZ.z;
+
+      if (isGrounded) {
+        let targetYawRate = 0;
+        if (cruiser.backoffTimer > 0) {
+          // Brief backoff after slapping a Council Fine
+          const backSpeed = -5.5;
+          forwardSpeed += THREE.MathUtils.clamp(backSpeed - forwardSpeed, -14 * dt, 14 * dt);
+          targetYawRate = 0.6;
+        } else if (cruiser.reverseTimer > 0) {
+          cruiser.reverseTimer = Math.max(0, cruiser.reverseTimer - dt);
+          const revSpeed = -6.0;
+          forwardSpeed += THREE.MathUtils.clamp(revSpeed - forwardSpeed, -14 * dt, 14 * dt);
+          targetYawRate = cruiser.reverseSteerDir * 1.9;
+        } else {
+          // Aggressive pursuit speed, easing slightly when right alongside the truck
+          const turnScale = THREE.MathUtils.clamp(1.0 - Math.abs(yawError) * 0.35, 0.48, 1.0);
+          let desiredSpeed = (cruiser.disengaging ? 12.5 : cruiser.topSpeed) * turnScale;
+          if (!cruiser.disengaging && distToTruck < 6.8 && truckSpeedKmh < 12) {
+            desiredSpeed = Math.min(desiredSpeed, 3.2);
+          }
+
+          const accel = forwardSpeed < desiredSpeed ? 11.5 : 16.0;
+          forwardSpeed += THREE.MathUtils.clamp(
+            desiredSpeed - forwardSpeed,
+            -accel * dt,
+            accel * dt
+          );
+
+          const speedRamp = THREE.MathUtils.smoothstep(Math.abs(forwardSpeed), 0.1, 2.2);
+          targetYawRate = THREE.MathUtils.clamp(yawError * 3.6, -2.8, 2.8) * speedRamp;
+        }
+
+        lateralSpeed *= Math.exp(-8.2 * dt);
+        body.velocity.x =
+          this.tmpForwardXZ.x * forwardSpeed + this.tmpRightXZ.x * lateralSpeed;
+        body.velocity.z =
+          this.tmpForwardXZ.z * forwardSpeed + this.tmpRightXZ.z * lateralSpeed;
+
+        const yawBlend = 1 - Math.exp(-11.0 * dt);
+        body.angularVelocity.y += (targetYawRate - body.angularVelocity.y) * yawBlend;
+
+        this.applyUprightStabilization(body, dt, 12.0, 4.4);
+      }
+
+      // Visual wheel steer & spin (applied via shared instanced wheel renderer)
+      const targetVisualSteer = THREE.MathUtils.clamp(yawError * 0.6, -0.48, 0.48);
+      cruiser.currentSteer +=
+        (targetVisualSteer - cruiser.currentSteer) * (1 - Math.exp(-12 * dt));
+      cruiser.wheelSpin += (forwardSpeed / WHEEL_RADIUS) * dt;
+
+      // Periodic funny megaphone shout while chasing nearby
+      if (!cruiser.disengaging && distToTruck < 45 && cruiser.speakCooldown <= 0) {
+        this.policeSpeak(cruiser, pickRandom(POLICE_PURSUIT_QUOTES), 3.4, false);
+      }
+
+      // On-Foot Officer Deployment when close & truck is slow
+      if (
+        !cruiser.disengaging &&
+        distToTruck < 11.0 &&
+        truckSpeedKmh < 14.0 &&
+        cruiser.officerDeployCooldown <= 0
+      ) {
+        this.tryDeployOfficer(cruiser, truckPos, false);
+      }
+
+      // Council Fine check: pinned within 8.5m while truckSpeedKmh < 8 for 3.0 continuous seconds
+      if (
+        !cruiser.disengaging &&
+        distToTruck < 8.5 &&
+        truckSpeedKmh < 8.0 &&
+        this.globalFineCooldown <= 0
+      ) {
+        cruiser.pinTimer += dt;
+        if (cruiser.pinTimer >= 3.0) {
+          cruiser.pinTimer = 0;
+          this.globalFineCooldown = 12.0;
+          this.callbacks.onCouncilFine?.(75, 'Council Menace Fine');
+          this.policeSpeak(cruiser, "THAT'S A $75 FINE, MATE!", 4.0, true);
+
+          // Nudge cruiser back slightly so gameplay keeps rolling
+          const awayX = body.position.x - truckPos.x;
+          const awayZ = body.position.z - truckPos.z;
+          const awayLen = Math.hypot(awayX, awayZ) || 1;
+          body.velocity.x = (awayX / awayLen) * 6.0;
+          body.velocity.z = (awayZ / awayLen) * 6.0;
+          cruiser.backoffTimer = 1.2;
+        }
+      } else {
+        cruiser.pinTimer = Math.max(0, cruiser.pinTimer - dt * 1.5);
+      }
+
+      this.syncMeshToBody(rig.root, body);
+    }
+  }
+
+  private updatePoliceEvade(dt: number, truckPos: THREE.Vector3): void {
+    let closestActive: PoliceCruiserEntity | null = null;
+    let closestDist = Infinity;
+    let allFar = true;
+
+    for (let i = 0; i < this.policeCars.length; i++) {
+      const c = this.policeCars[i];
+      if (!this.isCruiserPursuing(c)) continue;
+      const d = Math.hypot(
+        c.body.position.x - truckPos.x,
+        c.body.position.z - truckPos.z
+      );
+      if (d < closestDist) {
+        closestDist = d;
+        closestActive = c;
+      }
+      if (d <= 52.0) {
+        allFar = false;
+      }
+    }
+
+    if (!closestActive) {
+      this.evadeTimer = 0;
+      return;
+    }
+
+    if (allFar) {
+      this.evadeTimer += dt;
+      if (this.evadeTimer >= 10.0) {
+        this.evadeTimer = 0;
+        this.hadActivePursuit = false;
+        this.policeDispatchCooldown = 20.0;
+        this.policeSpeak(
+          closestActive,
+          'LOST THE BIN BANDIT! RETURNING TO BASE!',
+          4.2,
+          true
+        );
+        for (let i = 0; i < this.policeCars.length; i++) {
+          this.policeCars[i].disengaging = true;
+        }
+        this.callbacks.onPolicePursuitEnded?.('evaded');
+      }
+    } else {
+      this.evadeTimer = Math.max(0, this.evadeTimer - dt * 2.0);
+    }
+  }
+
+  // =========================================================================
+  // Shared Helpers
+  // =========================================================================
+  private triggerCarHorn(sourceBody: CANNON.Body, truckPos: THREE.Vector3): void {
+    if (this.globalHornCooldown > 0) return;
+    const dist = Math.hypot(
+      sourceBody.position.x - truckPos.x,
+      sourceBody.position.z - truckPos.z
+    );
+    if (dist > HORN_HEAR_RADIUS) return;
+    this.globalHornCooldown = 0.85;
+    this.callbacks.onCarHorn?.();
+  }
+
+  private extractBasis(body: CANNON.Body): void {
+    this.tmpQuat.set(
+      body.quaternion.x,
+      body.quaternion.y,
+      body.quaternion.z,
+      body.quaternion.w
+    );
+    this.tmpForward.copy(LOCAL_FORWARD).applyQuaternion(this.tmpQuat).normalize();
+    this.tmpRight.copy(LOCAL_RIGHT).applyQuaternion(this.tmpQuat).normalize();
+    this.tmpUp.copy(WORLD_UP).applyQuaternion(this.tmpQuat).normalize();
+
+    this.tmpForwardXZ.set(this.tmpForward.x, 0, this.tmpForward.z);
+    if (this.tmpForwardXZ.lengthSq() < 1e-4) {
+      this.tmpForwardXZ.set(0, 0, -1);
+    } else {
+      this.tmpForwardXZ.normalize();
+    }
+    this.tmpRightXZ.set(-this.tmpForwardXZ.z, 0, this.tmpForwardXZ.x).normalize();
+  }
+
+  private applyUprightStabilization(
+    body: CANNON.Body,
+    dt: number,
+    uprightGain: number,
+    dampGain: number
+  ): void {
+    this.tmpTiltAxis.crossVectors(this.tmpUp, WORLD_UP);
+    if (this.tmpTiltAxis.lengthSq() > 1e-6) {
+      body.angularVelocity.x +=
+        (this.tmpTiltAxis.x * uprightGain - body.angularVelocity.x * dampGain) * dt;
+      body.angularVelocity.z +=
+        (this.tmpTiltAxis.z * uprightGain - body.angularVelocity.z * dampGain) * dt;
+    } else {
+      const damp = Math.exp(-dampGain * dt);
+      body.angularVelocity.x *= damp;
+      body.angularVelocity.z *= damp;
+    }
+    body.angularVelocity.x = THREE.MathUtils.clamp(body.angularVelocity.x, -2.5, 2.5);
+    body.angularVelocity.z = THREE.MathUtils.clamp(body.angularVelocity.z, -2.5, 2.5);
+  }
+
+  private computeDoorWorldPos(body: CANNON.Body, sideOffsetX: number): THREE.Vector3 {
+    this.tmpQuat.set(
+      body.quaternion.x,
+      body.quaternion.y,
+      body.quaternion.z,
+      body.quaternion.w
+    );
+    this.tmpVecA.set(sideOffsetX, 0.25, 0).applyQuaternion(this.tmpQuat);
+    // Keep horizontal offset even if vehicle is rolled on its side/roof
+    const horizLen = Math.hypot(this.tmpVecA.x, this.tmpVecA.z);
+    if (horizLen < 0.6) {
+      this.tmpVecB.set(sideOffsetX >= 0 ? 1.5 : -1.5, 0, 0);
+    } else {
+      const scale = Math.abs(sideOffsetX) / horizLen;
+      this.tmpVecB.set(this.tmpVecA.x * scale, 0, this.tmpVecA.z * scale);
+    }
+    return new THREE.Vector3(
+      body.position.x + this.tmpVecB.x,
+      Math.max(0.95, body.position.y + 0.25),
+      body.position.z + this.tmpVecB.z
+    );
+  }
+
+  private isPointOccupiedByVehicle(
+    x: number,
+    z: number,
+    minDist: number,
+    ignoreBody: CANNON.Body | null
+  ): boolean {
+    const minDistSq = minDist * minDist;
+    for (let i = 0; i < this.trafficCars.length; i++) {
+      const b = this.trafficCars[i].body;
+      if (b === ignoreBody) continue;
+      const dx = b.position.x - x;
+      const dz = b.position.z - z;
+      if (dx * dx + dz * dz < minDistSq) return true;
+    }
+    for (let i = 0; i < this.policeCars.length; i++) {
+      const b = this.policeCars[i].body;
+      if (b === ignoreBody) continue;
+      const dx = b.position.x - x;
+      const dz = b.position.z - z;
+      if (dx * dx + dz * dz < minDistSq) return true;
+    }
+    return false;
+  }
+
+  private syncMeshToBody(root: THREE.Group, body: CANNON.Body): void {
+    root.position.set(body.position.x, body.position.y, body.position.z);
+    root.quaternion.set(
+      body.quaternion.x,
+      body.quaternion.y,
+      body.quaternion.z,
+      body.quaternion.w
+    );
+  }
+
+  // =========================================================================
+  // Public API
+  // =========================================================================
+  public update(
+    dt: number,
+    truckPos: THREE.Vector3,
+    truckVel: THREE.Vector3,
+    truckSpeedKmh: number,
+    menace: number
+  ): void {
+    const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
+    this.lastTruckPos.copy(truckPos);
+
+    if (this.globalFineCooldown > 0) {
+      this.globalFineCooldown = Math.max(0, this.globalFineCooldown - safeDt);
+    }
+    if (this.globalHornCooldown > 0) {
+      this.globalHornCooldown = Math.max(0, this.globalHornCooldown - safeDt);
+    }
+    if (this.policeDispatchCooldown > 0) {
+      this.policeDispatchCooldown = Math.max(0, this.policeDispatchCooldown - safeDt);
+    }
+
+    this.updateParkedCars(safeDt, truckPos);
+    this.updateTrafficCars(safeDt, truckPos);
+    this.updatePoliceDispatch(menace, truckPos);
+    this.updatePoliceCruisers(safeDt, truckPos, truckVel, truckSpeedKmh);
+    this.updatePoliceEvade(safeDt, truckPos);
+    this.syncAllVehicleWheels();
+    this.syncAllVehicleContactShadows();
+    this.updateSmokePool(safeDt);
+    this.updateSparkPool(safeDt);
+  }
+
+  public notifyOfficerBinned(entityId: string): void {
+    let targetCruiser: PoliceCruiserEntity | null = null;
+
+    // First try matching the exact cruiser that deployed this officer
+    for (let i = 0; i < this.policeCars.length; i++) {
+      const c = this.policeCars[i];
+      const idx = c.deployedOfficerIds.indexOf(entityId);
+      if (idx !== -1) {
+        c.deployedOfficerIds.splice(idx, 1);
+        targetCruiser = c;
+        break;
+      }
+    }
+
+    // Fallback: closest active cruiser (or closest non-driverless cruiser)
+    if (!targetCruiser) {
+      let bestDistSq = Infinity;
+      for (let i = 0; i < this.policeCars.length; i++) {
+        const c = this.policeCars[i];
+        if (!this.isCruiserPursuing(c)) continue;
+        const dx = c.body.position.x - this.lastTruckPos.x;
+        const dz = c.body.position.z - this.lastTruckPos.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          targetCruiser = c;
+        }
+      }
+    }
+
+    if (!targetCruiser) {
+      let bestDistSq = Infinity;
+      for (let i = 0; i < this.policeCars.length; i++) {
+        const c = this.policeCars[i];
+        if (c.driverless) continue;
+        const dx = c.body.position.x - this.lastTruckPos.x;
+        const dz = c.body.position.z - this.lastTruckPos.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          targetCruiser = c;
+        }
+      }
+    }
+
+    if (targetCruiser) {
+      targetCruiser.driverless = true;
+      targetCruiser.sirenBroken = true;
+      targetCruiser.pinTimer = 0;
+      targetCruiser.wreckCleanupTimer = Math.max(targetCruiser.wreckCleanupTimer, 22.0);
+      this.turnOffCruiserSirenVisuals(targetCruiser);
+    }
+
+    this.checkAllCruisersNeutralized('officers_binned');
+  }
+
+  public getClosestSirenState(
+    truckPos: THREE.Vector3,
+    truckRightDir: THREE.Vector3
+  ): { active: boolean; distance: number; pan: number } {
+    let closest: PoliceCruiserEntity | null = null;
+    let closestDist = Infinity;
+
+    for (let i = 0; i < this.policeCars.length; i++) {
+      const c = this.policeCars[i];
+      if (!this.isCruiserPursuing(c) || c.sirenBroken) continue;
+      const dx = c.body.position.x - truckPos.x;
+      const dz = c.body.position.z - truckPos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < closestDist) {
+        closestDist = dist;
+        closest = c;
+      }
+    }
+
+    if (!closest) {
+      return { active: false, distance: 999, pan: 0 };
+    }
+
+    const dx = closest.body.position.x - truckPos.x;
+    const dz = closest.body.position.z - truckPos.z;
+    const distance = Math.hypot(dx, dz);
+    const pan = THREE.MathUtils.clamp(
+      (dx * truckRightDir.x + dz * truckRightDir.z) / Math.max(distance, 4),
+      -1,
+      1
+    );
+
+    return { active: true, distance, pan };
+  }
+
+  public getActiveBubbles(): SpeechBubbleSource[] {
+    const bubbles: SpeechBubbleSource[] = [];
+    for (let i = 0; i < this.policeCars.length; i++) {
+      const b = this.policeCars[i].activeBubble;
+      if (b && b.ttl > 0) {
+        bubbles.push(b);
+      }
+    }
+    return bubbles;
+  }
+
+  public isPoliceActive(): boolean {
+    for (let i = 0; i < this.policeCars.length; i++) {
+      if (this.isCruiserPursuing(this.policeCars[i])) return true;
+    }
+    return false;
+  }
+
+  public getPolicePositions(): Array<{ x: number; z: number }> {
+    const positions: Array<{ x: number; z: number }> = [];
+    for (let i = 0; i < this.policeCars.length; i++) {
+      const c = this.policeCars[i];
+      if (!this.isCruiserPursuing(c)) continue;
+      const pos = c.body.position;
+      positions.push({ x: pos.x, z: pos.z });
+    }
+    return positions;
+  }
+
+  public getPoliceCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.policeCars.length; i++) {
+      if (this.isCruiserPursuing(this.policeCars[i])) count++;
+    }
+    return count;
+  }
+}

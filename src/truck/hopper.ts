@@ -1,0 +1,1515 @@
+import * as THREE from 'three';
+import {
+  COLLISION_GROUPS,
+  type GrabbableEntity,
+  type GrabbableKind,
+  type HopperManifest,
+  type HopperPassengerHealth,
+  type SpeechBubbleSource,
+  type TruckVisualRig,
+} from '../types';
+
+export interface HopperCallbacks {
+  onPassengerSpeak?: (bubble: SpeechBubbleSource, isPanic: boolean) => void;
+  onCompactOutcome?: (result: {
+    injured: number;
+    incapacitated: number;
+    totalPeople: number;
+    hadNonBin: boolean;
+  }) => void;
+  onOfficerBinned?: (entityId: string) => void;
+}
+
+export interface DropOffResult {
+  jobKind: 'school' | 'hospital';
+  relevantCount: number;
+  escapedCount: number;
+  stuckCount: number;
+  injuredCount: number;
+  incapacitatedCount: number;
+}
+
+type OccupantState =
+  | 'riding'
+  | 'climbing_up'
+  | 'slipping_back'
+  | 'vaulting_out'
+  | 'running_off';
+
+type CompactedMaterialMode = 'rubbish' | 'people' | 'mixed';
+
+interface HopperRubbishPiece {
+  mesh: THREE.Mesh;
+  active: boolean;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  rotVel: THREE.Vector3;
+  radius: number;
+  baseScale: number;
+  age: number;
+}
+
+interface HopperOccupant {
+  entity: GrabbableEntity;
+  isPerson: boolean;
+  health: HopperPassengerHealth;
+  state: OccupantState;
+  localPos: THREE.Vector3;
+  localVel: THREE.Vector3;
+  baseScale: THREE.Vector3;
+  yaw: number;
+  leanX: number;
+  leanZ: number;
+  flailPhase: number;
+  speechTimer: number;
+  activeBubble: SpeechBubbleSource | null;
+  statusHalo: THREE.Group | null;
+  statusHaloKind: 'none' | 'injured' | 'incapacitated';
+  // Climb-out / escape animation fields
+  stateTimer: number;
+  stateDuration: number;
+  startDelay: number;
+  willEscape: boolean;
+  climbStartLocal: THREE.Vector3;
+  climbTargetLocal: THREE.Vector3;
+  vaultWorldPos: THREE.Vector3;
+  vaultWorldVel: THREE.Vector3;
+  runDir: THREE.Vector3;
+  flopTimer: number;
+  runYaw: number;
+}
+
+const RUBBISH_POOL_SIZE = 56;
+const HOPPER_MIN_X = -0.82;
+const HOPPER_MAX_X = 0.82;
+const HOPPER_FLOOR_Y = 1.12;
+const HOPPER_TOP_Y = 2.48;
+const HOPPER_MIN_Z = -0.45;
+const HOPPER_MAX_Z = 2.75;
+
+const QUOTES_RUBBISH_DUMPED = [
+  'EW! GARBAGE IN MY HAIR!',
+  "HEY! DON'T DUMP RUBBISH ON ME!",
+  'MY GOOD SHOES!',
+  'IS THAT A BANANA PEEL ON MY HEAD?!',
+  'GROSS! WATCH THE TRASH!',
+];
+
+const QUOTES_COMPACT_SCREAM = [
+  "WAIT—DON'T COMPACT ME!!",
+  'STOP THE CRUSHER!!',
+  "I'M A PAYING PASSENGER!!",
+  'NOT THE HYDRAULIC PADDLE!!',
+  'HEY! STOP SQUISHING ME!!',
+];
+
+const QUOTES_SMELLY_KID = [
+  'MUM SAID TAKE THE REAL BUS!',
+  'THIS BUS SMELLS WEIRD!',
+  'EW! GARBAGE ON MY BACKPACK!',
+  'IS THAT A ROTTEN FISH?!',
+];
+
+const QUOTES_SMELLY_PATIENT = [
+  'THIS IS NOT A REAL AMBULANCE!',
+  'IT REEKS IN HERE!',
+  'IS THAT A ROTTEN FISH?!',
+  'THE SMELL IS MAKING IT WORSE!',
+];
+
+const QUOTES_SMELLY_LOCAL = [
+  'IT REEKS IN HERE!',
+  'IS THAT A ROTTEN FISH?!',
+  'MY GOOD CLOTHES ARE RUINED!',
+  'GET THIS TRASH OFF ME!',
+];
+
+const QUOTES_RIDE_KID = [
+  'ARE WE THERE YET?!',
+  'THIS BUS SMELLS WEIRD!',
+  'BEST SCHOOL BUS EVER!',
+  'FASTER! BELL RINGS SOON!',
+];
+
+const QUOTES_RIDE_PATIENT = [
+  'FASTER! MY APPENDIX!',
+  'IS THAT THE HOSPITAL YET?!',
+  'OW! WATCH THE SPEED BUMPS!',
+  'I NEED A REAL DOCTOR!',
+];
+
+const QUOTES_RIDE_LOCAL = [
+  'LET ME OUT OF THIS BIN TRUCK!',
+  "YOU'RE IN SO MUCH TROUBLE!",
+  'STOP THIS TRUCK RIGHT NOW!',
+  'I PAY MY RATES FOR THIS?!',
+];
+
+const QUOTES_RIDE_COP = [
+  'LET ME OUT OF THIS BIN TRUCK!',
+  "YOU'RE IN SO MUCH TROUBLE!",
+  'DISPATCH! I AM INSIDE THE HOPPER!',
+  'PULL OVER IMMEDIATELY!',
+];
+
+const QUOTES_ESCAPE_HEALTHY_KID = [
+  'THANKS BUS DRIVER!',
+  'MADE IT BEFORE THE BELL!',
+  'BEST RIDE EVER!',
+];
+
+const QUOTES_ESCAPE_HEALTHY_PATIENT = [
+  'MADE IT TO ER!',
+  'THANKS... I THINK!',
+  'DOCTOR! OVER HERE!',
+];
+
+const QUOTES_ESCAPE_HEALTHY_OTHER = [
+  'FREEDOM!',
+  'NEVER AGAIN!',
+  "I'M CALLING THE MAYOR!",
+];
+
+const QUOTES_ESCAPE_INJURED = [
+  'OUCH... MADE IT!',
+  'MY RIBS... FREEDOM!',
+  'OW! SOMEBODY HELP ME!',
+];
+
+const QUOTES_STUCK_SLIP = [
+  "I CAN'T CLIMB OUT!",
+  'MY LEG!',
+  'TOO SLIPPERY! HELP!',
+  'OW! I SLIPPED BACK IN!',
+];
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function pickRandom<T>(arr: readonly T[]): T {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+function isPersonKind(kind: GrabbableKind): boolean {
+  return (
+    kind === 'local' ||
+    kind === 'police_officer' ||
+    kind === 'school_child' ||
+    kind === 'patient'
+  );
+}
+
+function makeFlatMat(
+  color: number,
+  roughness = 0.8,
+  metalness = 0.05,
+  emissive = 0x000000,
+  emissiveIntensity = 0
+): THREE.MeshStandardMaterial {
+  return new THREE.MeshStandardMaterial({
+    color,
+    roughness,
+    metalness,
+    emissive,
+    emissiveIntensity,
+    flatShading: true,
+  });
+}
+
+function hash3(x: number, y: number, z: number): number {
+  const n = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453;
+  return n - Math.floor(n);
+}
+
+export class HopperContentsManager {
+  private readonly scene: THREE.Scene;
+  private readonly truckRig: TruckVisualRig;
+  private readonly callbacks: HopperCallbacks;
+
+  private readonly rubbishPool: HopperRubbishPiece[] = [];
+  private nextRubbishIdx = 0;
+
+  private readonly occupants: HopperOccupant[] = [];
+  private readonly compactedPeopleBumps: THREE.Group;
+
+  private hasCompactedRubbish = false;
+  private hasCompactedPeople = false;
+  private currentFillMode: CompactedMaterialMode = 'rubbish';
+
+  private readonly prevTruckVel = new THREE.Vector3();
+  private hasPrevVel = false;
+  private elapsed = 0;
+  private globalSpeechCooldown = 0;
+  private bubbleCounter = 0;
+
+  // Scratch vectors / quaternions to minimize per-frame allocations
+  private readonly tmpAccWorld = new THREE.Vector3();
+  private readonly tmpForceLocal = new THREE.Vector3();
+  private readonly tmpInvQuat = new THREE.Quaternion();
+  private readonly tmpWorldPos = new THREE.Vector3();
+  private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly tmpVecA = new THREE.Vector3();
+  private readonly tmpVecB = new THREE.Vector3();
+
+  constructor(
+    scene: THREE.Scene,
+    truckRig: TruckVisualRig,
+    callbacks: HopperCallbacks = {}
+  ) {
+    this.scene = scene;
+    this.truckRig = truckRig;
+    this.callbacks = callbacks;
+
+    this.initRubbishPool();
+    this.compactedPeopleBumps = this.buildCompactedPeopleBumps();
+    this.compactedPeopleBumps.visible = false;
+    this.truckRig.hopperFillMesh.add(this.compactedPeopleBumps);
+
+    // Ensure initial rubbish palette is consistent
+    this.applyCompactedFillPalette('rubbish');
+  }
+
+  private initRubbishPool(): void {
+    const templates: Array<{ geo: THREE.BufferGeometry; color: number; radius: number }> = [
+      // Soda cans
+      { geo: new THREE.CylinderGeometry(0.06, 0.06, 0.16, 6), color: 0xe63946, radius: 0.09 },
+      { geo: new THREE.CylinderGeometry(0.06, 0.06, 0.16, 6), color: 0x00b4d8, radius: 0.09 },
+      { geo: new THREE.CylinderGeometry(0.058, 0.058, 0.15, 6), color: 0x52b788, radius: 0.09 },
+      // Cardboard boxes
+      { geo: new THREE.BoxGeometry(0.24, 0.13, 0.19), color: 0xd4a373, radius: 0.12 },
+      { geo: new THREE.BoxGeometry(0.2, 0.09, 0.24), color: 0xf4a261, radius: 0.11 },
+      // Banana peels
+      { geo: new THREE.ConeGeometry(0.085, 0.24, 5), color: 0xffd60a, radius: 0.1 },
+      // Milk cartons
+      { geo: new THREE.BoxGeometry(0.11, 0.24, 0.11), color: 0xf1faee, radius: 0.11 },
+      // Crumpled bin bags & paper
+      { geo: new THREE.IcosahedronGeometry(0.12, 0), color: 0x2b303a, radius: 0.12 },
+      { geo: new THREE.IcosahedronGeometry(0.1, 0), color: 0xe9ecef, radius: 0.1 },
+      { geo: new THREE.IcosahedronGeometry(0.11, 0), color: 0x6a994e, radius: 0.11 },
+    ];
+
+    const mats = templates.map((t) => makeFlatMat(t.color, 0.82, 0.06));
+
+    for (let i = 0; i < RUBBISH_POOL_SIZE; i++) {
+      const tIdx = i % templates.length;
+      const tpl = templates[tIdx];
+      const mesh = new THREE.Mesh(tpl.geo, mats[tIdx]);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.visible = false;
+      this.truckRig.bodyGroup.add(mesh);
+
+      this.rubbishPool.push({
+        mesh,
+        active: false,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        rotVel: new THREE.Vector3(),
+        radius: tpl.radius,
+        baseScale: 0.9 + (i % 4) * 0.08,
+        age: 0,
+      });
+    }
+  }
+
+  private buildCompactedPeopleBumps(): THREE.Group {
+    const group = new THREE.Group();
+    group.name = 'CompactedPeopleBumps';
+
+    const sneakerMat = makeFlatMat(0xfacc15, 0.7);
+    const soleMat = makeFlatMat(0xf8fafc, 0.8);
+    const capMat = makeFlatMat(0xe63946, 0.72);
+    const denimMat = makeFlatMat(0x2b59c3, 0.85);
+    const slipperMat = makeFlatMat(0xff8fab, 0.82);
+
+    // Protruding yellow sneaker sticking out of mound top
+    const sneaker = new THREE.Group();
+    const shoeUpper = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.28), sneakerMat);
+    const shoeSole = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.04, 0.3), soleMat);
+    shoeSole.position.y = -0.07;
+    sneaker.add(shoeUpper, shoeSole);
+    sneaker.position.set(-0.42, 1.18, -0.55);
+    sneaker.rotation.set(0.65, 0.4, -0.5);
+    group.add(sneaker);
+
+    // Protruding baseball cap
+    const cap = new THREE.Group();
+    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.13, 8), capMat);
+    const brim = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.03, 0.18), capMat);
+    brim.position.set(0, -0.04, 0.16);
+    cap.add(crown, brim);
+    cap.position.set(0.36, 1.22, 0.28);
+    cap.rotation.set(-0.35, -0.8, 0.42);
+    group.add(cap);
+
+    // Protruding denim fabric fold / knee lump
+    const denimBump = new THREE.Mesh(new THREE.DodecahedronGeometry(0.22, 0), denimMat);
+    denimBump.scale.set(1.2, 0.7, 1.1);
+    denimBump.position.set(0.05, 1.24, -0.15);
+    group.add(denimBump);
+
+    // Protruding pink slipper near rear edge
+    const slipper = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.09, 0.28), slipperMat);
+    slipper.position.set(-0.28, 1.15, 0.92);
+    slipper.rotation.set(0.45, 0.9, 0.3);
+    group.add(slipper);
+
+    return group;
+  }
+
+  private buildStatusHalo(kind: 'injured' | 'incapacitated', isChild: boolean): THREE.Group {
+    const halo = new THREE.Group();
+    const headY = isChild ? 0.62 : 0.86;
+
+    if (kind === 'injured') {
+      // Cartoon white head bandage wrap
+      const bandageMat = makeFlatMat(0xf8fafc, 0.88);
+      const band = new THREE.Mesh(
+        new THREE.CylinderGeometry(isChild ? 0.19 : 0.235, isChild ? 0.19 : 0.235, 0.09, 8),
+        bandageMat
+      );
+      band.position.y = isChild ? 0.48 : 0.66;
+      band.rotation.z = 0.14;
+      halo.add(band);
+
+      // Spinning yellow cartoon stars above head
+      const starRing = new THREE.Group();
+      starRing.name = 'SpinningHalo';
+      starRing.position.y = headY + 0.16;
+      const starMat = makeFlatMat(0xfacc15, 0.3, 0.15, 0xf59e0b, 0.9);
+      const starGeo = new THREE.OctahedronGeometry(0.075, 0);
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2;
+        const star = new THREE.Mesh(starGeo, starMat);
+        star.position.set(Math.cos(a) * 0.24, 0, Math.sin(a) * 0.24);
+        starRing.add(star);
+      }
+      halo.add(starRing);
+    } else {
+      // Cartoon red X-halo spinning above squashed occupant
+      const xRing = new THREE.Group();
+      xRing.name = 'SpinningHalo';
+      xRing.position.y = headY + 0.22;
+      const redMat = makeFlatMat(0xef4444, 0.35, 0.1, 0xdc2626, 1.1);
+      for (const offset of [-0.18, 0.18]) {
+        const xGroup = new THREE.Group();
+        xGroup.position.set(offset, 0, 0);
+        const bar1 = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.045, 0.045), redMat);
+        bar1.rotation.z = Math.PI / 4;
+        const bar2 = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.045, 0.045), redMat);
+        bar2.rotation.z = -Math.PI / 4;
+        xGroup.add(bar1, bar2);
+        xRing.add(xGroup);
+      }
+      halo.add(xRing);
+    }
+
+    return halo;
+  }
+
+  private applyStatusVisual(occ: HopperOccupant): void {
+    if (!occ.isPerson) return;
+
+    const desiredKind: 'none' | 'injured' | 'incapacitated' =
+      occ.health === 'healthy' ? 'none' : occ.health;
+
+    if (occ.statusHaloKind !== desiredKind) {
+      if (occ.statusHalo) {
+        occ.entity.mesh.remove(occ.statusHalo);
+        occ.statusHalo = null;
+      }
+      occ.statusHaloKind = desiredKind;
+      if (desiredKind !== 'none') {
+        const isChild = occ.entity.kind === 'school_child';
+        const halo = this.buildStatusHalo(desiredKind, isChild);
+        occ.entity.mesh.add(halo);
+        occ.statusHalo = halo;
+      }
+    }
+
+    // Store health flag in userData so SideJobsManager can sync limb posture cleanly
+    occ.entity.mesh.userData.hopperHealth = occ.health;
+
+    if (occ.health === 'incapacitated') {
+      occ.entity.mesh.scale.set(
+        occ.baseScale.x * 1.15,
+        occ.baseScale.y * 0.38,
+        occ.baseScale.z * 1.15
+      );
+      occ.activeBubble = null;
+    } else if (occ.health === 'injured') {
+      occ.entity.mesh.scale.copy(occ.baseScale);
+    } else {
+      occ.entity.mesh.scale.copy(occ.baseScale);
+    }
+  }
+
+  private applyCompactedFillPalette(mode: CompactedMaterialMode): void {
+    this.currentFillMode = mode;
+    const fillMesh = this.truckRig.hopperFillMesh;
+    const geo = fillMesh.geometry;
+    const pos = geo.getAttribute('position');
+    let colorAttr = geo.getAttribute('color');
+
+    if (!pos) return;
+    if (!colorAttr) {
+      const arr = new Float32Array(pos.count * 3);
+      colorAttr = new THREE.BufferAttribute(arr, 3);
+      geo.setAttribute('color', colorAttr);
+    }
+
+    const rubbishPalette = [
+      new THREE.Color(0x5ea832), // olive / garden green
+      new THREE.Color(0xc49562), // cardboard tan
+      new THREE.Color(0x2f3640), // bin-bag charcoal
+      new THREE.Color(0xe6b822), // bright can yellow
+      new THREE.Color(0x4688d6), // recycling blue
+      new THREE.Color(0xe05246), // red soda can
+      new THREE.Color(0x7c8d62), // earthy olive
+      new THREE.Color(0xd99b52), // kraft box
+    ];
+
+    const peoplePalette = [
+      new THREE.Color(0x2b59c3), // denim blue
+      new THREE.Color(0xfacc15), // bright yellow shirt
+      new THREE.Color(0xc92a3e), // suspicious crimson meatloaf
+      new THREE.Color(0xe85d75), // coral pink blob
+      new THREE.Color(0x14b8a6), // teal sweater fabric
+      new THREE.Color(0xa82438), // deep crimson blob
+      new THREE.Color(0x8b5cf6), // purple hoodie fabric
+      new THREE.Color(0xf28482), // suspicious salmon-coral
+    ];
+
+    const mixedPalette = [
+      new THREE.Color(0x5a8f35), // rubbish olive green
+      new THREE.Color(0xb88b5a), // cardboard brown
+      new THREE.Color(0x2e343d), // bin-bag charcoal
+      new THREE.Color(0x2b59c3), // denim scrap
+      new THREE.Color(0xfacc15), // yellow shirt scrap
+      new THREE.Color(0xd62839), // bright suspicious crimson streak
+      new THREE.Color(0xf06595), // suspicious pink streak
+      new THREE.Color(0x9b5de5), // fabric scrap
+      new THREE.Color(0xc92a3e), // crimson blob
+    ];
+
+    const palette =
+      mode === 'people'
+        ? peoplePalette
+        : mode === 'mixed'
+          ? mixedPalette
+          : rubbishPalette;
+
+    const colors = colorAttr.array as Float32Array;
+    for (let i = 0; i < pos.count; i += 3) {
+      const cx = (pos.getX(i) + pos.getX(i + 1) + pos.getX(i + 2)) / 3;
+      const cy = (pos.getY(i) + pos.getY(i + 1) + pos.getY(i + 2)) / 3;
+      const cz = (pos.getZ(i) + pos.getZ(i + 1) + pos.getZ(i + 2)) / 3;
+      const h = hash3(cx * 3.17, cy * 4.73, cz * 2.31);
+      const col = palette[Math.floor(h * palette.length) % palette.length];
+      for (let k = 0; k < 3; k++) {
+        colors[(i + k) * 3] = col.r;
+        colors[(i + k) * 3 + 1] = col.g;
+        colors[(i + k) * 3 + 2] = col.b;
+      }
+    }
+
+    colorAttr.needsUpdate = true;
+    this.compactedPeopleBumps.visible = mode === 'people' || mode === 'mixed';
+  }
+
+  private refreshCompactedFillMode(): void {
+    const desired: CompactedMaterialMode =
+      this.hasCompactedPeople && this.hasCompactedRubbish
+        ? 'mixed'
+        : this.hasCompactedPeople
+          ? 'people'
+          : 'rubbish';
+    if (desired !== this.currentFillMode) {
+      this.applyCompactedFillPalette(desired);
+    } else {
+      this.compactedPeopleBumps.visible = desired === 'people' || desired === 'mixed';
+    }
+  }
+
+  private triggerOccupantBubble(
+    occ: HopperOccupant,
+    text: string,
+    mood: SpeechBubbleSource['mood'],
+    isPanic: boolean,
+    duration = 3.0
+  ): void {
+    // Incapacitated occupants are completely silent
+    if (occ.health === 'incapacitated') return;
+
+    this.truckRig.root.updateMatrixWorld(true);
+    occ.entity.mesh.getWorldPosition(this.tmpWorldPos);
+    const bubble: SpeechBubbleSource = {
+      id: `hopper_bubble_${++this.bubbleCounter}`,
+      text,
+      worldPos: new THREE.Vector3(
+        this.tmpWorldPos.x,
+        this.tmpWorldPos.y + (occ.entity.kind === 'school_child' ? 0.95 : 1.15),
+        this.tmpWorldPos.z
+      ),
+      mood,
+      ttl: duration,
+      maxTtl: duration,
+    };
+    occ.activeBubble = bubble;
+    this.callbacks.onPassengerSpeak?.(bubble, isPanic);
+  }
+
+  public addRubbishVisuals(count: number): void {
+    const toSpawn = Math.max(0, Math.min(count, RUBBISH_POOL_SIZE));
+    for (let n = 0; n < toSpawn; n++) {
+      // Prefer inactive piece, else recycle round-robin
+      let slot: HopperRubbishPiece | null = null;
+      for (let k = 0; k < RUBBISH_POOL_SIZE; k++) {
+        const idx = (this.nextRubbishIdx + k) % RUBBISH_POOL_SIZE;
+        if (!this.rubbishPool[idx].active) {
+          slot = this.rubbishPool[idx];
+          this.nextRubbishIdx = (idx + 1) % RUBBISH_POOL_SIZE;
+          break;
+        }
+      }
+      if (!slot) {
+        slot = this.rubbishPool[this.nextRubbishIdx];
+        this.nextRubbishIdx = (this.nextRubbishIdx + 1) % RUBBISH_POOL_SIZE;
+      }
+
+      slot.active = true;
+      slot.age = 0;
+      slot.pos.set(
+        (Math.random() - 0.5) * 1.24,
+        2.28 + Math.random() * 0.34,
+        0.05 + Math.random() * 1.95
+      );
+      slot.vel.set(
+        (Math.random() - 0.5) * 1.6,
+        -0.8 - Math.random() * 1.6,
+        (Math.random() - 0.5) * 1.8
+      );
+      slot.rotVel.set(
+        (Math.random() - 0.5) * 11,
+        (Math.random() - 0.5) * 11,
+        (Math.random() - 0.5) * 11
+      );
+      slot.mesh.position.copy(slot.pos);
+      slot.mesh.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+      slot.mesh.scale.setScalar(slot.baseScale);
+      slot.mesh.visible = true;
+    }
+
+    // Disgusted protest bubbles if conscious people are inside the hopper!
+    let protested = 0;
+    for (let i = 0; i < this.occupants.length && protested < 2; i++) {
+      const occ = this.occupants[i];
+      if (!occ.isPerson || occ.state !== 'riding' || occ.health === 'incapacitated') continue;
+      this.triggerOccupantBubble(
+        occ,
+        pickRandom(QUOTES_RUBBISH_DUMPED),
+        occ.entity.kind === 'police_officer' ? 'police' : 'furious',
+        true,
+        3.1
+      );
+      occ.speechTimer = 3.5 + Math.random() * 2.5;
+      protested++;
+    }
+  }
+
+  public addEntity(
+    entity: GrabbableEntity,
+    initialHealth?: HopperPassengerHealth
+  ): void {
+    // Avoid double-adding same entity
+    if (this.occupants.some((o) => o.entity.id === entity.id)) {
+      return;
+    }
+
+    // Park physics body safely away while riding inside the hopper
+    entity.isInHopper = true;
+    entity.isGrabbed = false;
+    entity.body.collisionFilterGroup = COLLISION_GROUPS.GRABBED;
+    entity.body.collisionFilterMask = 0;
+    entity.body.velocity.set(0, 0, 0);
+    entity.body.angularVelocity.set(0, 0, 0);
+    entity.body.force.set(0, 0, 0);
+    entity.body.torque.set(0, 0, 0);
+    entity.body.position.set(0, -60, 0);
+    entity.body.sleep();
+
+    const isPerson = isPersonKind(entity.kind);
+    const health: HopperPassengerHealth =
+      initialHealth ?? (entity.kind === 'patient' ? 'injured' : 'healthy');
+
+    // Re-parent mesh into truckRig.bodyGroup while keeping it clearly visible!
+    this.truckRig.bodyGroup.add(entity.mesh);
+    entity.mesh.visible = true;
+
+    const scaleFactor = isPerson
+      ? entity.kind === 'school_child'
+        ? 1.0
+        : 0.92
+      : 0.78;
+    const baseScale = new THREE.Vector3(scaleFactor, scaleFactor, scaleFactor);
+    entity.mesh.scale.copy(baseScale);
+
+    // Spread occupants cleanly across the open hopper bed
+    const slotIndex = this.occupants.filter((o) => o.state === 'riding').length;
+    const col = slotIndex % 2 === 0 ? -1 : 1;
+    const row = Math.floor(slotIndex / 2) % 3;
+    const localX = clamp(col * 0.34 + (Math.random() - 0.5) * 0.16, -0.58, 0.58);
+    const localZ = clamp(0.45 + row * 0.78 + (Math.random() - 0.5) * 0.25, 0.05, 2.38);
+    const localY = isPerson ? 2.1 : 1.75;
+
+    const occ: HopperOccupant = {
+      entity,
+      isPerson,
+      health,
+      state: 'riding',
+      localPos: new THREE.Vector3(localX, localY, localZ),
+      localVel: new THREE.Vector3((Math.random() - 0.5) * 0.5, -1.2, (Math.random() - 0.5) * 0.5),
+      baseScale,
+      yaw: Math.PI + (Math.random() - 0.5) * 0.7, // Roughly facing rear/camera so player sees faces!
+      leanX: 0,
+      leanZ: 0,
+      flailPhase: Math.random() * Math.PI * 2,
+      speechTimer: 2.8 + Math.random() * 3.0,
+      activeBubble: null,
+      statusHalo: null,
+      statusHaloKind: 'none',
+      stateTimer: 0,
+      stateDuration: 1,
+      startDelay: 0,
+      willEscape: false,
+      climbStartLocal: new THREE.Vector3(),
+      climbTargetLocal: new THREE.Vector3(),
+      vaultWorldPos: new THREE.Vector3(),
+      vaultWorldVel: new THREE.Vector3(),
+      runDir: new THREE.Vector3(),
+      flopTimer: 0,
+      runYaw: 0,
+    };
+
+    this.applyStatusVisual(occ);
+    occ.entity.mesh.position.copy(occ.localPos);
+    occ.entity.mesh.rotation.set(0, occ.yaw, 0);
+
+    this.occupants.push(occ);
+
+    if (entity.kind === 'police_officer') {
+      this.callbacks.onOfficerBinned?.(entity.id);
+    }
+  }
+
+  public onCompactorTriggered(
+    compactedFloor: number,
+    hasRubbish: boolean
+  ): { injured: number; incapacitated: number; totalPeople: number } {
+    const slabTopY = HOPPER_FLOOR_Y + clamp(compactedFloor / 100, 0, 1) * 0.85;
+
+    // 1. Squish loose rubbish downward & absorb ~half of active loose pieces into compacted slab
+    let activeCount = 0;
+    let absorbed = 0;
+    for (let i = 0; i < this.rubbishPool.length; i++) {
+      const p = this.rubbishPool[i];
+      if (!p.active) continue;
+      activeCount++;
+      if (activeCount % 2 === 0) {
+        p.active = false;
+        p.mesh.visible = false;
+        absorbed++;
+      } else {
+        p.pos.y = Math.min(p.pos.y, slabTopY + p.radius + 0.12);
+        p.pos.z = clamp(p.pos.z + 0.55, HOPPER_MIN_Z + p.radius, HOPPER_MAX_Z - p.radius);
+        p.vel.set((Math.random() - 0.5) * 1.4, 0.8 + Math.random() * 1.2, 1.5);
+        p.mesh.scale.set(p.baseScale * 1.15, p.baseScale * 0.65, p.baseScale * 1.15);
+      }
+    }
+
+    if (hasRubbish || activeCount > 0 || absorbed > 0) {
+      this.hasCompactedRubbish = true;
+    }
+
+    // 2. Process people & props inside hopper
+    let injured = 0;
+    let incapacitated = 0;
+    let totalPeople = 0;
+    let hadNonBin = false;
+
+    for (let i = 0; i < this.occupants.length; i++) {
+      const occ = this.occupants[i];
+      if (occ.state !== 'riding' && occ.state !== 'slipping_back') continue;
+
+      if (!occ.entity.isBin) {
+        hadNonBin = true;
+      }
+
+      // Push toward rear (+Z) by the compactor paddle
+      occ.localPos.z = clamp(occ.localPos.z + 0.52, 0.25, HOPPER_MAX_Z - 0.32);
+      occ.localVel.z += 1.6;
+      occ.localVel.y += 1.0;
+
+      if (!occ.isPerson) {
+        occ.baseScale.y = Math.max(0.28, occ.baseScale.y * 0.68);
+        occ.baseScale.x = Math.min(1.15, occ.baseScale.x * 1.08);
+        occ.baseScale.z = Math.min(1.15, occ.baseScale.z * 1.08);
+        occ.entity.mesh.scale.copy(occ.baseScale);
+        continue;
+      }
+
+      totalPeople++;
+      this.hasCompactedPeople = true;
+
+      if (occ.health !== 'incapacitated') {
+        const prevHealth = occ.health;
+        const roll = Math.random();
+
+        if (prevHealth === 'healthy') {
+          if (roll < 0.55) {
+            occ.health = 'injured';
+            injured++;
+          } else if (roll < 0.85) {
+            occ.health = 'incapacitated';
+            incapacitated++;
+          }
+          // Remaining 15% miraculously dodge!
+        } else if (prevHealth === 'injured') {
+          if (roll < 0.5) {
+            occ.health = 'incapacitated';
+            incapacitated++;
+          }
+        }
+
+        // Panicked scream if still conscious; silent if knocked out
+        if (occ.health !== 'incapacitated') {
+          this.triggerOccupantBubble(
+            occ,
+            pickRandom(QUOTES_COMPACT_SCREAM),
+            'panic',
+            true,
+            3.2
+          );
+          occ.speechTimer = 3.6 + Math.random() * 2.2;
+        }
+        this.applyStatusVisual(occ);
+      }
+    }
+
+    // 3. Recolor compacted fill slab dynamically
+    this.refreshCompactedFillMode();
+
+    this.callbacks.onCompactOutcome?.({
+      injured,
+      incapacitated,
+      totalPeople,
+      hadNonBin,
+    });
+
+    return { injured, incapacitated, totalPeople };
+  }
+
+  public attemptDropOff(
+    jobKind: 'school' | 'hospital',
+    truckWorldPos: THREE.Vector3,
+    truckQuat: THREE.Quaternion
+  ): DropOffResult {
+    const targetKind: GrabbableKind = jobKind === 'school' ? 'school_child' : 'patient';
+
+    let relevantCount = 0;
+    let escapedCount = 0;
+    let stuckCount = 0;
+    let injuredCount = 0;
+    let incapacitatedCount = 0;
+
+    let staggerIndex = 0;
+
+    for (let i = 0; i < this.occupants.length; i++) {
+      const occ = this.occupants[i];
+      if (!occ.isPerson || occ.state !== 'riding') continue;
+
+      const isRelevant = occ.entity.kind === targetKind;
+      // Non-relevant locals & cops also try to escape when stopped & honking;
+      // keep non-matching job passengers (e.g., kids at hospital or patients at school) aboard!
+      const isOpportunisticEscaper =
+        occ.entity.kind === 'local' || occ.entity.kind === 'police_officer';
+
+      if (!isRelevant && !isOpportunisticEscaper) continue;
+
+      if (isRelevant) {
+        relevantCount++;
+        if (occ.health === 'injured') injuredCount++;
+        if (occ.health === 'incapacitated') incapacitatedCount++;
+      }
+
+      if (occ.health === 'incapacitated') {
+        // Does not move at all — stays squished inside the hopper!
+        if (isRelevant) stuckCount++;
+        continue;
+      }
+
+      const escapeChance = occ.health === 'healthy' ? 0.9 : 0.45;
+      const willEscape = Math.random() < escapeChance;
+
+      if (isRelevant) {
+        if (willEscape) escapedCount++;
+        else stuckCount++;
+      }
+
+      occ.state = 'climbing_up';
+      occ.willEscape = willEscape;
+      occ.stateTimer = 0;
+      occ.startDelay = staggerIndex * 0.16;
+      occ.stateDuration = willEscape
+        ? 0.52 + Math.random() * 0.24
+        : 0.48 + Math.random() * 0.18;
+      occ.climbStartLocal.copy(occ.localPos);
+      occ.climbTargetLocal.set(
+        clamp(occ.localPos.x, -0.52, 0.52),
+        2.68,
+        2.92
+      );
+      occ.yaw = 0; // Face rearward (+Z) while scrambling over the tailgate
+
+      // Pre-compute run-off direction away from rear of truck
+      const rearDir = this.tmpVecA.set(0, 0, 1).applyQuaternion(truckQuat).normalize();
+      const sideDir = this.tmpVecB.set(1, 0, 0).applyQuaternion(truckQuat).normalize();
+      const lateralSign = staggerIndex % 2 === 0 ? 1 : -1;
+      const spread = lateralSign * (0.45 + Math.random() * 0.65);
+      occ.runDir
+        .copy(rearDir)
+        .addScaledVector(sideDir, spread)
+        .setY(0)
+        .normalize();
+      occ.vaultWorldPos.copy(truckWorldPos);
+
+      staggerIndex++;
+    }
+
+    return {
+      jobKind,
+      relevantCount,
+      escapedCount,
+      stuckCount,
+      injuredCount,
+      incapacitatedCount,
+    };
+  }
+
+  public clearAllAtTip(): void {
+    // Clear loose rubbish pieces
+    for (let i = 0; i < this.rubbishPool.length; i++) {
+      const p = this.rubbishPool[i];
+      p.active = false;
+      p.mesh.visible = false;
+    }
+
+    // Hide & detach all occupants from hopper or scene
+    for (let i = 0; i < this.occupants.length; i++) {
+      const occ = this.occupants[i];
+      if (occ.statusHalo) {
+        occ.entity.mesh.remove(occ.statusHalo);
+        occ.statusHalo = null;
+      }
+      occ.entity.mesh.visible = false;
+      occ.entity.mesh.removeFromParent();
+      occ.activeBubble = null;
+    }
+    this.occupants.length = 0;
+
+    // Reset compacted material composition back to rubbish-only
+    this.hasCompactedRubbish = false;
+    this.hasCompactedPeople = false;
+    this.applyCompactedFillPalette('rubbish');
+  }
+
+  public getManifest(): HopperManifest {
+    let kids = 0;
+    let patients = 0;
+    let locals = 0;
+    let cops = 0;
+    let injuredCount = 0;
+    let incapacitatedCount = 0;
+
+    for (let i = 0; i < this.occupants.length; i++) {
+      const occ = this.occupants[i];
+      if (!occ.isPerson) continue;
+      // Count occupants still riding or stuck inside (exclude those already escaping)
+      const isEscaping =
+        (occ.state === 'climbing_up' && occ.willEscape) ||
+        occ.state === 'vaulting_out' ||
+        occ.state === 'running_off';
+      if (isEscaping) continue;
+
+      if (occ.entity.kind === 'school_child') kids++;
+      else if (occ.entity.kind === 'patient') patients++;
+      else if (occ.entity.kind === 'police_officer') cops++;
+      else if (occ.entity.kind === 'local') locals++;
+
+      if (occ.health === 'injured') injuredCount++;
+      else if (occ.health === 'incapacitated') incapacitatedCount++;
+    }
+
+    return {
+      kids,
+      patients,
+      locals,
+      cops,
+      injuredCount,
+      incapacitatedCount,
+    };
+  }
+
+  public hasRelevantPassengers(jobKind: 'school' | 'hospital'): boolean {
+    const targetKind: GrabbableKind = jobKind === 'school' ? 'school_child' : 'patient';
+    for (let i = 0; i < this.occupants.length; i++) {
+      const occ = this.occupants[i];
+      if (occ.state === 'riding' && occ.entity.kind === targetKind) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  public getActiveBubbles(): SpeechBubbleSource[] {
+    const out: SpeechBubbleSource[] = [];
+    for (let i = 0; i < this.occupants.length; i++) {
+      const b = this.occupants[i].activeBubble;
+      if (b && b.ttl > 0) {
+        out.push(b);
+      }
+    }
+    return out;
+  }
+
+  public update(
+    dt: number,
+    truckVel: THREE.Vector3,
+    truckQuat: THREE.Quaternion,
+    hopperFill: number,
+    compactedFloor: number
+  ): void {
+    const stepDt = clamp(dt, 0.0005, 0.05);
+    this.elapsed += stepDt;
+    if (this.globalSpeechCooldown > 0) {
+      this.globalSpeechCooldown = Math.max(0, this.globalSpeechCooldown - stepDt);
+    }
+
+    // 1. Compute truck acceleration in truck local frame for realistic inertial jostling!
+    if (this.hasPrevVel) {
+      const invDt = 1 / stepDt;
+      this.tmpAccWorld.set(
+        clamp((truckVel.x - this.prevTruckVel.x) * invDt, -28, 28),
+        clamp((truckVel.y - this.prevTruckVel.y) * invDt, -28, 28),
+        clamp((truckVel.z - this.prevTruckVel.z) * invDt, -28, 28)
+      );
+    } else {
+      this.tmpAccWorld.set(0, 0, 0);
+      this.hasPrevVel = true;
+    }
+    this.prevTruckVel.copy(truckVel);
+
+    // Effective acceleration inside non-inertial truck body frame: g - a_truck
+    this.tmpInvQuat.copy(truckQuat).invert();
+    this.tmpForceLocal
+      .set(-this.tmpAccWorld.x, -14.5 - this.tmpAccWorld.y, -this.tmpAccWorld.z)
+      .applyQuaternion(this.tmpInvQuat);
+
+    // Dynamic floor heights based on compacted slab & overall fill
+    const slabSurfaceY = HOPPER_FLOOR_Y + clamp(compactedFloor / 100, 0, 1) * 0.85;
+    const fillSurfaceY = HOPPER_FLOOR_Y + clamp(hopperFill / 100, 0, 1) * 0.92;
+
+    // 2. Step physical rubbish pieces inside the open hopper
+    this.updateRubbishPieces(stepDt, slabSurfaceY);
+
+    // 3. Step visible people & props riding / climbing out of the hopper
+    this.updateOccupants(stepDt, truckQuat, hopperFill, fillSurfaceY);
+  }
+
+  private updateRubbishPieces(dt: number, slabSurfaceY: number): void {
+    const fx = this.tmpForceLocal.x * 0.62;
+    const fy = this.tmpForceLocal.y;
+    const fz = this.tmpForceLocal.z * 0.62;
+
+    for (let i = 0; i < this.rubbishPool.length; i++) {
+      const p = this.rubbishPool[i];
+      if (!p.active) continue;
+
+      p.age += dt;
+      p.vel.x += fx * dt;
+      p.vel.y += fy * dt;
+      p.vel.z += fz * dt;
+
+      // Air drag
+      const drag = Math.max(0, 1 - 1.1 * dt);
+      p.vel.multiplyScalar(drag);
+
+      p.pos.addScaledVector(p.vel, dt);
+
+      const minX = HOPPER_MIN_X + p.radius;
+      const maxX = HOPPER_MAX_X - p.radius;
+      const minZ = HOPPER_MIN_Z + p.radius;
+      const maxZ = HOPPER_MAX_Z - p.radius;
+      // Slight dome bumpiness matching the compacted heap
+      const nx = p.pos.x / 0.82;
+      const nz = (p.pos.z - 1.15) / 1.6;
+      const domeOffset = Math.max(0, 1 - 0.32 * (nx * nx + nz * nz)) * 0.14;
+      const floorY = slabSurfaceY + domeOffset + p.radius;
+
+      // Floor collision & friction
+      if (p.pos.y < floorY) {
+        p.pos.y = floorY;
+        if (p.vel.y < -0.65) {
+          p.vel.y = -p.vel.y * 0.34;
+          p.rotVel.x += (Math.random() - 0.5) * 4;
+          p.rotVel.z += (Math.random() - 0.5) * 4;
+        } else {
+          p.vel.y = 0;
+        }
+        const groundFriction = Math.max(0, 1 - 6.5 * dt);
+        p.vel.x *= groundFriction;
+        p.vel.z *= groundFriction;
+        p.rotVel.multiplyScalar(Math.max(0, 1 - 7.5 * dt));
+
+        // Subtle rolling spin when sliding across heap
+        p.rotVel.z -= p.vel.x * 2.2 * dt;
+        p.rotVel.x += p.vel.z * 2.2 * dt;
+      }
+
+      // Soft upper rim bounce so rubbish stays inside the hopper
+      if (p.pos.y > HOPPER_TOP_Y + 0.15) {
+        p.pos.y = HOPPER_TOP_Y + 0.15;
+        if (p.vel.y > 0) p.vel.y = -p.vel.y * 0.25;
+      }
+
+      // Wall bounces
+      if (p.pos.x < minX) {
+        p.pos.x = minX;
+        p.vel.x = Math.abs(p.vel.x) * 0.38;
+      } else if (p.pos.x > maxX) {
+        p.pos.x = maxX;
+        p.vel.x = -Math.abs(p.vel.x) * 0.38;
+      }
+
+      if (p.pos.z < minZ) {
+        p.pos.z = minZ;
+        p.vel.z = Math.abs(p.vel.z) * 0.38;
+      } else if (p.pos.z > maxZ) {
+        p.pos.z = maxZ;
+        p.vel.z = -Math.abs(p.vel.z) * 0.38;
+      }
+
+      p.mesh.position.copy(p.pos);
+      p.mesh.rotation.x += p.rotVel.x * dt;
+      p.mesh.rotation.y += p.rotVel.y * dt;
+      p.mesh.rotation.z += p.rotVel.z * dt;
+    }
+  }
+
+  private updateOccupants(
+    dt: number,
+    truckQuat: THREE.Quaternion,
+    hopperFill: number,
+    fillSurfaceY: number
+  ): void {
+    const accelX = this.tmpForceLocal.x;
+    const accelZ = this.tmpForceLocal.z;
+    const isSmelly = hopperFill > 12;
+
+    for (let i = this.occupants.length - 1; i >= 0; i--) {
+      const occ = this.occupants[i];
+      occ.flailPhase += dt;
+
+      // Spin cartoon status halo if present
+      if (occ.statusHalo) {
+        const spinner = occ.statusHalo.getObjectByName('SpinningHalo');
+        if (spinner) {
+          spinner.rotation.y += dt * (occ.health === 'injured' ? 4.2 : 2.8);
+        }
+      }
+
+      if (occ.state === 'riding') {
+        this.updateRidingOccupant(occ, dt, accelX, accelZ, fillSurfaceY, isSmelly);
+      } else if (occ.state === 'climbing_up') {
+        this.updateClimbingOccupant(occ, dt, truckQuat);
+      } else if (occ.state === 'slipping_back') {
+        this.updateSlippingOccupant(occ, dt, fillSurfaceY);
+      } else if (occ.state === 'vaulting_out') {
+        this.updateVaultingOccupant(occ, dt);
+      } else if (occ.state === 'running_off') {
+        const finished = this.updateRunningOffOccupant(occ, dt);
+        if (finished) {
+          if (occ.statusHalo) {
+            occ.entity.mesh.remove(occ.statusHalo);
+            occ.statusHalo = null;
+          }
+          occ.entity.mesh.visible = false;
+          occ.entity.mesh.removeFromParent();
+          occ.activeBubble = null;
+          this.occupants.splice(i, 1);
+          continue;
+        }
+      }
+
+      // Age & track active speech bubble in world space
+      if (occ.activeBubble) {
+        occ.activeBubble.ttl -= dt;
+        if (occ.activeBubble.ttl <= 0) {
+          occ.activeBubble = null;
+        } else {
+          occ.entity.mesh.getWorldPosition(this.tmpWorldPos);
+          occ.activeBubble.worldPos.set(
+            this.tmpWorldPos.x,
+            this.tmpWorldPos.y + (occ.entity.kind === 'school_child' ? 0.95 : 1.15),
+            this.tmpWorldPos.z
+          );
+        }
+      }
+    }
+  }
+
+  private updateRidingOccupant(
+    occ: HopperOccupant,
+    dt: number,
+    accelX: number,
+    accelZ: number,
+    fillSurfaceY: number,
+    isSmelly: boolean
+  ): void {
+    // Ensure parent stays truckRig.bodyGroup & visible
+    if (occ.entity.mesh.parent !== this.truckRig.bodyGroup) {
+      this.truckRig.bodyGroup.add(occ.entity.mesh);
+    }
+    occ.entity.mesh.visible = true;
+
+    // Inertial jostling inside hopper
+    const slideFactor = occ.isPerson ? 0.34 : 0.45;
+    occ.localVel.x += accelX * slideFactor * dt;
+    occ.localVel.y += this.tmpForceLocal.y * dt;
+    occ.localVel.z += accelZ * slideFactor * dt;
+
+    occ.localPos.addScaledVector(occ.localVel, dt);
+
+    // Standing height so heads & shoulders clearly peek above the hopper rim!
+    let targetFloorY: number;
+    if (occ.isPerson) {
+      if (occ.health === 'incapacitated') {
+        targetFloorY = Math.max(HOPPER_FLOOR_Y + 0.25, fillSurfaceY + 0.16);
+      } else if (occ.entity.kind === 'school_child') {
+        // Kids stand on a crate/rubbish pile so their caps & backpacks peek clearly over the rim
+        targetFloorY = Math.max(2.02, fillSurfaceY + 0.64);
+      } else {
+        // Adults stand on hopper floor/heap with heads/shoulders peeking over rim
+        targetFloorY = Math.max(2.04, fillSurfaceY + 0.78);
+      }
+    } else {
+      targetFloorY = Math.max(HOPPER_FLOOR_Y + 0.38, fillSurfaceY + 0.32);
+    }
+
+    if (occ.localPos.y < targetFloorY) {
+      occ.localPos.y = targetFloorY;
+      if (occ.localVel.y < -0.9) {
+        occ.localVel.y = -occ.localVel.y * 0.25;
+      } else {
+        occ.localVel.y = 0;
+      }
+      const floorDamp = Math.max(0, 1 - 6.8 * dt);
+      occ.localVel.x *= floorDamp;
+      occ.localVel.z *= floorDamp;
+    }
+
+    if (occ.localPos.y > HOPPER_TOP_Y + 0.45) {
+      occ.localPos.y = HOPPER_TOP_Y + 0.45;
+      if (occ.localVel.y > 0) occ.localVel.y = 0;
+    }
+
+    const padX = occ.isPerson ? 0.26 : 0.28;
+    const padZ = occ.isPerson ? 0.28 : 0.32;
+    if (occ.localPos.x < HOPPER_MIN_X + padX) {
+      occ.localPos.x = HOPPER_MIN_X + padX;
+      occ.localVel.x = Math.abs(occ.localVel.x) * 0.3;
+    } else if (occ.localPos.x > HOPPER_MAX_X - padX) {
+      occ.localPos.x = HOPPER_MAX_X - padX;
+      occ.localVel.x = -Math.abs(occ.localVel.x) * 0.3;
+    }
+    if (occ.localPos.z < HOPPER_MIN_Z + padZ) {
+      occ.localPos.z = HOPPER_MIN_Z + padZ;
+      occ.localVel.z = Math.abs(occ.localVel.z) * 0.3;
+    } else if (occ.localPos.z > HOPPER_MAX_Z - padZ) {
+      occ.localPos.z = HOPPER_MAX_Z - padZ;
+      occ.localVel.z = -Math.abs(occ.localVel.z) * 0.3;
+    }
+
+    // Smooth leaning with driving inertia
+    const targetLeanZ = clamp(-accelX * 0.025, -0.35, 0.35);
+    const targetLeanX = clamp(accelZ * 0.025, -0.35, 0.35);
+    occ.leanX += (targetLeanX - occ.leanX) * Math.min(1, dt * 8);
+    occ.leanZ += (targetLeanZ - occ.leanZ) * Math.min(1, dt * 8);
+
+    // Apply transform to mesh (always overwriting so it stays locked in hopper!)
+    if (occ.isPerson) {
+      if (occ.health === 'incapacitated') {
+        occ.entity.mesh.position.copy(occ.localPos);
+        this.tmpEuler.set(0.35 + occ.leanX * 0.4, occ.yaw, 1.28 + occ.leanZ * 0.4, 'YXZ');
+        occ.entity.mesh.quaternion.setFromEuler(this.tmpEuler);
+      } else if (occ.health === 'injured') {
+        const wobble = Math.sin(occ.flailPhase * 4.5) * 0.06;
+        occ.entity.mesh.position.set(
+          occ.localPos.x,
+          occ.localPos.y + Math.abs(Math.sin(occ.flailPhase * 3.2)) * 0.04,
+          occ.localPos.z
+        );
+        this.tmpEuler.set(0.28 + occ.leanX + wobble, occ.yaw, 0.24 + occ.leanZ, 'YXZ');
+        occ.entity.mesh.quaternion.setFromEuler(this.tmpEuler);
+      } else {
+        const bob = Math.abs(Math.sin(occ.flailPhase * 7.5)) * 0.08;
+        const wiggle = Math.sin(occ.flailPhase * 9.5) * 0.09;
+        occ.entity.mesh.position.set(
+          occ.localPos.x,
+          occ.localPos.y + bob,
+          occ.localPos.z
+        );
+        this.tmpEuler.set(occ.leanX + wiggle * 0.5, occ.yaw + wiggle * 0.6, occ.leanZ + wiggle, 'YXZ');
+        occ.entity.mesh.quaternion.setFromEuler(this.tmpEuler);
+      }
+
+      // Ongoing commentary while riding!
+      if (occ.health !== 'incapacitated') {
+        occ.speechTimer -= dt;
+        if (occ.speechTimer <= 0 && this.globalSpeechCooldown <= 0) {
+          occ.speechTimer = 4.5 + Math.random() * 4.5;
+          this.globalSpeechCooldown = 2.4;
+          const { text, mood, isPanic } = this.pickRidingQuote(occ.entity.kind, isSmelly);
+          this.triggerOccupantBubble(occ, text, mood, isPanic, 3.0);
+        }
+      }
+    } else {
+      occ.entity.mesh.position.copy(occ.localPos);
+      this.tmpEuler.set(0.22 + occ.leanX, occ.yaw, 0.18 + occ.leanZ, 'YXZ');
+      occ.entity.mesh.quaternion.setFromEuler(this.tmpEuler);
+    }
+  }
+
+  private pickRidingQuote(
+    kind: GrabbableKind,
+    isSmelly: boolean
+  ): { text: string; mood: SpeechBubbleSource['mood']; isPanic: boolean } {
+    if (isSmelly && Math.random() < 0.65) {
+      if (kind === 'school_child') {
+        return { text: pickRandom(QUOTES_SMELLY_KID), mood: 'annoyed', isPanic: false };
+      }
+      if (kind === 'patient') {
+        return { text: pickRandom(QUOTES_SMELLY_PATIENT), mood: 'panic', isPanic: true };
+      }
+      return {
+        text: pickRandom(QUOTES_SMELLY_LOCAL),
+        mood: kind === 'police_officer' ? 'police' : 'furious',
+        isPanic: false,
+      };
+    }
+
+    if (kind === 'school_child') {
+      return { text: pickRandom(QUOTES_RIDE_KID), mood: 'cheer', isPanic: false };
+    }
+    if (kind === 'patient') {
+      return { text: pickRandom(QUOTES_RIDE_PATIENT), mood: 'panic', isPanic: true };
+    }
+    if (kind === 'police_officer') {
+      return { text: pickRandom(QUOTES_RIDE_COP), mood: 'police', isPanic: false };
+    }
+    return { text: pickRandom(QUOTES_RIDE_LOCAL), mood: 'furious', isPanic: false };
+  }
+
+  private updateClimbingOccupant(
+    occ: HopperOccupant,
+    dt: number,
+    truckQuat: THREE.Quaternion
+  ): void {
+    if (occ.startDelay > 0) {
+      occ.startDelay -= dt;
+      occ.entity.mesh.position.copy(occ.localPos);
+      this.tmpEuler.set(occ.leanX, occ.yaw, occ.leanZ, 'YXZ');
+      occ.entity.mesh.quaternion.setFromEuler(this.tmpEuler);
+      return;
+    }
+
+    occ.stateTimer += dt;
+    const t = clamp(occ.stateTimer / occ.stateDuration, 0, 1);
+    const ease = t * t * (3 - 2 * t);
+
+    // Scramble up toward the rear tailgate rim
+    const maxReach = occ.willEscape ? 1.0 : 0.78;
+    const prog = ease * maxReach;
+    occ.localPos.lerpVectors(occ.climbStartLocal, occ.climbTargetLocal, prog);
+    const scrambleWobble = Math.sin(this.elapsed * 22 + occ.flailPhase) * 0.14;
+
+    occ.entity.mesh.position.copy(occ.localPos);
+    this.tmpEuler.set(0.32 + scrambleWobble * 0.5, occ.yaw, scrambleWobble, 'YXZ');
+    occ.entity.mesh.quaternion.setFromEuler(this.tmpEuler);
+
+    if (t >= 1) {
+      if (occ.willEscape) {
+        // Vault over the rear tailgate into world space!
+        this.truckRig.root.updateMatrixWorld(true);
+        occ.entity.mesh.getWorldPosition(occ.vaultWorldPos);
+        this.scene.add(occ.entity.mesh);
+        occ.entity.mesh.position.copy(occ.vaultWorldPos);
+
+        const rearWorldDir = this.tmpVecA
+          .set(0, 0, 1)
+          .applyQuaternion(truckQuat)
+          .normalize();
+        const lateralSpeed = (Math.random() - 0.5) * 2.6;
+        const sideWorldDir = this.tmpVecB
+          .set(1, 0, 0)
+          .applyQuaternion(truckQuat)
+          .normalize();
+
+        const outwardSpeed = occ.health === 'healthy' ? 4.4 : 3.2;
+        occ.vaultWorldVel.set(
+          rearWorldDir.x * outwardSpeed + sideWorldDir.x * lateralSpeed,
+          occ.health === 'healthy' ? 3.8 : 2.3,
+          rearWorldDir.z * outwardSpeed + sideWorldDir.z * lateralSpeed
+        );
+
+        occ.state = 'vaulting_out';
+        occ.stateTimer = 0;
+        occ.stateDuration = 0.65;
+        occ.runYaw = Math.atan2(occ.runDir.x, occ.runDir.z);
+      } else {
+        // Slip back down onto the rubbish heap groaning!
+        occ.state = 'slipping_back';
+        occ.stateTimer = 0;
+        occ.stateDuration = 0.45;
+        occ.climbStartLocal.copy(occ.localPos);
+        occ.climbTargetLocal.set(
+          clamp(occ.localPos.x, -0.55, 0.55),
+          2.02,
+          1.95
+        );
+        this.triggerOccupantBubble(
+          occ,
+          pickRandom(QUOTES_STUCK_SLIP),
+          'panic',
+          true,
+          3.2
+        );
+      }
+    }
+  }
+
+  private updateSlippingOccupant(
+    occ: HopperOccupant,
+    dt: number,
+    fillSurfaceY: number
+  ): void {
+    occ.stateTimer += dt;
+    const t = clamp(occ.stateTimer / occ.stateDuration, 0, 1);
+    const ease = t * t; // accelerating slide down
+
+    occ.climbTargetLocal.y = Math.max(2.02, fillSurfaceY + 0.68);
+    occ.localPos.lerpVectors(occ.climbStartLocal, occ.climbTargetLocal, ease);
+
+    occ.entity.mesh.position.copy(occ.localPos);
+    this.tmpEuler.set(-0.65 * Math.sin(t * Math.PI), occ.yaw, 0.45 * Math.sin(t * Math.PI), 'YXZ');
+    occ.entity.mesh.quaternion.setFromEuler(this.tmpEuler);
+
+    if (t >= 1) {
+      occ.state = 'riding';
+      occ.localVel.set(0, -1.0, -0.8);
+      occ.speechTimer = 3.5 + Math.random() * 2.5;
+    }
+  }
+
+  private updateVaultingOccupant(occ: HopperOccupant, dt: number): void {
+    occ.stateTimer += dt;
+    occ.vaultWorldVel.y -= 14.5 * dt;
+    occ.vaultWorldPos.addScaledVector(occ.vaultWorldVel, dt);
+
+    const groundY = occ.entity.kind === 'school_child' ? 0.62 : 0.85;
+    occ.entity.mesh.position.copy(occ.vaultWorldPos);
+
+    if (occ.health === 'injured') {
+      this.tmpEuler.set(occ.stateTimer * 5.2, occ.runYaw, 0.55, 'YXZ');
+    } else {
+      this.tmpEuler.set(0.35 * Math.sin(occ.stateTimer * 7), occ.runYaw, 0, 'YXZ');
+    }
+    occ.entity.mesh.quaternion.setFromEuler(this.tmpEuler);
+
+    if (occ.vaultWorldPos.y <= groundY) {
+      occ.vaultWorldPos.y = groundY;
+      occ.entity.mesh.position.copy(occ.vaultWorldPos);
+      occ.state = 'running_off';
+      occ.stateTimer = 0;
+      occ.stateDuration = 2.4;
+      occ.flopTimer = occ.health === 'injured' ? 0.42 : 0;
+
+      if (occ.health === 'injured') {
+        this.triggerOccupantBubble(
+          occ,
+          pickRandom(QUOTES_ESCAPE_INJURED),
+          'annoyed',
+          false,
+          2.6
+        );
+      } else if (occ.entity.kind === 'school_child') {
+        this.triggerOccupantBubble(
+          occ,
+          pickRandom(QUOTES_ESCAPE_HEALTHY_KID),
+          'cheer',
+          false,
+          2.6
+        );
+      } else if (occ.entity.kind === 'patient') {
+        this.triggerOccupantBubble(
+          occ,
+          pickRandom(QUOTES_ESCAPE_HEALTHY_PATIENT),
+          'cheer',
+          false,
+          2.6
+        );
+      } else {
+        this.triggerOccupantBubble(
+          occ,
+          pickRandom(QUOTES_ESCAPE_HEALTHY_OTHER),
+          'cheer',
+          false,
+          2.6
+        );
+      }
+    }
+  }
+
+  private updateRunningOffOccupant(occ: HopperOccupant, dt: number): boolean {
+    occ.stateTimer += dt;
+    const groundY = occ.entity.kind === 'school_child' ? 0.62 : 0.85;
+
+    if (occ.flopTimer > 0) {
+      // Brief comedic flop on the pavement before limping off
+      occ.flopTimer -= dt;
+      occ.entity.mesh.position.set(occ.vaultWorldPos.x, groundY * 0.55, occ.vaultWorldPos.z);
+      this.tmpEuler.set(1.15, occ.runYaw, 0.4, 'YXZ');
+      occ.entity.mesh.quaternion.setFromEuler(this.tmpEuler);
+    } else {
+      const runSpeed = occ.health === 'injured' ? 2.1 : 4.2;
+      occ.vaultWorldPos.x += occ.runDir.x * runSpeed * dt;
+      occ.vaultWorldPos.z += occ.runDir.z * runSpeed * dt;
+      const bounce = Math.abs(Math.sin(occ.stateTimer * (occ.health === 'injured' ? 7 : 13))) * 0.16;
+      occ.entity.mesh.position.set(occ.vaultWorldPos.x, groundY + bounce, occ.vaultWorldPos.z);
+
+      const limpTilt = occ.health === 'injured' ? 0.25 + Math.sin(occ.stateTimer * 7) * 0.14 : 0;
+      this.tmpEuler.set(0.12, occ.runYaw, limpTilt, 'YXZ');
+      occ.entity.mesh.quaternion.setFromEuler(this.tmpEuler);
+    }
+
+    // Smoothly shrink/fade cleanly in the final 0.55s
+    const timeLeft = occ.stateDuration - occ.stateTimer;
+    if (timeLeft < 0.55) {
+      const s = clamp(timeLeft / 0.55, 0.01, 1);
+      occ.entity.mesh.scale.copy(occ.baseScale).multiplyScalar(s);
+    }
+
+    return occ.stateTimer >= occ.stateDuration;
+  }
+}

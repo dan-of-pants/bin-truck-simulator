@@ -1,0 +1,1937 @@
+import * as THREE from 'three';
+import * as CANNON from 'cannon-es';
+import {
+  COLLISION_GROUPS,
+  type GrabbableEntity,
+  type SuburbLayout,
+} from '../types';
+import { mergeStaticChildren } from '../utils/optimize';
+
+export interface SpecialsCallbacks {
+  onHydrantErupt?: (pos: THREE.Vector3) => void;
+  onHydrantLaunch?: (pos: THREE.Vector3) => void;
+  onTrampolineBoing?: (pos: THREE.Vector3, isTruck: boolean) => void;
+  onBbqExplode?: (pos: THREE.Vector3) => void;
+  onIbisSquawk?: (pos: THREE.Vector3) => void;
+  onIbisHoppered?: (entity: GrabbableEntity) => void;
+}
+
+const PROP_COLLISION_MASK =
+  COLLISION_GROUPS.GROUND |
+  COLLISION_GROUPS.TRUCK |
+  COLLISION_GROUPS.PROP |
+  COLLISION_GROUPS.LOCAL |
+  COLLISION_GROUPS.STATIC |
+  COLLISION_GROUPS.VEHICLE |
+  COLLISION_GROUPS.DEBRIS;
+
+const WORLD_BOUND = 116;
+
+interface CollideEventLike {
+  body: CANNON.Body;
+  contact: CANNON.ContactEquation;
+}
+
+// --- 1. Hydrants ---
+interface HydrantRecord {
+  pos: THREE.Vector3;
+  root: THREE.Group;
+  capGroup: THREE.Group;
+  geyserGroup: THREE.Group;
+  outerJet: THREE.Mesh;
+  innerJet: THREE.Mesh;
+  crownSplash: THREE.Mesh;
+  puddleRing: THREE.Mesh;
+  erupted: boolean;
+  geyserTimer: number;
+  launchCooldown: number;
+  dropletAccum: number;
+  capFlying: boolean;
+  capPos: THREE.Vector3;
+  capVel: THREE.Vector3;
+  capRotVel: THREE.Vector3;
+  capAge: number;
+}
+
+interface WaterDroplet {
+  matIdx: number;
+  instanceIdx: number;
+  active: boolean;
+  pos: THREE.Vector3;
+  scale: number;
+  vel: THREE.Vector3;
+  age: number;
+  maxAge: number;
+}
+
+// --- 2. Trampolines ---
+interface TrampolineRecord {
+  pos: THREE.Vector3;
+  radius: number;
+  matGroup: THREE.Group;
+  boingTime: number;
+  boingDuration: number;
+}
+
+// --- 4. Explosive Gas BBQs ---
+interface BbqRecord {
+  entity: GrabbableEntity;
+  hoodGroup: THREE.Group;
+  bottleMesh: THREE.Object3D;
+  scorchTargets: THREE.Mesh[];
+  exploded: boolean;
+  pendingExplode: boolean;
+  chainDelay: number;
+  armedFromYeet: boolean;
+  smokeTimer: number;
+  smokeAccum: number;
+}
+
+interface ExplosionVisual {
+  root: THREE.Group;
+  coreMesh: THREE.Mesh;
+  midMesh: THREE.Mesh;
+  outerMesh: THREE.Mesh;
+  ringMesh: THREE.Mesh;
+  coreMat: THREE.MeshBasicMaterial;
+  midMat: THREE.MeshStandardMaterial;
+  outerMat: THREE.MeshStandardMaterial;
+  ringMat: THREE.MeshBasicMaterial;
+  active: boolean;
+  age: number;
+  duration: number;
+}
+
+interface SmokePuff {
+  matIdx: number;
+  instanceIdx: number;
+  active: boolean;
+  pos: THREE.Vector3;
+  rot: THREE.Euler;
+  scale: number;
+  vel: THREE.Vector3;
+  age: number;
+  maxAge: number;
+  startScale: number;
+  endScale: number;
+}
+
+// --- 5. Bin Chickens (Australian White Ibises) ---
+type IbisState = 'strut' | 'peck' | 'flee' | 'grabbed' | 'tumbled' | 'hoppered';
+
+interface IbisRig {
+  root: THREE.Group;
+  neckPivot: THREE.Group;
+  leftWingPivot: THREE.Group;
+  rightWingPivot: THREE.Group;
+  leftLegPivot: THREE.Group;
+  rightLegPivot: THREE.Group;
+}
+
+interface IbisRecord {
+  entity: GrabbableEntity;
+  rig: IbisRig;
+  homePos: THREE.Vector3;
+  targetPos: THREE.Vector3;
+  state: IbisState;
+  stateTimer: number;
+  tumbleTimer: number;
+  squawkCooldown: number;
+  hopCooldown: number;
+  animTime: number;
+  yaw: number;
+}
+
+function flatMat(
+  color: number,
+  roughness = 0.78,
+  metalness = 0.08
+): THREE.MeshStandardMaterial {
+  return new THREE.MeshStandardMaterial({
+    color,
+    roughness,
+    metalness,
+    flatShading: true,
+  });
+}
+
+function wrapAngleRad(angle: number): number {
+  let a = (angle + Math.PI) % (Math.PI * 2);
+  if (a < 0) a += Math.PI * 2;
+  return a - Math.PI;
+}
+
+function lerpAngle(current: number, target: number, t: number): number {
+  const diff = wrapAngleRad(target - current);
+  return current + diff * t;
+}
+
+export class SuburbanSpecialsManager {
+  private readonly scene: THREE.Scene;
+  private readonly world: CANNON.World;
+  private readonly propMaterial: CANNON.Material;
+  private readonly callbacks: SpecialsCallbacks;
+
+  private readonly grabbables: GrabbableEntity[] = [];
+  private readonly hydrants: HydrantRecord[] = [];
+  private readonly waterDroplets: WaterDroplet[] = [];
+  private readonly dropletInstancedMeshes: THREE.InstancedMesh[] = [];
+  private readonly dropletActiveCounts: number[] = [0, 0];
+  private readonly dropletDirty: boolean[] = [false, false];
+  private nextDropletIndex = 0;
+
+  private readonly trampolines: TrampolineRecord[] = [];
+  private readonly trampolineBodyCooldowns = new Map<number, number>();
+
+  private readonly bbqs: BbqRecord[] = [];
+  private readonly pendingBbqExplosions: BbqRecord[] = [];
+  private readonly explosionPool: ExplosionVisual[] = [];
+  private nextExplosionIndex = 0;
+  private readonly smokePool: SmokePuff[] = [];
+  private readonly smokeInstancedMeshes: THREE.InstancedMesh[] = [];
+  private readonly smokeActiveCounts: number[] = [0, 0, 0, 0];
+  private readonly smokeDirty: boolean[] = [false, false, false, false];
+  private nextSmokeIndex = 0;
+  private readonly scorchedMat: THREE.MeshStandardMaterial;
+
+  private readonly ibises: IbisRecord[] = [];
+
+  private elapsed = 0;
+
+  // Scratch vectors to avoid per-frame allocations
+  private readonly tmpVecA = new THREE.Vector3();
+  private readonly tmpVecB = new THREE.Vector3();
+  private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpEuler = new THREE.Euler();
+  private readonly tmpScale = new THREE.Vector3();
+  private readonly tmpMat4 = new THREE.Matrix4();
+  private readonly identityQuat = new THREE.Quaternion();
+  private readonly zeroMat4 = new THREE.Matrix4().makeScale(0, 0, 0);
+
+  constructor(
+    scene: THREE.Scene,
+    world: CANNON.World,
+    layout: SuburbLayout,
+    propMaterial: CANNON.Material,
+    callbacks: SpecialsCallbacks = {}
+  ) {
+    this.scene = scene;
+    this.world = world;
+    this.propMaterial = propMaterial;
+    this.callbacks = callbacks;
+
+    this.scorchedMat = flatMat(0x1f2226, 0.95, 0.05);
+
+    this.initParticlePools();
+    this.spawnFireHydrants();
+    this.spawnTrampolines();
+    this.spawnGasBbqs(layout);
+    this.spawnBinChickens();
+  }
+
+  public getGrabbables(): GrabbableEntity[] {
+    return this.grabbables;
+  }
+
+  // =========================================================================
+  // Particle & Explosion Pools
+  // =========================================================================
+
+  private initParticlePools(): void {
+    // Water droplet pool for erupting fire hydrants (2 InstancedMeshes sharing 2 blue/white materials)
+    const dropletGeo = new THREE.IcosahedronGeometry(0.16, 0);
+    const dropletMats = [
+      new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        roughness: 0.2,
+        metalness: 0.05,
+        flatShading: true,
+      }),
+      new THREE.MeshStandardMaterial({
+        color: 0xe0f2fe,
+        roughness: 0.25,
+        metalness: 0.02,
+        flatShading: true,
+      }),
+    ];
+    const perDropletMat = 42;
+    for (let m = 0; m < 2; m++) {
+      const im = new THREE.InstancedMesh(dropletGeo, dropletMats[m], perDropletMat);
+      im.castShadow = false;
+      im.receiveShadow = false;
+      im.frustumCulled = false;
+      im.visible = false;
+      for (let j = 0; j < perDropletMat; j++) {
+        im.setMatrixAt(j, this.zeroMat4);
+      }
+      im.instanceMatrix.needsUpdate = true;
+      this.scene.add(im);
+      this.dropletInstancedMeshes.push(im);
+    }
+    const dropletAssigned = [0, 0];
+    for (let i = 0; i < 84; i++) {
+      const matIdx = i % 2;
+      const instanceIdx = dropletAssigned[matIdx]++;
+      this.waterDroplets.push({
+        matIdx,
+        instanceIdx,
+        active: false,
+        pos: new THREE.Vector3(),
+        scale: 1,
+        vel: new THREE.Vector3(),
+        age: 0,
+        maxAge: 1,
+      });
+    }
+
+    // Cartoon fireball pool (4 simultaneous explosions)
+    const coreGeo = new THREE.IcosahedronGeometry(0.95, 0);
+    const midGeo = new THREE.IcosahedronGeometry(1.35, 1);
+    const outerGeo = new THREE.IcosahedronGeometry(1.7, 1);
+    const ringGeo = new THREE.RingGeometry(0.8, 1.35, 18);
+    ringGeo.rotateX(-Math.PI / 2);
+
+    for (let i = 0; i < 4; i++) {
+      const root = new THREE.Group();
+      root.visible = false;
+
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: 0xfffbeb,
+        transparent: true,
+        opacity: 0.95,
+      });
+      const midMat = new THREE.MeshStandardMaterial({
+        color: 0xfacc15,
+        emissive: 0xf59e0b,
+        emissiveIntensity: 0.85,
+        roughness: 0.4,
+        flatShading: true,
+        transparent: true,
+        opacity: 0.92,
+      });
+      const outerMat = new THREE.MeshStandardMaterial({
+        color: 0xf97316,
+        emissive: 0xea580c,
+        emissiveIntensity: 0.7,
+        roughness: 0.55,
+        flatShading: true,
+        transparent: true,
+        opacity: 0.85,
+      });
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: 0xfde047,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.85,
+      });
+
+      const coreMesh = new THREE.Mesh(coreGeo, coreMat);
+      const midMesh = new THREE.Mesh(midGeo, midMat);
+      const outerMesh = new THREE.Mesh(outerGeo, outerMat);
+      const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+      coreMesh.castShadow = false;
+      coreMesh.receiveShadow = false;
+      midMesh.castShadow = false;
+      midMesh.receiveShadow = false;
+      outerMesh.castShadow = false;
+      outerMesh.receiveShadow = false;
+      ringMesh.castShadow = false;
+      ringMesh.receiveShadow = false;
+      ringMesh.position.y = 0.08;
+
+      root.add(outerMesh, midMesh, coreMesh, ringMesh);
+      this.scene.add(root);
+
+      this.explosionPool.push({
+        root,
+        coreMesh,
+        midMesh,
+        outerMesh,
+        ringMesh,
+        coreMat,
+        midMat,
+        outerMat,
+        ringMat,
+        active: false,
+        age: 0,
+        duration: 0.95,
+      });
+    }
+
+    // Billowing smoke puff pool (4 InstancedMeshes sharing 4 smoke shade materials, 48 puffs total)
+    const smokeGeo = new THREE.DodecahedronGeometry(0.55, 0);
+    const smokeColors = [0x374151, 0x4b5563, 0x6b7280, 0x1f2937];
+    const perSmokeColor = 12;
+    for (let c = 0; c < smokeColors.length; c++) {
+      const mat = new THREE.MeshStandardMaterial({
+        color: smokeColors[c],
+        roughness: 0.95,
+        metalness: 0.0,
+        flatShading: true,
+        transparent: true,
+        opacity: 0.7,
+      });
+      const im = new THREE.InstancedMesh(smokeGeo, mat, perSmokeColor);
+      im.castShadow = false;
+      im.receiveShadow = false;
+      im.frustumCulled = false;
+      im.visible = false;
+      for (let j = 0; j < perSmokeColor; j++) {
+        im.setMatrixAt(j, this.zeroMat4);
+      }
+      im.instanceMatrix.needsUpdate = true;
+      this.scene.add(im);
+      this.smokeInstancedMeshes.push(im);
+    }
+
+    const smokeAssigned = [0, 0, 0, 0];
+    for (let i = 0; i < 48; i++) {
+      const matIdx = i % smokeColors.length;
+      const instanceIdx = smokeAssigned[matIdx]++;
+      this.smokePool.push({
+        matIdx,
+        instanceIdx,
+        active: false,
+        pos: new THREE.Vector3(),
+        rot: new THREE.Euler(),
+        scale: 0.6,
+        vel: new THREE.Vector3(),
+        age: 0,
+        maxAge: 1.5,
+        startScale: 0.6,
+        endScale: 2.2,
+      });
+    }
+  }
+
+  private writeDropletMatrix(d: WaterDroplet): void {
+    this.tmpScale.setScalar(d.scale);
+    this.tmpMat4.compose(d.pos, this.identityQuat, this.tmpScale);
+    this.dropletInstancedMeshes[d.matIdx].setMatrixAt(d.instanceIdx, this.tmpMat4);
+    this.dropletDirty[d.matIdx] = true;
+  }
+
+  private flushDropletInstances(): void {
+    for (let m = 0; m < this.dropletInstancedMeshes.length; m++) {
+      if (this.dropletDirty[m]) {
+        this.dropletInstancedMeshes[m].instanceMatrix.needsUpdate = true;
+        this.dropletDirty[m] = false;
+      }
+      this.dropletInstancedMeshes[m].visible = this.dropletActiveCounts[m] > 0;
+    }
+  }
+
+  private writeSmokeMatrix(p: SmokePuff): void {
+    this.tmpQuat.setFromEuler(p.rot);
+    this.tmpScale.setScalar(p.scale);
+    this.tmpMat4.compose(p.pos, this.tmpQuat, this.tmpScale);
+    this.smokeInstancedMeshes[p.matIdx].setMatrixAt(p.instanceIdx, this.tmpMat4);
+    this.smokeDirty[p.matIdx] = true;
+  }
+
+  private flushSmokeInstances(): void {
+    for (let c = 0; c < this.smokeInstancedMeshes.length; c++) {
+      if (this.smokeDirty[c]) {
+        this.smokeInstancedMeshes[c].instanceMatrix.needsUpdate = true;
+        this.smokeDirty[c] = false;
+      }
+      this.smokeInstancedMeshes[c].visible = this.smokeActiveCounts[c] > 0;
+    }
+  }
+
+  private spawnWaterDroplet(origin: THREE.Vector3, isBurst: boolean): void {
+    const d = this.waterDroplets[this.nextDropletIndex];
+    this.nextDropletIndex = (this.nextDropletIndex + 1) % this.waterDroplets.length;
+
+    if (!d.active) {
+      this.dropletActiveCounts[d.matIdx]++;
+    }
+    d.active = true;
+    d.age = 0;
+    d.maxAge = 0.9 + Math.random() * 0.65;
+
+    const angle = Math.random() * Math.PI * 2;
+    const horizSpeed = (isBurst ? 2.6 : 1.4) + Math.random() * (isBurst ? 3.2 : 2.1);
+    const upSpeed = (isBurst ? 9.5 : 8.5) + Math.random() * 4.5;
+
+    d.pos.set(
+      origin.x + Math.cos(angle) * 0.18,
+      origin.y + (isBurst ? 0.9 : 1.2 + Math.random() * 4.2),
+      origin.z + Math.sin(angle) * 0.18
+    );
+    d.vel.set(Math.cos(angle) * horizSpeed, upSpeed, Math.sin(angle) * horizSpeed);
+    d.scale = 0.8 + Math.random() * 0.7;
+    this.writeDropletMatrix(d);
+  }
+
+  private spawnSmokePuff(
+    origin: THREE.Vector3,
+    vel: THREE.Vector3,
+    maxAge: number,
+    startScale: number,
+    endScale: number
+  ): void {
+    const p = this.smokePool[this.nextSmokeIndex];
+    this.nextSmokeIndex = (this.nextSmokeIndex + 1) % this.smokePool.length;
+
+    if (!p.active) {
+      this.smokeActiveCounts[p.matIdx]++;
+    }
+    p.active = true;
+    p.age = 0;
+    p.maxAge = maxAge;
+    p.startScale = startScale;
+    p.endScale = endScale;
+    p.pos.copy(origin);
+    p.vel.copy(vel);
+    p.rot.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+    p.scale = startScale;
+    this.writeSmokeMatrix(p);
+  }
+
+  // =========================================================================
+  // 1. Pressurized Fire Hydrants (~8 at street corners/kerbs)
+  // =========================================================================
+
+  private spawnFireHydrants(): void {
+    // Harmonized roughness/metalness so each hydrant base & cap merges into 1 draw call
+    const redMat = flatMat(0xdc2626, 0.5, 0.2);
+    const darkRedMat = flatMat(0x991b1b, 0.55, 0.22);
+    const nozzleMat = flatMat(0xd1d5db, 0.45, 0.28);
+    const baseMat = flatMat(0x6b7280, 0.6, 0.18);
+
+    const outerWaterMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.25,
+      roughness: 0.18,
+      metalness: 0.05,
+      flatShading: true,
+      transparent: true,
+      opacity: 0.78,
+    });
+    const innerWaterMat = new THREE.MeshStandardMaterial({
+      color: 0xf0f9ff,
+      emissive: 0xbae6fd,
+      emissiveIntensity: 0.35,
+      roughness: 0.2,
+      flatShading: true,
+      transparent: true,
+      opacity: 0.9,
+    });
+
+    // 8 intersection kerb corners, well clear of road lanes & existing cones
+    const hydrantCoords: [number, number][] = [
+      [83.4, 8.2],
+      [68.8, 68.8],
+      [68.8, -8.2],
+      [-68.8, -68.8],
+      [-68.8, 8.2],
+      [8.2, 68.8],
+      [-8.2, -68.8],
+      [8.2, 8.2],
+    ];
+
+    const outerJetGeo = new THREE.CylinderGeometry(0.55, 0.22, 7.2, 8, 1, true);
+    const innerJetGeo = new THREE.CylinderGeometry(0.24, 0.14, 7.4, 6);
+    const crownGeo = new THREE.IcosahedronGeometry(0.95, 0);
+    const puddleGeo = new THREE.CylinderGeometry(1.55, 1.65, 0.04, 12);
+
+    for (let i = 0; i < hydrantCoords.length; i++) {
+      const [hx, hz] = hydrantCoords[i];
+      const pos = new THREE.Vector3(hx, 0, hz);
+
+      const root = new THREE.Group();
+      root.position.copy(pos);
+
+      const nozzleGeo = new THREE.CylinderGeometry(0.08, 0.08, 0.48, 6);
+      nozzleGeo.rotateZ(Math.PI / 2);
+      const frontNozzleGeo = new THREE.CylinderGeometry(0.095, 0.095, 0.22, 6);
+      frontNozzleGeo.rotateX(Math.PI / 2);
+
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.3, 0.12, 8), baseMat);
+      base.position.y = 0.06;
+      root.add(base);
+
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.21, 0.72, 8), redMat);
+      barrel.position.y = 0.46;
+      root.add(barrel);
+
+      const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.08, 8), darkRedMat);
+      collar.position.y = 0.8;
+      root.add(collar);
+
+      const sideNozzles = new THREE.Mesh(nozzleGeo, nozzleMat);
+      sideNozzles.position.y = 0.6;
+      root.add(sideNozzles);
+
+      const frontNozzle = new THREE.Mesh(frontNozzleGeo, nozzleMat);
+      frontNozzle.position.set(0, 0.56, 0.16);
+      root.add(frontNozzle);
+
+      // Detachable cap (flies off when rammed!) - merged into 1 single draw call
+      const capGroup = new THREE.Group();
+      capGroup.position.set(hx, 0.91, hz);
+      const capDome = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.22, 0.18, 8), redMat);
+      const capNut = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.08, 5), nozzleMat);
+      capNut.position.y = 0.12;
+      capGroup.add(capDome, capNut);
+      mergeStaticChildren(capGroup, { castShadow: false, receiveShadow: false });
+      this.scene.add(capGroup);
+
+      // Water geyser visual hierarchy (hidden until erupted)
+      const geyserGroup = new THREE.Group();
+      geyserGroup.position.set(0, 0.78, 0);
+      geyserGroup.visible = false;
+
+      const outerJet = new THREE.Mesh(outerJetGeo, outerWaterMat);
+      outerJet.position.y = 3.6;
+      outerJet.castShadow = false;
+      outerJet.receiveShadow = false;
+      geyserGroup.add(outerJet);
+
+      const innerJet = new THREE.Mesh(innerJetGeo, innerWaterMat);
+      innerJet.position.y = 3.7;
+      innerJet.castShadow = false;
+      innerJet.receiveShadow = false;
+      geyserGroup.add(innerJet);
+
+      const crownSplash = new THREE.Mesh(crownGeo, innerWaterMat);
+      crownSplash.position.y = 7.25;
+      crownSplash.scale.set(1.25, 0.65, 1.25);
+      crownSplash.castShadow = false;
+      crownSplash.receiveShadow = false;
+      geyserGroup.add(crownSplash);
+
+      const puddleRing = new THREE.Mesh(puddleGeo, outerWaterMat);
+      puddleRing.position.y = -0.74;
+      puddleRing.castShadow = false;
+      puddleRing.receiveShadow = false;
+      geyserGroup.add(puddleRing);
+
+      root.add(geyserGroup);
+      mergeStaticChildren(root, {
+        castShadow: false,
+        receiveShadow: false,
+        skip: (o) => o === geyserGroup,
+      });
+      this.scene.add(root);
+
+      this.hydrants.push({
+        pos,
+        root,
+        capGroup,
+        geyserGroup,
+        outerJet,
+        innerJet,
+        crownSplash,
+        puddleRing,
+        erupted: false,
+        geyserTimer: 0,
+        launchCooldown: 0,
+        dropletAccum: 0,
+        capFlying: false,
+        capPos: new THREE.Vector3(hx, 0.91, hz),
+        capVel: new THREE.Vector3(),
+        capRotVel: new THREE.Vector3(),
+        capAge: 0,
+      });
+    }
+  }
+
+  private triggerHydrantEruption(
+    hydrant: HydrantRecord,
+    ramVelX: number,
+    ramVelZ: number
+  ): void {
+    hydrant.erupted = true;
+    hydrant.geyserTimer = 18.0;
+    hydrant.geyserGroup.visible = true;
+
+    // Snap the red cap flying away dramatically
+    hydrant.capFlying = true;
+    hydrant.capAge = 0;
+    hydrant.capPos.set(hydrant.pos.x, 0.95, hydrant.pos.z);
+    hydrant.capVel.set(
+      ramVelX * 0.55 + (Math.random() - 0.5) * 3.5,
+      10.5 + Math.random() * 3.0,
+      ramVelZ * 0.55 + (Math.random() - 0.5) * 3.5
+    );
+    hydrant.capRotVel.set(
+      (Math.random() - 0.5) * 16,
+      (Math.random() - 0.5) * 16,
+      (Math.random() - 0.5) * 16
+    );
+
+    // Initial dramatic spray burst
+    for (let i = 0; i < 16; i++) {
+      this.spawnWaterDroplet(hydrant.pos, true);
+    }
+
+    this.callbacks.onHydrantErupt?.(hydrant.pos.clone());
+  }
+
+  private updateHydrants(
+    dt: number,
+    truckBody: CANNON.Body,
+    truckPos: THREE.Vector3
+  ): void {
+    const truckSpeedSq =
+      truckBody.velocity.x * truckBody.velocity.x +
+      truckBody.velocity.z * truckBody.velocity.z;
+
+    for (let i = 0; i < this.hydrants.length; i++) {
+      const h = this.hydrants[i];
+      if (h.launchCooldown > 0) {
+        h.launchCooldown = Math.max(0, h.launchCooldown - dt);
+      }
+
+      // Check ramming trigger while intact
+      if (!h.erupted) {
+        // Fast check against truck first
+        const tdx = truckPos.x - h.pos.x;
+        const tdz = truckPos.z - h.pos.z;
+        if (tdx * tdx + tdz * tdz < 2.2 * 2.2 && truckPos.y < 2.6 && truckSpeedSq > 9.0) {
+          this.triggerHydrantEruption(h, truckBody.velocity.x, truckBody.velocity.z);
+        } else {
+          // Also allow AI cars, police, or fast yeeted heavy props to bust hydrants!
+          const bodies = this.world.bodies;
+          for (let b = 0; b < bodies.length; b++) {
+            const body = bodies[b];
+            if (body === truckBody || body.mass <= 0 || body.position.y < -5 || body.position.y > 2.5) {
+              continue;
+            }
+            const dx = body.position.x - h.pos.x;
+            const dz = body.position.z - h.pos.z;
+            if (dx * dx + dz * dz < 2.1 * 2.1) {
+              const spdSq =
+                body.velocity.x * body.velocity.x +
+                body.velocity.y * body.velocity.y +
+                body.velocity.z * body.velocity.z;
+              if (spdSq > 9.0) {
+                this.triggerHydrantEruption(h, body.velocity.x, body.velocity.z);
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      // Animate flying hydrant cap
+      if (h.capFlying) {
+        h.capAge += dt;
+        h.capVel.y -= 18.0 * dt;
+        h.capPos.addScaledVector(h.capVel, dt);
+        if (h.capPos.y <= 0.12) {
+          h.capPos.y = 0.12;
+          if (Math.abs(h.capVel.y) < 1.2) {
+            h.capVel.set(0, 0, 0);
+            h.capRotVel.set(0, 0, 0);
+            h.capFlying = false;
+          } else {
+            h.capVel.y = -h.capVel.y * 0.42;
+            h.capVel.x *= 0.72;
+            h.capVel.z *= 0.72;
+            h.capRotVel.multiplyScalar(0.65);
+          }
+        }
+        h.capGroup.position.copy(h.capPos);
+        h.capGroup.rotation.x += h.capRotVel.x * dt;
+        h.capGroup.rotation.y += h.capRotVel.y * dt;
+        h.capGroup.rotation.z += h.capRotVel.z * dt;
+      }
+
+      // Animate active water geyser & apply upward physics launch!
+      if (h.erupted && h.geyserTimer > 0) {
+        h.geyserTimer = Math.max(0, h.geyserTimer - dt);
+        const fadeOut = h.geyserTimer < 1.5 ? h.geyserTimer / 1.5 : 1.0;
+        const pulse = 0.92 + Math.sin(this.elapsed * 22 + i * 1.7) * 0.1;
+
+        h.geyserGroup.scale.set(
+          pulse * (0.45 + 0.55 * fadeOut),
+          Math.max(0.05, fadeOut * (0.96 + Math.cos(this.elapsed * 18 + i) * 0.06)),
+          pulse * (0.45 + 0.55 * fadeOut)
+        );
+        h.outerJet.rotation.y += dt * 7.5;
+        h.innerJet.rotation.y -= dt * 11.0;
+        h.crownSplash.rotation.y += dt * 5.2;
+        h.crownSplash.rotation.x = Math.sin(this.elapsed * 14 + i) * 0.25;
+
+        const puddlePulse = 0.92 + Math.sin(this.elapsed * 9 + i) * 0.1;
+        h.puddleRing.scale.set(puddlePulse, 1, puddlePulse);
+
+        // Emit fountain droplets
+        h.dropletAccum += dt * (22 * fadeOut);
+        while (h.dropletAccum >= 1) {
+          h.dropletAccum -= 1;
+          this.spawnWaterDroplet(h.pos, false);
+        }
+
+        // Physics launch for any dynamic body inside the water column!
+        if (fadeOut > 0.25) {
+          let launchedAny = false;
+          const bodies = this.world.bodies;
+          for (let b = 0; b < bodies.length; b++) {
+            const body = bodies[b];
+            if (body.mass <= 0 || body.position.y < -5 || body.position.y > 8.0) continue;
+            const dx = body.position.x - h.pos.x;
+            const dz = body.position.z - h.pos.z;
+            if (dx * dx + dz * dz < 2.1 * 2.1) {
+              body.wakeUp();
+              const isTruck = body === truckBody;
+              const targetLift = isTruck ? 11.5 : 13.5;
+              if (body.velocity.y < targetLift) {
+                body.velocity.y = targetLift;
+              }
+              // Playful wobble while riding the geyser
+              if (isTruck) {
+                body.angularVelocity.x += (Math.random() - 0.5) * 2.2 * dt;
+                body.angularVelocity.z += (Math.random() - 0.5) * 2.2 * dt;
+              } else {
+                body.angularVelocity.x += (Math.random() - 0.5) * 6.0 * dt;
+                body.angularVelocity.z += (Math.random() - 0.5) * 6.0 * dt;
+              }
+              launchedAny = true;
+            }
+          }
+
+          if (launchedAny && h.launchCooldown <= 0) {
+            h.launchCooldown = 0.9;
+            this.callbacks.onHydrantLaunch?.(h.pos.clone());
+          }
+        }
+
+        if (h.geyserTimer <= 0) {
+          h.geyserGroup.visible = false;
+        }
+      }
+    }
+
+    // Update pooled water droplets (instanced)
+    for (let i = 0; i < this.waterDroplets.length; i++) {
+      const d = this.waterDroplets[i];
+      if (!d.active) continue;
+      d.age += dt;
+      if (d.age >= d.maxAge) {
+        d.active = false;
+        this.dropletActiveCounts[d.matIdx] = Math.max(0, this.dropletActiveCounts[d.matIdx] - 1);
+        this.dropletInstancedMeshes[d.matIdx].setMatrixAt(d.instanceIdx, this.zeroMat4);
+        this.dropletDirty[d.matIdx] = true;
+        continue;
+      }
+      d.vel.y -= 15.5 * dt;
+      d.pos.addScaledVector(d.vel, dt);
+      if (d.pos.y <= 0.08) {
+        d.pos.y = 0.08;
+        d.vel.y = Math.abs(d.vel.y) * 0.25;
+        d.vel.x *= 0.6;
+        d.vel.z *= 0.6;
+      }
+      const shrink = 1 - d.age / d.maxAge;
+      d.scale = Math.max(0.05, shrink * 1.1);
+      this.writeDropletMatrix(d);
+    }
+    this.flushDropletInstances();
+  }
+
+  // =========================================================================
+  // 2. Backyard Trampolines (~4 in lawns/park)
+  // =========================================================================
+
+  private spawnTrampolines(): void {
+    const radius = 2.3;
+    const deckY = 0.62;
+
+    // Harmonized roughness/metalness so frame merges into 1 mesh & bouncing mat merges into 1 mesh
+    const bluePadMat = flatMat(0x2563eb, 0.52, 0.16);
+    const matBlackMat = flatMat(0x181a1f, 0.6, 0.15);
+    const bullseyeMat = flatMat(0xfacc15, 0.55, 0.15);
+    const steelMat = flatMat(0x9ca3af, 0.45, 0.26);
+    const darkSteelMat = flatMat(0x4b5563, 0.5, 0.26);
+
+    const locations: [number, number][] = [
+      [-38, -24], // NW Park
+      [36, -34], // NE residential lawn
+      [36, 34], // SE residential lawn
+      [-52, 54], // SW Plaza
+    ];
+
+    for (let i = 0; i < locations.length; i++) {
+      const [tx, tz] = locations[i];
+      const root = new THREE.Group();
+      root.position.set(tx, 0, tz);
+
+      // 4 U-shaped galvanized legs
+      for (let l = 0; l < 4; l++) {
+        const a = (l / 4) * Math.PI * 2 + Math.PI / 4;
+        const legGroup = new THREE.Group();
+        legGroup.rotation.y = a;
+
+        for (const side of [-0.42, 0.42]) {
+          const post = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.055, 0.055, deckY, 6),
+            darkSteelMat
+          );
+          post.position.set(side, deckY * 0.5, radius - 0.26);
+          legGroup.add(post);
+        }
+        const foot = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.08, 0.1), darkSteelMat);
+        foot.position.set(0, 0.04, radius - 0.26);
+        legGroup.add(foot);
+        root.add(legGroup);
+      }
+
+      // Blue safety pad rim
+      const frameTorusGeo = new THREE.TorusGeometry(radius - 0.16, 0.24, 7, 16);
+      frameTorusGeo.rotateX(Math.PI / 2);
+      const pad = new THREE.Mesh(frameTorusGeo, bluePadMat);
+      pad.position.y = deckY;
+      pad.scale.set(1, 0.58, 1);
+      root.add(pad);
+
+      // Bouncing mat + springs group (animated squash & stretch!)
+      const matGroup = new THREE.Group();
+      matGroup.position.y = deckY;
+
+      const matMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(radius - 0.42, radius - 0.42, 0.08, 16),
+        matBlackMat
+      );
+      matGroup.add(matMesh);
+
+      const bullseyeOuterGeo = new THREE.RingGeometry(0.45, 0.62, 14);
+      bullseyeOuterGeo.rotateX(-Math.PI / 2);
+      const bullRing = new THREE.Mesh(bullseyeOuterGeo, bullseyeMat);
+      bullRing.position.y = 0.05;
+      matGroup.add(bullRing);
+
+      const bullDot = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.22, 0.22, 0.02, 10),
+        bullseyeMat
+      );
+      bullDot.position.y = 0.045;
+      matGroup.add(bullDot);
+
+      // 12 metallic safety springs around the edge
+      for (let s = 0; s < 12; s++) {
+        const sa = (s / 12) * Math.PI * 2;
+        const spring = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.05, 0.36), steelMat);
+        spring.position.set(Math.sin(sa) * (radius - 0.36), 0.01, Math.cos(sa) * (radius - 0.36));
+        spring.rotation.y = sa;
+        matGroup.add(spring);
+      }
+
+      // Merge static frame/legs (1 draw call) and bouncing mat+springs (1 draw call)
+      mergeStaticChildren(matGroup, { castShadow: false, receiveShadow: false });
+      root.add(matGroup);
+      mergeStaticChildren(root, {
+        castShadow: false,
+        receiveShadow: false,
+        skip: (o) => o === matGroup,
+      });
+      this.scene.add(root);
+
+      this.trampolines.push({
+        pos: new THREE.Vector3(tx, 0, tz),
+        radius,
+        matGroup,
+        boingTime: 0,
+        boingDuration: 0.65,
+      });
+    }
+  }
+
+  private updateTrampolines(
+    dt: number,
+    truckBody: CANNON.Body,
+    truckPos: THREE.Vector3
+  ): void {
+    // Decrement per-body bounce cooldowns
+    for (const [bodyId, remaining] of this.trampolineBodyCooldowns) {
+      const next = remaining - dt;
+      if (next <= 0) {
+        this.trampolineBodyCooldowns.delete(bodyId);
+      } else {
+        this.trampolineBodyCooldowns.set(bodyId, next);
+      }
+    }
+
+    const bodies = this.world.bodies;
+
+    for (let i = 0; i < this.trampolines.length; i++) {
+      const tramp = this.trampolines[i];
+
+      // Animate spring bounce on mat
+      if (tramp.boingTime > 0) {
+        tramp.boingTime = Math.max(0, tramp.boingTime - dt);
+        const progress = 1 - tramp.boingTime / tramp.boingDuration;
+        const wave = Math.sin(progress * Math.PI * 4.5) * Math.exp(-progress * 3.8);
+        tramp.matGroup.position.y = 0.62 - wave * 0.28;
+        tramp.matGroup.scale.set(1 + wave * 0.08, 1 - wave * 0.35, 1 + wave * 0.08);
+      } else {
+        tramp.matGroup.position.y = 0.62;
+        tramp.matGroup.scale.set(1, 1, 1);
+      }
+
+      // 1. Check truck
+      const tdx = truckPos.x - tramp.pos.x;
+      const tdz = truckPos.z - tramp.pos.z;
+      if (
+        tdx * tdx + tdz * tdz < 2.5 * 2.5 &&
+        truckPos.y < 2.2 &&
+        !this.trampolineBodyCooldowns.has(truckBody.id)
+      ) {
+        truckBody.wakeUp();
+        truckBody.velocity.y = 13.5;
+        truckBody.angularVelocity.x += (Math.random() - 0.5) * 0.7;
+        truckBody.angularVelocity.z += (Math.random() - 0.5) * 0.7;
+        this.trampolineBodyCooldowns.set(truckBody.id, 0.65);
+        tramp.boingTime = tramp.boingDuration;
+        this.callbacks.onTrampolineBoing?.(tramp.pos.clone(), true);
+      }
+
+      // 2. Check all other dynamic bodies (props, bins, locals, ibises, cars, police!)
+      for (let b = 0; b < bodies.length; b++) {
+        const body = bodies[b];
+        if (body === truckBody || body.mass <= 0 || body.position.y < -5 || body.position.y > 2.2) {
+          continue;
+        }
+        if (this.trampolineBodyCooldowns.has(body.id)) continue;
+
+        const dx = body.position.x - tramp.pos.x;
+        const dz = body.position.z - tramp.pos.z;
+        if (dx * dx + dz * dz < 2.4 * 2.4) {
+          body.wakeUp();
+          body.velocity.y = 15.5;
+          body.angularVelocity.x += (Math.random() - 0.5) * 3.0;
+          body.angularVelocity.z += (Math.random() - 0.5) * 3.0;
+          this.trampolineBodyCooldowns.set(body.id, 0.65);
+          tramp.boingTime = tramp.boingDuration;
+          this.callbacks.onTrampolineBoing?.(tramp.pos.clone(), false);
+        }
+      }
+    }
+  }
+
+  // =========================================================================
+  // 4. Explosive Backyard Gas BBQs (~6 on house lawns & park!)
+  // =========================================================================
+
+  private createBbqMesh(): {
+    root: THREE.Group;
+    hoodGroup: THREE.Group;
+    bottleMesh: THREE.Object3D;
+    scorchTargets: THREE.Mesh[];
+  } {
+    const root = new THREE.Group();
+    const scorchGroup = new THREE.Group();
+
+    // Harmonize roughness/metalness per sub-group so each merges cleanly into 1 draw call
+    const frameMat = flatMat(0x272a30, 0.6, 0.2);
+    const hoodMat = flatMat(0x181a1f, 0.45, 0.25);
+    const silverMat = flatMat(0xd1d5db, 0.45, 0.28);
+    const woodMat = flatMat(0xb07d50, 0.62, 0.14);
+    const grateMat = flatMat(0x374151, 0.58, 0.22);
+    const gasRedMat = flatMat(0xef4444, 0.48, 0.24);
+    const brassMat = flatMat(0xf59e0b, 0.45, 0.28);
+    const warnOrangeMat = flatMat(0xf97316, 0.5, 0.2);
+    const wheelMat = flatMat(0x111317, 0.6, 0.16);
+
+    // Body center is y = 0 (total height ~1.08 => bottom at -0.54)
+    // 4 trolley legs (part of scorchGroup)
+    for (const lx of [-0.38, 0.38]) {
+      for (const lz of [-0.22, 0.22]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.64, 0.06), frameMat);
+        leg.position.set(lx, -0.22, lz);
+        scorchGroup.add(leg);
+      }
+    }
+
+    // Bottom trolley shelf (part of scorchGroup)
+    const shelf = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.05, 0.48), frameMat);
+    shelf.position.y = -0.38;
+    scorchGroup.add(shelf);
+
+    // Firebox & control fascia (part of scorchGroup)
+    const firebox = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.22, 0.52), frameMat);
+    firebox.position.y = 0.14;
+    scorchGroup.add(firebox);
+
+    // Side wooden prep shelves (part of scorchGroup)
+    for (const side of [-1, 1]) {
+      const sideTray = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.045, 0.46), woodMat);
+      sideTray.position.set(side * 0.56, 0.18, 0);
+      scorchGroup.add(sideTray);
+    }
+
+    // Merge all scorchable parts into 1 single mesh so detonation swaps 1 material cleanly!
+    mergeStaticChildren(scorchGroup, { castShadow: true, receiveShadow: true });
+    root.add(scorchGroup);
+    const scorchTargets: THREE.Mesh[] = [];
+    for (let i = 0; i < scorchGroup.children.length; i++) {
+      const ch = scorchGroup.children[i];
+      if (ch instanceof THREE.Mesh) scorchTargets.push(ch);
+    }
+
+    // Two trolley wheels on left side (-X)
+    for (const wz of [-0.26, 0.26]) {
+      const wheelGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.06, 8);
+      wheelGeo.rotateX(Math.PI / 2);
+      const wheel = new THREE.Mesh(wheelGeo, wheelMat);
+      wheel.position.set(-0.38, -0.43, wz);
+      root.add(wheel);
+    }
+
+    // Bright red/orange propane cylinder underneath (hidden on explosion -> 1 merged draw call)
+    const bottleGroup = new THREE.Group();
+    bottleGroup.position.set(0.14, -0.17, 0);
+    const bottleBody = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.36, 9), gasRedMat);
+    bottleGroup.add(bottleBody);
+    const valve = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 0.08, 6), brassMat);
+    valve.position.y = 0.21;
+    bottleGroup.add(valve);
+    const warningBand = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.155, 0.155, 0.06, 9),
+      warnOrangeMat
+    );
+    warningBand.position.y = 0.04;
+    bottleGroup.add(warningBand);
+    mergeStaticChildren(bottleGroup, { castShadow: false, receiveShadow: true });
+    root.add(bottleGroup);
+
+    // Grill grate (visible after explosion!)
+    const grate = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.04, 0.44), grateMat);
+    grate.position.y = 0.26;
+    root.add(grate);
+
+    // 3 chrome control knobs on front face (-Z)
+    for (const kx of [-0.2, 0, 0.2]) {
+      const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.05, 6), silverMat);
+      knob.rotation.x = Math.PI / 2;
+      knob.position.set(kx, 0.14, -0.28);
+      root.add(knob);
+    }
+
+    // Glossy black BBQ hood (hidden when blown off! -> 1 merged draw call)
+    const hoodGroup = new THREE.Group();
+    hoodGroup.position.set(0, 0.25, 0);
+
+    const hoodBase = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.22, 0.5), hoodMat);
+    hoodBase.position.y = 0.11;
+    hoodGroup.add(hoodBase);
+
+    const hoodTop = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.1, 0.36), hoodMat);
+    hoodTop.position.set(0, 0.26, 0.04);
+    hoodGroup.add(hoodTop);
+
+    const handle = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.04, 0.05), silverMat);
+    handle.position.set(0, 0.12, -0.29);
+    hoodGroup.add(handle);
+
+    const gauge = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.03, 8), silverMat);
+    gauge.rotation.x = Math.PI / 2;
+    gauge.position.set(0, 0.21, -0.25);
+    hoodGroup.add(gauge);
+
+    mergeStaticChildren(hoodGroup, { castShadow: false, receiveShadow: true });
+    root.add(hoodGroup);
+
+    // Merge remaining static BBQ parts (wheels + grate + knobs) into 1 draw call
+    mergeStaticChildren(root, {
+      castShadow: false,
+      receiveShadow: true,
+      skip: (o) => o === scorchGroup || o === bottleGroup || o === hoodGroup,
+    });
+
+    return { root, hoodGroup, bottleMesh: bottleGroup, scorchTargets };
+  }
+
+  private spawnGasBbqs(layout: SuburbLayout): void {
+    const houses = layout.houses;
+    const placements: Array<{ pos: THREE.Vector3; yaw: number; houseIndex: number }> = [];
+
+    // 5 BBQs on suburban house lawns (well clear of gnomes/flamingos/lawnmowers)
+    const bbqHouses = [1, 5, 9, 14, 19];
+    for (let i = 0; i < bbqHouses.length; i++) {
+      const h = houses[bbqHouses[i] % houses.length];
+      const pos = h.lawnCenter
+        .clone()
+        .addScaledVector(h.lotNormal, 1.35)
+        .addScaledVector(h.streetTangent, i % 2 === 0 ? 2.1 : -2.1);
+      pos.y = 0.55;
+      const yaw = Math.atan2(-h.lotNormal.x, -h.lotNormal.z);
+      placements.push({ pos, yaw, houseIndex: h.index });
+    }
+
+    // 6th BBQ in the NW Park picnic area near the duck pond!
+    placements.push({
+      pos: new THREE.Vector3(-29, 0.55, -28),
+      yaw: 0.7,
+      houseIndex: -1,
+    });
+
+    for (let i = 0; i < placements.length; i++) {
+      const spec = placements[i];
+      const { root, hoodGroup, bottleMesh, scorchTargets } = this.createBbqMesh();
+      root.position.copy(spec.pos);
+      root.rotation.y = spec.yaw;
+      this.scene.add(root);
+
+      const body = new CANNON.Body({
+        mass: 42,
+        material: this.propMaterial,
+        shape: new CANNON.Box(new CANNON.Vec3(0.56, 0.54, 0.34)),
+        position: new CANNON.Vec3(spec.pos.x, spec.pos.y, spec.pos.z),
+        linearDamping: 0.16,
+        angularDamping: 0.28,
+        allowSleep: true,
+        sleepSpeedLimit: 0.15,
+        sleepTimeLimit: 0.7,
+        collisionFilterGroup: COLLISION_GROUPS.PROP,
+        collisionFilterMask: PROP_COLLISION_MASK,
+      });
+      body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), spec.yaw);
+      body.sleep();
+      this.world.addBody(body);
+
+      const entity: GrabbableEntity = {
+        id: `bbq_${i}`,
+        kind: 'bbq',
+        label: 'Gas BBQ',
+        body,
+        mesh: root,
+        mass: 42,
+        hopperFillValue: 15,
+        cashValue: 30,
+        menaceValue: 18,
+        isBin: false,
+        isEmptied: false,
+        isTipped: false,
+        isInHopper: false,
+        isGrabbed: false,
+        homeHouseIndex: spec.houseIndex,
+        grabOffsetY: 0.08,
+      };
+
+      const record: BbqRecord = {
+        entity,
+        hoodGroup,
+        bottleMesh,
+        scorchTargets,
+        exploded: false,
+        pendingExplode: false,
+        chainDelay: 0,
+        armedFromYeet: false,
+        smokeTimer: 0,
+        smokeAccum: 0,
+      };
+
+      entity.onGrabStart = () => {
+        entity.isGrabbed = true;
+        record.armedFromYeet = false;
+        body.wakeUp();
+      };
+
+      entity.onGrabEnd = (wasYeeted: boolean) => {
+        entity.isGrabbed = false;
+        body.wakeUp();
+        if (wasYeeted && !record.exploded) {
+          record.armedFromYeet = true;
+        }
+      };
+
+      entity.onHoppered = () => {
+        entity.isInHopper = true;
+        entity.isGrabbed = false;
+        record.armedFromYeet = false;
+      };
+
+      // Safe collision tracking: only enqueue; never mutate physics/scene inside callback!
+      body.addEventListener('collide', (ev: CollideEventLike) => {
+        if (
+          record.exploded ||
+          record.pendingExplode ||
+          entity.isGrabbed ||
+          entity.isInHopper
+        ) {
+          return;
+        }
+        const impact = Math.abs(ev.contact.getImpactVelocityAlongNormal());
+        if (impact > 4.5 || (record.armedFromYeet && impact > 1.6)) {
+          record.pendingExplode = true;
+          record.chainDelay = 0;
+          this.pendingBbqExplosions.push(record);
+        }
+      });
+
+      this.bbqs.push(record);
+      this.grabbables.push(entity);
+    }
+  }
+
+  private detonateBbq(bbq: BbqRecord, truckBody: CANNON.Body): void {
+    if (bbq.exploded || bbq.entity.isInHopper) return;
+    bbq.exploded = true;
+    bbq.pendingExplode = false;
+    bbq.armedFromYeet = false;
+    bbq.smokeTimer = 9.0;
+
+    // Char visual BBQ & blow away lid + propane cylinder
+    bbq.hoodGroup.visible = false;
+    bbq.bottleMesh.visible = false;
+    for (let i = 0; i < bbq.scorchTargets.length; i++) {
+      bbq.scorchTargets[i].material = this.scorchedMat;
+    }
+    bbq.entity.label = 'Charred BBQ';
+
+    const blastPos = new THREE.Vector3(
+      bbq.entity.body.position.x,
+      Math.max(0.35, bbq.entity.body.position.y),
+      bbq.entity.body.position.z
+    );
+
+    // Kick the charred BBQ frame into a dramatic tumble
+    bbq.entity.body.wakeUp();
+    bbq.entity.body.velocity.set(
+      (Math.random() - 0.5) * 6,
+      9.5,
+      (Math.random() - 0.5) * 6
+    );
+    bbq.entity.body.angularVelocity.set(
+      (Math.random() - 0.5) * 10,
+      (Math.random() - 0.5) * 10,
+      (Math.random() - 0.5) * 10
+    );
+
+    // Trigger pooled cartoon fireball!
+    const exp = this.explosionPool[this.nextExplosionIndex];
+    this.nextExplosionIndex = (this.nextExplosionIndex + 1) % this.explosionPool.length;
+    exp.active = true;
+    exp.age = 0;
+    exp.root.position.copy(blastPos);
+    exp.root.scale.setScalar(0.35);
+    exp.root.visible = true;
+    exp.coreMat.opacity = 1;
+    exp.midMat.opacity = 0.95;
+    exp.outerMat.opacity = 0.9;
+    exp.ringMat.opacity = 0.9;
+
+    // Billowing smoke puff ring!
+    for (let s = 0; s < 14; s++) {
+      const a = (s / 14) * Math.PI * 2 + Math.random() * 0.25;
+      const spd = 3.2 + Math.random() * 4.5;
+      this.tmpVecA.set(
+        blastPos.x + Math.cos(a) * 0.6,
+        blastPos.y + 0.3 + Math.random() * 0.8,
+        blastPos.z + Math.sin(a) * 0.6
+      );
+      this.tmpVecB.set(
+        Math.cos(a) * spd,
+        2.6 + Math.random() * 3.8,
+        Math.sin(a) * spd
+      );
+      this.spawnSmokePuff(
+        this.tmpVecA,
+        this.tmpVecB,
+        1.4 + Math.random() * 0.9,
+        0.75,
+        2.6 + Math.random() * 0.9
+      );
+    }
+
+    // Radial physics shockwave (radius 13m)
+    const blastRadius = 13.0;
+    const bodies = this.world.bodies;
+    for (let i = 0; i < bodies.length; i++) {
+      const body = bodies[i];
+      if (body === bbq.entity.body || body.mass <= 0 || body.position.y < -5) continue;
+
+      const dx = body.position.x - blastPos.x;
+      const dy = body.position.y - blastPos.y;
+      const dz = body.position.z - blastPos.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist >= blastRadius) continue;
+
+      const falloff = 1 - dist / blastRadius;
+      const strength = 0.25 + 0.75 * falloff;
+      const invDist = dist > 0.15 ? 1 / dist : 0;
+      const nx = dist > 0.15 ? dx * invDist : Math.random() - 0.5;
+      const nz = dist > 0.15 ? dz * invDist : Math.random() - 0.5;
+
+      body.wakeUp();
+      if (body === truckBody) {
+        // Punchy jolt on the bin truck!
+        body.velocity.x += nx * 8.5 * strength;
+        body.velocity.z += nz * 8.5 * strength;
+        body.velocity.y = Math.max(body.velocity.y, 4.8 * strength);
+        body.angularVelocity.x += (Math.random() - 0.5) * 1.8 * strength;
+        body.angularVelocity.z += (Math.random() - 0.5) * 1.8 * strength;
+      } else {
+        const massScale = Math.max(0.55, Math.sqrt(body.mass / 25));
+        const launch = Math.min(22, (16.5 * strength) / massScale);
+        body.velocity.x += nx * launch;
+        body.velocity.z += nz * launch;
+        body.velocity.y = Math.max(body.velocity.y, launch * 0.68 + 3.2 * strength);
+        body.angularVelocity.x += (Math.random() - 0.5) * 8.0 * strength;
+        body.angularVelocity.z += (Math.random() - 0.5) * 8.0 * strength;
+      }
+    }
+
+    // Chain-react any nearby intact gas BBQs!
+    for (let i = 0; i < this.bbqs.length; i++) {
+      const other = this.bbqs[i];
+      if (other === bbq || other.exploded || other.pendingExplode || other.entity.isInHopper) {
+        continue;
+      }
+      const dx = other.entity.body.position.x - blastPos.x;
+      const dz = other.entity.body.position.z - blastPos.z;
+      if (dx * dx + dz * dz < 8.5 * 8.5) {
+        other.pendingExplode = true;
+        other.chainDelay = 0.16;
+        this.pendingBbqExplosions.push(other);
+      }
+    }
+
+    this.callbacks.onBbqExplode?.(blastPos);
+  }
+
+  private updateBbqs(dt: number, truckBody: CANNON.Body): void {
+    // Process pending explosions safely outside Cannon collide callbacks
+    for (let i = this.pendingBbqExplosions.length - 1; i >= 0; i--) {
+      const bbq = this.pendingBbqExplosions[i];
+      if (bbq.chainDelay > 0) {
+        bbq.chainDelay -= dt;
+        continue;
+      }
+      this.pendingBbqExplosions.splice(i, 1);
+      this.detonateBbq(bbq, truckBody);
+    }
+
+    // Sync BBQ meshes + trailing smoke from recently exploded grills
+    for (let i = 0; i < this.bbqs.length; i++) {
+      const bbq = this.bbqs[i];
+      const entity = bbq.entity;
+      if (!entity.isInHopper) {
+        entity.mesh.position.set(
+          entity.body.position.x,
+          entity.body.position.y,
+          entity.body.position.z
+        );
+        entity.mesh.quaternion.set(
+          entity.body.quaternion.x,
+          entity.body.quaternion.y,
+          entity.body.quaternion.z,
+          entity.body.quaternion.w
+        );
+
+        if (bbq.exploded && bbq.smokeTimer > 0) {
+          bbq.smokeTimer = Math.max(0, bbq.smokeTimer - dt);
+          bbq.smokeAccum += dt * 3.5;
+          if (bbq.smokeAccum >= 1) {
+            bbq.smokeAccum -= 1;
+            this.tmpVecA.set(
+              entity.body.position.x + (Math.random() - 0.5) * 0.35,
+              entity.body.position.y + 0.35,
+              entity.body.position.z + (Math.random() - 0.5) * 0.35
+            );
+            this.tmpVecB.set(
+              (Math.random() - 0.5) * 0.6,
+              1.6 + Math.random() * 0.8,
+              (Math.random() - 0.5) * 0.6
+            );
+            this.spawnSmokePuff(this.tmpVecA, this.tmpVecB, 1.5, 0.35, 1.25);
+          }
+        }
+      }
+    }
+
+    // Animate pooled cartoon fireballs
+    for (let i = 0; i < this.explosionPool.length; i++) {
+      const exp = this.explosionPool[i];
+      if (!exp.active) continue;
+      exp.age += dt;
+      const t = exp.age / exp.duration;
+      if (t >= 1) {
+        exp.active = false;
+        exp.root.visible = false;
+        continue;
+      }
+
+      const easeOut = 1 - Math.pow(1 - t, 3);
+      const scale = 0.4 + easeOut * 3.2;
+      exp.root.scale.setScalar(scale);
+      exp.outerMesh.rotation.y += dt * 2.4;
+      exp.midMesh.rotation.x += dt * 3.6;
+
+      // Ground shockwave ring expands faster
+      const ringScale = 0.7 + easeOut * 4.2;
+      exp.ringMesh.scale.set(ringScale, ringScale, 1);
+
+      const fade = Math.max(0, 1 - Math.pow(t, 1.5));
+      exp.coreMat.opacity = Math.max(0, 1 - t * 2.2);
+      exp.midMat.opacity = fade * 0.95;
+      exp.outerMat.opacity = fade * 0.85;
+      exp.ringMat.opacity = Math.max(0, 1 - t * 1.45);
+    }
+
+    // Animate pooled smoke puffs (instanced)
+    for (let i = 0; i < this.smokePool.length; i++) {
+      const p = this.smokePool[i];
+      if (!p.active) continue;
+      p.age += dt;
+      const t = p.age / p.maxAge;
+      if (t >= 1) {
+        p.active = false;
+        this.smokeActiveCounts[p.matIdx] = Math.max(0, this.smokeActiveCounts[p.matIdx] - 1);
+        this.smokeInstancedMeshes[p.matIdx].setMatrixAt(p.instanceIdx, this.zeroMat4);
+        this.smokeDirty[p.matIdx] = true;
+        continue;
+      }
+      p.vel.multiplyScalar(Math.exp(-1.8 * dt));
+      p.vel.y += 0.9 * dt;
+      p.pos.addScaledVector(p.vel, dt);
+      p.rot.y += dt * 0.8;
+      // Billow outward, then smoothly shrink away at tail end of lifetime
+      const baseScale = p.startScale + (p.endScale - p.startScale) * t;
+      const tailFade = t > 0.72 ? Math.max(0.02, (1 - t) / 0.28) : 1;
+      p.scale = baseScale * tailFade;
+      this.writeSmokeMatrix(p);
+    }
+    this.flushSmokeInstances();
+  }
+
+  // =========================================================================
+  // 5. Strutting "Bin Chickens" (Australian White Ibises! ~8 across suburb)
+  // =========================================================================
+
+  private createIbisRig(): IbisRig {
+    const root = new THREE.Group();
+
+    // Harmonized roughness/metalness so each animated ibis part merges into 1 draw call
+    const whiteMat = flatMat(0xf8fafc, 0.78, 0.04);
+    const blackMat = flatMat(0x181a1f, 0.76, 0.08);
+    const legMat = flatMat(0x3f3a3a, 0.82, 0.05);
+    const eyeMat = flatMat(0xfef08a, 0.68, 0.08);
+
+    // Body center at y = 0 (feet touch y = -0.36; total height ~0.78m)
+    // White oval torso facing local +Z
+    const body = new THREE.Mesh(new THREE.IcosahedronGeometry(0.22, 1), whiteMat);
+    body.scale.set(0.86, 0.76, 1.32);
+    body.position.set(0, 0.02, -0.02);
+    root.add(body);
+
+    // Iconic messy black tail feather tuft at -Z
+    const tail = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.32, 6), blackMat);
+    tail.rotation.x = -Math.PI * 0.62;
+    tail.position.set(0, 0.01, -0.32);
+    root.add(tail);
+
+    // Neck + bald black head + long curved black beak (pivots at chest to peck!)
+    const neckPivot = new THREE.Group();
+    neckPivot.position.set(0, 0.08, 0.18);
+
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.085, 0.24, 6), whiteMat);
+    neck.position.set(0, 0.12, 0.05);
+    neck.rotation.x = 0.22;
+    neckPivot.add(neck);
+
+    const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.09, 0), blackMat);
+    head.scale.set(0.88, 0.92, 1.15);
+    head.position.set(0, 0.25, 0.11);
+    neckPivot.add(head);
+
+    // Tiny mischievous eyes
+    for (const ex of [-0.06, 0.06]) {
+      const eye = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.022, 0.022), eyeMat);
+      eye.position.set(ex, 0.27, 0.15);
+      neckPivot.add(eye);
+    }
+
+    // Long curved black beak (two angled segments!)
+    const beakUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.032, 0.22, 5), blackMat);
+    beakUpper.rotation.x = Math.PI * 0.56;
+    beakUpper.position.set(0, 0.22, 0.27);
+    neckPivot.add(beakUpper);
+
+    const beakTip = new THREE.Mesh(new THREE.ConeGeometry(0.018, 0.16, 5), blackMat);
+    beakTip.rotation.x = Math.PI * 0.72;
+    beakTip.position.set(0, 0.14, 0.4);
+    neckPivot.add(beakTip);
+
+    mergeStaticChildren(neckPivot, { castShadow: false, receiveShadow: true });
+    root.add(neckPivot);
+
+    // Flapping white wings with black tips
+    const leftWingPivot = new THREE.Group();
+    leftWingPivot.position.set(-0.17, 0.07, 0);
+    const lWing = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.05, 0.28), whiteMat);
+    lWing.position.set(-0.15, 0, -0.02);
+    const lTip = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.045, 0.24), blackMat);
+    lTip.position.set(-0.34, 0, -0.04);
+    leftWingPivot.add(lWing, lTip);
+    mergeStaticChildren(leftWingPivot, { castShadow: false, receiveShadow: true });
+    leftWingPivot.rotation.z = 1.2; // folded down at rest
+    root.add(leftWingPivot);
+
+    const rightWingPivot = new THREE.Group();
+    rightWingPivot.position.set(0.17, 0.07, 0);
+    const rWing = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.05, 0.28), whiteMat);
+    rWing.position.set(0.15, 0, -0.02);
+    const rTip = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.045, 0.24), blackMat);
+    rTip.position.set(0.34, 0, -0.04);
+    rightWingPivot.add(rWing, rTip);
+    mergeStaticChildren(rightWingPivot, { castShadow: false, receiveShadow: true });
+    rightWingPivot.rotation.z = -1.2;
+    root.add(rightWingPivot);
+
+    // Skinny legs + splayed feet
+    const leftLegPivot = new THREE.Group();
+    leftLegPivot.position.set(-0.08, -0.08, -0.02);
+    const lLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.018, 0.28, 5), legMat);
+    lLeg.position.y = -0.14;
+    const lFoot = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.025, 0.13), legMat);
+    lFoot.position.set(0, -0.27, 0.04);
+    leftLegPivot.add(lLeg, lFoot);
+    mergeStaticChildren(leftLegPivot, { castShadow: false, receiveShadow: true });
+    root.add(leftLegPivot);
+
+    const rightLegPivot = new THREE.Group();
+    rightLegPivot.position.set(0.08, -0.08, -0.02);
+    const rLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.018, 0.28, 5), legMat);
+    rLeg.position.y = -0.14;
+    const rFoot = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.025, 0.13), legMat);
+    rFoot.position.set(0, -0.27, 0.04);
+    rightLegPivot.add(rLeg, rFoot);
+    mergeStaticChildren(rightLegPivot, { castShadow: false, receiveShadow: true });
+    root.add(rightLegPivot);
+
+    // Merge torso + tail into 1 draw call while keeping all 5 articulated pivots intact
+    mergeStaticChildren(root, {
+      castShadow: true,
+      receiveShadow: true,
+      skip: (o) =>
+        o === neckPivot ||
+        o === leftWingPivot ||
+        o === rightWingPivot ||
+        o === leftLegPivot ||
+        o === rightLegPivot,
+    });
+
+    return {
+      root,
+      neckPivot,
+      leftWingPivot,
+      rightWingPivot,
+      leftLegPivot,
+      rightLegPivot,
+    };
+  }
+
+  private pickIbisWanderTarget(home: THREE.Vector3, out: THREE.Vector3): void {
+    const a = Math.random() * Math.PI * 2;
+    const r = 2.0 + Math.random() * 5.8;
+    out.set(
+      THREE.MathUtils.clamp(home.x + Math.cos(a) * r, -WORLD_BOUND, WORLD_BOUND),
+      0.38,
+      THREE.MathUtils.clamp(home.z + Math.sin(a) * r, -WORLD_BOUND, WORLD_BOUND)
+    );
+  }
+
+  private spawnBinChickens(): void {
+    // 8 Aussie Bin Chickens scavenging across Tip Depot, NW Park, Shops & Streets!
+    const spots: [number, number][] = [
+      [35.5, 90.0], // Tip Depot
+      [41.5, 93.5], // Tip Depot
+      [33.0, 86.2], // Tip Depot apron
+      [-26.5, -24.5], // NW Park duck pond
+      [-32.0, -33.0], // NW Park lawn
+      [-36.0, 28.0], // SW Corner Shops sidewalk
+      [84.5, 36.0], // East outer verge near spawn!
+      [67.5, -20.0], // NE residential verge
+    ];
+
+    for (let i = 0; i < spots.length; i++) {
+      const [ix, iz] = spots[i];
+      const homePos = new THREE.Vector3(ix, 0.38, iz);
+      const rig = this.createIbisRig();
+      rig.root.position.copy(homePos);
+      this.scene.add(rig.root);
+
+      const body = new CANNON.Body({
+        mass: 12,
+        material: this.propMaterial,
+        shape: new CANNON.Box(new CANNON.Vec3(0.25, 0.36, 0.32)),
+        position: new CANNON.Vec3(ix, 0.38, iz),
+        linearDamping: 0.22,
+        angularDamping: 0.45,
+        allowSleep: false,
+        collisionFilterGroup: COLLISION_GROUPS.PROP,
+        collisionFilterMask: PROP_COLLISION_MASK,
+      });
+      const initialYaw = (i * 1.45) % (Math.PI * 2);
+      body.angularFactor.set(0, 1, 0);
+      body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), initialYaw);
+      this.world.addBody(body);
+
+      const entity: GrabbableEntity = {
+        id: `ibis_${i}`,
+        kind: 'ibis',
+        label: 'Bin Chicken (Ibis)',
+        body,
+        mesh: rig.root,
+        mass: 12,
+        hopperFillValue: 6,
+        cashValue: 40,
+        menaceValue: 12,
+        isBin: false,
+        isEmptied: false,
+        isTipped: false,
+        isInHopper: false,
+        isGrabbed: false,
+        homeHouseIndex: -1,
+        grabOffsetY: 0.05,
+      };
+
+      const targetPos = new THREE.Vector3();
+      this.pickIbisWanderTarget(homePos, targetPos);
+
+      const record: IbisRecord = {
+        entity,
+        rig,
+        homePos,
+        targetPos,
+        state: i % 2 === 0 ? 'strut' : 'peck',
+        stateTimer: 1.2 + Math.random() * 2.2,
+        tumbleTimer: 0,
+        squawkCooldown: 0,
+        hopCooldown: 0,
+        animTime: i * 1.1,
+        yaw: initialYaw,
+      };
+
+      entity.onGrabStart = () => {
+        entity.isGrabbed = true;
+        record.state = 'grabbed';
+        body.wakeUp();
+        body.angularFactor.set(1, 1, 1);
+        record.squawkCooldown = 1.6;
+        this.callbacks.onIbisSquawk?.(
+          new THREE.Vector3(body.position.x, body.position.y, body.position.z)
+        );
+      };
+
+      entity.onGrabEnd = (wasYeeted: boolean) => {
+        entity.isGrabbed = false;
+        if (record.state === 'hoppered') return;
+        record.state = 'tumbled';
+        record.tumbleTimer = 0;
+        body.wakeUp();
+        body.angularFactor.set(1, 1, 1);
+        if (wasYeeted) {
+          this.callbacks.onIbisSquawk?.(
+            new THREE.Vector3(body.position.x, body.position.y, body.position.z)
+          );
+        }
+      };
+
+      entity.onHoppered = () => {
+        entity.isInHopper = true;
+        entity.isGrabbed = false;
+        record.state = 'hoppered';
+        this.callbacks.onIbisHoppered?.(entity);
+      };
+
+      this.ibises.push(record);
+      this.grabbables.push(entity);
+    }
+  }
+
+  private updateBinChickens(
+    dt: number,
+    truckBody: CANNON.Body,
+    truckPos: THREE.Vector3
+  ): void {
+    const truckSpeed = Math.hypot(truckBody.velocity.x, truckBody.velocity.z);
+
+    for (let i = 0; i < this.ibises.length; i++) {
+      const ibis = this.ibises[i];
+      const { entity, rig } = ibis;
+      if (ibis.state === 'hoppered' || entity.isInHopper) continue;
+
+      const body = entity.body;
+      ibis.animTime += dt;
+      if (ibis.squawkCooldown > 0) ibis.squawkCooldown = Math.max(0, ibis.squawkCooldown - dt);
+      if (ibis.hopCooldown > 0) ibis.hopCooldown = Math.max(0, ibis.hopCooldown - dt);
+
+      const dxTruck = body.position.x - truckPos.x;
+      const dzTruck = body.position.z - truckPos.z;
+      const distSqTruck = dxTruck * dxTruck + dzTruck * dzTruck;
+
+      // Startle into frantic flee if truck approaches within 7m quickly (or gets very close)
+      if (
+        (ibis.state === 'strut' || ibis.state === 'peck') &&
+        distSqTruck < 7.0 * 7.0 &&
+        (truckSpeed > 2.2 || distSqTruck < 4.2 * 4.2)
+      ) {
+        ibis.state = 'flee';
+        ibis.stateTimer = 2.6 + Math.random() * 1.0;
+        if (ibis.squawkCooldown <= 0) {
+          ibis.squawkCooldown = 2.4;
+          this.callbacks.onIbisSquawk?.(
+            new THREE.Vector3(body.position.x, body.position.y, body.position.z)
+          );
+        }
+      }
+
+      // If launched high into the air (e.g. trampoline, hydrant, or BBQ blast), tumble & flap!
+      if (
+        (ibis.state === 'strut' || ibis.state === 'peck' || ibis.state === 'flee') &&
+        body.position.y > 1.85
+      ) {
+        ibis.state = 'tumbled';
+        ibis.tumbleTimer = 0;
+        body.angularFactor.set(1, 1, 1);
+      }
+
+      if (ibis.state === 'grabbed') {
+        // Flail wings & kick legs wildly while held by the hydraulic claw!
+        const flap = Math.sin(ibis.animTime * 28.0) * 0.95;
+        rig.leftWingPivot.rotation.z = 0.2 + flap;
+        rig.rightWingPivot.rotation.z = -0.2 - flap;
+        rig.neckPivot.rotation.x = -0.25 + Math.sin(ibis.animTime * 18.0) * 0.25;
+        rig.leftLegPivot.rotation.x = Math.sin(ibis.animTime * 24.0) * 0.65;
+        rig.rightLegPivot.rotation.x = -Math.sin(ibis.animTime * 24.0) * 0.65;
+      } else if (ibis.state === 'tumbled') {
+        ibis.tumbleTimer += dt;
+        const flap = Math.sin(ibis.animTime * 24.0) * 0.85;
+        rig.leftWingPivot.rotation.z = 0.15 + flap;
+        rig.rightWingPivot.rotation.z = -0.15 - flap;
+        rig.neckPivot.rotation.x = -0.15;
+
+        const speed = Math.hypot(body.velocity.x, body.velocity.y, body.velocity.z);
+        if (ibis.tumbleTimer > 1.3 && body.position.y < 0.7 && speed < 1.2) {
+          // Right itself back onto its feet and scurry!
+          this.tmpQuat.set(
+            body.quaternion.x,
+            body.quaternion.y,
+            body.quaternion.z,
+            body.quaternion.w
+          );
+          this.tmpEuler.setFromQuaternion(this.tmpQuat, 'YXZ');
+          ibis.yaw = this.tmpEuler.y;
+          body.angularFactor.set(0, 1, 0);
+          body.angularVelocity.set(0, 0, 0);
+          body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), ibis.yaw);
+          ibis.state = 'flee';
+          ibis.stateTimer = 1.8;
+        }
+      } else if (ibis.state === 'flee') {
+        ibis.stateTimer -= dt;
+        const dist = Math.max(0.1, Math.sqrt(distSqTruck));
+        const awayX = dxTruck / dist;
+        const awayZ = dzTruck / dist;
+        const desiredYaw = Math.atan2(awayX, awayZ);
+        ibis.yaw = lerpAngle(ibis.yaw, desiredYaw, Math.min(1, dt * 10));
+
+        const fleeSpeed = 5.8;
+        body.velocity.x += (awayX * fleeSpeed - body.velocity.x) * Math.min(1, dt * 6.5);
+        body.velocity.z += (awayZ * fleeSpeed - body.velocity.z) * Math.min(1, dt * 6.5);
+        body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), ibis.yaw);
+
+        // Frantic hop & wing flapping
+        if (ibis.hopCooldown <= 0 && body.position.y < 0.55) {
+          body.velocity.y = 3.4 + Math.random() * 0.9;
+          ibis.hopCooldown = 0.42 + Math.random() * 0.25;
+        }
+
+        const flap = Math.sin(ibis.animTime * 24.0) * 0.85;
+        rig.leftWingPivot.rotation.z = 0.2 + flap;
+        rig.rightWingPivot.rotation.z = -0.2 - flap;
+        rig.neckPivot.rotation.x = 0.18 + Math.sin(ibis.animTime * 16.0) * 0.15;
+        rig.leftLegPivot.rotation.x = Math.sin(ibis.animTime * 20.0) * 0.7;
+        rig.rightLegPivot.rotation.x = -Math.sin(ibis.animTime * 20.0) * 0.7;
+
+        if (ibis.stateTimer <= 0 && distSqTruck > 8.5 * 8.5) {
+          ibis.state = 'strut';
+          ibis.stateTimer = 2.5;
+          this.pickIbisWanderTarget(ibis.homePos, ibis.targetPos);
+        }
+      } else if (ibis.state === 'peck') {
+        ibis.stateTimer -= dt;
+        body.velocity.x *= Math.exp(-8 * dt);
+        body.velocity.z *= Math.exp(-8 * dt);
+        body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), ibis.yaw);
+
+        // Bob head down to peck the ground!
+        const peckWave = Math.max(0, Math.sin(ibis.animTime * 7.5));
+        rig.neckPivot.rotation.x = 0.38 + peckWave * 0.82;
+        rig.leftWingPivot.rotation.z = 1.22;
+        rig.rightWingPivot.rotation.z = -1.22;
+        rig.leftLegPivot.rotation.x = 0;
+        rig.rightLegPivot.rotation.x = 0;
+
+        if (ibis.stateTimer <= 0) {
+          ibis.state = 'strut';
+          ibis.stateTimer = 3.0 + Math.random() * 3.0;
+          this.pickIbisWanderTarget(ibis.homePos, ibis.targetPos);
+        }
+      } else {
+        // 'strut'
+        ibis.stateTimer -= dt;
+        const toX = ibis.targetPos.x - body.position.x;
+        const toZ = ibis.targetPos.z - body.position.z;
+        const dist = Math.hypot(toX, toZ);
+
+        if (dist < 0.7 || ibis.stateTimer <= 0) {
+          ibis.state = 'peck';
+          ibis.stateTimer = 1.4 + Math.random() * 2.0;
+        } else {
+          const dirX = toX / dist;
+          const dirZ = toZ / dist;
+          const desiredYaw = Math.atan2(dirX, dirZ);
+          ibis.yaw = lerpAngle(ibis.yaw, desiredYaw, Math.min(1, dt * 6));
+
+          const strutSpeed = 1.85;
+          body.velocity.x += (dirX * strutSpeed - body.velocity.x) * Math.min(1, dt * 5);
+          body.velocity.z += (dirZ * strutSpeed - body.velocity.z) * Math.min(1, dt * 5);
+          body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), ibis.yaw);
+
+          // Proud bin-chicken head-bobbing strut!
+          const stride = Math.sin(ibis.animTime * 9.5);
+          rig.leftLegPivot.rotation.x = stride * 0.55;
+          rig.rightLegPivot.rotation.x = -stride * 0.55;
+          rig.neckPivot.rotation.x = 0.08 + Math.abs(stride) * 0.22;
+          rig.leftWingPivot.rotation.z = 1.2 + Math.sin(ibis.animTime * 4.5) * 0.04;
+          rig.rightWingPivot.rotation.z = -1.2 - Math.sin(ibis.animTime * 4.5) * 0.04;
+        }
+      }
+
+      // Sync physics body -> Three.js mesh
+      rig.root.position.set(body.position.x, body.position.y, body.position.z);
+      rig.root.quaternion.set(
+        body.quaternion.x,
+        body.quaternion.y,
+        body.quaternion.z,
+        body.quaternion.w
+      );
+    }
+  }
+
+  // =========================================================================
+  // Master Update Loop
+  // =========================================================================
+
+  public update(
+    dt: number,
+    truckBody: CANNON.Body,
+    truckPos: THREE.Vector3
+  ): void {
+    const clampedDt = Math.min(Math.max(dt, 0.001), 0.05);
+    this.elapsed += clampedDt;
+
+    this.updateHydrants(clampedDt, truckBody, truckPos);
+    this.updateTrampolines(clampedDt, truckBody, truckPos);
+    this.updateBbqs(clampedDt, truckBody);
+    this.updateBinChickens(clampedDt, truckBody, truckPos);
+  }
+}
