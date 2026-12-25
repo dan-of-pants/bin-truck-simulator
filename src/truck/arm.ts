@@ -7,6 +7,7 @@ import {
   type GrabbableEntity,
   type TruckInputState,
   type TruckVisualRig,
+  type UpgradeLevels,
 } from '../types';
 import type { HopperContentsManager } from './hopper';
 
@@ -37,16 +38,22 @@ interface SavedCollisionFilter {
   mask: number;
 }
 
-const RETICLE_LOCAL_OFFSET = new THREE.Vector3(3.2, 0, -0.35);
+const BASE_RETICLE_LOCAL_OFFSET = new THREE.Vector3(3.2, 0, -0.35);
 const RETICLE_VISUAL_RADIUS = 2.5;
-const REACH_SCAN_RADIUS = 2.6;
+const BASE_REACH_SCAN_RADIUS = 2.6;
 const MAX_VERTICAL_REACH = 3.0;
 const RETICLE_Y = 0.06;
+
+const HOPPER_CAPACITY_MULTIPLIERS = [1.0, 1.35, 1.75, 2.25] as const;
+const ARM_REACH_RADII = [2.6, 3.6, 4.7, 6.4] as const;
+const RETICLE_X_OFFSETS = [3.2, 3.6, 4.1, 4.8] as const;
+const ARM_CYCLE_SPEED_MULTS = [1.0, 1.18, 1.35, 1.55] as const;
+const ARM_MAX_EXT_X_BY_TIER = [1.45, 2.45, 3.65, 6.6] as const;
+const DOC_OCK_SEGMENTS = 6;
 
 const BOOM_LENGTH = 1.85;
 const FOREARM_LENGTH = 1.75;
 const GRAB_ANCHOR_X = 0.38;
-const MAX_EXT_X = 1.45;
 const MIN_CARRIAGE_Z = -0.85;
 const MAX_CARRIAGE_Z = 1.45;
 const MAX_TURRET_YAW = 0.68;
@@ -131,6 +138,19 @@ export class HydraulicArmSystem {
   private readonly boomCylRod: THREE.Group;
   private readonly forearmCylBarrel: THREE.Group;
   private readonly forearmCylRod: THREE.Group;
+  private readonly outriggerBeamMesh: THREE.Mesh;
+
+  // Standard yellow arm visual meshes (hidden in Doc-Ock tier 3)
+  private readonly standardArmMeshes: THREE.Object3D[] = [];
+
+  // Doc-Ock Tier 3 Metallic Articulated Tentacle Arm
+  private readonly docOckGroup: THREE.Group;
+  private readonly docOckSegments: THREE.Group[] = [];
+  private readonly docOckRingMats: THREE.MeshStandardMaterial[] = [];
+  private readonly docOckHead: THREE.Group;
+  private readonly docOckProngs: THREE.Group[] = [];
+  private readonly docOckEyeMat: THREE.MeshStandardMaterial;
+  private docOckIdleBlend = 1;
 
   // Kerbside ground reach reticle (added to scene)
   private readonly reticleGroup: THREE.Group;
@@ -139,6 +159,19 @@ export class HydraulicArmSystem {
   private readonly reticleTicksGroup: THREE.Group;
   private readonly lockRingGroup: THREE.Group;
   private readonly lockRingMat: THREE.MeshBasicMaterial;
+
+  // Upgrade levels & derived parameters
+  private armTier = 0;
+  private hopperCapacityMultiplier = 1.0;
+  private reachScanRadius: number = BASE_REACH_SCAN_RADIUS;
+  private cycleSpeedMultiplier = 1.0;
+  private maxExtX: number = ARM_MAX_EXT_X_BY_TIER[0];
+  private targetReticleOffsetX: number = RETICLE_X_OFFSETS[0];
+  private currentReticleOffsetX: number = RETICLE_X_OFFSETS[0];
+  private targetReticleScale = 1.0;
+  private currentReticleScale = 1.0;
+  private readonly reticleLocalOffset = BASE_RETICLE_LOCAL_OFFSET.clone();
+  private isVisible = true;
 
   // Compactor & hopper visual rest transforms
   private readonly compactorRestPos: THREE.Vector3;
@@ -163,6 +196,7 @@ export class HydraulicArmSystem {
   private heldLocalYaw = 0;
   private hasDumpedThisCycle = false;
   private dumpingAsBinShake = false;
+  private dumpingAsSuperHeavyFling = false;
   private hasReleasedOnReturn = false;
   private isWhiffExtend = false;
   private whiffLocalTarget = new THREE.Vector3(2.0, -0.55, 0);
@@ -191,6 +225,14 @@ export class HydraulicArmSystem {
   private readonly tmpVecA = new THREE.Vector3();
   private readonly tmpVecB = new THREE.Vector3();
   private readonly tmpVecC = new THREE.Vector3();
+  private readonly tmpVecD = new THREE.Vector3();
+  private readonly tmpVecE = new THREE.Vector3();
+  private readonly tmpVecF = new THREE.Vector3();
+  private readonly tmpVecG = new THREE.Vector3();
+  private readonly tmpSegStart = new THREE.Vector3();
+  private readonly tmpSegEnd = new THREE.Vector3();
+  private readonly tmpSegDir = new THREE.Vector3();
+  private readonly tmpZAxis = new THREE.Vector3(0, 0, 1);
   private readonly tmpQuatA = new THREE.Quaternion();
   private readonly tmpQuatB = new THREE.Quaternion();
   private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -296,6 +338,7 @@ export class HydraulicArmSystem {
     outriggerBeam.position.set(-0.62, -0.02, 0);
     outriggerBeam.castShadow = true;
     this.slideGroup.add(outriggerBeam);
+    this.outriggerBeamMesh = outriggerBeam;
 
     const turretPedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.23, 0.34, 8), darkSteelMat);
     turretPedestal.position.set(0.08, -0.16, 0);
@@ -410,6 +453,54 @@ export class HydraulicArmSystem {
     this.grabAnchor.position.set(GRAB_ANCHOR_X, 0, 0);
     this.wristPivot.add(this.grabAnchor);
 
+    // Collect standard arm visual objects so Doc-Ock tier 3 can hide them without breaking IK pivots
+    this.standardArmMeshes.push(
+      railBar,
+      railLipTop,
+      railLipBot,
+      carriageHousing,
+      slideTubeSleeve,
+      outriggerBeam,
+      turretPedestal,
+      turretCheekL,
+      turretCheekR,
+      shoulderPin,
+      boomMain,
+      boomCollar,
+      boomStripe,
+      elbowKnuckle,
+      this.boomCylBarrel,
+      this.boomCylRod,
+      forearmBeam,
+      forearmSleeve,
+      forearmActuatorTab,
+      wristPin,
+      this.forearmCylBarrel,
+      this.forearmCylRod,
+      wristHead,
+      wristCap,
+      this.clawLeft,
+      this.clawRight,
+    );
+
+    // Build Doc-Ock Tier 3 Articulated Metallic Tentacle Arm (hidden until armTier >= 3)
+    const {
+      group: docOckGroup,
+      segments: docOckSegments,
+      ringMats: docOckRingMats,
+      head: docOckHead,
+      prongs: docOckProngs,
+      eyeMat: docOckEyeMat,
+    } = this.buildDocOckTentacle();
+    this.docOckGroup = docOckGroup;
+    this.docOckSegments = docOckSegments;
+    this.docOckRingMats = docOckRingMats;
+    this.docOckHead = docOckHead;
+    this.docOckProngs = docOckProngs;
+    this.docOckEyeMat = docOckEyeMat;
+    this.docOckGroup.visible = false;
+    this.baseGroup.add(this.docOckGroup);
+
     // Build kerbside ground reach reticle
     this.reticleGroup = new THREE.Group();
     this.reticleGroup.name = 'kerbsideReachReticle';
@@ -489,6 +580,258 @@ export class HydraulicArmSystem {
     this.updateHopperFillVisual(0);
   }
 
+  private buildDocOckTentacle(): {
+    group: THREE.Group;
+    segments: THREE.Group[];
+    ringMats: THREE.MeshStandardMaterial[];
+    head: THREE.Group;
+    prongs: THREE.Group[];
+    eyeMat: THREE.MeshStandardMaterial;
+  } {
+    const group = new THREE.Group();
+    group.name = 'docOckTentacleArm';
+
+    const chromeMat = new THREE.MeshStandardMaterial({
+      color: 0xd6dee8,
+      roughness: 0.16,
+      metalness: 0.9,
+      flatShading: true,
+    });
+    const gunmetalMat = new THREE.MeshStandardMaterial({
+      color: 0x262c36,
+      roughness: 0.36,
+      metalness: 0.78,
+      flatShading: true,
+    });
+    const darkJointMat = new THREE.MeshStandardMaterial({
+      color: 0x15181e,
+      roughness: 0.48,
+      metalness: 0.65,
+      flatShading: true,
+    });
+
+    // Heavy metallic tentacle shoulder socket bolted onto the kerbside mount
+    const socketBase = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.28, 0.34, 0.24, 10),
+      gunmetalMat,
+    );
+    socketBase.rotation.z = -Math.PI / 2;
+    socketBase.position.set(0.02, 0.08, 0.15);
+    socketBase.castShadow = true;
+    group.add(socketBase);
+
+    const socketGlowMat = new THREE.MeshStandardMaterial({
+      color: 0xff5a1f,
+      emissive: 0xff3b00,
+      emissiveIntensity: 1.5,
+      roughness: 0.25,
+      metalness: 0.2,
+    });
+    const socketRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.27, 0.036, 8, 16),
+      socketGlowMat,
+    );
+    socketRing.rotation.y = Math.PI / 2;
+    socketRing.position.set(0.13, 0.08, 0.15);
+    group.add(socketRing);
+
+    // 6-segment articulated chrome/gunmetal spine with glowing red-orange power rings
+    const segments: THREE.Group[] = [];
+    const ringMats: THREE.MeshStandardMaterial[] = [socketGlowMat];
+
+    for (let i = 0; i < DOC_OCK_SEGMENTS; i++) {
+      const seg = new THREE.Group();
+      const taper = 1 - (i / DOC_OCK_SEGMENTS) * 0.28;
+      const r = 0.16 * taper;
+
+      // Central gunmetal vertebra cylinder aligned along +Z (for lookAt orientation)
+      const vertebra = new THREE.Mesh(
+        new THREE.CylinderGeometry(r * 0.92, r * 1.06, 0.84, 8),
+        gunmetalMat,
+      );
+      vertebra.rotation.x = Math.PI / 2;
+      vertebra.castShadow = true;
+      seg.add(vertebra);
+
+      // Sleek chrome outer armor plates wrapping top/bottom/sides
+      const topPlate = new THREE.Mesh(
+        new THREE.BoxGeometry(r * 1.25, r * 0.48, 0.66),
+        chromeMat,
+      );
+      topPlate.position.set(0, r * 0.86, 0);
+      topPlate.castShadow = true;
+      seg.add(topPlate);
+
+      const botPlate = new THREE.Mesh(
+        new THREE.BoxGeometry(r * 1.1, r * 0.36, 0.62),
+        chromeMat,
+      );
+      botPlate.position.set(0, -r * 0.84, 0);
+      seg.add(botPlate);
+
+      for (const side of [-1, 1]) {
+        const rib = new THREE.Mesh(
+          new THREE.BoxGeometry(r * 0.34, r * 0.62, 0.72),
+          chromeMat,
+        );
+        rib.position.set(side * r * 0.92, 0, 0);
+        seg.add(rib);
+      }
+
+      // Glowing red-orange power ring seated at the front joint of each segment
+      const ringMat = new THREE.MeshStandardMaterial({
+        color: 0xff5a1f,
+        emissive: 0xff3b00,
+        emissiveIntensity: 1.65,
+        roughness: 0.22,
+        metalness: 0.2,
+      });
+      ringMats.push(ringMat);
+      const powerRing = new THREE.Mesh(
+        new THREE.TorusGeometry(r * 1.02, 0.028 * taper, 8, 16),
+        ringMat,
+      );
+      powerRing.position.set(0, 0, 0.45);
+      seg.add(powerRing);
+
+      group.add(seg);
+      segments.push(seg);
+    }
+
+    // 4-prong mechanical Doc-Ock pincer head with glowing crimson central eye core
+    const head = new THREE.Group();
+    head.name = 'docOckPincerHead';
+
+    // Head body aligned along +X (matching wristPivot grab direction)
+    const collar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.18, 0.14, 0.24, 10),
+      gunmetalMat,
+    );
+    collar.rotation.z = -Math.PI / 2;
+    collar.position.set(-0.02, 0, 0);
+    collar.castShadow = true;
+    head.add(collar);
+
+    const headHousing = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.22, 0.2, 0.22, 8),
+      chromeMat,
+    );
+    headHousing.rotation.z = -Math.PI / 2;
+    headHousing.position.set(0.13, 0, 0);
+    headHousing.castShadow = true;
+    head.add(headHousing);
+
+    const eyeSocket = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.12, 0.14, 0.08, 10),
+      darkJointMat,
+    );
+    eyeSocket.rotation.z = -Math.PI / 2;
+    eyeSocket.position.set(0.24, 0, 0);
+    head.add(eyeSocket);
+
+    const eyeMat = new THREE.MeshStandardMaterial({
+      color: 0xff1e38,
+      emissive: 0xdc2626,
+      emissiveIntensity: 2.3,
+      roughness: 0.15,
+      metalness: 0.1,
+    });
+    const eyeCore = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 10), eyeMat);
+    eyeCore.position.set(0.27, 0, 0);
+    head.add(eyeCore);
+
+    // 4 articulated mechanical pincer prongs arrayed at 45°, 135°, 225°, 315° around +X
+    const prongs: THREE.Group[] = [];
+    for (let p = 0; p < 4; p++) {
+      const radialAngle = (p / 4) * Math.PI * 2 + Math.PI / 4;
+      const mount = new THREE.Group();
+      mount.rotation.x = radialAngle;
+      head.add(mount);
+
+      const prongPivot = new THREE.Group();
+      prongPivot.position.set(0.16, 0.18, 0);
+      mount.add(prongPivot);
+
+      const knuckle = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.045, 0.045, 0.09, 8),
+        darkJointMat,
+      );
+      knuckle.rotation.x = Math.PI / 2;
+      prongPivot.add(knuckle);
+
+      // Proximal blade angled slightly outward (+Y)
+      const prox = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.075, 0.08), chromeMat);
+      prox.position.set(0.15, 0.075, 0);
+      prox.rotation.z = 0.42;
+      prox.castShadow = true;
+      prongPivot.add(prox);
+
+      // Distal hooked talon curving inward (-Y) toward grabAnchor
+      const dist = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.065, 0.072), gunmetalMat);
+      dist.position.set(0.42, 0.06, 0);
+      dist.rotation.z = -0.48;
+      dist.castShadow = true;
+      prongPivot.add(dist);
+
+      // Sharp metallic claw tip
+      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.16, 4), chromeMat);
+      tip.position.set(0.57, -0.04, 0);
+      tip.rotation.z = -Math.PI / 2 - 0.55;
+      prongPivot.add(tip);
+
+      prongs.push(prongPivot);
+    }
+
+    group.add(head);
+
+    return { group, segments, ringMats, head, prongs, eyeMat };
+  }
+
+  public applyUpgrades(upgrades: UpgradeLevels): void {
+    const capTier = clamp(Math.floor(upgrades.hopperCapacity), 0, 3);
+    const armTier = clamp(Math.floor(upgrades.armTier), 0, 3);
+
+    this.hopperCapacityMultiplier = HOPPER_CAPACITY_MULTIPLIERS[capTier];
+    this.armTier = armTier;
+    this.reachScanRadius = ARM_REACH_RADII[armTier];
+    this.cycleSpeedMultiplier = ARM_CYCLE_SPEED_MULTS[armTier];
+    this.maxExtX = ARM_MAX_EXT_X_BY_TIER[armTier];
+    this.targetReticleOffsetX = RETICLE_X_OFFSETS[armTier];
+    this.targetReticleScale = this.reachScanRadius / BASE_REACH_SCAN_RADIUS;
+
+    const isDocOck = armTier >= 3;
+    for (let i = 0; i < this.standardArmMeshes.length; i++) {
+      this.standardArmMeshes[i].visible = !isDocOck;
+    }
+    this.docOckGroup.visible = isDocOck;
+    if (isDocOck) {
+      this.truckRig.root.updateMatrixWorld(true);
+      this.updateDocOckTentacle(0);
+    }
+  }
+
+  public setVisible(visible: boolean): void {
+    this.isVisible = visible;
+    this.baseGroup.visible = visible;
+    this.reticleGroup.visible = visible;
+    if (!visible) {
+      this.lockRingGroup.visible = false;
+    }
+  }
+
+  public clearHopperFill(): void {
+    this.hopperFill = 0;
+    this.compactedFloor = 0;
+    this.visualHopperFill = 0;
+    this.nonBinItemsInHopper = 0;
+    if (this.isCompacting) {
+      this.compactStartFill = 0;
+      this.compactTargetFill = 0;
+      this.isCompactorStrained = false;
+    }
+    this.updateHopperFillVisual(0);
+  }
+
   private createCylinderSegment(
     length: number,
     radius: number,
@@ -547,7 +890,7 @@ export class HydraulicArmSystem {
     this.elapsed += stepDt;
 
     // 1. Update kerbside reticle position in world space
-    this.updateReticlePosition();
+    this.updateReticlePosition(stepDt);
 
     // 2. Scan for best eligible grabbable entity in reach
     this.targetedEntity = this.findBestTarget(grabbables);
@@ -565,7 +908,7 @@ export class HydraulicArmSystem {
     // 5. Handle primary arm button (Space / E / Gamepad A)
     if (input.armActionPressed) {
       if (this.phase === 'idle') {
-        if (this.hopperFill >= 99.5) {
+        if (this.hopperFill >= 99.5 && !this.isSuperHeavy(this.targetedEntity)) {
           this.callbacks.onHopperFull?.();
         } else {
           this.startExtend();
@@ -585,6 +928,9 @@ export class HydraulicArmSystem {
 
     // 7. Refresh world matrices so claw grabAnchor is exact for this frame
     this.truckRig.root.updateMatrixWorld(true);
+    if (this.docOckGroup.visible) {
+      this.updateDocOckTentacle(stepDt);
+    }
     this.updateGrabVelocity(stepDt);
 
     // 8. Sync held entity to claw grabAnchor
@@ -597,7 +943,7 @@ export class HydraulicArmSystem {
     this.updateHopperFillVisual(stepDt);
 
     // 10. Animate reticle & target lock-on ring visuals
-    this.updateReticleVisuals();
+    this.updateReticleVisuals(stepDt);
 
     return {
       phase: this.phase,
@@ -648,19 +994,29 @@ export class HydraulicArmSystem {
     this.phaseTime = 0;
     this.phaseSpeedBoost = 1;
     this.hasDumpedThisCycle = false;
+    this.dumpingAsBinShake = false;
+    this.dumpingAsSuperHeavyFling = false;
     this.hasReleasedOnReturn = false;
     this.currentPose = clonePose(IDLE_POSE);
     this.applyPose(this.currentPose);
   }
 
-  private updateReticlePosition(): void {
+  private isSuperHeavy(entity: GrabbableEntity | null): boolean {
+    return entity !== null && (entity.kind === 'vehicle' || entity.kind === 'house_chunk');
+  }
+
+  private updateReticlePosition(dt: number): void {
+    const blend = Math.min(1, dt * 8);
+    this.currentReticleOffsetX = lerp(this.currentReticleOffsetX, this.targetReticleOffsetX, blend);
+    this.reticleLocalOffset.set(this.currentReticleOffsetX, 0, BASE_RETICLE_LOCAL_OFFSET.z);
+
     this.tmpQuatA.set(
       this.truckBody.quaternion.x,
       this.truckBody.quaternion.y,
       this.truckBody.quaternion.z,
       this.truckBody.quaternion.w,
     );
-    this.tmpVecA.copy(RETICLE_LOCAL_OFFSET).applyQuaternion(this.tmpQuatA);
+    this.tmpVecA.copy(this.reticleLocalOffset).applyQuaternion(this.tmpQuatA);
     this.reticleWorldPos.set(
       this.truckBody.position.x + this.tmpVecA.x,
       RETICLE_Y,
@@ -677,13 +1033,20 @@ export class HydraulicArmSystem {
       const entity = grabbables[i];
       if (entity.isInHopper || entity.isGrabbed) continue;
 
+      // Strength gating by arm upgrade tier
+      if (entity.kind === 'vehicle' && this.armTier < 2) continue;
+      if (entity.kind === 'house_chunk' && this.armTier < 3) continue;
+
       const dx = entity.body.position.x - this.reticleWorldPos.x;
       const dz = entity.body.position.z - this.reticleWorldPos.z;
       const horizDist = Math.hypot(dx, dz);
-      if (horizDist > REACH_SCAN_RADIUS) continue;
+      if (horizDist > this.reachScanRadius) continue;
 
+      const maxVert = this.isSuperHeavy(entity)
+        ? 6.0
+        : MAX_VERTICAL_REACH + this.armTier * 0.45;
       const vertDist = Math.abs(entity.body.position.y - this.reticleWorldPos.y);
-      if (vertDist >= MAX_VERTICAL_REACH) continue;
+      if (vertDist >= maxVert) continue;
 
       // Slight preference for non-emptied wheelie bins when distances are close
       const binBias = entity.isBin && !entity.isEmptied ? -0.55 : 0;
@@ -704,6 +1067,8 @@ export class HydraulicArmSystem {
     this.phaseDuration = 0.32;
     this.phaseSpeedBoost = 1;
     this.hasDumpedThisCycle = false;
+    this.dumpingAsBinShake = false;
+    this.dumpingAsSuperHeavyFling = false;
     this.hasReleasedOnReturn = false;
     this.startPose = clonePose(this.currentPose);
 
@@ -729,7 +1094,7 @@ export class HydraulicArmSystem {
       return;
     }
 
-    this.phaseTime += dt * this.phaseSpeedBoost;
+    this.phaseTime += dt * this.phaseSpeedBoost * this.cycleSpeedMultiplier;
     const rawT = clamp(this.phaseTime / this.phaseDuration, 0, 1);
 
     switch (this.phase) {
@@ -742,7 +1107,7 @@ export class HydraulicArmSystem {
           } else {
             const dx = this.pendingTarget.body.position.x - this.reticleWorldPos.x;
             const dz = this.pendingTarget.body.position.z - this.reticleWorldPos.z;
-            if (Math.hypot(dx, dz) <= REACH_SCAN_RADIUS + 0.95) {
+            if (Math.hypot(dx, dz) <= this.reachScanRadius + 1.15) {
               this.computePoseForEntity(this.pendingTarget, 1.0, this.targetPose);
             }
           }
@@ -812,6 +1177,30 @@ export class HydraulicArmSystem {
           if (!this.hasDumpedThisCycle && rawT >= 0.36) {
             this.hasDumpedThisCycle = true;
             this.performBinDump(this.heldEntity);
+          }
+
+          if (rawT >= 1) {
+            this.enterReturning();
+          }
+        } else if (this.dumpingAsSuperHeavyFling) {
+          // Heroic overhead wind-up & dramatic outward/upward Doc-Ock fling!
+          const windUpT = smoothstep(clamp(rawT / 0.4, 0, 1));
+          const whipT = rawT > 0.4 ? easeOutCubic((rawT - 0.4) / 0.6) : 0;
+
+          this.currentPose.extX = lerp(this.targetPose.extX, Math.min(this.maxExtX, 1.8), whipT);
+          this.currentPose.carriageZ = this.targetPose.carriageZ;
+          this.currentPose.yaw = lerp(0, 0.35, whipT);
+          this.currentPose.boomAngle =
+            this.targetPose.boomAngle + 0.24 * windUpT - 0.65 * whipT;
+          this.currentPose.forearmAngle =
+            this.targetPose.forearmAngle + 0.18 * windUpT - 0.45 * whipT;
+          this.currentPose.wristTilt = lerp(-0.25 * windUpT, 0.7, whipT);
+          this.currentPose.clawOpen =
+            rawT > 0.44 ? lerp(0.08, 1.0, smoothstep((rawT - 0.44) / 0.22)) : 0.08;
+
+          if (!this.hasDumpedThisCycle && rawT >= 0.46) {
+            this.hasDumpedThisCycle = true;
+            this.performSuperHeavyFling(this.heldEntity, false);
           }
 
           if (rawT >= 1) {
@@ -897,7 +1286,10 @@ export class HydraulicArmSystem {
           grabY - this.tmpVecA.y,
           entity.body.position.z - this.tmpVecA.z,
         );
-        if (dist <= 1.45) {
+        const grabTol = this.isSuperHeavy(entity)
+          ? 3.6
+          : 1.45 + this.armTier * 0.55;
+        if (dist <= grabTol) {
           this.grabEntity(entity);
         }
       }
@@ -949,10 +1341,14 @@ export class HydraulicArmSystem {
   private enterLifting(): void {
     this.phase = 'lifting';
     this.phaseTime = 0;
-    this.phaseDuration = 0.68;
+    this.phaseDuration = this.isSuperHeavy(this.heldEntity) ? 0.74 : 0.68;
     this.phaseSpeedBoost = 1;
     this.startPose = clonePose(this.currentPose);
-    this.computeHopperDumpPose(this.targetPose);
+    if (this.isSuperHeavy(this.heldEntity)) {
+      this.computeOverheadFlingPose(this.targetPose);
+    } else {
+      this.computeHopperDumpPose(this.targetPose);
+    }
   }
 
   private enterDumping(): void {
@@ -961,9 +1357,18 @@ export class HydraulicArmSystem {
     this.phaseSpeedBoost = 1;
     this.hasDumpedThisCycle = false;
 
+    this.dumpingAsSuperHeavyFling = this.isSuperHeavy(this.heldEntity);
     this.dumpingAsBinShake =
-      this.heldEntity !== null && this.heldEntity.isBin && !this.heldEntity.isEmptied;
-    this.phaseDuration = this.dumpingAsBinShake ? 0.78 : 0.36;
+      !this.dumpingAsSuperHeavyFling &&
+      this.heldEntity !== null &&
+      this.heldEntity.isBin &&
+      !this.heldEntity.isEmptied;
+
+    if (this.dumpingAsSuperHeavyFling) {
+      this.phaseDuration = 0.58;
+    } else {
+      this.phaseDuration = this.dumpingAsBinShake ? 0.78 : 0.36;
+    }
   }
 
   private enterReturning(): void {
@@ -991,14 +1396,14 @@ export class HydraulicArmSystem {
         ? entity.onShakeOverHopper(hopperWorldPos)
         : entity.hopperFillValue;
 
-    const added = Math.max(0, fillAdded);
+    const added = Math.max(0, fillAdded) / this.hopperCapacityMultiplier;
     const wasFull = this.hopperFill >= 100;
     this.hopperFill = clamp(this.hopperFill + added, 0, 100);
     this.compactedFloor = clamp(this.compactedFloor + added * 0.48, 0, 100);
     entity.isEmptied = true;
 
     this.hopperContents?.addRubbishVisuals(9);
-    this.callbacks.onBinEmptied?.(entity, fillAdded);
+    this.callbacks.onBinEmptied?.(entity, added);
     this.callbacks.onTruckBounce?.(0.6);
 
     if (!wasFull && this.hopperFill >= 100) {
@@ -1026,7 +1431,7 @@ export class HydraulicArmSystem {
       entity.mesh.visible = false;
     }
 
-    const added = Math.max(0, entity.hopperFillValue);
+    const added = Math.max(0, entity.hopperFillValue) / this.hopperCapacityMultiplier;
     const wasFull = this.hopperFill >= 100;
     this.hopperFill = clamp(this.hopperFill + added, 0, 100);
     this.compactedFloor = clamp(this.compactedFloor + added * 0.48, 0, 100);
@@ -1078,9 +1483,60 @@ export class HydraulicArmSystem {
     entity.onGrabEnd?.(false);
   }
 
+  private performSuperHeavyFling(entity: GrabbableEntity, isManualYeet: boolean): void {
+    this.restoreEntityPhysics(entity);
+    entity.isGrabbed = false;
+
+    this.tmpQuatA.set(
+      this.truckBody.quaternion.x,
+      this.truckBody.quaternion.y,
+      this.truckBody.quaternion.z,
+      this.truckBody.quaternion.w,
+    );
+    const rightDir = this.tmpVecA.set(1, 0, 0).applyQuaternion(this.tmpQuatA).normalize();
+    const forwardDir = this.tmpVecB.set(0, 0, -1).applyQuaternion(this.tmpQuatA).normalize();
+
+    const impulseMag = isManualYeet
+      ? 28.0 + Math.random() * 6.0
+      : 22.0 + Math.random() * 5.0;
+
+    const launchDir = new THREE.Vector3()
+      .addScaledVector(rightDir, isManualYeet ? 0.68 : 0.72)
+      .addScaledVector(forwardDir, isManualYeet ? 0.36 : 0.24)
+      .add(new THREE.Vector3(0, isManualYeet ? 0.66 : 0.64, 0))
+      .normalize();
+
+    const vx = this.truckBody.velocity.x + launchDir.x * impulseMag;
+    const vy = Math.max(10.5, this.truckBody.velocity.y + launchDir.y * impulseMag);
+    const vz = this.truckBody.velocity.z + launchDir.z * impulseMag;
+
+    entity.body.velocity.set(vx, vy, vz);
+    entity.body.angularVelocity.set(
+      (Math.random() - 0.5) * 14 + (Math.random() > 0.5 ? 4 : -4),
+      (Math.random() - 0.5) * 12,
+      (Math.random() - 0.5) * 14 + (Math.random() > 0.5 ? 4 : -4),
+    );
+
+    const launchSpeed = Math.hypot(vx, vy, vz);
+
+    this.heldEntity = null;
+    this.heldOriginalFilter = null;
+    this.currentPose.clawOpen = 1.0;
+
+    entity.onGrabEnd?.(true);
+    this.callbacks.onYeet?.(entity, launchSpeed);
+    this.callbacks.onTruckBounce?.(1.4);
+  }
+
   private yeetHeldEntity(): void {
     const entity = this.heldEntity;
     if (entity === null) return;
+
+    if (this.isSuperHeavy(entity)) {
+      this.performSuperHeavyFling(entity, true);
+      this.enterReturning();
+      return;
+    }
 
     this.restoreEntityPhysics(entity);
     entity.isGrabbed = false;
@@ -1225,9 +1681,9 @@ export class HydraulicArmSystem {
     const totalRadial = Math.hypot(tx, remZ);
 
     // Extend horizontal outrigger slide for farther kerb reaches
-    const extX = clamp(totalRadial - 2.15, 0.04, MAX_EXT_X);
+    const extX = clamp(totalRadial - 2.15, 0.04, this.maxExtX);
     const wristR = Math.max(0.28, totalRadial - extX - GRAB_ANCHOR_X);
-    const wristH = clamp(localTarget.y, -1.35, 2.4);
+    const wristH = clamp(localTarget.y, -1.35, 3.2);
 
     const minReach = Math.abs(BOOM_LENGTH - FOREARM_LENGTH) + 0.12;
     const maxReach = BOOM_LENGTH + FOREARM_LENGTH - 0.05;
@@ -1305,9 +1761,27 @@ export class HydraulicArmSystem {
     out.clawOpen = 0.08;
   }
 
+  /**
+   * Computes heroic high-overhead pose for super-heavy vehicles & house chunks
+   * before slamming/flinging them across the suburb!
+   */
+  private computeOverheadFlingPose(out: ArmPose): void {
+    out.extX = 0.35;
+    out.carriageZ = -0.15;
+    out.yaw = 0.08;
+    out.boomAngle = 1.38;
+    out.forearmAngle = 0.22;
+    out.wristTilt = -0.15;
+    out.clawOpen = 0.08;
+  }
+
   private applyPose(pose: ArmPose): void {
     this.carriageGroup.position.z = pose.carriageZ;
     this.slideGroup.position.x = pose.extX;
+    // Dynamically extend outrigger bar length when upgraded arm reaches past base MAX_EXT_X
+    const beamScaleX = Math.max(1.0, (pose.extX + 0.55) / 1.55);
+    this.outriggerBeamMesh.scale.x = beamScaleX;
+    this.outriggerBeamMesh.position.x = -0.62 * beamScaleX;
     this.turretGroup.rotation.y = pose.yaw;
     this.boomPivot.rotation.z = pose.boomAngle;
     this.forearmPivot.rotation.z = pose.forearmAngle;
@@ -1321,6 +1795,130 @@ export class HydraulicArmSystem {
     this.clawRight.rotation.y = -jawAngle;
 
     this.updateHydraulicCylinders(pose.boomAngle, pose.forearmAngle);
+  }
+
+  private evalCubicBezier(
+    p0: THREE.Vector3,
+    p1: THREE.Vector3,
+    p2: THREE.Vector3,
+    p3: THREE.Vector3,
+    t: number,
+    out: THREE.Vector3,
+  ): THREE.Vector3 {
+    const u = 1 - t;
+    const tt = t * t;
+    const uu = u * u;
+    const uuu = uu * u;
+    const ttt = tt * t;
+
+    out.set(
+      uuu * p0.x + 3 * uu * t * p1.x + 3 * u * tt * p2.x + ttt * p3.x,
+      uuu * p0.y + 3 * uu * t * p1.y + 3 * u * tt * p2.y + ttt * p3.y,
+      uuu * p0.z + 3 * uu * t * p1.z + 3 * u * tt * p2.z + ttt * p3.z,
+    );
+    return out;
+  }
+
+  private updateDocOckTentacle(dt: number): void {
+    const targetIdle = this.phase === 'idle' ? 1 : 0;
+    const blendRate = dt > 0 ? Math.min(1, dt * 8) : 1;
+    this.docOckIdleBlend = lerp(this.docOckIdleBlend, targetIdle, blendRate);
+
+    // Shoulder mount origin in baseGroup local space
+    const p0 = this.tmpVecA.set(0.14, 0.08, 0.15);
+
+    // Active wrist tip position & orientation in baseGroup local space
+    this.wristPivot.getWorldPosition(this.tmpVecB);
+    this.baseGroup.worldToLocal(this.tmpVecB);
+
+    // Coiled, snaking idle hover tip beside/above the truck
+    const t = this.elapsed;
+    const idleTip = this.tmpVecC.set(
+      1.12 + Math.sin(t * 1.9) * 0.22,
+      1.68 + Math.cos(t * 2.3) * 0.24,
+      0.24 + Math.sin(t * 1.35) * 0.34,
+    );
+
+    const p3 = this.tmpVecD.lerpVectors(this.tmpVecB, idleTip, this.docOckIdleBlend);
+
+    // Cubic bezier control points creating a menacing high-arched S-curve tentacle spine
+    const span = p0.distanceTo(p3);
+    const archLift = Math.max(0.85, Math.min(2.6, span * 0.48));
+    const swayZ = Math.sin(t * 2.4) * (0.18 + 0.22 * this.docOckIdleBlend);
+    const swayY = Math.cos(t * 2.9) * (0.12 + 0.16 * this.docOckIdleBlend);
+
+    const p1 = this.tmpVecE.set(
+      lerp(p0.x, p3.x, 0.28) + 0.18,
+      Math.max(p0.y, p3.y) + archLift + swayY,
+      lerp(p0.z, p3.z, 0.25) - 0.35 + swayZ,
+    );
+
+    const p2 = this.tmpVecF.set(
+      lerp(p0.x, p3.x, 0.72) + 0.24,
+      lerp(p0.y, p3.y, 0.65) + archLift * 0.65 - swayY * 0.8,
+      lerp(p0.z, p3.z, 0.75) + 0.32 - swayZ,
+    );
+
+    // Place and orient all 6 articulated spine segments seamlessly along the bezier arc
+    const segStart = this.tmpSegStart;
+    const segEnd = this.tmpSegEnd;
+    const segMid = this.tmpVecG;
+    const segDir = this.tmpSegDir;
+    const zAxis = this.tmpZAxis;
+
+    for (let i = 0; i < DOC_OCK_SEGMENTS; i++) {
+      const u0 = i / DOC_OCK_SEGMENTS;
+      const u1 = (i + 1) / DOC_OCK_SEGMENTS;
+      this.evalCubicBezier(p0, p1, p2, p3, u0, segStart);
+      this.evalCubicBezier(p0, p1, p2, p3, u1, segEnd);
+
+      segMid.addVectors(segStart, segEnd).multiplyScalar(0.5);
+      segDir.subVectors(segEnd, segStart);
+      const segLen = Math.max(0.12, segDir.length());
+      segDir.multiplyScalar(1 / segLen);
+
+      const seg = this.docOckSegments[i];
+      seg.position.copy(segMid);
+      this.tmpQuatA.setFromUnitVectors(zAxis, segDir);
+      seg.quaternion.copy(this.tmpQuatA);
+      // Scale along local Z so segments bridge the entire curve smoothly at any reach!
+      seg.scale.set(1, 1, segLen / 0.86);
+    }
+
+    // Position 4-prong mechanical Doc-Ock head at the tentacle tip
+    this.docOckHead.position.copy(p3);
+
+    // Match exact wristPivot orientation when active; menacingly scan outward when idling
+    this.baseGroup.getWorldQuaternion(this.tmpQuatA).invert();
+    this.wristPivot.getWorldQuaternion(this.tmpQuatB);
+    this.tmpQuatA.multiply(this.tmpQuatB);
+
+    const idleHeadEuler = this.tmpEuler.set(
+      Math.sin(t * 1.6) * 0.18,
+      Math.cos(t * 1.4) * 0.28,
+      -0.42 + Math.sin(t * 2.1) * 0.14,
+      'YXZ',
+    );
+    this.tmpQuatB.setFromEuler(idleHeadEuler);
+    this.docOckHead.quaternion.copy(this.tmpQuatA).slerp(this.tmpQuatB, this.docOckIdleBlend);
+
+    // Animate 4 radial mechanical prongs (opening/closing with clawOpen + idle predatory flex)
+    const idleFlex = 0.22 + 0.16 * Math.sin(t * 3.1);
+    const effectiveOpen = lerp(this.currentPose.clawOpen, idleFlex, this.docOckIdleBlend);
+    const prongAngle = lerp(-0.18, 0.62, effectiveOpen);
+    for (let p = 0; p < this.docOckProngs.length; p++) {
+      this.docOckProngs[p].rotation.z = prongAngle;
+    }
+
+    // Pulse crimson central eye core & red-orange power rings
+    const eyePulse = 0.5 + 0.5 * Math.sin(t * 6.0);
+    const alertBoost = this.heldEntity !== null || this.targetedEntity !== null ? 0.75 : 0;
+    this.docOckEyeMat.emissiveIntensity = 1.7 + eyePulse * 0.9 + alertBoost;
+
+    for (let r = 0; r < this.docOckRingMats.length; r++) {
+      const wave = 0.5 + 0.5 * Math.sin(t * 5.2 - r * 0.75);
+      this.docOckRingMats[r].emissiveIntensity = 1.15 + wave * 0.85 + alertBoost * 0.4;
+    }
   }
 
   private updateHydraulicCylinders(boomAngle: number, forearmAngle: number): void {
@@ -1523,9 +2121,18 @@ export class HydraulicArmSystem {
     );
   }
 
-  private updateReticleVisuals(): void {
+  private updateReticleVisuals(dt: number): void {
+    this.reticleGroup.visible = this.isVisible;
+    if (!this.isVisible) {
+      this.lockRingGroup.visible = false;
+      return;
+    }
+
+    const scaleBlend = Math.min(1, dt * 8);
+    this.currentReticleScale = lerp(this.currentReticleScale, this.targetReticleScale, scaleBlend);
+
     const pulse = 0.5 + 0.5 * Math.sin(this.elapsed * 5.2);
-    const isFull = this.hopperFill >= 99.5;
+    const isFull = this.hopperFill >= 99.5 && !this.isSuperHeavy(this.targetedEntity);
     const hasTarget = this.targetedEntity !== null;
 
     if (isFull) {
@@ -1545,9 +2152,10 @@ export class HydraulicArmSystem {
     this.reticleOuterMat.color.copy(this.tmpColor);
     this.reticleInnerMat.color.copy(this.tmpColor);
 
-    // Subtle breathing scale and slow tick rotation
+    // Smooth upgraded reach ring scale + subtle breathing pulse
     const scalePulse = hasTarget ? 1 + 0.03 * Math.sin(this.elapsed * 7) : 1 + 0.015 * Math.sin(this.elapsed * 3);
-    this.reticleGroup.scale.set(scalePulse, 1, scalePulse);
+    const finalScale = this.currentReticleScale * scalePulse;
+    this.reticleGroup.scale.set(finalScale, 1, finalScale);
     this.reticleTicksGroup.rotation.y = this.elapsed * (hasTarget ? 1.15 : 0.45);
 
     // Snap target lock-on ring beneath nearest grabbable entity inside reach
@@ -1558,7 +2166,8 @@ export class HydraulicArmSystem {
         RETICLE_Y + 0.02,
         this.targetedEntity.body.position.z,
       );
-      const lockPulse = 1 + 0.1 * Math.sin(this.elapsed * 9);
+      const lockBase = this.isSuperHeavy(this.targetedEntity) ? 2.2 : 1.0;
+      const lockPulse = lockBase * (1 + 0.1 * Math.sin(this.elapsed * 9));
       this.lockRingGroup.scale.set(lockPulse, 1, lockPulse);
       this.lockRingGroup.rotation.y = -this.elapsed * 2.2;
       this.lockRingMat.color.copy(isFull ? COLOR_RED : this.tmpColor);

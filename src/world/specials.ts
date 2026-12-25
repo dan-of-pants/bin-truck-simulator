@@ -14,6 +14,9 @@ export interface SpecialsCallbacks {
   onBbqExplode?: (pos: THREE.Vector3) => void;
   onIbisSquawk?: (pos: THREE.Vector3) => void;
   onIbisHoppered?: (entity: GrabbableEntity) => void;
+  onDuckQuack?: (pos: THREE.Vector3) => void;
+  onDuckHoppered?: (entity: GrabbableEntity) => void;
+  onWaterSplash?: (pos: THREE.Vector3) => void;
 }
 
 const PROP_COLLISION_MASK =
@@ -142,6 +145,32 @@ interface IbisRecord {
   yaw: number;
 }
 
+// --- 6. Fleeing Grabbable Pond Ducks ---
+type DuckState = 'paddle' | 'flee' | 'grabbed' | 'tumbled' | 'hoppered';
+
+interface DuckRig {
+  root: THREE.Group;
+  headPivot: THREE.Group;
+  leftWingPivot: THREE.Group;
+  rightWingPivot: THREE.Group;
+  leftFootPivot: THREE.Group;
+  rightFootPivot: THREE.Group;
+}
+
+interface DuckRecord {
+  entity: GrabbableEntity;
+  rig: DuckRig;
+  targetPos: THREE.Vector3;
+  state: DuckState;
+  stateTimer: number;
+  tumbleTimer: number;
+  quackCooldown: number;
+  hopCooldown: number;
+  splashAccum: number;
+  animTime: number;
+  yaw: number;
+}
+
 function flatMat(
   color: number,
   roughness = 0.78,
@@ -169,6 +198,7 @@ function lerpAngle(current: number, target: number, t: number): number {
 export class SuburbanSpecialsManager {
   private readonly scene: THREE.Scene;
   private readonly world: CANNON.World;
+  private readonly layout: SuburbLayout;
   private readonly propMaterial: CANNON.Material;
   private readonly callbacks: SpecialsCallbacks;
 
@@ -179,6 +209,8 @@ export class SuburbanSpecialsManager {
   private readonly dropletActiveCounts: number[] = [0, 0];
   private readonly dropletDirty: boolean[] = [false, false];
   private nextDropletIndex = 0;
+  private pondSplashCooldown = 0;
+  private pondDropletAccum = 0;
 
   private readonly trampolines: TrampolineRecord[] = [];
   private readonly trampolineBodyCooldowns = new Map<number, number>();
@@ -195,6 +227,7 @@ export class SuburbanSpecialsManager {
   private readonly scorchedMat: THREE.MeshStandardMaterial;
 
   private readonly ibises: IbisRecord[] = [];
+  private readonly ducks: DuckRecord[] = [];
 
   private elapsed = 0;
 
@@ -217,6 +250,7 @@ export class SuburbanSpecialsManager {
   ) {
     this.scene = scene;
     this.world = world;
+    this.layout = layout;
     this.propMaterial = propMaterial;
     this.callbacks = callbacks;
 
@@ -227,6 +261,7 @@ export class SuburbanSpecialsManager {
     this.spawnTrampolines();
     this.spawnGasBbqs(layout);
     this.spawnBinChickens();
+    this.spawnPondDucks();
   }
 
   public getGrabbables(): GrabbableEntity[] {
@@ -461,6 +496,30 @@ export class SuburbanSpecialsManager {
     );
     d.vel.set(Math.cos(angle) * horizSpeed, upSpeed, Math.sin(angle) * horizSpeed);
     d.scale = 0.8 + Math.random() * 0.7;
+    this.writeDropletMatrix(d);
+  }
+
+  private spawnPondSplashDroplet(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    scale = 0.85
+  ): void {
+    const d = this.waterDroplets[this.nextDropletIndex];
+    this.nextDropletIndex = (this.nextDropletIndex + 1) % this.waterDroplets.length;
+
+    if (!d.active) {
+      this.dropletActiveCounts[d.matIdx]++;
+    }
+    d.active = true;
+    d.age = 0;
+    d.maxAge = 0.55 + Math.random() * 0.4;
+    d.pos.set(x, y, z);
+    d.vel.set(vx, vy, vz);
+    d.scale = scale * (0.75 + Math.random() * 0.55);
     this.writeDropletMatrix(d);
   }
 
@@ -1918,6 +1977,499 @@ export class SuburbanSpecialsManager {
   }
 
   // =========================================================================
+  // 6. Real Pond Water Physics & 4 Grabbable Fleeing Pond Ducks
+  // =========================================================================
+
+  private updatePondWater(
+    dt: number,
+    truckBody: CANNON.Body,
+    truckPos: THREE.Vector3
+  ): void {
+    if (this.pondSplashCooldown > 0) {
+      this.pondSplashCooldown = Math.max(0, this.pondSplashCooldown - dt);
+    }
+
+    // 1. Truck wading through NW Park Duck Pond
+    if (this.layout.isInPond(truckPos.x, truckPos.z) && truckPos.y < 2.2) {
+      const drag = Math.exp(-2.4 * dt);
+      truckBody.velocity.x *= drag;
+      truckBody.velocity.z *= drag;
+
+      // Subtle buoyancy / wade lift feel
+      if (truckBody.position.y < 0.92) {
+        truckBody.velocity.y += (0.92 - truckBody.position.y) * 5.0 * dt;
+      }
+
+      const speed = Math.hypot(truckBody.velocity.x, truckBody.velocity.z);
+      if (speed > 1.8) {
+        this.tmpQuat.set(
+          truckBody.quaternion.x,
+          truckBody.quaternion.y,
+          truckBody.quaternion.z,
+          truckBody.quaternion.w
+        );
+        const wheelOffsets: ReadonlyArray<[number, number]> = [
+          [-1.25, -2.0],
+          [1.25, -2.0],
+          [-1.25, 2.0],
+          [1.25, 2.0],
+        ];
+        this.pondDropletAccum += dt * Math.min(34, 10 + speed * 2.2);
+        while (this.pondDropletAccum >= 1) {
+          this.pondDropletAccum -= 1;
+          const [wx, wz] = wheelOffsets[(Math.random() * wheelOffsets.length) | 0];
+          this.tmpVecA.set(wx, 0.22, wz).applyQuaternion(this.tmpQuat);
+          const sx = truckBody.position.x + this.tmpVecA.x;
+          const sy = Math.max(this.layout.pondZone.waterLevel + 0.08, 0.24);
+          const sz = truckBody.position.z + this.tmpVecA.z;
+
+          const outAngle = Math.random() * Math.PI * 2;
+          const spray = 1.6 + Math.random() * Math.min(4.2, speed * 0.45);
+          this.spawnPondSplashDroplet(
+            sx + (Math.random() - 0.5) * 0.35,
+            sy,
+            sz + (Math.random() - 0.5) * 0.35,
+            Math.cos(outAngle) * spray + truckBody.velocity.x * 0.2,
+            2.6 + Math.random() * Math.min(3.5, speed * 0.32),
+            Math.sin(outAngle) * spray + truckBody.velocity.z * 0.2,
+            0.95
+          );
+        }
+
+        if (this.pondSplashCooldown <= 0) {
+          this.pondSplashCooldown = 0.45;
+          this.callbacks.onWaterSplash?.(truckPos.clone());
+        }
+      }
+    }
+
+    // 2. Buoyancy & water damping for dynamic bodies (bins, props, locals, ducks, on-foot player)
+    const bodies = this.world.bodies;
+    const horizDamp = Math.exp(-2.6 * dt);
+    const vertDamp = Math.exp(-3.4 * dt);
+    const angDamp = Math.exp(-2.4 * dt);
+
+    for (let b = 0; b < bodies.length; b++) {
+      const body = bodies[b];
+      if (
+        body === truckBody ||
+        body.mass <= 0 ||
+        body.mass >= 1500 ||
+        body.position.y < -5 ||
+        body.position.y > 1.8
+      ) {
+        continue;
+      }
+      if (!this.layout.isInPond(body.position.x, body.position.z)) continue;
+
+      if (body.position.y < 0.75) {
+        body.wakeUp();
+        body.velocity.y += (0.75 - body.position.y) * 24 * dt;
+        body.velocity.x *= horizDamp;
+        body.velocity.z *= horizDamp;
+        body.velocity.y *= vertDamp;
+        body.angularVelocity.x *= angDamp;
+        body.angularVelocity.y *= angDamp;
+        body.angularVelocity.z *= angDamp;
+      }
+    }
+  }
+
+  private createDuckRig(): DuckRig {
+    const root = new THREE.Group();
+
+    // Harmonized roughness/metalness so each articulated duck piece merges into 1 draw call
+    const yellowMat = flatMat(0xffd166, 0.58, 0.04);
+    const brightYellowMat = flatMat(0xfde047, 0.56, 0.04);
+    const billMat = flatMat(0xf77f00, 0.55, 0.06);
+    const eyeMat = flatMat(0x14171f, 0.45, 0.1);
+
+    // Cute rounded yellow duck body facing local +Z
+    const body = new THREE.Mesh(new THREE.IcosahedronGeometry(0.22, 1), yellowMat);
+    body.scale.set(0.95, 0.76, 1.28);
+    body.position.set(0, 0.0, -0.02);
+    root.add(body);
+
+    // Upturned tail tuft at -Z
+    const tail = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.22, 5), brightYellowMat);
+    tail.rotation.x = -Math.PI * 0.32;
+    tail.position.set(0, 0.09, -0.26);
+    root.add(tail);
+
+    // Rounded yellow head + flat orange bill + dark eyes
+    const headPivot = new THREE.Group();
+    headPivot.position.set(0, 0.12, 0.16);
+
+    const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.14, 1), brightYellowMat);
+    head.position.set(0, 0.12, 0.04);
+    headPivot.add(head);
+
+    const bill = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.055, 0.16), billMat);
+    bill.position.set(0, 0.09, 0.19);
+    headPivot.add(bill);
+
+    for (const ex of [-0.085, 0.085]) {
+      const eye = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 0.03), eyeMat);
+      eye.position.set(ex, 0.15, 0.12);
+      headPivot.add(eye);
+    }
+
+    mergeStaticChildren(headPivot, { castShadow: false, receiveShadow: true });
+    root.add(headPivot);
+
+    // Tiny flapping yellow wings
+    const leftWingPivot = new THREE.Group();
+    leftWingPivot.position.set(-0.19, 0.04, -0.02);
+    const lWing = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.055, 0.24), brightYellowMat);
+    lWing.position.set(-0.1, 0, -0.02);
+    leftWingPivot.add(lWing);
+    mergeStaticChildren(leftWingPivot, { castShadow: false, receiveShadow: true });
+    leftWingPivot.rotation.z = 1.15;
+    root.add(leftWingPivot);
+
+    const rightWingPivot = new THREE.Group();
+    rightWingPivot.position.set(0.19, 0.04, -0.02);
+    const rWing = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.055, 0.24), brightYellowMat);
+    rWing.position.set(0.1, 0, -0.02);
+    rightWingPivot.add(rWing);
+    mergeStaticChildren(rightWingPivot, { castShadow: false, receiveShadow: true });
+    rightWingPivot.rotation.z = -1.15;
+    root.add(rightWingPivot);
+
+    // Orange webbed feet
+    const leftFootPivot = new THREE.Group();
+    leftFootPivot.position.set(-0.09, -0.11, -0.02);
+    const lLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.12, 5), billMat);
+    lLeg.position.y = -0.06;
+    const lWeb = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.025, 0.13), billMat);
+    lWeb.position.set(0, -0.12, 0.03);
+    leftFootPivot.add(lLeg, lWeb);
+    mergeStaticChildren(leftFootPivot, { castShadow: false, receiveShadow: true });
+    root.add(leftFootPivot);
+
+    const rightFootPivot = new THREE.Group();
+    rightFootPivot.position.set(0.09, -0.11, -0.02);
+    const rLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.12, 5), billMat);
+    rLeg.position.y = -0.06;
+    const rWeb = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.025, 0.13), billMat);
+    rWeb.position.set(0, -0.12, 0.03);
+    rightFootPivot.add(rLeg, rWeb);
+    mergeStaticChildren(rightFootPivot, { castShadow: false, receiveShadow: true });
+    root.add(rightFootPivot);
+
+    mergeStaticChildren(root, {
+      castShadow: true,
+      receiveShadow: true,
+      skip: (o) =>
+        o === headPivot ||
+        o === leftWingPivot ||
+        o === rightWingPivot ||
+        o === leftFootPivot ||
+        o === rightFootPivot,
+    });
+
+    return {
+      root,
+      headPivot,
+      leftWingPivot,
+      rightWingPivot,
+      leftFootPivot,
+      rightFootPivot,
+    };
+  }
+
+  private pickDuckPondTarget(out: THREE.Vector3): void {
+    const pond = this.layout.pondZone;
+    const angle = Math.random() * Math.PI * 2;
+    const r = 0.2 + Math.random() * 0.56;
+    out.set(
+      pond.center.x + Math.cos(angle) * pond.radiusX * r,
+      0.35,
+      pond.center.z + Math.sin(angle) * pond.radiusZ * r
+    );
+  }
+
+  private spawnPondDucks(): void {
+    const pondCenter = this.layout.pondZone.center;
+    const offsets: ReadonlyArray<[number, number]> = [
+      [-3.1, -1.6],
+      [2.8, -1.8],
+      [-1.7, 2.3],
+      [2.4, 1.9],
+    ];
+
+    for (let i = 0; i < offsets.length; i++) {
+      const [ox, oz] = offsets[i];
+      const spawnX = pondCenter.x + ox;
+      const spawnZ = pondCenter.z + oz;
+      const rig = this.createDuckRig();
+      rig.root.position.set(spawnX, 0.35, spawnZ);
+      this.scene.add(rig.root);
+
+      const body = new CANNON.Body({
+        mass: 8,
+        material: this.propMaterial,
+        shape: new CANNON.Box(new CANNON.Vec3(0.24, 0.24, 0.3)),
+        position: new CANNON.Vec3(spawnX, 0.35, spawnZ),
+        linearDamping: 0.24,
+        angularDamping: 0.45,
+        allowSleep: false,
+        collisionFilterGroup: COLLISION_GROUPS.PROP,
+        collisionFilterMask: PROP_COLLISION_MASK,
+      });
+      const initialYaw = (i * 1.57) % (Math.PI * 2);
+      body.angularFactor.set(0, 1, 0);
+      body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), initialYaw);
+      this.world.addBody(body);
+
+      const entity: GrabbableEntity = {
+        id: `duck_${i}`,
+        kind: 'duck',
+        label: 'Pond Duck',
+        body,
+        mesh: rig.root,
+        mass: 8,
+        hopperFillValue: 4,
+        cashValue: 0,
+        menaceValue: 8,
+        isBin: false,
+        isEmptied: false,
+        isTipped: false,
+        isInHopper: false,
+        isGrabbed: false,
+        homeHouseIndex: -1,
+        grabOffsetY: 0.04,
+      };
+
+      const targetPos = new THREE.Vector3();
+      this.pickDuckPondTarget(targetPos);
+
+      const record: DuckRecord = {
+        entity,
+        rig,
+        targetPos,
+        state: 'paddle',
+        stateTimer: 2.0 + Math.random() * 2.5,
+        tumbleTimer: 0,
+        quackCooldown: 0,
+        hopCooldown: 0,
+        splashAccum: 0,
+        animTime: i * 1.3,
+        yaw: initialYaw,
+      };
+
+      entity.onGrabStart = () => {
+        entity.isGrabbed = true;
+        record.state = 'grabbed';
+        body.wakeUp();
+        body.angularFactor.set(1, 1, 1);
+        record.quackCooldown = 1.4;
+        this.callbacks.onDuckQuack?.(
+          new THREE.Vector3(body.position.x, body.position.y, body.position.z)
+        );
+      };
+
+      entity.onGrabEnd = (wasYeeted: boolean) => {
+        entity.isGrabbed = false;
+        if (record.state === 'hoppered') return;
+        record.state = 'tumbled';
+        record.tumbleTimer = 0;
+        body.wakeUp();
+        body.angularFactor.set(1, 1, 1);
+        if (wasYeeted) {
+          this.callbacks.onDuckQuack?.(
+            new THREE.Vector3(body.position.x, body.position.y, body.position.z)
+          );
+        }
+      };
+
+      entity.onHoppered = () => {
+        entity.isInHopper = true;
+        entity.isGrabbed = false;
+        record.state = 'hoppered';
+        this.callbacks.onDuckHoppered?.(entity);
+      };
+
+      this.ducks.push(record);
+      this.grabbables.push(entity);
+    }
+  }
+
+  private updatePondDucks(
+    dt: number,
+    _truckBody: CANNON.Body,
+    truckPos: THREE.Vector3
+  ): void {
+    for (let i = 0; i < this.ducks.length; i++) {
+      const duck = this.ducks[i];
+      const { entity, rig } = duck;
+      if (duck.state === 'hoppered' || entity.isInHopper) continue;
+
+      const body = entity.body;
+      duck.animTime += dt;
+      if (duck.quackCooldown > 0) duck.quackCooldown = Math.max(0, duck.quackCooldown - dt);
+      if (duck.hopCooldown > 0) duck.hopCooldown = Math.max(0, duck.hopCooldown - dt);
+
+      const dxTruck = body.position.x - truckPos.x;
+      const dzTruck = body.position.z - truckPos.z;
+      const distSqTruck = dxTruck * dxTruck + dzTruck * dzTruck;
+      const inPond = this.layout.isInPond(body.position.x, body.position.z);
+
+      // Retreat frantically when truck approaches within 13m!
+      if (duck.state === 'paddle' && distSqTruck < 13.0 * 13.0) {
+        duck.state = 'flee';
+        duck.stateTimer = 2.8 + Math.random() * 1.2;
+        if (duck.quackCooldown <= 0) {
+          duck.quackCooldown = 2.0 + Math.random() * 0.6;
+          this.callbacks.onDuckQuack?.(
+            new THREE.Vector3(body.position.x, body.position.y, body.position.z)
+          );
+        }
+      }
+
+      // If launched high into the air, tumble & flap!
+      if ((duck.state === 'paddle' || duck.state === 'flee') && body.position.y > 1.75) {
+        duck.state = 'tumbled';
+        duck.tumbleTimer = 0;
+        body.angularFactor.set(1, 1, 1);
+      }
+
+      if (duck.state === 'grabbed') {
+        const flap = Math.sin(duck.animTime * 30.0) * 1.05;
+        rig.leftWingPivot.rotation.z = 0.15 + flap;
+        rig.rightWingPivot.rotation.z = -0.15 - flap;
+        rig.headPivot.rotation.x = -0.2 + Math.sin(duck.animTime * 20.0) * 0.22;
+        rig.leftFootPivot.rotation.x = Math.sin(duck.animTime * 26.0) * 0.75;
+        rig.rightFootPivot.rotation.x = -Math.sin(duck.animTime * 26.0) * 0.75;
+
+        if (duck.quackCooldown <= 0) {
+          duck.quackCooldown = 1.7 + Math.random() * 0.5;
+          this.callbacks.onDuckQuack?.(
+            new THREE.Vector3(body.position.x, body.position.y, body.position.z)
+          );
+        }
+      } else if (duck.state === 'tumbled') {
+        duck.tumbleTimer += dt;
+        const flap = Math.sin(duck.animTime * 26.0) * 0.9;
+        rig.leftWingPivot.rotation.z = 0.15 + flap;
+        rig.rightWingPivot.rotation.z = -0.15 - flap;
+        rig.headPivot.rotation.x = -0.12;
+
+        const speed = Math.hypot(body.velocity.x, body.velocity.y, body.velocity.z);
+        if (duck.tumbleTimer > 1.15 && body.position.y < 0.85 && speed < 1.5) {
+          this.tmpQuat.set(
+            body.quaternion.x,
+            body.quaternion.y,
+            body.quaternion.z,
+            body.quaternion.w
+          );
+          this.tmpEuler.setFromQuaternion(this.tmpQuat, 'YXZ');
+          duck.yaw = this.tmpEuler.y;
+          body.angularFactor.set(0, 1, 0);
+          body.angularVelocity.set(0, 0, 0);
+          body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), duck.yaw);
+          duck.state = distSqTruck < 14.0 * 14.0 ? 'flee' : 'paddle';
+          duck.stateTimer = 2.0;
+          this.pickDuckPondTarget(duck.targetPos);
+        }
+      } else if (duck.state === 'flee') {
+        duck.stateTimer -= dt;
+        const dist = Math.max(0.1, Math.sqrt(distSqTruck));
+        const awayX = dxTruck / dist;
+        const awayZ = dzTruck / dist;
+        const desiredYaw = Math.atan2(awayX, awayZ);
+        duck.yaw = lerpAngle(duck.yaw, desiredYaw, Math.min(1, dt * 11));
+
+        // Fast frantic paddling across pond or waddling/flapping onto far bank
+        const fleeSpeed = inPond ? 6.4 : 5.4;
+        body.velocity.x += (awayX * fleeSpeed - body.velocity.x) * Math.min(1, dt * 7.5);
+        body.velocity.z += (awayZ * fleeSpeed - body.velocity.z) * Math.min(1, dt * 7.5);
+        body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), duck.yaw);
+
+        // Frantic hops & splashes while fleeing!
+        if (duck.hopCooldown <= 0 && body.position.y < 0.65) {
+          body.velocity.y = 3.1 + Math.random() * 0.9;
+          duck.hopCooldown = 0.38 + Math.random() * 0.25;
+        }
+        if (inPond) {
+          duck.splashAccum += dt * 9.0;
+          if (duck.splashAccum >= 1) {
+            duck.splashAccum -= 1;
+            this.spawnPondSplashDroplet(
+              body.position.x + (Math.random() - 0.5) * 0.3,
+              this.layout.pondZone.waterLevel + 0.06,
+              body.position.z + (Math.random() - 0.5) * 0.3,
+              (Math.random() - 0.5) * 1.8,
+              1.9 + Math.random() * 1.2,
+              (Math.random() - 0.5) * 1.8,
+              0.58
+            );
+          }
+        }
+        if (duck.quackCooldown <= 0 && distSqTruck < 14.5 * 14.5) {
+          duck.quackCooldown = 2.1 + Math.random() * 0.8;
+          this.callbacks.onDuckQuack?.(
+            new THREE.Vector3(body.position.x, body.position.y, body.position.z)
+          );
+        }
+
+        const flap = Math.sin(duck.animTime * 28.0) * 0.98;
+        rig.leftWingPivot.rotation.z = 0.15 + flap;
+        rig.rightWingPivot.rotation.z = -0.15 - flap;
+        rig.headPivot.rotation.x = 0.16 + Math.sin(duck.animTime * 18.0) * 0.14;
+        rig.leftFootPivot.rotation.x = Math.sin(duck.animTime * 24.0) * 0.72;
+        rig.rightFootPivot.rotation.x = -Math.sin(duck.animTime * 24.0) * 0.72;
+
+        if (duck.stateTimer <= 0 && distSqTruck > 14.5 * 14.5) {
+          duck.state = 'paddle';
+          duck.stateTimer = 3.0 + Math.random() * 2.5;
+          this.pickDuckPondTarget(duck.targetPos);
+        }
+      } else {
+        // Calm 'paddle' state: gently bob & cruise around the pond (or waddle back in if on bank)
+        duck.stateTimer -= dt;
+        const toX = duck.targetPos.x - body.position.x;
+        const toZ = duck.targetPos.z - body.position.z;
+        const dist = Math.hypot(toX, toZ);
+
+        if (dist < 0.75 || duck.stateTimer <= 0) {
+          duck.stateTimer = 2.5 + Math.random() * 3.0;
+          this.pickDuckPondTarget(duck.targetPos);
+        } else {
+          const dirX = toX / dist;
+          const dirZ = toZ / dist;
+          const desiredYaw = Math.atan2(dirX, dirZ);
+          duck.yaw = lerpAngle(duck.yaw, desiredYaw, Math.min(1, dt * 4.5));
+
+          const cruiseSpeed = inPond ? 1.55 : 2.1;
+          body.velocity.x += (dirX * cruiseSpeed - body.velocity.x) * Math.min(1, dt * 4.2);
+          body.velocity.z += (dirZ * cruiseSpeed - body.velocity.z) * Math.min(1, dt * 4.2);
+          body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), duck.yaw);
+        }
+
+        // Relaxed paddling feet, folded wings & gentle head bob
+        const paddle = Math.sin(duck.animTime * 6.5);
+        rig.leftFootPivot.rotation.x = paddle * 0.45;
+        rig.rightFootPivot.rotation.x = -paddle * 0.45;
+        rig.headPivot.rotation.x = 0.06 + Math.sin(duck.animTime * 3.6) * 0.1;
+        rig.leftWingPivot.rotation.z = 1.15 + Math.sin(duck.animTime * 3.2) * 0.04;
+        rig.rightWingPivot.rotation.z = -1.15 - Math.sin(duck.animTime * 3.2) * 0.04;
+      }
+
+      // Sync physics body -> Three.js mesh (with subtle water bob when calmly floating in pond)
+      const calmBob =
+        inPond && duck.state === 'paddle' ? Math.sin(duck.animTime * 4.2 + i) * 0.035 : 0;
+      rig.root.position.set(body.position.x, body.position.y + calmBob, body.position.z);
+      rig.root.quaternion.set(
+        body.quaternion.x,
+        body.quaternion.y,
+        body.quaternion.z,
+        body.quaternion.w
+      );
+    }
+  }
+
+  // =========================================================================
   // Master Update Loop
   // =========================================================================
 
@@ -1929,6 +2481,8 @@ export class SuburbanSpecialsManager {
     const clampedDt = Math.min(Math.max(dt, 0.001), 0.05);
     this.elapsed += clampedDt;
 
+    this.updatePondWater(clampedDt, truckBody, truckPos);
+    this.updatePondDucks(clampedDt, truckBody, truckPos);
     this.updateHydrants(clampedDt, truckBody, truckPos);
     this.updateTrampolines(clampedDt, truckBody, truckPos);
     this.updateBbqs(clampedDt, truckBody);

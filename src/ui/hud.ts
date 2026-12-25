@@ -7,8 +7,12 @@ import type {
   ShiftSummaryData,
   SpeechBubbleSource,
   TimeOfDayMode,
+  TipDumpModalData,
+  UpgradeId,
+  UpgradeShopModalData,
   WorldPopupSource,
 } from '../types';
+import { UPGRADE_CATALOG } from '../game/progression';
 
 export interface HudCallbacks {
   onToggleMute?: () => void;
@@ -16,6 +20,12 @@ export interface HudCallbacks {
   onRestartShift?: () => void;
   onCycleTimeOfDay?: () => void;
   onToggleBloom?: () => void;
+  onTipContinueShift?: () => void;
+  onTipEndShift?: () => void;
+  onBuyUpgrade?: (upgradeId: UpgradeId) => void;
+  onSaveProgress?: () => void;
+  onResetSave?: () => void;
+  onStartNextShift?: () => void;
 }
 
 interface BubbleDomEntry {
@@ -525,6 +535,94 @@ const HUD_CSS = `
   color: #1b1f2a;
   text-shadow: 0 0 3px rgba(255, 255, 255, 0.9);
   font-variant-numeric: tabular-nums;
+}
+
+/* Worker Health Bar & Stealth Badge */
+.bts-health-row {
+  display: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.bts-health-row.visible {
+  display: flex;
+}
+
+.bts-health-card {
+  width: 248px;
+  padding: 8px 12px;
+  background: linear-gradient(180deg, #fff1f2 0%, #ffe4e6 100%);
+}
+
+.bts-health-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.bts-health-label {
+  font-size: 11px;
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #9f1239;
+}
+
+.bts-health-val {
+  font-size: 12px;
+  font-weight: 900;
+  color: #881337;
+  font-variant-numeric: tabular-nums;
+}
+
+.bts-health-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #22c55e 0%, #4ade80 100%);
+  transition: width 0.16s ease-out, background 0.2s ease;
+}
+
+.bts-health-fill.hp-warn {
+  background: linear-gradient(90deg, #f59e0b 0%, #fbbf24 100%);
+}
+
+.bts-health-fill.hp-crit {
+  background: linear-gradient(90deg, #dc2626 0%, #f87171 100%);
+  animation: bts-hopper-pulse 0.55s ease-in-out infinite;
+}
+
+.bts-hidden-badge {
+  display: none;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 13px;
+  border-radius: 999px;
+  border: 3px solid #14532d;
+  background: linear-gradient(180deg, #bbf7d0 0%, #4ade80 100%);
+  color: #052e16;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 14px rgba(34, 197, 94, 0.72);
+  animation: bts-stealth-glow 1.3s ease-in-out infinite;
+}
+
+.bts-hidden-badge.visible {
+  display: inline-flex;
+}
+
+@keyframes bts-stealth-glow {
+  0%, 100% {
+    box-shadow: 4px 4px 0 #1b1f2a, 0 0 10px rgba(34, 197, 94, 0.55);
+  }
+  50% {
+    box-shadow: 4px 4px 0 #1b1f2a, 0 0 20px rgba(74, 222, 128, 0.95);
+  }
 }
 
 /* Top-Center Audio Banner & Toast Feed */
@@ -1078,6 +1176,18 @@ const HUD_CSS = `
   color: #083344;
 }
 
+.bts-context-prompt.mode-servo {
+  background: linear-gradient(135deg, #22d3ee 0%, #fde047 55%, #fb923c 100%);
+  color: #1b1f2a;
+  animation: bts-pulse-prompt 1.05s ease-in-out infinite;
+}
+
+.bts-context-prompt.mode-enter-truck {
+  background: linear-gradient(180deg, #86efac 0%, #4ade80 100%);
+  color: #052e16;
+  animation: bts-pulse-prompt 1.05s ease-in-out infinite;
+}
+
 @keyframes bts-pulse-prompt {
   0%, 100% { transform: translateX(-50%) scale(1); }
   50% { transform: translateX(-50%) scale(1.06); }
@@ -1232,6 +1342,23 @@ const HUD_CSS = `
 .bts-badge-cam {
   background: #22d3ee;
   color: #083344;
+}
+
+.bts-badge-mech {
+  background: linear-gradient(135deg, #a855f7 0%, #f97316 100%);
+  color: #ffffff;
+  text-shadow: 1px 1px 0 #1b1f2a;
+  white-space: nowrap;
+  animation: bts-mech-glow 0.95s ease-in-out infinite;
+}
+
+@keyframes bts-mech-glow {
+  0%, 100% {
+    box-shadow: 0 0 8px rgba(168, 85, 247, 0.85), 0 0 14px rgba(249, 115, 22, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 14px rgba(249, 115, 22, 0.95), 0 0 22px rgba(168, 85, 247, 0.85);
+  }
 }
 
 .bts-manifest-pill {
@@ -1554,6 +1681,386 @@ const HUD_CSS = `
   background: #4ade80;
   color: #052e16;
 }
+
+/* Tip Zone Dump Summary Modal */
+.bts-tip-card {
+  width: min(500px, 94vw);
+}
+
+.bts-tip-banner {
+  padding: 16px 20px;
+  background: linear-gradient(135deg, #16a34a 0%, #22c55e 52%, #eab308 100%);
+  border-bottom: 4px solid #1b1f2a;
+  color: #ffffff;
+  text-align: center;
+}
+
+.bts-tip-subtitle {
+  display: inline-block;
+  margin-top: 7px;
+  padding: 3px 12px;
+  border-radius: 999px;
+  border: 2px solid #1b1f2a;
+  background: rgba(255, 255, 255, 0.94);
+  color: #14532d;
+  font-size: 12px;
+  font-weight: 900;
+  text-shadow: none;
+}
+
+.bts-tip-progress-card {
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 3px solid #1b1f2a;
+  background: linear-gradient(180deg, #ffffff 0%, #f0fdf4 100%);
+  box-shadow: 3px 3px 0 #1b1f2a;
+  text-align: center;
+}
+
+.bts-tip-bins-title {
+  font-size: 24px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  color: #1b1f2a;
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 10px;
+}
+
+.bts-tip-progress-track {
+  position: relative;
+  height: 24px;
+  width: 100%;
+  border-radius: 999px;
+  border: 3px solid #1b1f2a;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.bts-tip-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #f97316 0%, #facc15 45%, #22c55e 100%);
+  transition: width 0.25s ease-out;
+}
+
+.bts-tip-progress-pct {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 900;
+  color: #1b1f2a;
+  text-shadow: 0 0 4px rgba(255, 255, 255, 0.95);
+  font-variant-numeric: tabular-nums;
+}
+
+.bts-tip-pay-note {
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 2.5px solid #1b1f2a;
+  font-size: 12.5px;
+  font-weight: 900;
+  text-align: center;
+}
+
+.bts-tip-pay-note.note-warn {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.bts-tip-pay-note.note-zero {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.bts-tip-pay-note.note-full {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.bts-tip-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 2px;
+}
+
+.bts-btn-primary-green {
+  background: linear-gradient(180deg, #4ade80 0%, #22c55e 100%);
+  color: #052e16;
+  font-size: 15px;
+  padding: 13px 16px;
+}
+
+.bts-btn-primary-gold {
+  background: linear-gradient(135deg, #fde047 0%, #4ade80 100%);
+  color: #052e16;
+  font-size: 15.5px;
+  padding: 13px 16px;
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 16px rgba(250, 204, 21, 0.7);
+}
+
+.bts-btn-muted {
+  background: #e2e8f0;
+  color: #334155;
+  font-size: 13px;
+  padding: 10px 14px;
+}
+
+/* Between-Shifts Garage & Upgrade Shop Modal */
+.bts-shop-card {
+  width: min(820px, 95vw);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  background: #fffbeb;
+  border: 4px solid #1b1f2a;
+  border-radius: 20px;
+  box-shadow: 8px 8px 0 #1b1f2a;
+  overflow: hidden;
+  animation: bts-bubble-pop 0.24s cubic-bezier(0.2, 1.35, 0.4, 1) forwards;
+}
+
+.bts-shop-banner {
+  padding: 15px 20px;
+  background: linear-gradient(135deg, #1e293b 0%, #0f172a 60%, #1e3a8a 100%);
+  border-bottom: 4px solid #1b1f2a;
+  color: #ffffff;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.bts-shop-title {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  text-shadow: 2px 2px 0 #020617;
+}
+
+.bts-shop-meta-row {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.bts-shop-bank-pill {
+  padding: 6px 16px;
+  border-radius: 999px;
+  border: 3px solid #1b1f2a;
+  background: linear-gradient(180deg, #86efac 0%, #22c55e 100%);
+  color: #052e16;
+  font-size: 17px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 3px 3px 0 #1b1f2a;
+}
+
+.bts-shop-earned-pill {
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 2.5px solid #1b1f2a;
+  background: #fef08a;
+  color: #1b1f2a;
+  font-size: 13px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 3px 3px 0 #1b1f2a;
+}
+
+.bts-shop-body {
+  padding: 16px 18px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+}
+
+.bts-shop-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 12px;
+}
+
+.bts-upgrade-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 13px;
+  border-radius: 14px;
+  border: 3px solid #1b1f2a;
+  background: #ffffff;
+  box-shadow: 4px 4px 0 #1b1f2a;
+}
+
+.bts-upgrade-card.is-maxed {
+  background: linear-gradient(180deg, #fefce8 0%, #fef9c3 100%);
+}
+
+.bts-upgrade-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.bts-upgrade-icon {
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  border-radius: 11px;
+  border: 2.5px solid #1b1f2a;
+  background: #f1f5f9;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 21px;
+}
+
+.bts-upgrade-title-wrap {
+  min-width: 0;
+  flex: 1;
+}
+
+.bts-upgrade-name {
+  font-size: 14px;
+  font-weight: 900;
+  color: #1b1f2a;
+  line-height: 1.2;
+}
+
+.bts-upgrade-pips {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.bts-upgrade-pip {
+  color: #cbd5e1;
+}
+
+.bts-upgrade-pip.filled {
+  color: #16a34a;
+}
+
+.bts-upgrade-desc {
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.32;
+  color: #334155;
+}
+
+.bts-upgrade-next {
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 2px solid rgba(27, 31, 42, 0.2);
+  background: #f8fafc;
+  font-size: 11.5px;
+  font-weight: 900;
+  color: #0f172a;
+}
+
+.bts-upgrade-card.is-maxed .bts-upgrade-next {
+  background: #dcfce7;
+  border-color: #166534;
+  color: #14532d;
+}
+
+.bts-upgrade-buy-btn {
+  width: 100%;
+  pointer-events: auto;
+  cursor: pointer;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 3px solid #1b1f2a;
+  box-shadow: 3px 3px 0 #1b1f2a;
+  background: linear-gradient(180deg, #4ade80 0%, #22c55e 100%);
+  color: #052e16;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, filter 0.12s ease;
+}
+
+.bts-upgrade-buy-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.bts-upgrade-buy-btn:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 #1b1f2a;
+}
+
+.bts-upgrade-buy-btn.is-dimmed {
+  background: #e2e8f0;
+  color: #64748b;
+  opacity: 0.72;
+  cursor: not-allowed;
+  box-shadow: 2px 2px 0 #475569;
+}
+
+.bts-upgrade-buy-btn.is-maxed {
+  background: #fde047;
+  color: #713f12;
+  cursor: default;
+  box-shadow: 2px 2px 0 #1b1f2a;
+}
+
+.bts-shop-footer {
+  padding: 13px 18px;
+  border-top: 3px solid #1b1f2a;
+  background: #fef3c7;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.bts-shop-footer-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bts-btn-save {
+  flex: 0 0 auto;
+  background: #bae6fd;
+  color: #0c4a6e;
+  padding: 10px 14px;
+  font-size: 13px;
+}
+
+.bts-btn-save.saved {
+  background: #4ade80;
+  color: #052e16;
+}
+
+.bts-btn-reset {
+  flex: 0 0 auto;
+  background: #fecaca;
+  color: #7f1d1d;
+  padding: 10px 14px;
+  font-size: 13px;
+}
+
+.bts-btn-next-shift {
+  flex: 1 1 210px;
+  max-width: 280px;
+  background: linear-gradient(180deg, #4ade80 0%, #16a34a 100%);
+  color: #ffffff;
+  text-shadow: 1.5px 1.5px 0 #1b1f2a;
+  font-size: 15.5px;
+  padding: 12px 18px;
+}
 `;
 
 export class HudOverlay {
@@ -1576,6 +2083,10 @@ export class HudOverlay {
   private readonly menaceRankEl: HTMLSpanElement;
   private readonly menaceFillEl: HTMLDivElement;
   private readonly menacePctEl: HTMLSpanElement;
+  private readonly healthRowEl: HTMLDivElement;
+  private readonly healthValEl: HTMLSpanElement;
+  private readonly healthFillEl: HTMLDivElement;
+  private readonly hiddenBadgeEl: HTMLDivElement;
 
   // Top-center elements
   private readonly audioBannerEl: HTMLDivElement;
@@ -1605,6 +2116,7 @@ export class HudOverlay {
   private readonly speedNumEl: HTMLSpanElement;
   private readonly revBadgeEl: HTMLSpanElement;
   private readonly armCamBadgeEl: HTMLSpanElement;
+  private readonly mechBadgeEl: HTMLSpanElement;
   private readonly boostCardEl: HTMLDivElement;
   private readonly boostLabelEl: HTMLSpanElement;
   private readonly boostPctEl: HTMLSpanElement;
@@ -1626,14 +2138,48 @@ export class HudOverlay {
   private readonly modalPropsEl: HTMLDivElement;
   private readonly modalStructuresEl: HTMLDivElement;
 
+  // Tip Zone Dump Summary modal elements
+  private readonly tipBackdropEl: HTMLDivElement;
+  private readonly tipSubtitleEl: HTMLSpanElement;
+  private readonly tipBinsTitleEl: HTMLDivElement;
+  private readonly tipProgressFillEl: HTMLDivElement;
+  private readonly tipProgressPctEl: HTMLSpanElement;
+  private readonly tipProjectedPayEl: HTMLSpanElement;
+  private readonly tipFullPayEl: HTMLSpanElement;
+  private readonly tipSideJobRowEl: HTMLDivElement;
+  private readonly tipSideJobPayEl: HTMLSpanElement;
+  private readonly tipPayNoteEl: HTMLDivElement;
+  private readonly tipPrimaryBtn: HTMLButtonElement;
+  private readonly tipSecondaryBtn: HTMLButtonElement;
+  private currentTipAllBins = false;
+
+  // Between-Shifts Garage & Upgrade Shop modal elements
+  private readonly shopBackdropEl: HTMLDivElement;
+  private readonly shopTitleEl: HTMLHeadingElement;
+  private readonly shopBankCashEl: HTMLSpanElement;
+  private readonly shopEarnedEl: HTMLSpanElement;
+  private readonly shopSaveBtn: HTMLButtonElement;
+  private readonly shopUpgradeCards = new Map<
+    UpgradeId,
+    {
+      cardEl: HTMLDivElement;
+      pipsEl: HTMLDivElement;
+      nextLabelEl: HTMLDivElement;
+      buyBtn: HTMLButtonElement;
+    }
+  >();
+
   // Cached state to avoid unnecessary DOM work at 60fps
   private lastCash = 0;
   private lastAudioMuted: boolean | null = null;
   private lastMenace = -1;
   private lastMenaceRank = '';
+  private lastHealthSig = '';
+  private lastIsHidden = false;
   private lastSpeedKmh = -1;
   private lastIsReversing = false;
   private lastCameraMode: 'follow' | 'arm' | null = null;
+  private lastIsMechMode = false;
   private lastBoostLevel = -1;
   private lastIsBoosting = false;
   private lastHopperFill = -1;
@@ -1648,7 +2194,10 @@ export class HudOverlay {
   private checklistCollapsed = false;
   private lastObjectivesSig = '';
   private lastSummarySig = '';
+  private lastTipModalSig = '';
+  private lastShopModalSig = '';
   private lastGamepadConnected: boolean | null = null;
+  private lastMechUnlocked: boolean | null = null;
   private lastPoliceBannerSig = '';
   private lastManifestSig = '';
   private lastContextPromptSig = '';
@@ -1750,7 +2299,38 @@ export class HudOverlay {
     menaceTrack.append(this.menaceFillEl, this.menacePctEl);
 
     menaceCard.append(menaceHeader, menaceTrack);
-    topLeft.append(cashRow, menaceCard);
+
+    // Worker On-Foot HP Bar + Stealth Hidden Badge
+    this.healthRowEl = document.createElement('div');
+    this.healthRowEl.className = 'bts-health-row';
+
+    const healthCard = document.createElement('div');
+    healthCard.className = 'bts-card bts-health-card';
+    const healthHeader = document.createElement('div');
+    healthHeader.className = 'bts-health-header';
+    const healthLabel = document.createElement('span');
+    healthLabel.className = 'bts-health-label';
+    healthLabel.textContent = '❤️ Worker Health';
+    this.healthValEl = document.createElement('span');
+    this.healthValEl.className = 'bts-health-val';
+    this.healthValEl.textContent = '100 / 100 HP';
+    healthHeader.append(healthLabel, this.healthValEl);
+
+    const healthTrack = document.createElement('div');
+    healthTrack.className = 'bts-bar-track';
+    this.healthFillEl = document.createElement('div');
+    this.healthFillEl.className = 'bts-health-fill';
+    healthTrack.appendChild(this.healthFillEl);
+
+    healthCard.append(healthHeader, healthTrack);
+
+    this.hiddenBadgeEl = document.createElement('div');
+    this.hiddenBadgeEl.className = 'bts-hidden-badge';
+    this.hiddenBadgeEl.textContent = '🌿 HIDDEN';
+
+    this.healthRowEl.append(healthCard, this.hiddenBadgeEl);
+
+    topLeft.append(cashRow, menaceCard, this.healthRowEl);
     this.container.appendChild(topLeft);
 
     // 3. Top-Center: Audio Start Banner + Police Pursuit Banner + Chaos Combo Meter + Toast Feed
@@ -1849,7 +2429,7 @@ export class HudOverlay {
 
     this.controlsStripEl = document.createElement('div');
     this.controlsStripEl.className = 'bts-controls-strip';
-    this.renderControlsStrip(false);
+    this.renderControlsStrip(false, false);
 
     bottomLeft.append(this.minimapCardEl, this.gamepadPillEl, this.controlsStripEl);
     this.container.appendChild(bottomLeft);
@@ -1887,7 +2467,10 @@ export class HudOverlay {
     this.armCamBadgeEl = document.createElement('span');
     this.armCamBadgeEl.className = 'bts-badge bts-badge-cam';
     this.armCamBadgeEl.textContent = 'ARM CAM';
-    speedBadges.append(this.revBadgeEl, this.armCamBadgeEl);
+    this.mechBadgeEl = document.createElement('span');
+    this.mechBadgeEl.className = 'bts-badge bts-badge-mech';
+    this.mechBadgeEl.textContent = '🤖 MECH MODE [M]';
+    speedBadges.append(this.revBadgeEl, this.armCamBadgeEl, this.mechBadgeEl);
 
     speedCard.append(speedReadout, speedBadges);
 
@@ -2014,6 +2597,200 @@ export class HudOverlay {
     this.modalBackdropEl.appendChild(modalCard);
     this.container.appendChild(this.modalBackdropEl);
 
+    // 9. Tip Zone Dump Summary Modal
+    this.tipBackdropEl = document.createElement('div');
+    this.tipBackdropEl.className = 'bts-modal-backdrop';
+
+    const tipCard = document.createElement('div');
+    tipCard.className = 'bts-modal-card bts-tip-card';
+
+    const tipBanner = document.createElement('div');
+    tipBanner.className = 'bts-tip-banner';
+    const tipTitle = document.createElement('h2');
+    tipTitle.className = 'bts-modal-title';
+    tipTitle.textContent = 'TIP DUMP COMPLETE!';
+    this.tipSubtitleEl = document.createElement('span');
+    this.tipSubtitleEl.className = 'bts-tip-subtitle';
+    this.tipSubtitleEl.textContent = 'Hopper Emptied';
+    tipBanner.append(tipTitle, this.tipSubtitleEl);
+
+    const tipBody = document.createElement('div');
+    tipBody.className = 'bts-modal-body';
+
+    const tipProgressCard = document.createElement('div');
+    tipProgressCard.className = 'bts-tip-progress-card';
+    this.tipBinsTitleEl = document.createElement('div');
+    this.tipBinsTitleEl.className = 'bts-tip-bins-title';
+    this.tipBinsTitleEl.textContent = 'Bins Collected: 0 / 0';
+    const tipProgressTrack = document.createElement('div');
+    tipProgressTrack.className = 'bts-tip-progress-track';
+    this.tipProgressFillEl = document.createElement('div');
+    this.tipProgressFillEl.className = 'bts-tip-progress-fill';
+    this.tipProgressPctEl = document.createElement('span');
+    this.tipProgressPctEl.className = 'bts-tip-progress-pct';
+    this.tipProgressPctEl.textContent = '0%';
+    tipProgressTrack.append(this.tipProgressFillEl, this.tipProgressPctEl);
+    tipProgressCard.append(this.tipBinsTitleEl, tipProgressTrack);
+
+    const tipPayRows = document.createElement('div');
+    tipPayRows.className = 'bts-receipt-rows';
+    const projectedRow = this.createReceiptRow('Projected Shift Pay if Ending Now');
+    this.tipProjectedPayEl = projectedRow.valueEl;
+    const fullPayRow = this.createReceiptRow('Full Shift Pay (All Bins)');
+    this.tipFullPayEl = fullPayRow.valueEl;
+    const sideJobRow = this.createReceiptRow('Side-Job Bonuses Earned');
+    this.tipSideJobRowEl = sideJobRow.rowEl;
+    this.tipSideJobPayEl = sideJobRow.valueEl;
+    this.tipSideJobRowEl.style.display = 'none';
+    tipPayRows.append(projectedRow.rowEl, fullPayRow.rowEl, sideJobRow.rowEl);
+
+    this.tipPayNoteEl = document.createElement('div');
+    this.tipPayNoteEl.className = 'bts-tip-pay-note note-warn';
+    this.tipPayNoteEl.textContent = 'Ending early reduces shift pay!';
+
+    const tipActions = document.createElement('div');
+    tipActions.className = 'bts-tip-actions';
+
+    this.tipPrimaryBtn = document.createElement('button');
+    this.tipPrimaryBtn.type = 'button';
+    this.tipPrimaryBtn.className = 'bts-btn bts-btn-primary-green';
+    this.tipPrimaryBtn.textContent = '🚚 Continue Shift (Collect Remaining Bins)';
+    this.tipPrimaryBtn.addEventListener('click', () => {
+      if (this.currentTipAllBins) {
+        this.callbacks.onTipEndShift?.();
+      } else {
+        this.callbacks.onTipContinueShift?.();
+      }
+    });
+
+    this.tipSecondaryBtn = document.createElement('button');
+    this.tipSecondaryBtn.type = 'button';
+    this.tipSecondaryBtn.className = 'bts-btn bts-btn-muted';
+    this.tipSecondaryBtn.textContent = 'End Shift Early ($0)';
+    this.tipSecondaryBtn.addEventListener('click', () => {
+      if (this.currentTipAllBins) {
+        this.callbacks.onTipContinueShift?.();
+      } else {
+        this.callbacks.onTipEndShift?.();
+      }
+    });
+
+    tipActions.append(this.tipPrimaryBtn, this.tipSecondaryBtn);
+    tipBody.append(tipProgressCard, tipPayRows, this.tipPayNoteEl, tipActions);
+    tipCard.append(tipBanner, tipBody);
+    this.tipBackdropEl.appendChild(tipCard);
+    this.container.appendChild(this.tipBackdropEl);
+
+    // 10. Between-Shifts Garage & Upgrade Shop Modal
+    this.shopBackdropEl = document.createElement('div');
+    this.shopBackdropEl.className = 'bts-modal-backdrop';
+
+    const shopCard = document.createElement('div');
+    shopCard.className = 'bts-shop-card';
+
+    const shopBanner = document.createElement('div');
+    shopBanner.className = 'bts-shop-banner';
+    this.shopTitleEl = document.createElement('h2');
+    this.shopTitleEl.className = 'bts-shop-title';
+    this.shopTitleEl.textContent = 'COUNCIL DEPOT GARAGE — SHIFT #1 COMPLETE';
+
+    const shopMetaRow = document.createElement('div');
+    shopMetaRow.className = 'bts-shop-meta-row';
+    this.shopBankCashEl = document.createElement('span');
+    this.shopBankCashEl.className = 'bts-shop-bank-pill';
+    this.shopBankCashEl.textContent = 'Banked Cash: $0';
+    this.shopEarnedEl = document.createElement('span');
+    this.shopEarnedEl.className = 'bts-shop-earned-pill';
+    this.shopEarnedEl.textContent = '+$0 Earned This Shift (0/0 Bins)';
+    shopMetaRow.append(this.shopBankCashEl, this.shopEarnedEl);
+    shopBanner.append(this.shopTitleEl, shopMetaRow);
+
+    const shopBody = document.createElement('div');
+    shopBody.className = 'bts-shop-body';
+    const shopGrid = document.createElement('div');
+    shopGrid.className = 'bts-shop-grid';
+
+    for (const def of UPGRADE_CATALOG) {
+      const cardEl = document.createElement('div');
+      cardEl.className = 'bts-upgrade-card';
+
+      const topEl = document.createElement('div');
+      topEl.className = 'bts-upgrade-top';
+      const iconEl = document.createElement('div');
+      iconEl.className = 'bts-upgrade-icon';
+      iconEl.textContent = def.icon;
+      const titleWrap = document.createElement('div');
+      titleWrap.className = 'bts-upgrade-title-wrap';
+      const nameEl = document.createElement('div');
+      nameEl.className = 'bts-upgrade-name';
+      nameEl.textContent = def.name;
+      const pipsEl = document.createElement('div');
+      pipsEl.className = 'bts-upgrade-pips';
+      titleWrap.append(nameEl, pipsEl);
+      topEl.append(iconEl, titleWrap);
+
+      const descEl = document.createElement('div');
+      descEl.className = 'bts-upgrade-desc';
+      descEl.textContent = def.description;
+
+      const nextLabelEl = document.createElement('div');
+      nextLabelEl.className = 'bts-upgrade-next';
+
+      const buyBtn = document.createElement('button');
+      buyBtn.type = 'button';
+      buyBtn.className = 'bts-upgrade-buy-btn';
+      buyBtn.addEventListener('click', () => {
+        this.callbacks.onBuyUpgrade?.(def.id);
+      });
+
+      cardEl.append(topEl, descEl, nextLabelEl, buyBtn);
+      shopGrid.appendChild(cardEl);
+      this.shopUpgradeCards.set(def.id, {
+        cardEl,
+        pipsEl,
+        nextLabelEl,
+        buyBtn,
+      });
+    }
+
+    shopBody.appendChild(shopGrid);
+
+    const shopFooter = document.createElement('div');
+    shopFooter.className = 'bts-shop-footer';
+    const footerLeft = document.createElement('div');
+    footerLeft.className = 'bts-shop-footer-left';
+
+    this.shopSaveBtn = document.createElement('button');
+    this.shopSaveBtn.type = 'button';
+    this.shopSaveBtn.className = 'bts-btn bts-btn-save';
+    this.shopSaveBtn.textContent = '💾 Save Progress';
+    this.shopSaveBtn.addEventListener('click', () => {
+      this.callbacks.onSaveProgress?.();
+    });
+
+    const shopResetBtn = document.createElement('button');
+    shopResetBtn.type = 'button';
+    shopResetBtn.className = 'bts-btn bts-btn-reset';
+    shopResetBtn.textContent = '🗑 Reset Save';
+    shopResetBtn.addEventListener('click', () => {
+      this.callbacks.onResetSave?.();
+    });
+
+    footerLeft.append(this.shopSaveBtn, shopResetBtn);
+
+    const shopNextShiftBtn = document.createElement('button');
+    shopNextShiftBtn.type = 'button';
+    shopNextShiftBtn.className = 'bts-btn bts-btn-next-shift';
+    shopNextShiftBtn.textContent = '🚚 Start Next Shift';
+    shopNextShiftBtn.addEventListener('click', () => {
+      this.callbacks.onStartNextShift?.();
+    });
+
+    shopFooter.append(footerLeft, shopNextShiftBtn);
+    shopCard.append(shopBanner, shopBody, shopFooter);
+    this.shopBackdropEl.appendChild(shopCard);
+    this.container.appendChild(this.shopBackdropEl);
+
     // Mount into host root
     this.rootElement.appendChild(this.container);
 
@@ -2075,6 +2852,9 @@ export class HudOverlay {
       }
     }
 
+    // 3b. Worker On-Foot HP Bar & Stealth Hidden Badge
+    this.updateHealthAndStealth(state);
+
     // 4. Speedometer, Turbo Boost gauge & status badges
     const speedRounded = Math.round(Math.abs(state.speedKmh));
     if (speedRounded !== this.lastSpeedKmh) {
@@ -2088,6 +2868,10 @@ export class HudOverlay {
     if (state.cameraMode !== this.lastCameraMode) {
       this.lastCameraMode = state.cameraMode;
       this.armCamBadgeEl.classList.toggle('visible', state.cameraMode === 'arm');
+    }
+    if (state.isMechMode !== this.lastIsMechMode) {
+      this.lastIsMechMode = state.isMechMode;
+      this.mechBadgeEl.classList.toggle('visible', state.isMechMode);
     }
 
     const boostRounded = Math.max(0, Math.min(100, Math.round(state.boostLevel)));
@@ -2159,10 +2943,13 @@ export class HudOverlay {
     this.updateComboMeter(state.comboCount, state.comboTimerRatio);
 
     // 7. Gamepad indicator & dynamic controls strip
-    if (state.gamepadConnected !== this.lastGamepadConnected) {
+    if (
+      state.gamepadConnected !== this.lastGamepadConnected ||
+      state.mechUnlocked !== this.lastMechUnlocked
+    ) {
       this.boostLabelEl.textContent = state.gamepadConnected ? 'TURBO [LB]' : 'TURBO [F]';
       this.gamepadPillEl.classList.toggle('visible', state.gamepadConnected);
-      this.renderControlsStrip(state.gamepadConnected);
+      this.renderControlsStrip(state.gamepadConnected, state.mechUnlocked);
     }
 
     // 8. Live Canvas Mini-Map / Radar (throttled to ~15 Hz)
@@ -2188,8 +2975,10 @@ export class HudOverlay {
     // 10. Shift Checklist (diffed to prevent DOM thrashing)
     this.updateChecklist(state.objectives);
 
-    // 11. End-of-shift Summary Modal
+    // 11. End-of-shift Summary Modal, Tip Dump Modal & Upgrade Shop Modal
     this.updateShiftSummary(state.shiftSummary);
+    this.updateTipDumpModal(state.tipDumpModal);
+    this.updateUpgradeShopModal(state.upgradeShopModal);
   }
 
   public updateSpeechBubbles(bubbles: SpeechBubbleSource[], camera: THREE.Camera): void {
@@ -2422,8 +3211,9 @@ export class HudOverlay {
     document.head.appendChild(style);
   }
 
-  private renderControlsStrip(gamepadConnected: boolean): void {
+  private renderControlsStrip(gamepadConnected: boolean, mechUnlocked: boolean): void {
     this.lastGamepadConnected = gamepadConnected;
+    this.lastMechUnlocked = mechUnlocked;
     this.controlsStripEl.replaceChildren();
 
     const hints: Array<[string, string]> = gamepadConnected
@@ -2437,6 +3227,8 @@ export class HudOverlay {
           ['Y', 'Arm Cam'],
           ['LB', 'Boost'],
           ['RB', 'Horn'],
+          ['D-UP', 'On-Foot'],
+          ...(mechUnlocked ? ([['D-DN', 'Mech']] as Array<[string, string]>) : []),
           ['R3', 'Recenter'],
         ]
       : [
@@ -2447,6 +3239,8 @@ export class HudOverlay {
           ['R', 'Compact'],
           ['F', 'Boost'],
           ['H', 'Horn'],
+          ['G', 'On-Foot'],
+          ...(mechUnlocked ? ([['M', 'Mech']] as Array<[string, string]>) : []),
           ['C', 'Arm Cam'],
           ['T', 'Sky'],
           ['V', 'Recenter'],
@@ -2602,6 +3396,42 @@ export class HudOverlay {
       ctx.fillStyle = '#ef4444';
       ctx.fillRect(-1.8, -4.8, 3.6, 9.6);
       ctx.fillRect(-4.8, -1.8, 9.6, 3.6);
+      ctx.restore();
+    }
+
+    // 3d. Suburb Servo Pie & Iced Coffee badge (☕)
+    if (
+      minimap.servoX !== undefined &&
+      minimap.servoZ !== undefined &&
+      Number.isFinite(minimap.servoX) &&
+      Number.isFinite(minimap.servoZ)
+    ) {
+      const servoX = toMapX(minimap.servoX);
+      const servoY = toMapY(minimap.servoZ);
+
+      ctx.save();
+      ctx.translate(servoX, servoY);
+      ctx.beginPath();
+      ctx.arc(0, 0, 8.2 + pulse * 2.0, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(34, 211, 238, ${(0.22 + pulse * 0.16).toFixed(2)})`;
+      ctx.fill();
+
+      const grad = ctx.createLinearGradient(-7, -7, 7, 7);
+      grad.addColorStop(0, '#22d3ee');
+      grad.addColorStop(1, '#fb923c');
+      ctx.beginPath();
+      ctx.arc(0, 0, 7.2, 0, Math.PI * 2);
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = '#1b1f2a';
+      ctx.stroke();
+
+      ctx.font = '900 8.5px "Segoe UI Emoji", "Trebuchet MS", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#1b1f2a';
+      ctx.fillText('☕', 0, 0.5);
       ctx.restore();
     }
 
@@ -2812,30 +3642,37 @@ export class HudOverlay {
     let text = '';
     let modeClass = '';
     const grabKey = state.gamepadConnected ? 'A' : 'SPACE / E';
+    const servoKey = state.gamepadConnected ? 'A' : 'E / SPACE';
     const yeetKey = state.gamepadConnected ? 'X' : 'Q';
     const hornKey = state.gamepadConnected ? 'RB' : 'H';
     const kidsInHopper = state.hopperManifest?.kids ?? 0;
     const patientsInHopper = state.hopperManifest?.patients ?? 0;
 
-    if (state.inTipZone) {
-      text = `PRESS [${grabKey}] TO DUMP AT TIP!`;
+    if (state.inServoZone) {
+      text = `🥧☕ PRESS [${servoKey}] — Pie & Iced Coffee ($15, +60 HP)`;
+      modeClass = 'mode-servo';
+    } else if (state.isOnFoot && state.canEnterTruck) {
+      text = '🚚 PRESS [G] TO GET BACK IN TRUCK';
+      modeClass = 'mode-enter-truck';
+    } else if (!state.isOnFoot && state.inTipZone) {
+      text = `PRESS [${grabKey}] TO DUMP LOAD AT TIP!`;
       modeClass = 'mode-tip';
-    } else if (state.inSchoolZone && kidsInHopper > 0) {
+    } else if (!state.isOnFoot && state.inSchoolZone && kidsInHopper > 0) {
       text = `STOP & HONK [${hornKey}] TO DROP OFF KIDS AT SCHOOL!`;
       modeClass = 'mode-school';
-    } else if (state.inHospitalZone && patientsInHopper > 0) {
+    } else if (!state.isOnFoot && state.inHospitalZone && patientsInHopper > 0) {
       text = `STOP & HONK [${hornKey}] TO UNLOAD PATIENTS AT HOSPITAL!`;
       modeClass = 'mode-hospital';
-    } else if (state.heldLabel) {
+    } else if (!state.isOnFoot && state.heldLabel) {
       text = `[${yeetKey}] YEET ${state.heldLabel}!`;
       modeClass = 'mode-yeet';
-    } else if (state.targetedLabel) {
+    } else if (!state.isOnFoot && state.targetedLabel) {
       text = `[${grabKey}] Grab ${state.targetedLabel}`;
       modeClass = 'mode-grab';
-    } else if (state.inSchoolZone) {
+    } else if (!state.isOnFoot && state.inSchoolZone) {
       text = '🏫 SCHOOL DROP-OFF BAY — Bring Kids Here!';
       modeClass = 'mode-school-hint';
-    } else if (state.inHospitalZone) {
+    } else if (!state.isOnFoot && state.inHospitalZone) {
       text = '🏥 HOSPITAL ER BAY — Bring Patients Here!';
       modeClass = 'mode-hospital-hint';
     }
@@ -2851,6 +3688,31 @@ export class HudOverlay {
       this.contextPromptEl.className = `bts-context-prompt visible ${modeClass}`;
     } else {
       this.contextPromptEl.className = 'bts-context-prompt';
+    }
+  }
+
+  private updateHealthAndStealth(state: GameHudState): void {
+    const maxHp = Math.max(1, Math.round(state.playerMaxHp));
+    const hp = Math.max(0, Math.min(maxHp, Math.round(state.playerHp)));
+    const showHealth = state.isOnFoot || hp < maxHp;
+    const isHidden = state.isOnFoot && state.isHidden;
+    const healthSig = `${showHealth ? 1 : 0}|${hp}/${maxHp}`;
+
+    if (healthSig !== this.lastHealthSig) {
+      this.lastHealthSig = healthSig;
+      this.healthRowEl.classList.toggle('visible', showHealth);
+      if (showHealth) {
+        const pct = Math.max(0, Math.min(100, (hp / maxHp) * 100));
+        this.healthValEl.textContent = `${hp} / ${maxHp} HP`;
+        this.healthFillEl.style.width = `${pct.toFixed(1)}%`;
+        this.healthFillEl.classList.toggle('hp-warn', pct >= 30 && pct < 60);
+        this.healthFillEl.classList.toggle('hp-crit', pct < 30);
+      }
+    }
+
+    if (isHidden !== this.lastIsHidden) {
+      this.lastIsHidden = isHidden;
+      this.hiddenBadgeEl.classList.toggle('visible', isHidden);
     }
   }
 
@@ -2943,6 +3805,136 @@ export class HudOverlay {
     this.modalStructuresEl.textContent = `${summary.structuresSmashed}`;
 
     this.modalBackdropEl.classList.add('visible');
+  }
+
+  private updateTipDumpModal(modal: TipDumpModalData | null): void {
+    if (!modal) {
+      if (this.lastTipModalSig !== '') {
+        this.lastTipModalSig = '';
+        this.tipBackdropEl.classList.remove('visible');
+      }
+      return;
+    }
+
+    const dumpedPct = Math.max(0, Math.round(modal.dumpedFill));
+    const sig = `${dumpedPct}|${modal.binsCollected}/${modal.totalTownBins}|${modal.allBinsCollected ? 1 : 0}|${Math.round(modal.projectedShiftPay)}|${Math.round(modal.fullShiftPay)}|${Math.round(modal.sideJobPayThisShift)}|${modal.earlyPenaltyApplies ? 1 : 0}`;
+    if (sig === this.lastTipModalSig) {
+      return;
+    }
+    this.lastTipModalSig = sig;
+    this.currentTipAllBins = modal.allBinsCollected;
+
+    this.tipSubtitleEl.textContent =
+      dumpedPct > 0 ? `Dumped ${dumpedPct}% Hopper Load` : 'Tip Zone Check-In';
+
+    const pct =
+      modal.totalTownBins > 0
+        ? Math.max(0, Math.min(100, Math.round((modal.binsCollected / modal.totalTownBins) * 100)))
+        : 0;
+    this.tipBinsTitleEl.textContent = `Bins Collected: ${modal.binsCollected} / ${modal.totalTownBins}`;
+    this.tipProgressFillEl.style.width = `${pct}%`;
+    this.tipProgressPctEl.textContent = `${pct}% Complete`;
+
+    this.tipProjectedPayEl.textContent = formatMoney(modal.projectedShiftPay);
+    this.tipFullPayEl.textContent = formatMoney(modal.fullShiftPay);
+
+    if (modal.sideJobPayThisShift > 0) {
+      this.tipSideJobRowEl.style.display = 'flex';
+      this.tipSideJobPayEl.textContent = `+${formatMoney(modal.sideJobPayThisShift)}`;
+    } else {
+      this.tipSideJobRowEl.style.display = 'none';
+    }
+
+    if (modal.binsCollected <= 0) {
+      this.tipPayNoteEl.className = 'bts-tip-pay-note note-zero';
+      this.tipPayNoteEl.textContent = '⚠️ 0 bins collected = $0 shift pay';
+    } else if (modal.earlyPenaltyApplies) {
+      this.tipPayNoteEl.className = 'bts-tip-pay-note note-warn';
+      this.tipPayNoteEl.textContent = '⚠️ Ending early reduces shift pay!';
+    } else {
+      this.tipPayNoteEl.className = 'bts-tip-pay-note note-full';
+      this.tipPayNoteEl.textContent = '🎉 100% Town Completion Bonus Unlocked!';
+    }
+
+    if (!modal.allBinsCollected) {
+      this.tipPrimaryBtn.className = 'bts-btn bts-btn-primary-green';
+      this.tipPrimaryBtn.textContent = '🚚 Continue Shift (Collect Remaining Bins)';
+      this.tipSecondaryBtn.className = 'bts-btn bts-btn-muted';
+      this.tipSecondaryBtn.textContent = `End Shift Early (${formatMoney(modal.projectedShiftPay)})`;
+    } else {
+      this.tipPrimaryBtn.className = 'bts-btn bts-btn-primary-gold';
+      this.tipPrimaryBtn.textContent = `💰 End Shift & Collect Full Pay (${formatMoney(modal.fullShiftPay)})!`;
+      this.tipSecondaryBtn.className = 'bts-btn bts-btn-muted';
+      this.tipSecondaryBtn.textContent = 'Keep Cruising Around';
+    }
+
+    this.tipBackdropEl.classList.add('visible');
+  }
+
+  private updateUpgradeShopModal(modal: UpgradeShopModalData | null): void {
+    if (!modal) {
+      if (this.lastShopModalSig !== '') {
+        this.lastShopModalSig = '';
+        this.shopBackdropEl.classList.remove('visible');
+      }
+      return;
+    }
+
+    const u = modal.upgrades;
+    const sig = `${Math.round(modal.bankCash)}|${modal.shiftNumber}|${Math.round(modal.lastShiftEarnings)}|${modal.lastShiftBins}/${modal.lastShiftTotalBins}|${u.hopperCapacity},${u.armTier},${u.turboTier},${u.mechUnlocked},${u.vestTier}|${modal.savedFlash ? 1 : 0}`;
+    if (sig === this.lastShopModalSig) {
+      return;
+    }
+    this.lastShopModalSig = sig;
+
+    this.shopTitleEl.textContent = `COUNCIL DEPOT GARAGE — SHIFT #${modal.shiftNumber} COMPLETE`;
+    this.shopBankCashEl.textContent = `Banked Cash: ${formatMoney(modal.bankCash)}`;
+    this.shopEarnedEl.textContent = `+${formatMoney(modal.lastShiftEarnings)} Earned This Shift (${modal.lastShiftBins}/${modal.lastShiftTotalBins} Bins)`;
+
+    if (modal.savedFlash) {
+      this.shopSaveBtn.classList.add('saved');
+      this.shopSaveBtn.textContent = '✓ Saved!';
+    } else {
+      this.shopSaveBtn.classList.remove('saved');
+      this.shopSaveBtn.textContent = '💾 Save Progress';
+    }
+
+    for (const def of UPGRADE_CATALOG) {
+      const refs = this.shopUpgradeCards.get(def.id);
+      if (!refs) continue;
+
+      const level = Math.max(0, Math.min(def.maxLevel, modal.upgrades[def.id] ?? 0));
+      const isMaxed = level >= def.maxLevel;
+      const nextCost = isMaxed ? 0 : (def.costs[level] ?? 0);
+      const canAfford = !isMaxed && modal.bankCash >= nextCost;
+
+      refs.cardEl.classList.toggle('is-maxed', isMaxed);
+
+      refs.pipsEl.replaceChildren();
+      for (let i = 0; i < def.maxLevel; i++) {
+        const pip = document.createElement('span');
+        pip.className = i < level ? 'bts-upgrade-pip filled' : 'bts-upgrade-pip';
+        pip.textContent = i < level ? '●' : '○';
+        refs.pipsEl.appendChild(pip);
+      }
+
+      if (isMaxed) {
+        refs.nextLabelEl.textContent = '★ Max Level Reached!';
+        refs.buyBtn.disabled = true;
+        refs.buyBtn.className = 'bts-upgrade-buy-btn is-maxed';
+        refs.buyBtn.textContent = 'MAXED';
+      } else {
+        const nextTierLabel = def.levelLabels[level] ?? `Level ${level + 1}`;
+        refs.nextLabelEl.textContent = `Next (Lv ${level + 1}): ${nextTierLabel}`;
+        refs.buyBtn.disabled = !canAfford;
+        refs.buyBtn.className = canAfford
+          ? 'bts-upgrade-buy-btn'
+          : 'bts-upgrade-buy-btn is-dimmed';
+        refs.buyBtn.textContent = `Buy (${formatMoney(nextCost)})`;
+      }
+    }
+
+    this.shopBackdropEl.classList.add('visible');
   }
 
   private createReceiptRow(

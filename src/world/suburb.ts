@@ -12,6 +12,7 @@ import {
   DestructibleSpawn,
   HousePlot,
   ParkedCarSpawn,
+  PondZoneInfo,
   RoadNode,
   RoadSegment,
   SuburbLayout,
@@ -404,6 +405,42 @@ function createShopSignTexture(text: string, bg: string, fg: string): THREE.Canv
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(text, 256, 50);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createServoCounterBoardTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, 512, 256);
+
+    ctx.strokeStyle = '#22d3ee';
+    ctx.lineWidth = 10;
+    ctx.strokeRect(8, 8, 496, 240);
+
+    ctx.strokeStyle = '#facc15';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(20, 20, 472, 216);
+
+    ctx.fillStyle = '#22d3ee';
+    ctx.font = '900 28px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('SUBURB SERVO SPECIAL', 256, 58);
+
+    ctx.fillStyle = '#fde047';
+    ctx.font = '900 40px system-ui, -apple-system, sans-serif';
+    ctx.fillText('PIE & ICED COFFEE', 256, 126);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 54px system-ui, -apple-system, sans-serif';
+    ctx.fillText('$15', 256, 194);
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -940,7 +977,7 @@ function createSunnyParkBlock(
   }
   pondGroup.add(water);
 
-  // Lily pads & tiny yellow ducks
+  // Lily pads (live fleeing grabbable ducks are spawned by SuburbanSpecialsManager!)
   const padMat = flatMat(0x40916c, 0.8);
   const padOffsets: [number, number][] = [
     [-2.8, -1.4],
@@ -953,37 +990,6 @@ function createSunnyParkBlock(
     const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.58, 0.05, 7), padMat);
     pad.position.set(px, 0.16, pz);
     pondGroup.add(pad);
-  }
-
-  const duckBodyMat = flatMat(0xffd166, 0.6);
-  const beakMat = flatMat(0xf77f00, 0.6);
-  const duckSpecs: [number, number, number, number][] = [
-    [2.1, 0.28, 0.0, 1.0],
-    [3.3, -0.22, 2.1, 0.85],
-    [1.4, 0.36, 4.2, 1.15],
-  ];
-  for (const [orbitR, speed, phase, scaleY] of duckSpecs) {
-    const duck = new THREE.Group();
-    duck.userData.noMerge = true;
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.26, 0.58), duckBodyMat);
-    body.position.y = 0.24;
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 0.24), duckBodyMat);
-    head.position.set(0, 0.44, 0.22);
-    const beak = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.08, 0.18), beakMat);
-    beak.position.set(0, 0.42, 0.38);
-    duck.add(body, head, beak);
-    mergeStaticChildren(duck, { castShadow: false, receiveShadow: false });
-    duck.position.set(Math.cos(phase) * orbitR * 1.1, 0.05, Math.sin(phase) * orbitR * 0.85);
-    duck.onBeforeRender = () => {
-      const t = performance.now() * 0.001 * speed + phase;
-      const nx = Math.cos(t) * orbitR * 1.12;
-      const nz = Math.sin(t) * orbitR * 0.82;
-      const vx = -Math.sin(t) * orbitR * 1.12 * speed;
-      const vz = Math.cos(t) * orbitR * 0.82 * speed;
-      duck.position.set(nx, 0.06 + Math.sin(t * 5.2 * scaleY) * 0.025, nz);
-      duck.rotation.y = Math.atan2(vx, vz);
-    };
-    pondGroup.add(duck);
   }
   parkGroundGroup.add(pondGroup);
 
@@ -1056,7 +1062,7 @@ function createCornerShopPlazaBlock(
   staticCastersGroup: THREE.Group,
   world: CANNON.World,
   destructibleSpawns: DestructibleSpawn[]
-): void {
+): TipZoneInfo {
   // SW Block: x in [-70, -6], z in [+6, +70], center (-38, +38)
   const plazaGroundGroup = new THREE.Group();
   const plazaCastersGroup = new THREE.Group();
@@ -1173,9 +1179,9 @@ function createCornerShopPlazaBlock(
   // Single clean static collider for the 3 attached shops (x in -55.6..-20.4, z in 12..22)
   addStaticBox(world, -38, 2.9, 17, 17.6, 2.9, 5.1);
 
-  // Decorative bright yellow-and-black bollards along storefront sidewalk (visual/low)
+  // Decorative bright yellow-and-black bollards along storefront sidewalk (leaving Suburb Servo bay clear!)
   const bollardMat = flatMat(0xf9c74f, 0.55);
-  for (let bx = -53; bx <= -23; bx += 6) {
+  for (let bx = -53; bx <= -29; bx += 6) {
     const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.95, 7), bollardMat);
     bollard.position.set(bx, 0.48, 24.4);
     bollard.castShadow = true;
@@ -1185,6 +1191,110 @@ function createCornerShopPlazaBlock(
     band.position.set(bx, 0.72, 24.4);
     plazaCastersGroup.add(band);
   }
+
+  // --- Suburb Servo Pull-Up / Walk-Up Counter Bay (in front of SUBURB SERVO at x = -26, z = 22) ---
+  const servoZone: TipZoneInfo = {
+    center: new THREE.Vector3(-23.5, 0, 29.2),
+    radius: 6.5,
+  };
+
+  const servoOuterRingMat = new THREE.MeshBasicMaterial({
+    color: 0x22d3ee,
+    transparent: true,
+    opacity: 0.82,
+    side: THREE.DoubleSide,
+  });
+  const servoOuterRing = new THREE.Mesh(
+    new THREE.RingGeometry(3.45, 4.15, 36),
+    servoOuterRingMat
+  );
+  servoOuterRing.rotation.x = -Math.PI / 2;
+  servoOuterRing.position.set(servoZone.center.x, 0.072, servoZone.center.z);
+  servoOuterRing.userData.noMerge = true;
+
+  const servoInnerRingMat = new THREE.MeshBasicMaterial({
+    color: 0xfacc15,
+    transparent: true,
+    opacity: 0.78,
+    side: THREE.DoubleSide,
+  });
+  const servoInnerRing = new THREE.Mesh(
+    new THREE.RingGeometry(2.8, 3.32, 36),
+    servoInnerRingMat
+  );
+  servoInnerRing.rotation.x = -Math.PI / 2;
+  servoInnerRing.position.set(servoZone.center.x, 0.07, servoZone.center.z);
+  servoInnerRing.userData.noMerge = true;
+
+  servoOuterRing.onBeforeRender = () => {
+    const t = performance.now() * 0.0045;
+    const pulse = 0.94 + Math.sin(t) * 0.07;
+    servoOuterRing.scale.set(pulse, pulse, 1);
+    servoInnerRing.scale.set(pulse, pulse, 1);
+    const wave = Math.sin(t) * 0.5 + 0.5;
+    servoOuterRingMat.opacity = 0.48 + wave * 0.44;
+    servoInnerRingMat.opacity = 0.48 + (1 - wave) * 0.44;
+  };
+  plazaGroundGroup.add(servoOuterRing, servoInnerRing);
+
+  const servoPad = new THREE.Mesh(
+    new THREE.CircleGeometry(2.75, 32),
+    new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.14,
+      side: THREE.DoubleSide,
+    })
+  );
+  servoPad.rotation.x = -Math.PI / 2;
+  servoPad.position.set(servoZone.center.x, 0.062, servoZone.center.z);
+  plazaGroundGroup.add(servoPad);
+
+  // Small "PIE & ICED COFFEE $15" counter board tucked on the sidewalk right outside Suburb Servo
+  const counterGroup = new THREE.Group();
+  counterGroup.position.set(-21.2, 0, 23.6);
+  const counterBase = new THREE.Mesh(
+    new THREE.BoxGeometry(2.3, 0.95, 0.65),
+    flatMat(0xf4a261, 0.7)
+  );
+  counterBase.position.y = 0.48;
+  counterBase.castShadow = true;
+  counterBase.receiveShadow = true;
+  counterGroup.add(counterBase);
+
+  const counterTop = new THREE.Mesh(
+    new THREE.BoxGeometry(2.45, 0.12, 0.78),
+    trimMat
+  );
+  counterTop.position.y = 0.98;
+  counterGroup.add(counterTop);
+
+  for (const px of [-0.95, 0.95]) {
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.35, 0.1), darkMat);
+    post.position.set(px, 1.65, -0.15);
+    counterGroup.add(post);
+  }
+
+  const servoBoardTex = createServoCounterBoardTexture();
+  const servoBoardFace = new THREE.MeshStandardMaterial({
+    map: servoBoardTex,
+    roughness: 0.42,
+    emissive: 0x164e63,
+    emissiveIntensity: 0.35,
+    flatShading: true,
+  });
+  const servoBoard = new THREE.Mesh(new THREE.BoxGeometry(2.35, 1.18, 0.14), [
+    darkMat,
+    darkMat,
+    darkMat,
+    darkMat,
+    servoBoardFace,
+    servoBoardFace,
+  ]);
+  servoBoard.position.set(0, 1.92, -0.12);
+  servoBoard.castShadow = true;
+  counterGroup.add(servoBoard);
+  plazaCastersGroup.add(counterGroup);
 
   // --- Outdoor Basketball Court (SE quadrant of SW block: x in -33..-11, z in 47..65) ---
   const courtX = -22;
@@ -1293,6 +1403,7 @@ function createCornerShopPlazaBlock(
 
   staticGroundGroup.add(plazaGroundGroup);
   staticCastersGroup.add(plazaCastersGroup);
+  return servoZone;
 }
 
 function createSchoolCampusBlock(
@@ -2719,7 +2830,19 @@ export function createSuburb(
   // NW Block: Sunny Suburban Park
   createSunnyParkBlock(staticGroundGroup, staticCastersGroup, world, destructibleSpawns);
   // SW Block: Corner Shops / Servo / Basketball & Skate Plaza
-  createCornerShopPlazaBlock(staticGroundGroup, staticCastersGroup, world, destructibleSpawns);
+  const servoZone = createCornerShopPlazaBlock(
+    staticGroundGroup,
+    staticCastersGroup,
+    world,
+    destructibleSpawns
+  );
+  // NW Park Duck Pond water ellipse zone
+  const pondZone: PondZoneInfo = {
+    center: new THREE.Vector3(-22, 0, -21),
+    radiusX: 7.8,
+    radiusZ: 6.0,
+    waterLevel: 0.16,
+  };
   // NW Civic Block: Sunnyvale Primary School + Bus Drop-Off Bay
   const schoolZone = createSchoolCampusBlock(
     staticGroundGroup,
@@ -3071,11 +3194,25 @@ export function createSuburb(
     return dx * dx + dz * dz <= hospitalZone.radius * hospitalZone.radius;
   };
 
+  const isInServoZone = (x: number, z: number): boolean => {
+    const dx = x - servoZone.center.x;
+    const dz = z - servoZone.center.z;
+    return dx * dx + dz * dz <= servoZone.radius * servoZone.radius;
+  };
+
+  const isInPond = (x: number, z: number): boolean => {
+    const nx = (x - pondZone.center.x) / pondZone.radiusX;
+    const nz = (z - pondZone.center.z) / pondZone.radiusZ;
+    return nx * nx + nz * nz <= 1;
+  };
+
   return {
     houses,
     tipZone,
     schoolZone,
     hospitalZone,
+    servoZone,
+    pondZone,
     truckSpawnPos,
     truckSpawnYaw,
     worldHalfExtent: WORLD_HALF_EXTENT,
@@ -3087,5 +3224,7 @@ export function createSuburb(
     isInTipZone,
     isInSchoolZone,
     isInHospitalZone,
+    isInServoZone,
+    isInPond,
   };
 }

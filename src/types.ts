@@ -39,7 +39,10 @@ export type GrabbableKind =
   | 'school_child'
   | 'patient'
   | 'ibis'
+  | 'duck'
   | 'bbq'
+  | 'vehicle'
+  | 'house_chunk'
   | 'debris';
 
 export interface GrabbableEntity {
@@ -91,6 +94,10 @@ export interface TruckInputState {
   boost: boolean;
   /** Cycle Time of Day rising edge (T) */
   timeCyclePressed: boolean;
+  /** Toggle On-Foot / Exit-Enter Truck rising edge (G / Gamepad D-Pad Up) */
+  toggleOnFootPressed: boolean;
+  /** Toggle Bipedal Mech Transform rising edge (M / Gamepad D-Pad Down) */
+  toggleMechPressed: boolean;
 }
 
 export interface TruckVisualRig {
@@ -228,11 +235,20 @@ export interface ParkedCarSpawn {
   color: number;
 }
 
+export interface PondZoneInfo {
+  center: THREE.Vector3;
+  radiusX: number;
+  radiusZ: number;
+  waterLevel: number;
+}
+
 export interface SuburbLayout {
   houses: HousePlot[];
   tipZone: TipZoneInfo;
   schoolZone: TipZoneInfo;
   hospitalZone: TipZoneInfo;
+  servoZone: TipZoneInfo;
+  pondZone: PondZoneInfo;
   truckSpawnPos: THREE.Vector3;
   truckSpawnYaw: number;
   /** Total playable half-extent (world runs approx -worldHalfExtent..+worldHalfExtent) */
@@ -253,6 +269,10 @@ export interface SuburbLayout {
   isInSchoolZone(x: number, z: number): boolean;
   /** Checks whether a world XZ point is inside the Hospital ER Drop-Off Zone */
   isInHospitalZone(x: number, z: number): boolean;
+  /** Checks whether a world XZ point is inside the Suburb Servo Pie & Iced Coffee Zone */
+  isInServoZone(x: number, z: number): boolean;
+  /** Checks whether a world XZ point is inside the NW Park Duck Pond water */
+  isInPond(x: number, z: number): boolean;
 }
 
 export interface SpeechBubbleSource {
@@ -284,10 +304,51 @@ export interface MinimapState {
   schoolZ: number;
   hospitalX: number;
   hospitalZ: number;
+  servoX?: number;
+  servoZ?: number;
   roadSegments: RoadSegment[];
   bins: Array<{ x: number; z: number; emptied: boolean }>;
   police: Array<{ x: number; z: number }>;
   passengers?: Array<{ x: number; z: number; kind: 'school_child' | 'patient' }>;
+}
+
+export type UpgradeId = 'hopperCapacity' | 'armTier' | 'turboTier' | 'mechUnlocked' | 'vestTier';
+
+export interface UpgradeLevels {
+  hopperCapacity: number; // 0..3
+  armTier: number; // 0..3 (3 = Doc-Ock tentacle arm!)
+  turboTier: number; // 0..2
+  mechUnlocked: number; // 0..1
+  vestTier: number; // 0..2
+}
+
+export interface SaveProgressData {
+  version: number;
+  bankCash: number;
+  shiftNumber: number;
+  totalBinsAllTime: number;
+  upgrades: UpgradeLevels;
+}
+
+export interface TipDumpModalData {
+  dumpedFill: number;
+  binsCollected: number;
+  totalTownBins: number;
+  allBinsCollected: boolean;
+  projectedShiftPay: number;
+  fullShiftPay: number;
+  sideJobPayThisShift: number;
+  earlyPenaltyApplies: boolean;
+}
+
+export interface UpgradeShopModalData {
+  bankCash: number;
+  shiftNumber: number;
+  lastShiftEarnings: number;
+  lastShiftBins: number;
+  lastShiftTotalBins: number;
+  upgrades: UpgradeLevels;
+  savedFlash: boolean;
 }
 
 export type HopperPassengerHealth = 'healthy' | 'injured' | 'incapacitated';
@@ -333,6 +394,17 @@ export interface GameHudState {
   inTipZone: boolean;
   inSchoolZone: boolean;
   inHospitalZone: boolean;
+  inServoZone: boolean;
+  isOnFoot: boolean;
+  isHidden: boolean;
+  playerHp: number;
+  playerMaxHp: number;
+  canEnterTruck: boolean;
+  isMechMode: boolean;
+  mechUnlocked: boolean;
+  armTier: number;
+  binsCollected: number;
+  totalTownBins: number;
   policeActive: boolean;
   policeCount: number;
   gamepadConnected: boolean;
@@ -340,6 +412,8 @@ export interface GameHudState {
   bloomEnabled: boolean;
   objectives: ShiftObjective[];
   shiftSummary: ShiftSummaryData | null;
+  tipDumpModal: TipDumpModalData | null;
+  upgradeShopModal: UpgradeShopModalData | null;
   minimap?: MinimapState;
 }
 
@@ -384,6 +458,11 @@ export interface AudioSynth {
   playTrampolineBoing(): void;
   playComboChime(combo: number): void;
   playIbisSquawk(): void;
+  playDuckQuack(): void;
+  playWaterSplash(): void;
+  playMechTransform(toMech: boolean): void;
+  playMechStomp(): void;
+  playHealGulp(): void;
   playCashRegister(): void;
   playTipDumpFanfare(): void;
 }

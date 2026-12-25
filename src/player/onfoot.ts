@@ -1,0 +1,1231 @@
+import * as THREE from 'three';
+import * as CANNON from 'cannon-es';
+import {
+  COLLISION_GROUPS,
+  type SuburbLayout,
+  type TruckInputState,
+} from '../types.ts';
+
+export interface OnFootCallbacks {
+  onPlayerHurt?: (damage: number, newHp: number, source: string) => void;
+  onPlayerHospitalized?: () => void;
+}
+
+export interface OnFootTelemetry {
+  active: boolean;
+  worldPosition: THREE.Vector3;
+  yaw: number;
+  speedKmh: number;
+  hp: number;
+  maxHp: number;
+  isHidden: boolean;
+  isCrouching: boolean;
+  canEnterTruck: boolean;
+  inServoZone: boolean;
+}
+
+interface WorkerVisualRig {
+  root: THREE.Group;
+  stancePivot: THREE.Group;
+  torsoGroup: THREE.Group;
+  headGroup: THREE.Group;
+  leftArmPivot: THREE.Group;
+  rightArmPivot: THREE.Group;
+  leftLegPivot: THREE.Group;
+  rightLegPivot: THREE.Group;
+  hurtMaterials: Array<{
+    mat: THREE.MeshStandardMaterial;
+    baseEmissive: THREE.Color;
+    baseEmissiveIntensity: number;
+  }>;
+  disposables: {
+    geometries: THREE.BufferGeometry[];
+    materials: THREE.Material[];
+  };
+}
+
+interface CollideEventLike {
+  body: CANNON.Body;
+  contact: CANNON.ContactEquation;
+}
+
+const PLAYER_HALF_HEIGHT = 0.84;
+const WALK_SPEED = 5.5;
+const SPRINT_SPEED = 8.8;
+const CROUCH_SPEED = 3.0;
+const JUMP_VELOCITY = 7.2;
+const POND_SPEED_MULT = 0.64;
+
+const CAM_DISTANCE = 6.8;
+const CAM_HEIGHT = 3.2;
+const CAM_PIVOT_Y = 1.42;
+const CAM_PITCH_MIN = -0.16;
+const CAM_PITCH_MAX = 0.85;
+const CAM_ZOOM_MIN = 0.72;
+const CAM_ZOOM_MAX = 1.48;
+const BASE_CAMERA_FOV = 60.0;
+
+const INVULN_DURATION = 0.75;
+const HURT_FLASH_DURATION = 0.36;
+const ENTER_TRUCK_RADIUS = 4.8;
+const HOUSE_HIDE_RADIUS = 9.5;
+const ROAD_EXPOSURE_HALF_W = 5.5;
+
+const ROAD_X_COORDS = [-76, 0, 76] as const;
+const ROAD_Z_COORDS = [-148, -76, 0, 76] as const;
+
+const PLAYER_COLLISION_MASK =
+  COLLISION_GROUPS.GROUND |
+  COLLISION_GROUPS.TRUCK |
+  COLLISION_GROUPS.PROP |
+  COLLISION_GROUPS.LOCAL |
+  COLLISION_GROUPS.STATIC |
+  COLLISION_GROUPS.VEHICLE |
+  COLLISION_GROUPS.DEBRIS;
+
+function wrapAngleRad(angle: number): number {
+  let a = (angle + Math.PI) % (Math.PI * 2);
+  if (a < 0) a += Math.PI * 2;
+  return a - Math.PI;
+}
+
+function shortestAngleDiff(from: number, to: number): number {
+  return wrapAngleRad(to - from);
+}
+
+function buildWorkerRig(): WorkerVisualRig {
+  const geometries: THREE.BufferGeometry[] = [];
+  const materials: THREE.Material[] = [];
+  const hurtMaterials: WorkerVisualRig['hurtMaterials'] = [];
+
+  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
+    geometries.push(g);
+    return g;
+  };
+
+  const makeMat = (
+    color: number,
+    opts?: {
+      roughness?: number;
+      metalness?: number;
+      emissive?: number;
+      emissiveIntensity?: number;
+      trackHurt?: boolean;
+    },
+  ): THREE.MeshStandardMaterial => {
+    const mat = new THREE.MeshStandardMaterial({
+      color,
+      roughness: opts?.roughness ?? 0.82,
+      metalness: opts?.metalness ?? 0.05,
+      emissive: opts?.emissive ?? 0x000000,
+      emissiveIntensity: opts?.emissiveIntensity ?? 0,
+      flatShading: true,
+    });
+    materials.push(mat);
+    if (opts?.trackHurt !== false) {
+      hurtMaterials.push({
+        mat,
+        baseEmissive: mat.emissive.clone(),
+        baseEmissiveIntensity: mat.emissiveIntensity,
+      });
+    }
+    return mat;
+  };
+
+  // Materials for High-Vis Aussie Council Worker
+  const hiVisMat = makeMat(0xd4ff00, {
+    roughness: 0.65,
+    metalness: 0.04,
+    emissive: 0x3b4d00,
+    emissiveIntensity: 0.16,
+  });
+  const reflectiveMat = makeMat(0xf1f5f9, {
+    roughness: 0.24,
+    metalness: 0.45,
+    emissive: 0x64748b,
+    emissiveIntensity: 0.22,
+  });
+  const orangeStrapMat = makeMat(0xff6b00, { roughness: 0.62 });
+  const navyMat = makeMat(0x1b2a41, { roughness: 0.84 });
+  const darkTrimMat = makeMat(0x141b26, { roughness: 0.85 });
+  const skinMat = makeMat(0xf2c19d, { roughness: 0.76 });
+  const noseMat = makeMat(0xe5989b, { roughness: 0.74 });
+  const capMat = makeMat(0x0f766e, { roughness: 0.75 });
+  const bootLeatherMat = makeMat(0x3b281c, { roughness: 0.85 });
+  const steelCapMat = makeMat(0x94a3b8, { roughness: 0.32, metalness: 0.68 });
+  const gloveMat = makeMat(0xff7a1a, { roughness: 0.78 });
+
+  const root = new THREE.Group();
+  root.name = 'OnFootCouncilWorker';
+
+  // Stance pivot sits at the soles of the boots so crouching keeps feet firmly grounded
+  const stancePivot = new THREE.Group();
+  stancePivot.position.set(0, -PLAYER_HALF_HEIGHT, 0);
+  root.add(stancePivot);
+
+  // --- Articulated Legs (hips at y = 0.60 above ground) ---
+  const legGeo = trackGeo(new THREE.BoxGeometry(0.15, 0.47, 0.16));
+  const bootGeo = trackGeo(new THREE.BoxGeometry(0.165, 0.115, 0.25));
+  const steelToeGeo = trackGeo(new THREE.BoxGeometry(0.16, 0.085, 0.085));
+  const soleGeo = trackGeo(new THREE.BoxGeometry(0.172, 0.03, 0.265));
+
+  const makeLeg = (sideX: number): THREE.Group => {
+    const pivot = new THREE.Group();
+    pivot.position.set(sideX * 0.135, 0.6, 0);
+
+    const pantLeg = new THREE.Mesh(legGeo, navyMat);
+    pantLeg.position.y = -0.235;
+    pantLeg.castShadow = true;
+
+    const boot = new THREE.Mesh(bootGeo, bootLeatherMat);
+    boot.position.set(0, -0.525, 0.035);
+    boot.castShadow = true;
+
+    const steelToe = new THREE.Mesh(steelToeGeo, steelCapMat);
+    steelToe.position.set(0, -0.54, 0.14);
+    steelToe.castShadow = true;
+
+    const sole = new THREE.Mesh(soleGeo, darkTrimMat);
+    sole.position.set(0, -0.585, 0.04);
+
+    pivot.add(pantLeg, boot, steelToe, sole);
+    return pivot;
+  };
+
+  const leftLegPivot = makeLeg(-1);
+  const rightLegPivot = makeLeg(1);
+  stancePivot.add(leftLegPivot, rightLegPivot);
+
+  // --- Upper Body / Torso Group (pivots at waist y = 0.60) ---
+  const torsoGroup = new THREE.Group();
+  torsoGroup.position.set(0, 0.6, 0);
+  stancePivot.add(torsoGroup);
+
+  // Navy hips / work belt
+  const belt = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.235, 0.235, 0.085, 8)),
+    darkTrimMat,
+  );
+  belt.position.y = 0.05;
+  belt.castShadow = true;
+
+  const buckle = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.085, 0.065, 0.04)), steelCapMat);
+  buckle.position.set(0, 0.05, 0.235);
+
+  // Neon Yellow-Lime High-Vis Safety Vest
+  const vest = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.26, 0.232, 0.54, 8)),
+    hiVisMat,
+  );
+  vest.position.y = 0.34;
+  vest.castShadow = true;
+
+  // Front vest zip strip
+  const zip = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.036, 0.52, 0.03)), darkTrimMat);
+  zip.position.set(0, 0.34, 0.242);
+
+  // Twin Silver Reflective Horizontal Stripes
+  const stripeLow = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.254, 0.248, 0.064, 8)),
+    reflectiveMat,
+  );
+  stripeLow.position.y = 0.21;
+
+  const stripeHigh = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.264, 0.258, 0.064, 8)),
+    reflectiveMat,
+  );
+  stripeHigh.position.y = 0.39;
+
+  torsoGroup.add(belt, buckle, vest, zip, stripeLow, stripeHigh);
+
+  // Orange Safety Shoulder Straps (front, back, and over-the-shoulder caps)
+  const verticalStrapGeo = trackGeo(new THREE.BoxGeometry(0.072, 0.25, 0.035));
+  const topStrapGeo = trackGeo(new THREE.BoxGeometry(0.078, 0.038, 0.38));
+  for (const sx of [-0.13, 0.13]) {
+    const frontStrap = new THREE.Mesh(verticalStrapGeo, orangeStrapMat);
+    frontStrap.position.set(sx, 0.48, 0.195);
+    frontStrap.rotation.x = -0.14;
+
+    const backStrap = new THREE.Mesh(verticalStrapGeo, orangeStrapMat);
+    backStrap.position.set(sx, 0.48, -0.195);
+    backStrap.rotation.x = 0.14;
+
+    const topStrap = new THREE.Mesh(topStrapGeo, orangeStrapMat);
+    topStrap.position.set(sx, 0.615, 0);
+
+    torsoGroup.add(frontStrap, backStrap, topStrap);
+  }
+
+  // --- Head & Friendly Council Cap (faces +Z in local space) ---
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.81, 0);
+
+  const neck = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.085, 0.105, 0.12, 7)),
+    skinMat,
+  );
+  neck.position.y = -0.15;
+
+  const head = new THREE.Mesh(trackGeo(new THREE.IcosahedronGeometry(0.215, 1)), skinMat);
+  head.castShadow = true;
+
+  const nose = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.065, 0.075, 0.08)), noseMat);
+  nose.position.set(0, -0.01, 0.212);
+
+  headGroup.add(neck, head, nose);
+
+  const eyeGeo = trackGeo(new THREE.BoxGeometry(0.04, 0.042, 0.03));
+  const browGeo = trackGeo(new THREE.BoxGeometry(0.085, 0.024, 0.035));
+  for (const ex of [-0.072, 0.072]) {
+    const eye = new THREE.Mesh(eyeGeo, darkTrimMat);
+    eye.position.set(ex, 0.04, 0.198);
+
+    const brow = new THREE.Mesh(browGeo, bootLeatherMat);
+    brow.position.set(ex, 0.092, 0.202);
+    brow.rotation.z = ex < 0 ? 0.1 : -0.1;
+
+    headGroup.add(eye, brow);
+  }
+
+  // Friendly smile
+  const smileCenter = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.095, 0.022, 0.028)),
+    darkTrimMat,
+  );
+  smileCenter.position.set(0, -0.08, 0.198);
+  headGroup.add(smileCenter);
+
+  const smileCornerGeo = trackGeo(new THREE.BoxGeometry(0.026, 0.022, 0.028));
+  for (const sx of [-0.056, 0.056]) {
+    const corner = new THREE.Mesh(smileCornerGeo, darkTrimMat);
+    corner.position.set(sx, -0.068, 0.192);
+    headGroup.add(corner);
+  }
+
+  // Friendly Council Cap
+  const capCrown = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.205, 0.224, 0.145, 8)),
+    capMat,
+  );
+  capCrown.position.y = 0.165;
+  capCrown.castShadow = true;
+
+  const capPeak = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.26, 0.032, 0.22)), capMat);
+  capPeak.position.set(0, 0.125, 0.198);
+  capPeak.rotation.x = 0.08;
+  capPeak.castShadow = true;
+
+  const capBadge = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.072, 0.052, 0.026)), hiVisMat);
+  capBadge.position.set(0, 0.178, 0.218);
+
+  headGroup.add(capCrown, capPeak, capBadge);
+  torsoGroup.add(headGroup);
+
+  // --- Articulated Arms (pivoted at shoulders) ---
+  const sleeveGeo = trackGeo(new THREE.BoxGeometry(0.135, 0.23, 0.135));
+  const forearmGeo = trackGeo(new THREE.BoxGeometry(0.11, 0.2, 0.11));
+  const handGeo = trackGeo(new THREE.BoxGeometry(0.115, 0.115, 0.115));
+
+  const makeArm = (sideX: number): THREE.Group => {
+    const pivot = new THREE.Group();
+    pivot.position.set(sideX * 0.325, 0.54, 0);
+
+    const sleeve = new THREE.Mesh(sleeveGeo, navyMat);
+    sleeve.position.y = -0.105;
+    sleeve.castShadow = true;
+
+    const forearm = new THREE.Mesh(forearmGeo, skinMat);
+    forearm.position.y = -0.3;
+    forearm.castShadow = true;
+
+    const glove = new THREE.Mesh(handGeo, gloveMat);
+    glove.position.y = -0.445;
+    glove.castShadow = true;
+
+    pivot.add(sleeve, forearm, glove);
+    return pivot;
+  };
+
+  const leftArmPivot = makeArm(-1);
+  const rightArmPivot = makeArm(1);
+  torsoGroup.add(leftArmPivot, rightArmPivot);
+
+  return {
+    root,
+    stancePivot,
+    torsoGroup,
+    headGroup,
+    leftArmPivot,
+    rightArmPivot,
+    leftLegPivot,
+    rightLegPivot,
+    hurtMaterials,
+    disposables: {
+      geometries,
+      materials,
+    },
+  };
+}
+
+export class OnFootPlayerController {
+  private readonly scene: THREE.Scene;
+  private readonly world: CANNON.World;
+  private readonly layout: SuburbLayout;
+  private readonly callbacks?: OnFootCallbacks;
+
+  private readonly rig: WorkerVisualRig;
+  private readonly body: CANNON.Body;
+
+  private active = false;
+  private hp = 100;
+  private maxHp = 100;
+  private invulnTimer = 0;
+  private hurtFlashTimer = 0;
+
+  private yaw = 0;
+  private walkPhase = 0;
+  private crouchBlend = 0;
+  private isCrouching = false;
+  private isHidden = false;
+  private groundedGraceTimer = 0;
+  private elapsedTime = 0;
+
+  // Camera orbit state
+  private camYaw = Math.PI;
+  private camPitch = 0.28;
+  private camZoom = 1.0;
+  private cameraInitialized = false;
+  private timeSinceCamInput = 0;
+  private isRecenteringCam = false;
+  private isDraggingCamera = false;
+  private activePointerId: number | null = null;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+  private readonly camPos = new THREE.Vector3();
+  private readonly camLookTarget = new THREE.Vector3();
+
+  // Direct key state for crouch & sprint while on foot
+  private readonly keysDown = new Set<string>();
+
+  // Scratch vectors to avoid per-frame allocations
+  private readonly tmpCamFwd = new THREE.Vector3();
+  private readonly tmpCamRight = new THREE.Vector3();
+  private readonly tmpMoveDir = new THREE.Vector3();
+  private readonly tmpPivot = new THREE.Vector3();
+  private readonly tmpDesiredCamPos = new THREE.Vector3();
+  private readonly tmpDesiredLook = new THREE.Vector3();
+  private readonly tmpWorldPos = new THREE.Vector3();
+
+  // Bound event listeners
+  private readonly onKeyDownBound: (e: KeyboardEvent) => void;
+  private readonly onKeyUpBound: (e: KeyboardEvent) => void;
+  private readonly onWindowBlurBound: () => void;
+  private readonly onPointerDownBound: (e: PointerEvent) => void;
+  private readonly onPointerMoveBound: (e: PointerEvent) => void;
+  private readonly onPointerUpBound: (e: PointerEvent) => void;
+  private readonly onWheelBound: (e: WheelEvent) => void;
+  private readonly onCollideBound: (ev: CollideEventLike) => void;
+
+  constructor(
+    scene: THREE.Scene,
+    world: CANNON.World,
+    layout: SuburbLayout,
+    playerMaterial: CANNON.Material,
+    callbacks?: OnFootCallbacks,
+  ) {
+    this.scene = scene;
+    this.world = world;
+    this.layout = layout;
+    this.callbacks = callbacks;
+
+    this.rig = buildWorkerRig();
+    this.rig.root.visible = false;
+    this.scene.add(this.rig.root);
+
+    // Compound capsule-like physics body: lower sphere climbs kerbs smoothly, upper box protects torso
+    this.body = new CANNON.Body({
+      mass: 70,
+      material: playerMaterial,
+      position: new CANNON.Vec3(0, -40, 0),
+      linearDamping: 0.12,
+      angularDamping: 0.9,
+      allowSleep: true,
+      collisionFilterGroup: COLLISION_GROUPS.LOCAL,
+      collisionFilterMask: 0,
+    });
+    this.body.addShape(
+      new CANNON.Sphere(0.32),
+      new CANNON.Vec3(0, -PLAYER_HALF_HEIGHT + 0.32, 0),
+    );
+    this.body.addShape(
+      new CANNON.Box(new CANNON.Vec3(0.28, 0.52, 0.25)),
+      new CANNON.Vec3(0, 0.22, 0),
+    );
+    this.body.angularFactor.set(0, 0, 0);
+    this.body.sleep();
+    this.world.addBody(this.body);
+
+    this.onCollideBound = (ev: CollideEventLike) => {
+      if (!this.active) return;
+      const ni = ev.contact.ni;
+      const normalY = ev.contact.bi === this.body ? -ni.y : ni.y;
+      if (normalY > 0.42) {
+        this.groundedGraceTimer = 0.14;
+      }
+    };
+    this.body.addEventListener('collide', this.onCollideBound);
+
+    this.onKeyDownBound = this.handleKeyDown.bind(this);
+    this.onKeyUpBound = this.handleKeyUp.bind(this);
+    this.onWindowBlurBound = this.handleWindowBlur.bind(this);
+    this.onPointerDownBound = this.handlePointerDown.bind(this);
+    this.onPointerMoveBound = this.handlePointerMove.bind(this);
+    this.onPointerUpBound = this.handlePointerUp.bind(this);
+    this.onWheelBound = this.handleWheel.bind(this);
+
+    window.addEventListener('keydown', this.onKeyDownBound);
+    window.addEventListener('keyup', this.onKeyUpBound);
+    window.addEventListener('blur', this.onWindowBlurBound);
+    window.addEventListener('pointerdown', this.onPointerDownBound);
+    window.addEventListener('pointermove', this.onPointerMoveBound);
+    window.addEventListener('pointerup', this.onPointerUpBound);
+    window.addEventListener('pointercancel', this.onPointerUpBound);
+    window.addEventListener('wheel', this.onWheelBound, { passive: true });
+  }
+
+  private handleKeyDown(e: KeyboardEvent): void {
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+      return;
+    }
+    this.keysDown.add(e.code);
+  }
+
+  private handleKeyUp(e: KeyboardEvent): void {
+    this.keysDown.delete(e.code);
+  }
+
+  private handleWindowBlur(): void {
+    this.keysDown.clear();
+    this.isDraggingCamera = false;
+    this.activePointerId = null;
+  }
+
+  private handlePointerDown(e: PointerEvent): void {
+    if (!this.active) return;
+    if (e.button !== 0 && e.button !== 2) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'BUTTON' ||
+        target.closest('button') !== null ||
+        target.closest('.bts-modal') !== null ||
+        target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.tagName === 'A')
+    ) {
+      return;
+    }
+
+    this.isDraggingCamera = true;
+    this.activePointerId = e.pointerId;
+    this.lastPointerX = e.clientX;
+    this.lastPointerY = e.clientY;
+  }
+
+  private handlePointerMove(e: PointerEvent): void {
+    if (!this.active || !this.isDraggingCamera) return;
+    if (this.activePointerId !== null && e.pointerId !== this.activePointerId) return;
+
+    const dx = e.clientX - this.lastPointerX;
+    const dy = e.clientY - this.lastPointerY;
+    this.lastPointerX = e.clientX;
+    this.lastPointerY = e.clientY;
+
+    if (dx !== 0 || dy !== 0) {
+      this.camYaw = wrapAngleRad(this.camYaw - dx * 0.0055);
+      this.camPitch = THREE.MathUtils.clamp(
+        this.camPitch + dy * 0.0045,
+        CAM_PITCH_MIN,
+        CAM_PITCH_MAX,
+      );
+      this.timeSinceCamInput = 0;
+      this.isRecenteringCam = false;
+    }
+  }
+
+  private handlePointerUp(e: PointerEvent): void {
+    if (this.activePointerId === null || e.pointerId === this.activePointerId) {
+      this.isDraggingCamera = false;
+      this.activePointerId = null;
+    }
+  }
+
+  private handleWheel(e: WheelEvent): void {
+    if (!this.active) return;
+    const target = e.target as HTMLElement | null;
+    if (target && target.closest('.bts-modal') !== null) return;
+    const delta = THREE.MathUtils.clamp(e.deltaY * 0.001, -0.12, 0.12);
+    this.camZoom = THREE.MathUtils.clamp(this.camZoom + delta, CAM_ZOOM_MIN, CAM_ZOOM_MAX);
+  }
+
+  private pollGamepadLeftStickY(): number {
+    if (typeof navigator === 'undefined' || !navigator.getGamepads) return 0;
+    const pads = navigator.getGamepads();
+    for (let i = 0; i < pads.length; i++) {
+      const pad = pads[i];
+      if (!pad || !pad.connected) continue;
+      const rawY = -(pad.axes[1] ?? 0);
+      if (Math.abs(rawY) > 0.16) {
+        const mag = (Math.abs(rawY) - 0.16) / (1 - 0.16);
+        return Math.sign(rawY) * Math.min(1, mag);
+      }
+      return 0;
+    }
+    return 0;
+  }
+
+  public enterOnFoot(truckPos: THREE.Vector3, truckRightDir: THREE.Vector3): void {
+    const rightXZ = new THREE.Vector3(truckRightDir.x, 0, truckRightDir.z);
+    if (rightXZ.lengthSq() < 1e-4) {
+      rightXZ.set(1, 0, 0);
+    } else {
+      rightXZ.normalize();
+    }
+
+    // Spawn cleanly just outside driver's door (-X side of truck)
+    const maxCoord = Math.max(20, this.layout.worldHalfExtent - 4);
+    const spawnX = THREE.MathUtils.clamp(truckPos.x - rightXZ.x * 2.4, -maxCoord, maxCoord);
+    const spawnZ = THREE.MathUtils.clamp(truckPos.z - rightXZ.z * 2.4, -maxCoord, maxCoord);
+    const spawnY = Math.max(PLAYER_HALF_HEIGHT + 0.04, truckPos.y + PLAYER_HALF_HEIGHT + 0.04);
+
+    // Face forward along truck heading (forward = up x right = (right.z, 0, -right.x))
+    const fwdX = rightXZ.z;
+    const fwdZ = -rightXZ.x;
+    this.yaw = Math.atan2(fwdX, fwdZ);
+    this.camYaw = this.yaw;
+    this.camPitch = 0.28;
+    this.camZoom = 1.0;
+    this.cameraInitialized = false;
+    this.timeSinceCamInput = 0;
+    this.isRecenteringCam = false;
+    this.walkPhase = 0;
+    this.crouchBlend = 0;
+    this.isCrouching = false;
+    this.groundedGraceTimer = 0.12;
+
+    this.active = true;
+    this.body.collisionFilterMask = PLAYER_COLLISION_MASK;
+    this.body.position.set(spawnX, spawnY, spawnZ);
+    this.body.velocity.set(0, 0, 0);
+    this.body.angularVelocity.set(0, 0, 0);
+    this.body.force.set(0, 0, 0);
+    this.body.torque.set(0, 0, 0);
+    this.body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), this.yaw);
+    this.body.wakeUp();
+
+    this.rig.root.position.set(spawnX, spawnY, spawnZ);
+    this.rig.root.rotation.set(0, this.yaw, 0);
+    this.rig.root.visible = true;
+  }
+
+  public exitOnFoot(): void {
+    this.active = false;
+    this.isCrouching = false;
+    this.isHidden = false;
+    this.isDraggingCamera = false;
+    this.activePointerId = null;
+
+    this.rig.root.visible = false;
+    this.resetHurtTint();
+
+    this.body.collisionFilterMask = 0;
+    this.body.position.set(0, -40, 0);
+    this.body.velocity.set(0, 0, 0);
+    this.body.angularVelocity.set(0, 0, 0);
+    this.body.force.set(0, 0, 0);
+    this.body.torque.set(0, 0, 0);
+    this.body.sleep();
+  }
+
+  public setMaxHp(maxHp: number): void {
+    const safeMax = Math.max(1, Math.round(maxHp));
+    const wasFreshOrFull = this.hp >= this.maxHp;
+    const upgraded = safeMax > this.maxHp;
+    this.maxHp = safeMax;
+    if (wasFreshOrFull || upgraded) {
+      this.hp = this.maxHp;
+    } else {
+      this.hp = Math.min(this.hp, this.maxHp);
+    }
+  }
+
+  public takeDamage(amount: number, source: string): void {
+    if (!this.active || amount <= 0 || this.invulnTimer > 0) return;
+
+    this.hp = Math.max(0, this.hp - amount);
+    this.invulnTimer = INVULN_DURATION;
+    this.hurtFlashTimer = HURT_FLASH_DURATION;
+
+    this.callbacks?.onPlayerHurt?.(amount, this.hp, source);
+
+    if (this.hp <= 0) {
+      this.callbacks?.onPlayerHospitalized?.();
+      this.hp = this.maxHp;
+      this.invulnTimer = 1.0;
+    }
+  }
+
+  public heal(amount: number): number {
+    if (amount <= 0 || this.hp >= this.maxHp) return 0;
+    const prev = this.hp;
+    this.hp = Math.min(this.maxHp, this.hp + amount);
+    return this.hp - prev;
+  }
+
+  public getHp(): number {
+    return this.hp;
+  }
+
+  public getMaxHp(): number {
+    return this.maxHp;
+  }
+
+  public isActive(): boolean {
+    return this.active;
+  }
+
+  public getWorldPosition(): THREE.Vector3 {
+    if (!this.active) {
+      return this.rig.root.position.clone();
+    }
+    return new THREE.Vector3(this.body.position.x, this.body.position.y, this.body.position.z);
+  }
+
+  public getBody(): CANNON.Body {
+    return this.body;
+  }
+
+  public teleportTo(pos: THREE.Vector3): void {
+    const maxCoord = Math.max(20, this.layout.worldHalfExtent - 3);
+    const tx = THREE.MathUtils.clamp(pos.x, -maxCoord, maxCoord);
+    const tz = THREE.MathUtils.clamp(pos.z, -maxCoord, maxCoord);
+    const ty = pos.y < PLAYER_HALF_HEIGHT ? pos.y + PLAYER_HALF_HEIGHT + 0.04 : pos.y;
+
+    this.body.position.set(tx, ty, tz);
+    this.body.velocity.set(0, 0, 0);
+    this.body.angularVelocity.set(0, 0, 0);
+    this.body.force.set(0, 0, 0);
+    this.body.torque.set(0, 0, 0);
+    if (this.active) {
+      this.body.wakeUp();
+    }
+
+    this.rig.root.position.set(tx, ty, tz);
+    this.cameraInitialized = false;
+  }
+
+  public update(
+    dt: number,
+    input: TruckInputState,
+    camera: THREE.PerspectiveCamera,
+    truckPos: THREE.Vector3,
+    isInPond = false,
+  ): OnFootTelemetry {
+    const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
+    this.elapsedTime += safeDt;
+
+    if (this.invulnTimer > 0) {
+      this.invulnTimer = Math.max(0, this.invulnTimer - safeDt);
+    }
+    if (this.hurtFlashTimer > 0) {
+      this.hurtFlashTimer = Math.max(0, this.hurtFlashTimer - safeDt);
+    }
+
+    if (!this.active) {
+      this.body.position.set(0, -40, 0);
+      this.body.velocity.set(0, 0, 0);
+      this.body.angularVelocity.set(0, 0, 0);
+      if (this.body.sleepState !== CANNON.Body.SLEEPING) {
+        this.body.sleep();
+      }
+      return {
+        active: false,
+        worldPosition: this.rig.root.position.clone(),
+        yaw: this.yaw,
+        speedKmh: 0,
+        hp: this.hp,
+        maxHp: this.maxHp,
+        isHidden: false,
+        isCrouching: false,
+        canEnterTruck: false,
+        inServoZone: false,
+      };
+    }
+
+    // Wake body if cannon-es tried to put it to sleep while standing still
+    if (this.body.sleepState === CANNON.Body.SLEEPING) {
+      this.body.wakeUp();
+    }
+
+    // --- Camera Orbit Input (Right Stick / Mouse Drag / Recenter) ---
+    if (input.camRecenterPressed) {
+      this.isRecenteringCam = true;
+    }
+
+    const hasStickOrbit = Math.abs(input.camOrbitX) > 0.001 || Math.abs(input.camOrbitY) > 0.001;
+    if (hasStickOrbit) {
+      this.camYaw = wrapAngleRad(this.camYaw - input.camOrbitX * 2.4 * safeDt);
+      this.camPitch = THREE.MathUtils.clamp(
+        this.camPitch + input.camOrbitY * 1.5 * safeDt,
+        CAM_PITCH_MIN,
+        CAM_PITCH_MAX,
+      );
+      this.timeSinceCamInput = 0;
+      this.isRecenteringCam = false;
+    } else if (this.isDraggingCamera) {
+      this.timeSinceCamInput = 0;
+    } else {
+      this.timeSinceCamInput += safeDt;
+    }
+
+    if (this.isRecenteringCam) {
+      const alpha = 1 - Math.exp(-8.5 * safeDt);
+      this.camYaw = wrapAngleRad(this.camYaw + shortestAngleDiff(this.camYaw, this.yaw) * alpha);
+      this.camPitch = THREE.MathUtils.lerp(this.camPitch, 0.28, alpha);
+      this.camZoom = THREE.MathUtils.lerp(this.camZoom, 1.0, alpha);
+      if (
+        Math.abs(shortestAngleDiff(this.camYaw, this.yaw)) < 0.005 &&
+        Math.abs(this.camPitch - 0.28) < 0.005 &&
+        Math.abs(this.camZoom - 1.0) < 0.005
+      ) {
+        this.isRecenteringCam = false;
+      }
+    }
+
+    // --- Grounded Check ---
+    if (this.groundedGraceTimer > 0) {
+      this.groundedGraceTimer = Math.max(0, this.groundedGraceTimer - safeDt);
+    }
+    const nearFloor =
+      this.body.position.y <= PLAYER_HALF_HEIGHT + 0.16 && Math.abs(this.body.velocity.y) < 1.25;
+    const isGrounded = this.groundedGraceTimer > 0 || nearFloor;
+
+    // --- Crouch & Sprint State ---
+    this.isCrouching =
+      this.keysDown.has('KeyC') ||
+      this.keysDown.has('ControlLeft') ||
+      this.keysDown.has('ControlRight');
+
+    const wantsSprint =
+      !this.isCrouching &&
+      (this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight') || input.boost);
+
+    // --- Camera-Relative Movement ---
+    // Camera looks horizontally along (sin(camYaw), 0, cos(camYaw)); right is (-cos(camYaw), 0, sin(camYaw))
+    this.tmpCamFwd.set(Math.sin(this.camYaw), 0, Math.cos(this.camYaw));
+    this.tmpCamRight.set(-Math.cos(this.camYaw), 0, Math.sin(this.camYaw));
+
+    const stickFwd = this.pollGamepadLeftStickY();
+    const moveFwd = Math.abs(input.throttle) >= Math.abs(stickFwd) ? input.throttle : stickFwd;
+    const moveRight = input.steer;
+
+    this.tmpMoveDir
+      .set(0, 0, 0)
+      .addScaledVector(this.tmpCamFwd, moveFwd)
+      .addScaledVector(this.tmpCamRight, moveRight);
+
+    const moveMag = Math.min(1, this.tmpMoveDir.length());
+    if (moveMag > 0.04) {
+      this.tmpMoveDir.normalize();
+    } else {
+      this.tmpMoveDir.set(0, 0, 0);
+    }
+
+    const baseMaxSpeed = this.isCrouching
+      ? CROUCH_SPEED
+      : wantsSprint
+        ? SPRINT_SPEED
+        : WALK_SPEED;
+    const targetSpeed = baseMaxSpeed * (isInPond ? POND_SPEED_MULT : 1.0) * moveMag;
+
+    const targetVx = this.tmpMoveDir.x * targetSpeed;
+    const targetVz = this.tmpMoveDir.z * targetSpeed;
+
+    const accelLambda = isGrounded ? (moveMag > 0.04 ? 14.0 : 12.0) : 4.2;
+    const velBlend = 1 - Math.exp(-accelLambda * safeDt);
+    this.body.velocity.x += (targetVx - this.body.velocity.x) * velBlend;
+    this.body.velocity.z += (targetVz - this.body.velocity.z) * velBlend;
+
+    // Snap very tiny drift to zero when standing still
+    if (moveMag <= 0.04 && isGrounded) {
+      const horizSq =
+        this.body.velocity.x * this.body.velocity.x +
+        this.body.velocity.z * this.body.velocity.z;
+      if (horizSq < 0.015) {
+        this.body.velocity.x = 0;
+        this.body.velocity.z = 0;
+      }
+    }
+
+    // --- Jumping (Space / armActionPressed) ---
+    if (input.armActionPressed && isGrounded) {
+      this.body.velocity.y = JUMP_VELOCITY;
+      this.groundedGraceTimer = 0;
+    }
+
+    // --- Playable World Bounds Clamp ---
+    const maxExtent = Math.max(20, this.layout.worldHalfExtent - 3);
+    if (this.body.position.x > maxExtent) {
+      this.body.position.x = maxExtent;
+      if (this.body.velocity.x > 0) this.body.velocity.x = 0;
+    } else if (this.body.position.x < -maxExtent) {
+      this.body.position.x = -maxExtent;
+      if (this.body.velocity.x < 0) this.body.velocity.x = 0;
+    }
+    if (this.body.position.z > maxExtent) {
+      this.body.position.z = maxExtent;
+      if (this.body.velocity.z > 0) this.body.velocity.z = 0;
+    } else if (this.body.position.z < -maxExtent) {
+      this.body.position.z = -maxExtent;
+      if (this.body.velocity.z < 0) this.body.velocity.z = 0;
+    }
+
+    // Safety floor recovery if ever pushed below ground
+    if (this.body.position.y < PLAYER_HALF_HEIGHT - 0.15) {
+      this.body.position.y = PLAYER_HALF_HEIGHT;
+      if (this.body.velocity.y < 0) this.body.velocity.y = 0;
+    }
+
+    // --- Facing Yaw & Gentle Camera Trail ---
+    if (moveMag > 0.08) {
+      const desiredYaw = Math.atan2(this.tmpMoveDir.x, this.tmpMoveDir.z);
+      const turnAlpha = 1 - Math.exp(-12.5 * safeDt);
+      this.yaw = wrapAngleRad(this.yaw + shortestAngleDiff(this.yaw, desiredYaw) * turnAlpha);
+
+      // Gently trail camera behind worker when moving forward/diagonally and not manually orbiting
+      if (
+        !this.isDraggingCamera &&
+        !hasStickOrbit &&
+        !this.isRecenteringCam &&
+        this.timeSinceCamInput > 1.8 &&
+        moveFwd > 0.15 &&
+        Math.abs(moveRight) > 0.1
+      ) {
+        const trailAlpha = 1 - Math.exp(-1.4 * safeDt);
+        this.camYaw = wrapAngleRad(
+          this.camYaw + shortestAngleDiff(this.camYaw, this.yaw) * trailAlpha,
+        );
+      }
+    }
+
+    // Keep physics orientation upright & aligned with yaw
+    this.body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), this.yaw);
+    this.body.angularVelocity.set(0, 0, 0);
+
+    // --- Sync Visual Mesh & Procedural Animation ---
+    this.tmpWorldPos.set(this.body.position.x, this.body.position.y, this.body.position.z);
+    this.rig.root.position.copy(this.tmpWorldPos);
+    this.rig.root.rotation.set(0, this.yaw, 0);
+
+    const actualSpeed = Math.hypot(this.body.velocity.x, this.body.velocity.z);
+    this.updateCharacterAnimation(safeDt, actualSpeed, isGrounded, isInPond);
+    this.updateHurtFeedback();
+
+    // --- Smooth Over-the-Shoulder Camera ---
+    this.updateCamera(safeDt, camera);
+
+    // --- Stealth / Hiding & Zone Detection ---
+    this.isHidden = this.computeIsHidden(this.tmpWorldPos);
+    const canEnterTruck =
+      Math.hypot(this.tmpWorldPos.x - truckPos.x, this.tmpWorldPos.z - truckPos.z) <
+      ENTER_TRUCK_RADIUS;
+    const inServoZone = this.layout.isInServoZone(this.tmpWorldPos.x, this.tmpWorldPos.z);
+
+    return {
+      active: true,
+      worldPosition: this.tmpWorldPos.clone(),
+      yaw: this.yaw,
+      speedKmh: actualSpeed * 3.6,
+      hp: this.hp,
+      maxHp: this.maxHp,
+      isHidden: this.isHidden,
+      isCrouching: this.isCrouching,
+      canEnterTruck,
+      inServoZone,
+    };
+  }
+
+  private computeIsHidden(pos: THREE.Vector3): boolean {
+    // Must be away from the middle of open roads (|x - rx| > 5.5 and |z - rz| > 5.5)
+    for (let i = 0; i < ROAD_X_COORDS.length; i++) {
+      if (Math.abs(pos.x - ROAD_X_COORDS[i]) <= ROAD_EXPOSURE_HALF_W) {
+        return false;
+      }
+    }
+    for (let i = 0; i < ROAD_Z_COORDS.length; i++) {
+      if (Math.abs(pos.z - ROAD_Z_COORDS[i]) <= ROAD_EXPOSURE_HALF_W) {
+        return false;
+      }
+    }
+
+    if (this.isCrouching) {
+      return true;
+    }
+
+    // Inside NW Park greenery
+    if (pos.x >= -68 && pos.x <= -8 && pos.z >= -68 && pos.z <= -8) {
+      return true;
+    }
+
+    // Tucked near a house wall / behind a building
+    const houses = this.layout.houses;
+    const hideDistSq = HOUSE_HIDE_RADIUS * HOUSE_HIDE_RADIUS;
+    for (let i = 0; i < houses.length; i++) {
+      const hp = houses[i].housePos;
+      const dx = pos.x - hp.x;
+      const dz = pos.z - hp.z;
+      if (dx * dx + dz * dz < hideDistSq) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private updateCharacterAnimation(
+    dt: number,
+    actualSpeed: number,
+    isGrounded: boolean,
+    isInPond: boolean,
+  ): void {
+    // Smooth crouch squat (keeps feet planted via stancePivot at y = -PLAYER_HALF_HEIGHT)
+    const targetCrouch = this.isCrouching ? 1 : 0;
+    this.crouchBlend += (targetCrouch - this.crouchBlend) * (1 - Math.exp(-14.0 * dt));
+
+    const scaleY = THREE.MathUtils.lerp(1.0, 0.72, this.crouchBlend);
+    const scaleXZ = THREE.MathUtils.lerp(1.0, 1.07, this.crouchBlend);
+    this.rig.stancePivot.scale.set(scaleXZ, scaleY, scaleXZ);
+
+    // Legs ONLY swing when actually moving (actualSpeed > 0.25); standing still keeps legs cleanly at 0!
+    const isMoving = actualSpeed > 0.25;
+
+    if (!isGrounded) {
+      // Mid-air jump tuck
+      const airAlpha = 1 - Math.exp(-12.0 * dt);
+      this.rig.leftLegPivot.rotation.x = THREE.MathUtils.lerp(
+        this.rig.leftLegPivot.rotation.x,
+        -0.38,
+        airAlpha,
+      );
+      this.rig.rightLegPivot.rotation.x = THREE.MathUtils.lerp(
+        this.rig.rightLegPivot.rotation.x,
+        0.32,
+        airAlpha,
+      );
+      this.rig.leftArmPivot.rotation.x = THREE.MathUtils.lerp(
+        this.rig.leftArmPivot.rotation.x,
+        -0.55,
+        airAlpha,
+      );
+      this.rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(
+        this.rig.rightArmPivot.rotation.x,
+        -0.55,
+        airAlpha,
+      );
+      this.rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(
+        this.rig.leftArmPivot.rotation.z,
+        0.32,
+        airAlpha,
+      );
+      this.rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(
+        this.rig.rightArmPivot.rotation.z,
+        -0.32,
+        airAlpha,
+      );
+      this.rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(
+        this.rig.torsoGroup.rotation.x,
+        0.1,
+        airAlpha,
+      );
+      this.rig.torsoGroup.position.y = 0.6;
+      return;
+    }
+
+    if (isMoving) {
+      const speedNorm = THREE.MathUtils.clamp(actualSpeed / SPRINT_SPEED, 0.15, 1.0);
+      const strideFreq = (isInPond ? 5.8 : 7.2) + speedNorm * 6.5;
+      this.walkPhase += dt * strideFreq;
+
+      const maxSwing = this.isCrouching ? 0.45 : 0.52 + speedNorm * 0.42;
+      const swing = Math.sin(this.walkPhase) * maxSwing;
+      const bob = Math.abs(Math.sin(this.walkPhase)) * (this.isCrouching ? 0.025 : 0.045);
+
+      this.rig.leftLegPivot.rotation.x = swing;
+      this.rig.rightLegPivot.rotation.x = -swing;
+      this.rig.leftArmPivot.rotation.x = -swing * 0.85;
+      this.rig.rightArmPivot.rotation.x = swing * 0.85;
+      this.rig.leftArmPivot.rotation.z = 0.06;
+      this.rig.rightArmPivot.rotation.z = -0.06;
+
+      const forwardLean = this.isCrouching ? 0.28 : 0.06 + speedNorm * 0.12;
+      this.rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(
+        this.rig.torsoGroup.rotation.x,
+        forwardLean,
+        1 - Math.exp(-12.0 * dt),
+      );
+      this.rig.torsoGroup.position.y = 0.6 + bob;
+      this.rig.headGroup.rotation.y = THREE.MathUtils.lerp(
+        this.rig.headGroup.rotation.y,
+        0,
+        1 - Math.exp(-10.0 * dt),
+      );
+    } else {
+      // Standing still: legs strictly at 0, relaxed breathing arms
+      this.rig.leftLegPivot.rotation.x = 0;
+      this.rig.rightLegPivot.rotation.x = 0;
+
+      const idleAlpha = 1 - Math.exp(-14.0 * dt);
+      const crouchArm = this.isCrouching ? -0.25 : 0;
+      this.rig.leftArmPivot.rotation.x = THREE.MathUtils.lerp(
+        this.rig.leftArmPivot.rotation.x,
+        crouchArm,
+        idleAlpha,
+      );
+      this.rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(
+        this.rig.rightArmPivot.rotation.x,
+        crouchArm,
+        idleAlpha,
+      );
+      this.rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(
+        this.rig.leftArmPivot.rotation.z,
+        0.04,
+        idleAlpha,
+      );
+      this.rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(
+        this.rig.rightArmPivot.rotation.z,
+        -0.04,
+        idleAlpha,
+      );
+
+      const idleLean = this.isCrouching ? 0.26 : 0;
+      this.rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(
+        this.rig.torsoGroup.rotation.x,
+        idleLean,
+        idleAlpha,
+      );
+      this.rig.torsoGroup.position.y = 0.6 + Math.sin(this.elapsedTime * 2.4) * 0.008;
+      this.rig.headGroup.rotation.y = Math.sin(this.elapsedTime * 1.1) * 0.14;
+    }
+  }
+
+  private updateHurtFeedback(): void {
+    if (this.invulnTimer > 0) {
+      // Brief invulnerability flicker
+      const blinkOn = Math.floor(this.invulnTimer * 20) % 2 === 0;
+      this.rig.root.visible = this.active && blinkOn;
+    } else {
+      this.rig.root.visible = this.active;
+    }
+
+    if (this.hurtFlashTimer > 0) {
+      const t = this.hurtFlashTimer / HURT_FLASH_DURATION;
+      for (let i = 0; i < this.rig.hurtMaterials.length; i++) {
+        const entry = this.rig.hurtMaterials[i];
+        entry.mat.emissive.setHex(0xff1e1e);
+        entry.mat.emissiveIntensity = 0.25 + t * 1.45;
+      }
+    } else {
+      this.resetHurtTint();
+    }
+  }
+
+  private resetHurtTint(): void {
+    for (let i = 0; i < this.rig.hurtMaterials.length; i++) {
+      const entry = this.rig.hurtMaterials[i];
+      entry.mat.emissive.copy(entry.baseEmissive);
+      entry.mat.emissiveIntensity = entry.baseEmissiveIntensity;
+    }
+  }
+
+  private updateCamera(dt: number, camera: THREE.PerspectiveCamera): void {
+    const pivotY = this.isCrouching ? CAM_PIVOT_Y - 0.34 : CAM_PIVOT_Y;
+    const baseHeightAbovePivot = Math.max(0.5, CAM_HEIGHT - CAM_PIVOT_Y);
+    const baseRadius = Math.hypot(CAM_DISTANCE, baseHeightAbovePivot);
+    const basePitch = Math.atan2(baseHeightAbovePivot, CAM_DISTANCE);
+
+    const radius = baseRadius * this.camZoom;
+    const pitch = THREE.MathUtils.clamp(basePitch + (this.camPitch - 0.28), 0.06, 1.22);
+
+    this.tmpPivot.set(
+      this.tmpWorldPos.x,
+      this.tmpWorldPos.y - PLAYER_HALF_HEIGHT + pivotY,
+      this.tmpWorldPos.z,
+    );
+
+    // Subtle over-the-shoulder right offset
+    const shoulderOffset = 0.42;
+    this.tmpCamFwd.set(Math.sin(this.camYaw), 0, Math.cos(this.camYaw));
+    this.tmpCamRight.set(-Math.cos(this.camYaw), 0, Math.sin(this.camYaw));
+
+    const horizDist = Math.cos(pitch) * radius;
+    const vertDist = Math.sin(pitch) * radius;
+
+    this.tmpDesiredCamPos
+      .copy(this.tmpPivot)
+      .addScaledVector(this.tmpCamFwd, -horizDist)
+      .addScaledVector(this.tmpCamRight, shoulderOffset)
+      .addScaledVector(THREE.Object3D.DEFAULT_UP, vertDist);
+    this.tmpDesiredCamPos.y = Math.max(0.65, this.tmpDesiredCamPos.y);
+
+    this.tmpDesiredLook
+      .copy(this.tmpPivot)
+      .addScaledVector(this.tmpCamFwd, 1.6)
+      .addScaledVector(this.tmpCamRight, shoulderOffset * 0.55);
+
+    if (!this.cameraInitialized) {
+      this.camPos.copy(this.tmpDesiredCamPos);
+      this.camLookTarget.copy(this.tmpDesiredLook);
+      this.cameraInitialized = true;
+    } else {
+      const posAlpha = 1 - Math.exp(-(this.isDraggingCamera ? 16.0 : 10.5) * dt);
+      const lookAlpha = 1 - Math.exp(-13.5 * dt);
+      this.camPos.lerp(this.tmpDesiredCamPos, posAlpha);
+      this.camLookTarget.lerp(this.tmpDesiredLook, lookAlpha);
+    }
+
+    // Smoothly return camera FOV to normal 60 deg if coming out of a turbo boost
+    if (Math.abs(camera.fov - BASE_CAMERA_FOV) > 0.05) {
+      camera.fov = THREE.MathUtils.lerp(camera.fov, BASE_CAMERA_FOV, 1 - Math.exp(-6.0 * dt));
+      camera.updateProjectionMatrix();
+    }
+
+    camera.position.copy(this.camPos);
+    camera.lookAt(this.camLookTarget);
+  }
+
+  public dispose(): void {
+    window.removeEventListener('keydown', this.onKeyDownBound);
+    window.removeEventListener('keyup', this.onKeyUpBound);
+    window.removeEventListener('blur', this.onWindowBlurBound);
+    window.removeEventListener('pointerdown', this.onPointerDownBound);
+    window.removeEventListener('pointermove', this.onPointerMoveBound);
+    window.removeEventListener('pointerup', this.onPointerUpBound);
+    window.removeEventListener('pointercancel', this.onPointerUpBound);
+    window.removeEventListener('wheel', this.onWheelBound);
+    this.body.removeEventListener('collide', this.onCollideBound);
+
+    this.keysDown.clear();
+    this.world.removeBody(this.body);
+    this.scene.remove(this.rig.root);
+
+    for (let i = 0; i < this.rig.disposables.geometries.length; i++) {
+      this.rig.disposables.geometries[i].dispose();
+    }
+    for (let i = 0; i < this.rig.disposables.materials.length; i++) {
+      this.rig.disposables.materials[i].dispose();
+    }
+  }
+}

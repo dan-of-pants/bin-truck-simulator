@@ -87,6 +87,8 @@ interface HouseRecord {
   height: number;
   wallColor: number;
   roofColor: number;
+  hasGable: boolean;
+  hasSolar: boolean;
   root: THREE.Group;
   wallsGroup: THREE.Group;
   roofGroup: THREE.Group;
@@ -102,6 +104,13 @@ interface HouseRecord {
   collapsing: boolean;
   collapseProgress: number;
   destroyed: boolean;
+  uprooted: boolean;
+  chunkThrown: boolean;
+  chunkPendingCrashFx: boolean;
+  chunkCrashFxDone: boolean;
+  proxyBody: CANNON.Body;
+  chunkMesh: THREE.Group;
+  grabbableEntity: GrabbableEntity;
   basePos: THREE.Vector3;
 }
 
@@ -973,6 +982,54 @@ export class DestructiblesManager {
     body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), spawn.yaw);
     this.world.addBody(body);
 
+    // Lightweight sleeping proxy body & colorful uprooted House Roof + Upper Walls Chunk for Doc-Ock grabbing!
+    const chunkMesh = this.buildUprootedHouseChunkMesh(
+      width,
+      depth,
+      height,
+      wallColor,
+      roofColor,
+      hasGable,
+      hasSolar
+    );
+    chunkMesh.visible = false;
+
+    const proxyBody = new CANNON.Body({
+      mass: 180,
+      material: this.propMaterial,
+      shape: new CANNON.Box(new CANNON.Vec3(width * 0.28, height * 0.26, depth * 0.28)),
+      position: new CANNON.Vec3(spawn.x, 1.5, spawn.z),
+      linearDamping: 0.14,
+      angularDamping: 0.2,
+      allowSleep: true,
+      sleepSpeedLimit: 0.3,
+      sleepTimeLimit: 0.85,
+      collisionFilterGroup: COLLISION_GROUPS.DEBRIS,
+      collisionFilterMask: 0,
+      collisionResponse: false,
+    });
+    proxyBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), spawn.yaw);
+    proxyBody.sleep();
+
+    const grabbableEntity: GrabbableEntity = {
+      id: `house_chunk_${houseIndex}`,
+      kind: 'house_chunk',
+      label: 'Suburban House',
+      body: proxyBody,
+      mesh: chunkMesh,
+      mass: 850,
+      hopperFillValue: 0,
+      cashValue: 0,
+      menaceValue: 25,
+      isBin: false,
+      isEmptied: false,
+      isTipped: false,
+      isInHopper: false,
+      isGrabbed: false,
+      homeHouseIndex: houseIndex,
+      grabOffsetY: -0.35,
+    };
+
     const record: HouseRecord = {
       kind: 'house',
       spawn,
@@ -982,6 +1039,8 @@ export class DestructiblesManager {
       height,
       wallColor,
       roofColor,
+      hasGable,
+      hasSolar,
       root,
       wallsGroup,
       roofGroup,
@@ -997,8 +1056,58 @@ export class DestructiblesManager {
       collapsing: false,
       collapseProgress: 0,
       destroyed: false,
+      uprooted: false,
+      chunkThrown: false,
+      chunkPendingCrashFx: false,
+      chunkCrashFxDone: false,
+      proxyBody,
+      chunkMesh,
+      grabbableEntity,
       basePos: new THREE.Vector3(spawn.x, 0, spawn.z),
     };
+
+    grabbableEntity.onGrabStart = () => {
+      if (record.uprooted) return;
+      record.uprooted = true;
+      grabbableEntity.isGrabbed = true;
+      // Prevent re-targeting the collapsed house once ripped off its foundations
+      grabbableEntity.isInHopper = true;
+
+      // Activate proxy physics body & attach colorful ripped-off house chunk visual
+      this.world.addBody(proxyBody);
+      chunkMesh.position.set(proxyBody.position.x, proxyBody.position.y, proxyBody.position.z);
+      chunkMesh.quaternion.set(
+        proxyBody.quaternion.x,
+        proxyBody.quaternion.y,
+        proxyBody.quaternion.z,
+        proxyBody.quaternion.w
+      );
+      chunkMesh.visible = true;
+      this.scene.add(chunkMesh);
+
+      // Immediately collapse the house foundations dramatically!
+      this.collapseHouse(record, new THREE.Vector3(0, 1, 0), true);
+    };
+
+    grabbableEntity.onGrabEnd = () => {
+      grabbableEntity.isGrabbed = false;
+      grabbableEntity.isInHopper = true;
+      record.chunkThrown = true;
+
+      // Re-enable DEBRIS collision so the flung house crashes into the street!
+      proxyBody.collisionFilterGroup = COLLISION_GROUPS.DEBRIS;
+      proxyBody.collisionFilterMask = DEBRIS_COLLISION_MASK;
+      proxyBody.collisionResponse = true;
+      proxyBody.wakeUp();
+    };
+
+    proxyBody.addEventListener('collide', (ev: CollideEventLike) => {
+      if (!record.chunkThrown || record.chunkCrashFxDone || record.chunkPendingCrashFx) return;
+      const impact = Math.abs(ev.contact.getImpactVelocityAlongNormal());
+      if (impact > 3.5) {
+        record.chunkPendingCrashFx = true;
+      }
+    });
 
     body.addEventListener('collide', (ev: CollideEventLike) => {
       if (record.destroyed || record.hitCooldown > 0) return;
@@ -1014,6 +1123,154 @@ export class DestructiblesManager {
     });
 
     this.houses.push(record);
+  }
+
+  private buildUprootedHouseChunkMesh(
+    width: number,
+    depth: number,
+    height: number,
+    wallColor: number,
+    roofColor: number,
+    hasGable: boolean,
+    hasSolar: boolean
+  ): THREE.Group {
+    const chunk = new THREE.Group();
+    const scale = 0.56;
+    const w = width * scale;
+    const d = depth * scale;
+    const upperWallH = height * 0.42 * scale;
+
+    const wallMat = flatMat(wallColor, 0.85, 0.05);
+    const roofMat = flatMat(roofColor, 0.82, 0.06);
+    const trimMat = flatMat(0xf8f9fa, 0.82, 0.05);
+    const brickMat = flatMat(0x9e5b40, 0.88, 0.05);
+    const beamMat = flatMat(0x8d6342, 0.9, 0.04);
+    const darkWinMat = flatMat(0x36495c, 0.45, 0.15);
+
+    // Colorful upper walls section torn off the foundation
+    const upperWalls = new THREE.Mesh(new THREE.BoxGeometry(w, upperWallH, d), wallMat);
+    upperWalls.position.y = -upperWallH * 0.25;
+    chunk.add(upperWalls);
+
+    // Splintered wooden joists jutting out underneath
+    for (let i = -2; i <= 2; i++) {
+      const joist = new THREE.Mesh(
+        new THREE.BoxGeometry(0.18, 0.22, d * 0.92),
+        beamMat
+      );
+      joist.position.set((i / 2.4) * (w * 0.42), -upperWallH * 0.78, 0);
+      joist.rotation.z = (i % 2 === 0 ? 1 : -1) * 0.12;
+      chunk.add(joist);
+    }
+
+    // Front & side window cutouts on the ripped upper story
+    const frontWin = new THREE.Mesh(
+      new THREE.BoxGeometry(w * 0.52, upperWallH * 0.48, 0.14),
+      darkWinMat
+    );
+    frontWin.position.set(0, -upperWallH * 0.2, -d * 0.5 - 0.02);
+    chunk.add(frontWin);
+
+    const trimBand = new THREE.Mesh(
+      new THREE.BoxGeometry(w + 0.14, 0.16, d + 0.14),
+      trimMat
+    );
+    trimBand.position.y = upperWallH * 0.28;
+    chunk.add(trimBand);
+
+    // Full colorful roof cap (gable or pyramid)
+    const roofBaseY = upperWallH * 0.32;
+    if (hasGable) {
+      const roofH = 2.5 * scale;
+      const roofShape = new THREE.Shape();
+      roofShape.moveTo(-w / 2 - 0.32, 0);
+      roofShape.lineTo(w / 2 + 0.32, 0);
+      roofShape.lineTo(0, roofH);
+      roofShape.closePath();
+
+      const roofGeo = new THREE.ExtrudeGeometry(roofShape, {
+        depth: d + 0.55,
+        bevelEnabled: false,
+      });
+      roofGeo.translate(0, roofBaseY, -(d + 0.55) / 2);
+      chunk.add(new THREE.Mesh(roofGeo, roofMat));
+    } else {
+      const pyramidR = Math.max(w, d) * 0.78;
+      const roof = new THREE.Mesh(
+        new THREE.ConeGeometry(pyramidR, 2.6 * scale, 4),
+        roofMat
+      );
+      roof.rotation.y = Math.PI / 4;
+      roof.scale.set(w / (pyramidR * 1.32), 1, d / (pyramidR * 1.32));
+      roof.position.y = roofBaseY + 1.3 * scale;
+      chunk.add(roof);
+    }
+
+    if (hasSolar) {
+      const solarMat = flatMat(0x1d3557, 0.45, 0.3);
+      const panel = new THREE.Mesh(
+        new THREE.BoxGeometry(2.6 * scale, 0.1, 1.4 * scale),
+        solarMat
+      );
+      panel.position.set(-w * 0.18, roofBaseY + 1.35 * scale, -d * 0.18);
+      panel.rotation.x = -0.35;
+      chunk.add(panel);
+    }
+
+    // Brick chimney still clinging to the torn-off roof!
+    const chimney = new THREE.Mesh(
+      new THREE.BoxGeometry(0.9 * scale, 2.1 * scale, 0.9 * scale),
+      brickMat
+    );
+    chimney.position.set(w * 0.28, roofBaseY + 1.3 * scale, d * 0.15);
+    chimney.rotation.z = 0.14;
+    chunk.add(chimney);
+
+    mergeStaticChildren(chunk, { castShadow: true, receiveShadow: true });
+    return chunk;
+  }
+
+  private collapseHouse(
+    record: HouseRecord,
+    impactDir: THREE.Vector3,
+    uprootedByArm = false
+  ): void {
+    if (record.destroyed) return;
+    record.destroyed = true;
+    record.hp = 0;
+    record.collapsing = true;
+    record.collapseProgress = 0;
+    record.shakeTimer = 0.52;
+    record.shakeIntensity = 0.44;
+    record.windowMesh.material = this.brokenWindowMat;
+    record.grabbableEntity.isInHopper = true;
+    for (const c of record.crackMeshes) c.visible = true;
+    if (uprootedByArm) {
+      record.roofGroup.visible = false;
+      record.chimneyMesh.visible = false;
+    }
+    this.destroyedCount++;
+
+    // Replace tall house collider with a low rubble pile collider
+    this.world.removeBody(record.body);
+    const rubbleBody = new CANNON.Body({
+      mass: 0,
+      shape: new CANNON.Box(new CANNON.Vec3(record.width * 0.46, 0.75, record.depth * 0.46)),
+      position: new CANNON.Vec3(record.spawn.x, 0.75, record.spawn.z),
+      collisionFilterGroup: COLLISION_GROUPS.STATIC,
+      collisionFilterMask: -1,
+    });
+    rubbleBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), record.spawn.yaw);
+    this.world.addBody(rubbleBody);
+    record.body = rubbleBody;
+
+    // Burst 11 colorful wall/roof/brick physics chunks + 22 billowing dust clouds!
+    this.spawnHouseDebris(record, impactDir, 11, 22);
+
+    const housePos = new THREE.Vector3(record.spawn.x, 2.2, record.spawn.z);
+    this.callbacks.onCrashImpact?.('house', 1.0);
+    this.callbacks.onHouseDamaged?.(record.houseIndex, housePos, true);
+    this.callbacks.onDestroyed?.('house', housePos, record.houseIndex);
   }
 
   // --- Impact Processing (safely outside world.step()) ---
@@ -1256,31 +1513,7 @@ export class DestructiblesManager {
         this.callbacks.onHouseDamaged?.(record.houseIndex, housePos, false);
       } else {
         // Hit 3: CARTOON STRUCTURAL COLLAPSE!
-        record.destroyed = true;
-        record.collapsing = true;
-        record.collapseProgress = 0;
-        record.windowMesh.material = this.brokenWindowMat;
-        this.destroyedCount++;
-
-        // Replace tall house collider with a low rubble pile collider
-        this.world.removeBody(record.body);
-        const rubbleBody = new CANNON.Body({
-          mass: 0,
-          shape: new CANNON.Box(new CANNON.Vec3(record.width * 0.46, 0.75, record.depth * 0.46)),
-          position: new CANNON.Vec3(record.spawn.x, 0.75, record.spawn.z),
-          collisionFilterGroup: COLLISION_GROUPS.STATIC,
-          collisionFilterMask: -1,
-        });
-        rubbleBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), record.spawn.yaw);
-        this.world.addBody(rubbleBody);
-        record.body = rubbleBody;
-
-        // Burst 11 colorful wall/roof/brick physics chunks + 22 billowing dust clouds!
-        this.spawnHouseDebris(record, impactDir, 11, 22);
-
-        this.callbacks.onCrashImpact?.('house', 1.0);
-        this.callbacks.onHouseDamaged?.(record.houseIndex, housePos, true);
-        this.callbacks.onDestroyed?.('house', housePos, record.houseIndex);
+        this.collapseHouse(record, impactDir, false);
       }
     }
   }
@@ -1430,6 +1663,31 @@ export class DestructiblesManager {
         h.porchGroup.rotation.z = -0.18 - ease * 0.35;
         h.porchGroup.rotation.x = -ease * 0.28;
       }
+
+      if (h.chunkThrown) {
+        h.chunkMesh.position.set(
+          h.proxyBody.position.x,
+          h.proxyBody.position.y,
+          h.proxyBody.position.z
+        );
+        h.chunkMesh.quaternion.set(
+          h.proxyBody.quaternion.x,
+          h.proxyBody.quaternion.y,
+          h.proxyBody.quaternion.z,
+          h.proxyBody.quaternion.w
+        );
+        if (h.chunkPendingCrashFx && !h.chunkCrashFxDone) {
+          h.chunkPendingCrashFx = false;
+          h.chunkCrashFxDone = true;
+          const impactPos = new THREE.Vector3(
+            h.proxyBody.position.x,
+            Math.max(0.6, h.proxyBody.position.y),
+            h.proxyBody.position.z
+          );
+          this.spawnParticles(impactPos, 16, 0xe8dfd1, 7.0, 4.4, 2.2, 1.7, -3.0);
+          this.callbacks.onCrashImpact?.('house', 0.88);
+        }
+      }
     }
 
     // 5. Sync & recycle pooled physics debris chunks
@@ -1533,5 +1791,16 @@ export class DestructiblesManager {
 
   public getGrabbableDebris(): GrabbableEntity[] {
     return this.grabbableDebris;
+  }
+
+  public getGrabbableHouses(): GrabbableEntity[] {
+    const list: GrabbableEntity[] = [];
+    for (let i = 0; i < this.houses.length; i++) {
+      const h = this.houses[i];
+      if (!h.destroyed && !h.uprooted && !h.grabbableEntity.isInHopper) {
+        list.push(h.grabbableEntity);
+      }
+    }
+    return list;
   }
 }

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import {
   COLLISION_GROUPS,
+  type GrabbableEntity,
   type ParkedCarSpawn,
   type RoadNode,
   type SpeechBubbleSource,
@@ -64,6 +65,7 @@ interface ParkedCarEntity {
   id: string;
   body: CANNON.Body;
   rig: VehicleVisualRig;
+  grabbable: GrabbableEntity;
   pendingImpacts: PendingImpact[];
   prevVel: THREE.Vector3;
   crashCooldown: number;
@@ -79,6 +81,7 @@ interface TrafficCarEntity {
   style: CivilianCarStyle;
   body: CANNON.Body;
   rig: VehicleVisualRig;
+  grabbable: GrabbableEntity;
   state: TrafficAIState;
   prevNodeId: number;
   targetNodeId: number;
@@ -105,6 +108,7 @@ interface PoliceCruiserEntity {
   id: string;
   body: CANNON.Body;
   rig: VehicleVisualRig;
+  grabbable: GrabbableEntity;
   pendingImpacts: PendingImpact[];
   prevVel: THREE.Vector3;
   spawnGraceTimer: number;
@@ -1256,10 +1260,30 @@ export class TrafficAndPoliceManager {
       this.world.addBody(body);
       body.sleep();
 
+      const grabbable: GrabbableEntity = {
+        id: `parked_car_${i}`,
+        kind: 'vehicle',
+        label: 'Parked Car',
+        body,
+        mesh: rig.root,
+        mass: body.mass,
+        hopperFillValue: 0,
+        cashValue: 0,
+        menaceValue: 12,
+        isBin: false,
+        isEmptied: false,
+        isTipped: false,
+        isInHopper: false,
+        isGrabbed: false,
+        homeHouseIndex: -1,
+        grabOffsetY: 0.2,
+      };
+
       const entity: ParkedCarEntity = {
         id: `parked_car_${i}`,
         body,
         rig,
+        grabbable,
         pendingImpacts: [],
         prevVel: new THREE.Vector3(),
         crashCooldown: 0,
@@ -1268,6 +1292,16 @@ export class TrafficAndPoliceManager {
         smokeTimer: 0,
         smokeSpawnAccum: 0,
         wheelSpin: 0,
+      };
+
+      grabbable.onGrabStart = () => {
+        grabbable.isGrabbed = true;
+        body.wakeUp();
+        entity.alarmTimer = Math.max(entity.alarmTimer, 4.5);
+      };
+      grabbable.onGrabEnd = () => {
+        grabbable.isGrabbed = false;
+        body.wakeUp();
       };
 
       body.addEventListener('collide', (event: CollideEventLike) => {
@@ -1445,11 +1479,31 @@ export class TrafficAndPoliceManager {
 
       spawnedPositions.push(new THREE.Vector3(body.position.x, 0, body.position.z));
 
+      const grabbable: GrabbableEntity = {
+        id: `traffic_car_${i}`,
+        kind: 'vehicle',
+        label: 'Sedan',
+        body,
+        mesh: rig.root,
+        mass: body.mass,
+        hopperFillValue: 0,
+        cashValue: 0,
+        menaceValue: 12,
+        isBin: false,
+        isEmptied: false,
+        isTipped: false,
+        isInHopper: false,
+        isGrabbed: false,
+        homeHouseIndex: -1,
+        grabOffsetY: 0.2,
+      };
+
       const entity: TrafficCarEntity = {
         id: `traffic_car_${i}`,
         style: spec.style,
         body,
         rig,
+        grabbable,
         state: 'driving',
         prevNodeId: chosen.from.id,
         targetNodeId: chosen.to.id,
@@ -1470,6 +1524,19 @@ export class TrafficAndPoliceManager {
         driverEjected: false,
         smokeSpawnAccum: 0,
         headlightFlashTimer: 0,
+      };
+
+      grabbable.onGrabStart = () => {
+        grabbable.isGrabbed = true;
+        body.wakeUp();
+        entity.state = 'wrecked';
+        entity.wreckTimer = Math.max(entity.wreckTimer, 8.0);
+        entity.respawnTimer = Math.max(entity.respawnTimer, 16.0);
+      };
+      grabbable.onGrabEnd = () => {
+        grabbable.isGrabbed = false;
+        body.wakeUp();
+        entity.wreckTimer = Math.max(entity.wreckTimer, 5.0);
       };
 
       body.addEventListener('collide', (event: CollideEventLike) => {
@@ -1690,6 +1757,11 @@ export class TrafficAndPoliceManager {
     isUpright: boolean
   ): void {
     const { body, rig } = car;
+    if (car.grabbable.isGrabbed) {
+      car.wreckTimer = Math.max(car.wreckTimer, 5.0);
+      car.respawnTimer = Math.max(car.respawnTimer, 12.0);
+      return;
+    }
     car.wreckTimer = Math.max(0, car.wreckTimer - dt);
     car.respawnTimer = Math.max(0, car.respawnTimer - dt);
 
@@ -2213,10 +2285,31 @@ export class TrafficAndPoliceManager {
     body.velocity.set((dirX / len) * 8.0, 0, (dirZ / len) * 8.0);
     this.world.addBody(body);
 
+    const policeId = `police_cruiser_${++this.policeIdCounter}`;
+    const grabbable: GrabbableEntity = {
+      id: policeId,
+      kind: 'vehicle',
+      label: 'Police Cruiser',
+      body,
+      mesh: rig.root,
+      mass: body.mass,
+      hopperFillValue: 0,
+      cashValue: 0,
+      menaceValue: 12,
+      isBin: false,
+      isEmptied: false,
+      isTipped: false,
+      isInHopper: false,
+      isGrabbed: false,
+      homeHouseIndex: -1,
+      grabOffsetY: 0.2,
+    };
+
     const cruiser: PoliceCruiserEntity = {
-      id: `police_cruiser_${++this.policeIdCounter}`,
+      id: policeId,
       body,
       rig,
+      grabbable,
       pendingImpacts: [],
       prevVel: new THREE.Vector3(body.velocity.x, body.velocity.y, body.velocity.z),
       spawnGraceTimer: 1.5,
@@ -2245,6 +2338,18 @@ export class TrafficAndPoliceManager {
       pinTimer: 0,
       activeBubble: null,
       smokeSpawnAccum: 0,
+    };
+
+    grabbable.onGrabStart = () => {
+      grabbable.isGrabbed = true;
+      body.wakeUp();
+      cruiser.stunTimer = Math.max(cruiser.stunTimer, 6.0);
+      cruiser.pinTimer = 0;
+    };
+    grabbable.onGrabEnd = () => {
+      grabbable.isGrabbed = false;
+      body.wakeUp();
+      cruiser.stunTimer = Math.max(cruiser.stunTimer, 3.5);
     };
 
     body.addEventListener('collide', (event: CollideEventLike) => {
@@ -2483,6 +2588,14 @@ export class TrafficAndPoliceManager {
             body.position.z
           );
         }
+      }
+
+      // While hoisted by the Doc-Ock claw, pause AI & despawn so it doesn't fight the arm!
+      if (cruiser.grabbable.isGrabbed) {
+        cruiser.stunTimer = Math.max(cruiser.stunTimer, 1.0);
+        cruiser.pinTimer = 0;
+        this.syncMeshToBody(rig.root, body);
+        continue;
       }
 
       // Disabled or driverless wreck: stops pursuing, emits heavy smoke if disabled, then cleans up cleanly
@@ -3023,5 +3136,19 @@ export class TrafficAndPoliceManager {
       if (this.isCruiserPursuing(this.policeCars[i])) count++;
     }
     return count;
+  }
+
+  public getGrabbableVehicles(): GrabbableEntity[] {
+    const list: GrabbableEntity[] = [];
+    for (let i = 0; i < this.parkedCars.length; i++) {
+      list.push(this.parkedCars[i].grabbable);
+    }
+    for (let i = 0; i < this.trafficCars.length; i++) {
+      list.push(this.trafficCars[i].grabbable);
+    }
+    for (let i = 0; i < this.policeCars.length; i++) {
+      list.push(this.policeCars[i].grabbable);
+    }
+    return list;
   }
 }

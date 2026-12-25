@@ -18,6 +18,8 @@ export interface HopperCallbacks {
     hadNonBin: boolean;
   }) => void;
   onOfficerBinned?: (entityId: string) => void;
+  onNonJobEscaped?: (entity: GrabbableEntity, worldPos: THREE.Vector3) => void;
+  onMechSpill?: (worldPos: THREE.Vector3, rubbishCount: number) => void;
 }
 
 export interface DropOffResult {
@@ -70,6 +72,8 @@ interface HopperOccupant {
   stateDuration: number;
   startDelay: number;
   willEscape: boolean;
+  isAutoEscape: boolean;
+  escapeAttemptCooldown: number;
   climbStartLocal: THREE.Vector3;
   climbTargetLocal: THREE.Vector3;
   vaultWorldPos: THREE.Vector3;
@@ -77,6 +81,12 @@ interface HopperOccupant {
   runDir: THREE.Vector3;
   flopTimer: number;
   runYaw: number;
+}
+
+interface DetachedSpeechBubble {
+  bubble: SpeechBubbleSource;
+  followMesh?: THREE.Object3D;
+  yOffset: number;
 }
 
 const RUBBISH_POOL_SIZE = 56;
@@ -165,9 +175,9 @@ const QUOTES_ESCAPE_HEALTHY_PATIENT = [
 ];
 
 const QUOTES_ESCAPE_HEALTHY_OTHER = [
+  "I'M OUTTA HERE!",
   'FREEDOM!',
   'NEVER AGAIN!',
-  "I'M CALLING THE MAYOR!",
 ];
 
 const QUOTES_ESCAPE_INJURED = [
@@ -181,6 +191,16 @@ const QUOTES_STUCK_SLIP = [
   'MY LEG!',
   'TOO SLIPPERY! HELP!',
   'OW! I SLIPPED BACK IN!',
+];
+
+const QUOTES_AUTO_ESCAPE_INJURED_SLIP = [
+  "MY BACK! CAN'T REACH!",
+  'STUCK IN THIS BIN TRUCK!',
+];
+
+const QUOTES_MECH_TRANSFORM_EJECT = [
+  "WHOA! IT'S TRANSFORMING!!",
+  'ABORT! ABORT!',
 ];
 
 function clamp(v: number, min: number, max: number): number {
@@ -231,6 +251,7 @@ export class HopperContentsManager {
   private nextRubbishIdx = 0;
 
   private readonly occupants: HopperOccupant[] = [];
+  private readonly detachedBubbles: DetachedSpeechBubble[] = [];
   private readonly compactedPeopleBumps: THREE.Group;
 
   private hasCompactedRubbish = false;
@@ -240,6 +261,7 @@ export class HopperContentsManager {
   private readonly prevTruckVel = new THREE.Vector3();
   private hasPrevVel = false;
   private elapsed = 0;
+  private stoppedTimer = 0;
   private globalSpeechCooldown = 0;
   private bubbleCounter = 0;
 
@@ -683,6 +705,8 @@ export class HopperContentsManager {
       stateDuration: 1,
       startDelay: 0,
       willEscape: false,
+      isAutoEscape: false,
+      escapeAttemptCooldown: 0,
       climbStartLocal: new THREE.Vector3(),
       climbTargetLocal: new THREE.Vector3(),
       vaultWorldPos: new THREE.Vector3(),
@@ -859,6 +883,7 @@ export class HopperContentsManager {
 
       occ.state = 'climbing_up';
       occ.willEscape = willEscape;
+      occ.isAutoEscape = false;
       occ.stateTimer = 0;
       occ.startDelay = staggerIndex * 0.16;
       occ.stateDuration = willEscape
@@ -917,11 +942,138 @@ export class HopperContentsManager {
       occ.activeBubble = null;
     }
     this.occupants.length = 0;
+    this.detachedBubbles.length = 0;
+    this.stoppedTimer = 0;
 
     // Reset compacted material composition back to rubbish-only
     this.hasCompactedRubbish = false;
     this.hasCompactedPeople = false;
     this.applyCompactedFillPalette('rubbish');
+  }
+
+  /**
+   * Called when the bin truck transforms into the Bipedal Bin-Mech!
+   * Spills all loose/compacted rubbish out behind the tilting rear hopper
+   * and ejects all riding people & props onto the road with panicked shouts.
+   */
+  public spillAllToRoad(
+    truckWorldPos: THREE.Vector3,
+    truckQuat: THREE.Quaternion
+  ): { spilledRubbishCount: number; spilledPeopleCount: number } {
+    const spillOrigin = new THREE.Vector3(0, 1.8, 2.2)
+      .applyQuaternion(truckQuat)
+      .add(truckWorldPos);
+
+    // 1. Deactivate all hopper rubbish pieces & fire callback for physical world spill cascade
+    let activeRubbishCount = 0;
+    for (let i = 0; i < this.rubbishPool.length; i++) {
+      const p = this.rubbishPool[i];
+      if (p.active) {
+        activeRubbishCount++;
+        p.active = false;
+        p.mesh.visible = false;
+      }
+    }
+    const spilledRubbishCount =
+      activeRubbishCount + (this.hasCompactedRubbish ? 8 : 0);
+
+    if (spilledRubbishCount > 0) {
+      this.callbacks.onMechSpill?.(spillOrigin.clone(), spilledRubbishCount);
+    }
+
+    // 2. Eject ALL riding people & props out onto the road with outward velocity & panicked shouts
+    const rearDir = this.tmpVecA.set(0, 0, 1).applyQuaternion(truckQuat).normalize();
+    const sideDir = this.tmpVecB.set(1, 0, 0).applyQuaternion(truckQuat).normalize();
+    let spilledPeopleCount = 0;
+
+    for (let i = 0; i < this.occupants.length; i++) {
+      const occ = this.occupants[i];
+      const entity = occ.entity;
+
+      if (occ.isPerson) {
+        spilledPeopleCount++;
+      }
+
+      if (occ.statusHalo) {
+        entity.mesh.remove(occ.statusHalo);
+        occ.statusHalo = null;
+      }
+      occ.activeBubble = null;
+      entity.mesh.userData.hopperHealth = undefined;
+
+      // Return mesh & physics body cleanly to the world
+      this.scene.add(entity.mesh);
+      entity.mesh.visible = true;
+      entity.mesh.scale.set(1, 1, 1);
+
+      entity.isInHopper = false;
+      entity.isGrabbed = false;
+      entity.body.collisionFilterGroup = occ.isPerson
+        ? COLLISION_GROUPS.LOCAL
+        : COLLISION_GROUPS.PROP;
+      entity.body.collisionFilterMask =
+        COLLISION_GROUPS.GROUND |
+        COLLISION_GROUPS.TRUCK |
+        COLLISION_GROUPS.PROP |
+        COLLISION_GROUPS.LOCAL |
+        COLLISION_GROUPS.STATIC;
+
+      const lateralOffset = (Math.random() - 0.5) * 1.4;
+      const rearOffset = Math.random() * 0.9;
+      const spawnX = spillOrigin.x + sideDir.x * lateralOffset + rearDir.x * rearOffset;
+      const spawnY = Math.max(1.1, spillOrigin.y + (Math.random() - 0.3) * 0.6);
+      const spawnZ = spillOrigin.z + sideDir.z * lateralOffset + rearDir.z * rearOffset;
+
+      entity.body.position.set(spawnX, spawnY, spawnZ);
+      entity.mesh.position.set(spawnX, spawnY, spawnZ);
+
+      const outwardSpeed = 4.6 + Math.random() * 3.2;
+      const lateralSpeed = (Math.random() - 0.5) * 5.2;
+      const upSpeed = 3.2 + Math.random() * 2.6;
+      entity.body.velocity.set(
+        rearDir.x * outwardSpeed + sideDir.x * lateralSpeed,
+        upSpeed,
+        rearDir.z * outwardSpeed + sideDir.z * lateralSpeed
+      );
+      entity.body.angularVelocity.set(
+        (Math.random() - 0.5) * 10,
+        (Math.random() - 0.5) * 10,
+        (Math.random() - 0.5) * 10
+      );
+      entity.body.wakeUp();
+
+      // Panicked shouts from conscious ejected people
+      if (occ.isPerson && occ.health !== 'incapacitated') {
+        const yOff = entity.kind === 'school_child' ? 0.95 : 1.15;
+        const duration = 3.2;
+        const bubble: SpeechBubbleSource = {
+          id: `hopper_bubble_${++this.bubbleCounter}`,
+          text: pickRandom(QUOTES_MECH_TRANSFORM_EJECT),
+          worldPos: new THREE.Vector3(spawnX, spawnY + yOff, spawnZ),
+          mood: 'panic',
+          ttl: duration,
+          maxTtl: duration,
+        };
+        this.detachedBubbles.push({
+          bubble,
+          followMesh: entity.mesh,
+          yOffset: yOff,
+        });
+        this.callbacks.onPassengerSpeak?.(bubble, true);
+      }
+    }
+
+    this.occupants.length = 0;
+    this.stoppedTimer = 0;
+
+    // 3. Reset compacted hopper fill state & visual mesh
+    this.hasCompactedRubbish = false;
+    this.hasCompactedPeople = false;
+    this.applyCompactedFillPalette('rubbish');
+    this.truckRig.hopperFillMesh.visible = false;
+    this.truckRig.hopperFillMesh.scale.y = 0.001;
+
+    return { spilledRubbishCount, spilledPeopleCount };
   }
 
   public getManifest(): HopperManifest {
@@ -980,6 +1132,12 @@ export class HopperContentsManager {
         out.push(b);
       }
     }
+    for (let i = 0; i < this.detachedBubbles.length; i++) {
+      const b = this.detachedBubbles[i].bubble;
+      if (b.ttl > 0) {
+        out.push(b);
+      }
+    }
     return out;
   }
 
@@ -994,6 +1152,34 @@ export class HopperContentsManager {
     this.elapsed += stepDt;
     if (this.globalSpeechCooldown > 0) {
       this.globalSpeechCooldown = Math.max(0, this.globalSpeechCooldown - stepDt);
+    }
+
+    // Track stopped duration for non-job rider auto-escape
+    const horizSpeed = Math.hypot(truckVel.x, truckVel.z);
+    if (horizSpeed < 0.7) {
+      this.stoppedTimer += stepDt;
+    } else {
+      this.stoppedTimer = 0;
+    }
+
+    if (this.stoppedTimer >= 1.0) {
+      this.tryAutoEscapeNonJobRiders(truckQuat);
+    }
+
+    // Age & track any detached speech bubbles (e.g., from mech-transform spills)
+    for (let i = this.detachedBubbles.length - 1; i >= 0; i--) {
+      const entry = this.detachedBubbles[i];
+      entry.bubble.ttl -= stepDt;
+      if (entry.bubble.ttl <= 0) {
+        this.detachedBubbles.splice(i, 1);
+      } else if (entry.followMesh && entry.followMesh.visible) {
+        entry.followMesh.getWorldPosition(this.tmpWorldPos);
+        entry.bubble.worldPos.set(
+          this.tmpWorldPos.x,
+          this.tmpWorldPos.y + entry.yOffset,
+          this.tmpWorldPos.z
+        );
+      }
     }
 
     // 1. Compute truck acceleration in truck local frame for realistic inertial jostling!
@@ -1107,6 +1293,48 @@ export class HopperContentsManager {
     }
   }
 
+  private tryAutoEscapeNonJobRiders(truckQuat: THREE.Quaternion): void {
+    let staggerIndex = 0;
+
+    for (let i = 0; i < this.occupants.length; i++) {
+      const occ = this.occupants[i];
+      const isNonJobPerson =
+        occ.entity.kind === 'local' || occ.entity.kind === 'police_officer';
+      if (!isNonJobPerson) continue;
+      if (occ.state !== 'riding') continue;
+      if (occ.health === 'incapacitated') continue;
+      if (occ.escapeAttemptCooldown > 0) continue;
+
+      occ.escapeAttemptCooldown = 6.0;
+      const escapeChance = occ.health === 'healthy' ? 0.88 : 0.4;
+      const willEscape = Math.random() < escapeChance;
+
+      occ.state = 'climbing_up';
+      occ.willEscape = willEscape;
+      occ.isAutoEscape = true;
+      occ.stateTimer = 0;
+      occ.startDelay = staggerIndex * 0.18;
+      occ.stateDuration = willEscape
+        ? 0.52 + Math.random() * 0.24
+        : 0.48 + Math.random() * 0.18;
+      occ.climbStartLocal.copy(occ.localPos);
+      occ.climbTargetLocal.set(clamp(occ.localPos.x, -0.52, 0.52), 2.68, 2.92);
+      occ.yaw = 0;
+
+      const rearDir = this.tmpVecA.set(0, 0, 1).applyQuaternion(truckQuat).normalize();
+      const sideDir = this.tmpVecB.set(1, 0, 0).applyQuaternion(truckQuat).normalize();
+      const lateralSign = staggerIndex % 2 === 0 ? 1 : -1;
+      const spread = lateralSign * (0.45 + Math.random() * 0.65);
+      occ.runDir
+        .copy(rearDir)
+        .addScaledVector(sideDir, spread)
+        .setY(0)
+        .normalize();
+
+      staggerIndex++;
+    }
+  }
+
   private updateOccupants(
     dt: number,
     truckQuat: THREE.Quaternion,
@@ -1120,6 +1348,9 @@ export class HopperContentsManager {
     for (let i = this.occupants.length - 1; i >= 0; i--) {
       const occ = this.occupants[i];
       occ.flailPhase += dt;
+      if (occ.escapeAttemptCooldown > 0) {
+        occ.escapeAttemptCooldown = Math.max(0, occ.escapeAttemptCooldown - dt);
+      }
 
       // Spin cartoon status halo if present
       if (occ.statusHalo) {
@@ -1140,14 +1371,25 @@ export class HopperContentsManager {
       } else if (occ.state === 'running_off') {
         const finished = this.updateRunningOffOccupant(occ, dt);
         if (finished) {
+          const escapedEntity = occ.entity;
+          const exitWorldPos = occ.vaultWorldPos.clone();
+          const isNonJobPerson =
+            escapedEntity.kind === 'local' || escapedEntity.kind === 'police_officer';
+
           if (occ.statusHalo) {
-            occ.entity.mesh.remove(occ.statusHalo);
+            escapedEntity.mesh.remove(occ.statusHalo);
             occ.statusHalo = null;
           }
-          occ.entity.mesh.visible = false;
-          occ.entity.mesh.removeFromParent();
+          escapedEntity.mesh.scale.copy(occ.baseScale);
+          escapedEntity.mesh.visible = false;
+          escapedEntity.mesh.removeFromParent();
+          escapedEntity.isInHopper = false;
           occ.activeBubble = null;
           this.occupants.splice(i, 1);
+
+          if (isNonJobPerson) {
+            this.callbacks.onNonJobEscaped?.(escapedEntity, exitWorldPos);
+          }
           continue;
         }
       }
@@ -1390,7 +1632,11 @@ export class HopperContentsManager {
         );
         this.triggerOccupantBubble(
           occ,
-          pickRandom(QUOTES_STUCK_SLIP),
+          pickRandom(
+            occ.isAutoEscape && occ.health === 'injured'
+              ? QUOTES_AUTO_ESCAPE_INJURED_SLIP
+              : QUOTES_STUCK_SLIP
+          ),
           'panic',
           true,
           3.2

@@ -14,6 +14,7 @@ export interface LocalsCallbacks {
   onLocalHoppered?: (entity: GrabbableEntity) => void;
   onProjectileHitTruck?: (pos: THREE.Vector3, damageBounce: number) => void;
   onProjectileThrown?: (localLabel: string) => void;
+  onAttackPlayer?: (damage: number, attackerLabel: string, pos: THREE.Vector3) => void;
 }
 
 export interface SpawnAngryLocalOptions {
@@ -25,6 +26,8 @@ export interface SpawnAngryLocalOptions {
 }
 
 type LocalAIState = 'idle' | 'annoyed' | 'grabbed' | 'tumbled' | 'hoppered';
+type LocalRole = 'home' | 'sidewalk' | 'park' | 'shop';
+type YardRoutine = 'stand' | 'water_garden' | 'check_mail' | 'grill_bbq' | 'stroll';
 type DisturbanceReason = 'bin_tipped' | 'lawn_driven' | 'prop_stolen' | 'horn';
 type HeadwearStyle = 'sunhat' | 'beanie' | 'curlers' | 'bald' | 'cap' | 'police_cap';
 type ProjectileKind = 'rock' | 'brick' | 'bag' | 'slipper';
@@ -42,6 +45,15 @@ interface LocalPersona {
   isPolice?: boolean;
 }
 
+interface AmbientTownLocalSpec {
+  persona: LocalPersona;
+  role: 'sidewalk' | 'park' | 'shop';
+  walkSpeed: number;
+  waypoints: Array<[number, number]>;
+  pauseAtIndices?: number[];
+  lookAtPoints?: Record<number, [number, number]>;
+}
+
 interface LocalVisualRig {
   root: THREE.Group;
   headGroup: THREE.Group;
@@ -49,16 +61,27 @@ interface LocalVisualRig {
   rightArmPivot: THREE.Group;
   leftLegPivot: THREE.Group;
   rightLegPivot: THREE.Group;
+  wateringCan: THREE.Group;
 }
 
 interface LocalAgent {
   id: string;
   persona: LocalPersona;
+  role: LocalRole;
   entity: GrabbableEntity;
   rig: LocalVisualRig;
   state: LocalAIState;
   homeHouse: HousePlot;
+  homeSpot: THREE.Vector3;
+  mailSpot: THREE.Vector3;
+  routine: YardRoutine;
+  routineTimer: number;
+  mailSubPhase: 'to_kerb' | 'checking' | 'returning';
+  mailPauseTimer: number;
+  walkSpeed: number;
   waypoints: THREE.Vector3[];
+  pauseAtIndices?: Set<number>;
+  lookAtPoints?: Map<number, THREE.Vector3>;
   waypointIndex: number;
   pauseTimer: number;
   angerTimer: number;
@@ -67,6 +90,8 @@ interface LocalAgent {
   throwCooldown: number;
   throwWindup: number;
   throwFollowThrough: number;
+  meleeCooldown: number;
+  meleeSwingTimer: number;
   isDynamicSpawn: boolean;
   tumbleTimer: number;
   speechCooldown: number;
@@ -79,6 +104,8 @@ interface LocalAgent {
 interface PooledProjectile {
   active: boolean;
   hitTruck: boolean;
+  hitPlayer: boolean;
+  throwerLabel: string;
   kind: ProjectileKind;
   mesh: THREE.Object3D;
   pos: THREE.Vector3;
@@ -93,9 +120,16 @@ interface CollideEventLike {
   contact: CANNON.ContactEquation;
 }
 
-const MAX_ACTIVE_LOCALS = 18;
+const MAX_ACTIVE_LOCALS = 26;
 const MAX_PROJECTILES = 24;
 const PROJECTILE_GRAVITY = 14.5;
+const YARD_ROUTINES: readonly YardRoutine[] = [
+  'stand',
+  'water_garden',
+  'check_mail',
+  'grill_bbq',
+  'stroll',
+];
 
 const LOCAL_COLLISION_MASK =
   COLLISION_GROUPS.GROUND |
@@ -217,16 +251,233 @@ const PERSONAS: LocalPersona[] = [
     isBathrobe: false,
     isHiVis: false,
   },
+];
+
+// 8 Ambient Town Locals: 3 Sidewalk Walkers, 3 Park Strollers, 2 Shop Patrons
+const AMBIENT_TOWN_SPECS: AmbientTownLocalSpec[] = [
+  // --- 3 Sidewalk Walkers (concrete footpaths around Central Ave, Mid St, East Ave) ---
   {
-    name: 'Bingo Beryl',
-    houseIndex: 19,
-    shirtColor: 0xa855f7,
-    pantsColor: 0x4c1d95,
-    skinColor: 0xfbd3b6,
-    hatColor: 0xf9a8d4,
-    headwear: 'curlers',
-    isBathrobe: true,
-    isHiVis: false,
+    persona: {
+      name: 'Jogger Jaz',
+      houseIndex: -1,
+      shirtColor: 0xec4899,
+      pantsColor: 0x1e293b,
+      skinColor: 0xf4c29f,
+      hatColor: 0xfef08a,
+      headwear: 'cap',
+      isBathrobe: false,
+      isHiVis: false,
+    },
+    role: 'sidewalk',
+    walkSpeed: 2.05,
+    // Central Ave west footpath (-7.2) & Mid St north footpath (-7.2) looping the NW block smoothly
+    waypoints: [
+      [-7.2, -62],
+      [-7.2, -7.2],
+      [-64, -7.2],
+      [-64, -64],
+    ],
+    pauseAtIndices: [1, 3],
+  },
+  {
+    persona: {
+      name: 'Power-Walk Pete',
+      houseIndex: -1,
+      shirtColor: 0x0ea5e9,
+      pantsColor: 0x334155,
+      skinColor: 0xe8b490,
+      hatColor: 0xf97316,
+      headwear: 'cap',
+      isBathrobe: false,
+      isHiVis: false,
+    },
+    role: 'sidewalk',
+    walkSpeed: 1.75,
+    // Central Ave east footpath (+7.2), Mid St south footpath (+7.2), & East Ave inner footpath (+68.8)
+    waypoints: [
+      [7.2, 64],
+      [7.2, 7.2],
+      [68.8, 7.2],
+      [68.8, 64],
+    ],
+    pauseAtIndices: [1, 2],
+  },
+  {
+    persona: {
+      name: 'Strolling Sue',
+      houseIndex: -1,
+      shirtColor: 0xa855f7,
+      pantsColor: 0x3b2f5e,
+      skinColor: 0xffd5b8,
+      hatColor: 0xfde68a,
+      headwear: 'sunhat',
+      isBathrobe: false,
+      isHiVis: false,
+    },
+    role: 'sidewalk',
+    walkSpeed: 1.48,
+    // East Ave outer concrete footpath (+82.7) turning smoothly onto South outer footpath (+82.7)
+    waypoints: [
+      [82.7, 56],
+      [82.7, 4],
+      [82.7, -56],
+      [82.7, 4],
+      [82.7, 82.7],
+      [54, 82.7],
+      [82.7, 82.7],
+    ],
+    pauseAtIndices: [1, 2, 5],
+  },
+
+  // --- 3 Park Strollers (NW Sunny Park cross paths x=-38 / z=-38, gazebo & duck pond) ---
+  {
+    persona: {
+      name: 'Birdwatcher Bob',
+      houseIndex: -1,
+      shirtColor: 0x65a30d,
+      pantsColor: 0x57534e,
+      skinColor: 0xf5cba7,
+      hatColor: 0xd4a373,
+      headwear: 'sunhat',
+      isBathrobe: false,
+      isHiVis: false,
+    },
+    role: 'park',
+    walkSpeed: 1.25,
+    // North-South park cross path (x=-38) circling the central gazebo at (-38, -38)
+    waypoints: [
+      [-38, -62],
+      [-38, -44.2],
+      [-32.2, -38],
+      [-38, -31.8],
+      [-43.8, -38],
+      [-38, -44.2],
+    ],
+    pauseAtIndices: [0, 2, 4],
+    lookAtPoints: {
+      2: [-38, -38],
+      4: [-38, -38],
+    },
+  },
+  {
+    persona: {
+      name: 'Duck-Feeder Dot',
+      houseIndex: -1,
+      shirtColor: 0xf59e0b,
+      pantsColor: 0x475569,
+      skinColor: 0xfbd3b6,
+      hatColor: 0xf9a8d4,
+      headwear: 'curlers',
+      isBathrobe: false,
+      isHiVis: false,
+    },
+    role: 'park',
+    walkSpeed: 1.2,
+    // South park path (x=-38) to the Duck Pond rim around (-22, -21), pausing to watch the ducks!
+    waypoints: [
+      [-38, -12],
+      [-38, -31.2],
+      [-31.6, -28.8],
+      [-22, -29.4],
+      [-12.4, -21],
+      [-22, -12.6],
+      [-31.6, -16.8],
+    ],
+    pauseAtIndices: [3, 4, 5],
+    lookAtPoints: {
+      3: [-22, -21],
+      4: [-22, -21],
+      5: [-22, -21],
+    },
+  },
+  {
+    persona: {
+      name: 'Tai-Chi Terry',
+      houseIndex: -1,
+      shirtColor: 0x14b8a6,
+      pantsColor: 0x1f2937,
+      skinColor: 0xf2c19d,
+      hatColor: 0xe2e8f0,
+      headwear: 'bald',
+      isBathrobe: false,
+      isHiVis: false,
+    },
+    role: 'park',
+    walkSpeed: 1.22,
+    // East-West park cross path (z=-38) gliding around the gazebo plaza
+    waypoints: [
+      [-62, -38],
+      [-44.2, -38],
+      [-38, -44.2],
+      [-31.8, -38],
+      [-14, -38],
+      [-31.8, -38],
+      [-38, -31.8],
+      [-44.2, -38],
+    ],
+    pauseAtIndices: [1, 4, 6],
+    lookAtPoints: {
+      1: [-38, -38],
+      6: [-38, -38],
+    },
+  },
+
+  // --- 2 Business / Shop Patrons (SW Corner Shops Plaza: BIN MART, SUNNY CAFE, SUBURB SERVO) ---
+  {
+    persona: {
+      name: 'Latte Laura',
+      houseIndex: -1,
+      shirtColor: 0xe11d48,
+      pantsColor: 0x1e293b,
+      skinColor: 0xffd5b8,
+      hatColor: 0xfbbf24,
+      headwear: 'beanie',
+      isBathrobe: false,
+      isHiVis: false,
+    },
+    role: 'shop',
+    walkSpeed: 1.32,
+    // Strolls between BIN MART (-50, 23.3), SUNNY CAFE (-38, 23.3), and shop forecourt
+    waypoints: [
+      [-49.5, 23.3],
+      [-39.2, 23.3],
+      [-39.0, 26.2],
+      [-46.5, 26.2],
+    ],
+    pauseAtIndices: [0, 1, 2],
+    lookAtPoints: {
+      0: [-50, 21.5],
+      1: [-38, 21.5],
+      2: [-35, 26.2],
+    },
+  },
+  {
+    persona: {
+      name: 'Pie-Lover Paul',
+      houseIndex: -1,
+      shirtColor: 0x2563eb,
+      pantsColor: 0x334155,
+      skinColor: 0xe9b893,
+      hatColor: 0x1e3a5f,
+      headwear: 'cap',
+      isBathrobe: false,
+      isHiVis: false,
+    },
+    role: 'shop',
+    walkSpeed: 1.3,
+    // Strolls between SUBURB SERVO (-26, 23.3), SUNNY CAFE (-36.5, 23.3), and forecourt chat spot
+    waypoints: [
+      [-26.2, 23.3],
+      [-36.2, 23.3],
+      [-35.8, 26.2],
+      [-28.0, 26.2],
+    ],
+    pauseAtIndices: [0, 1, 2],
+    lookAtPoints: {
+      0: [-26, 21.5],
+      1: [-38, 21.5],
+      2: [-39, 26.2],
+    },
   },
 ];
 
@@ -295,6 +546,24 @@ const QUOTES_POLICE_THROW = [
   'STOP THE TRUCK NOW!',
   'PULL OVER, MENACE!',
   'COP THIS CITATION!',
+];
+
+const QUOTES_MELEE_LOCAL = [
+  'TAKE THAT, MENACE!',
+  'COP A KNUCKLE SANDWICH!',
+  'STAY OFF MY STREET!',
+];
+
+const QUOTES_MELEE_POLICE = [
+  'STOP RESISTING!',
+  'UNDER ARREST, MENACE!',
+  'FREEZE, GARBO!',
+];
+
+const QUOTES_LOST_PLAYER = [
+  "WHERE'D THEY GO?!",
+  'COME OUT, COWARD!',
+  'MUST HAVE DUCKED BEHIND A BUSH...',
 ];
 
 const DYNAMIC_SHIRT_COLORS = [0x3b82f6, 0xef4444, 0x10b981, 0xf59e0b, 0x8b5cf6, 0xec4899];
@@ -492,6 +761,29 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
   };
   const leftArmPivot = makeArm(-1);
   const rightArmPivot = makeArm(1);
+
+  // Cute tiny low-poly blue watering can (toggled visible during 'water_garden' routine)
+  const wateringCan = new THREE.Group();
+  const canBlueMat = flatMat(0x2196f3, 0.55);
+  const canTrimMat = flatMat(0x90e0ef, 0.45);
+  const canBody = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.115, 0.21, 8), canBlueMat);
+  canBody.castShadow = true;
+  const canSpout = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.036, 0.22, 6), canBlueMat);
+  canSpout.position.set(0, 0.04, 0.15);
+  canSpout.rotation.x = Math.PI * 0.34;
+  const canRose = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.022, 0.045, 7), canTrimMat);
+  canRose.position.set(0, 0.11, 0.245);
+  canRose.rotation.x = Math.PI * 0.34;
+  const canHandleTop = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 0.16), canTrimMat);
+  canHandleTop.position.set(0, 0.145, -0.02);
+  const canHandleBack = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.15, 0.03), canTrimMat);
+  canHandleBack.position.set(0, 0.06, -0.1);
+  wateringCan.add(canBody, canSpout, canRose, canHandleTop, canHandleBack);
+  wateringCan.position.set(0, -0.5, 0.1);
+  wateringCan.rotation.x = 0.42;
+  wateringCan.visible = false;
+  rightArmPivot.add(wateringCan);
+
   root.add(leftArmPivot, rightArmPivot);
 
   // Legs (pivoted at hip)
@@ -518,6 +810,7 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
     rightArmPivot,
     leftLegPivot,
     rightLegPivot,
+    wateringCan,
   };
 }
 
@@ -602,6 +895,8 @@ export class LocalsManager {
       this.projectiles.push({
         active: false,
         hitTruck: false,
+        hitPlayer: false,
+        throwerLabel: 'Angry Local',
         kind,
         mesh,
         pos: new THREE.Vector3(),
@@ -614,6 +909,7 @@ export class LocalsManager {
   }
 
   private spawnLocals(): void {
+    // 1. Spawn 10 home-yard suburban locals with varied yard routines
     for (let i = 0; i < PERSONAS.length; i++) {
       const persona = PERSONAS[i];
       const house = this.layout.houses[persona.houseIndex % this.layout.houses.length];
@@ -625,7 +921,38 @@ export class LocalsManager {
 
       // Face toward street initially
       const initialYaw = Math.atan2(-house.lotNormal.x, -house.lotNormal.z);
-      this.createAgent(persona, house, spawnPos, initialYaw, false);
+      this.createAgent(persona, house, spawnPos, initialYaw, false, {
+        role: 'home',
+        initialRoutine: YARD_ROUTINES[i % YARD_ROUTINES.length],
+      });
+    }
+
+    // 2. Spawn 8 ambient town locals (3 Sidewalk Walkers, 3 Park Strollers, 2 Shop Patrons)
+    for (let i = 0; i < AMBIENT_TOWN_SPECS.length; i++) {
+      const spec = AMBIENT_TOWN_SPECS[i];
+      const waypoints = spec.waypoints.map(([wx, wz]) => new THREE.Vector3(wx, 0.86, wz));
+      const startWp = waypoints[0];
+      const nextWp = waypoints[1 % waypoints.length];
+      const spawnPos = startWp.clone();
+      const initialYaw = Math.atan2(nextWp.x - startWp.x, nextWp.z - startWp.z);
+      const nearestHouse = this.findNearestHouse(spawnPos);
+
+      const pauseAtIndices = spec.pauseAtIndices ? new Set<number>(spec.pauseAtIndices) : undefined;
+      let lookAtPoints: Map<number, THREE.Vector3> | undefined;
+      if (spec.lookAtPoints) {
+        lookAtPoints = new Map<number, THREE.Vector3>();
+        for (const [key, coords] of Object.entries(spec.lookAtPoints)) {
+          lookAtPoints.set(Number(key), new THREE.Vector3(coords[0], 0.86, coords[1]));
+        }
+      }
+
+      this.createAgent(spec.persona, nearestHouse, spawnPos, initialYaw, false, {
+        role: spec.role,
+        customWaypoints: waypoints,
+        walkSpeed: spec.walkSpeed,
+        pauseAtIndices,
+        lookAtPoints,
+      });
     }
   }
 
@@ -634,9 +961,18 @@ export class LocalsManager {
     house: HousePlot,
     spawnPos: THREE.Vector3,
     initialYaw: number,
-    isDynamicSpawn: boolean
+    isDynamicSpawn: boolean,
+    config?: {
+      role?: LocalRole;
+      initialRoutine?: YardRoutine;
+      customWaypoints?: THREE.Vector3[];
+      walkSpeed?: number;
+      pauseAtIndices?: Set<number>;
+      lookAtPoints?: Map<number, THREE.Vector3>;
+    }
   ): LocalAgent {
     const idx = this.localCounter++;
+    const role: LocalRole = config?.role ?? 'home';
     const rig = createLocalMesh(persona);
     rig.root.position.copy(spawnPos);
     rig.root.rotation.y = initialYaw;
@@ -658,14 +994,21 @@ export class LocalsManager {
 
     const isPolice = Boolean(persona.isPolice);
     const id = isPolice ? `police_officer_${idx}` : `local_${idx}`;
-    const waypoints: THREE.Vector3[] = [
+
+    const homeSpot = spawnPos.clone();
+    const mailSpot = house.kerbPos
+      .clone()
+      .addScaledVector(house.lotNormal, 1.85)
+      .addScaledVector(house.streetTangent, 1.35);
+    mailSpot.y = 0.86;
+
+    const waypoints: THREE.Vector3[] = config?.customWaypoints ?? [
       house.lawnCenter.clone().addScaledVector(house.streetTangent, -2.0),
       house.lawnCenter
         .clone()
-        .addScaledVector(house.lotNormal, -2.4)
-        .addScaledVector(house.streetTangent, 0.5),
-      house.drivewayPos.clone().addScaledVector(house.lotNormal, 1.2),
-      house.lawnCenter.clone().addScaledVector(house.lotNormal, 1.4),
+        .addScaledVector(house.lotNormal, -2.2)
+        .addScaledVector(house.streetTangent, 0.6),
+      house.drivewayPos.clone().addScaledVector(house.lotNormal, 1.3),
     ];
 
     const entity: GrabbableEntity = {
@@ -683,26 +1026,40 @@ export class LocalsManager {
       isTipped: false,
       isInHopper: false,
       isGrabbed: false,
-      homeHouseIndex: house.index,
+      homeHouseIndex: role === 'home' ? house.index : -1,
       grabOffsetY: 0.1,
     };
+
+    const initialRoutine: YardRoutine = config?.initialRoutine ?? 'stand';
 
     const agent: LocalAgent = {
       id,
       persona,
+      role,
       entity,
       rig,
       state: 'idle',
       homeHouse: house,
+      homeSpot,
+      mailSpot,
+      routine: initialRoutine,
+      routineTimer: 4.0 + Math.random() * 5.0,
+      mailSubPhase: 'to_kerb',
+      mailPauseTimer: 2.2,
+      walkSpeed: config?.walkSpeed ?? 1.45,
       waypoints,
-      waypointIndex: idx % waypoints.length,
-      pauseTimer: 1.0 + (idx % 3) * 0.7,
+      pauseAtIndices: config?.pauseAtIndices,
+      lookAtPoints: config?.lookAtPoints,
+      waypointIndex: role === 'home' ? idx % waypoints.length : 1 % waypoints.length,
+      pauseTimer: role === 'home' ? 1.0 + (idx % 3) * 0.7 : 0.4 + (idx % 3) * 0.6,
       angerTimer: 0,
       angerLevel: 0,
       annoyedElapsed: 0,
       throwCooldown: 1.8 + Math.random() * 1.5,
       throwWindup: 0,
       throwFollowThrough: 0,
+      meleeCooldown: 0,
+      meleeSwingTimer: 0,
       isDynamicSpawn,
       tumbleTimer: 0,
       speechCooldown: 0,
@@ -969,7 +1326,8 @@ export class LocalsManager {
       const dz = truckPos.z - agent.entity.body.position.z;
       const distSq = dx * dx + dz * dz;
 
-      const isHomeMatch = houseIndex >= 0 && agent.homeHouse.index === houseIndex;
+      const isHomeMatch =
+        agent.role === 'home' && houseIndex >= 0 && agent.homeHouse.index === houseIndex;
       const withinNearbyRadius = distSq <= 16 * 16;
       const withinHomeRadius = isHomeMatch && distSq <= 22 * 22;
 
@@ -1005,7 +1363,11 @@ export class LocalsManager {
     return result;
   }
 
-  public update(dt: number, truckPos: THREE.Vector3): void {
+  public update(
+    dt: number,
+    truckPos: THREE.Vector3,
+    onFootTarget?: { pos: THREE.Vector3; active: boolean; isHidden: boolean }
+  ): void {
     const clampedDt = Math.min(Math.max(dt, 0.001), 0.05);
     this.elapsedTime += clampedDt;
     if (this.hasTruckSample) {
@@ -1020,6 +1382,9 @@ export class LocalsManager {
     }
     this.lastTruckPos.copy(truckPos);
     const lawnHouseIndex = this.layout.getHouseLawnAt(truckPos.x, truckPos.z);
+    const targetingPlayer = Boolean(onFootTarget?.active);
+    const isPlayerHidden = Boolean(targetingPlayer && onFootTarget?.isHidden);
+    const activeTargetPos = targetingPlayer && onFootTarget ? onFootTarget.pos : truckPos;
 
     for (let i = 0; i < this.agents.length; i++) {
       const agent = this.agents[i];
@@ -1033,10 +1398,17 @@ export class LocalsManager {
       if (agent.throwCooldown > 0) {
         agent.throwCooldown = Math.max(0, agent.throwCooldown - clampedDt);
       }
+      if (agent.meleeCooldown > 0) {
+        agent.meleeCooldown = Math.max(0, agent.meleeCooldown - clampedDt);
+      }
+      if (agent.meleeSwingTimer > 0) {
+        agent.meleeSwingTimer = Math.max(0, agent.meleeSwingTimer - clampedDt);
+      }
 
-      // Passive lawn-intrusion check (suppressed during initial 3.5s grace & requires truck close on their lawn)
+      // Passive lawn-intrusion check (home locals only; suppressed during initial 3.5s grace)
       if (
         this.elapsedTime >= 3.5 &&
+        agent.role === 'home' &&
         agent.state === 'idle' &&
         lawnHouseIndex === agent.homeHouse.index
       ) {
@@ -1051,12 +1423,15 @@ export class LocalsManager {
         }
       }
 
+      // Hide watering can by default unless actively in home 'water_garden' idle routine
+      rig.wateringCan.visible = false;
+
       // State machine
       if (agent.state === 'idle') {
         agent.angerLevel = Math.max(0, agent.angerLevel - 6 * clampedDt);
         this.updateIdle(agent, clampedDt);
       } else if (agent.state === 'annoyed') {
-        this.updateAnnoyed(agent, clampedDt, truckPos);
+        this.updateAnnoyed(agent, clampedDt, activeTargetPos, targetingPlayer, isPlayerHidden);
       } else if (agent.state === 'grabbed') {
         this.updateGrabbed(agent, clampedDt);
       } else if (agent.state === 'tumbled') {
@@ -1095,10 +1470,14 @@ export class LocalsManager {
       }
     }
 
-    this.updateProjectiles(clampedDt, truckPos);
+    this.updateProjectiles(clampedDt, truckPos, onFootTarget);
   }
 
-  private launchProjectileFrom(agent: LocalAgent, truckPos: THREE.Vector3): void {
+  private launchProjectileFrom(
+    agent: LocalAgent,
+    targetPos: THREE.Vector3,
+    isTargetingOnFoot: boolean
+  ): void {
     // Grab an inactive pooled projectile (or recycle the oldest active one)
     let slot: PooledProjectile | null = null;
     let oldest: PooledProjectile | null = null;
@@ -1126,16 +1505,23 @@ export class LocalsManager {
       body.position.z + fwdZ * 0.35 - fwdX * 0.25
     );
 
-    const rawDist = Math.hypot(truckPos.x - proj.pos.x, truckPos.z - proj.pos.z);
-    const flightTime = THREE.MathUtils.clamp(rawDist / 13.5, 0.42, 1.35);
+    const rawDist = Math.hypot(targetPos.x - proj.pos.x, targetPos.z - proj.pos.z);
+    const flightTime = THREE.MathUtils.clamp(rawDist / 13.5, 0.38, 1.35);
 
-    // Slight lead along estimated truck velocity + minor organic throw scatter
-    const leadScale = 0.42;
+    // Lead along truck velocity when targeting truck; aim straight with slight scatter for on-foot player
+    const leadScale = isTargetingOnFoot ? 0 : 0.42;
+    const scatter = isTargetingOnFoot ? 0.35 : 0.7;
     const aimX =
-      truckPos.x + this.estimatedTruckVel.x * flightTime * leadScale + (Math.random() - 0.5) * 0.7;
-    const aimY = truckPos.y + 1.45 + Math.random() * 0.45;
+      targetPos.x +
+      this.estimatedTruckVel.x * flightTime * leadScale +
+      (Math.random() - 0.5) * scatter;
+    const aimY = isTargetingOnFoot
+      ? Math.max(targetPos.y, 0.2) + 0.95 + Math.random() * 0.25
+      : targetPos.y + 1.45 + Math.random() * 0.45;
     const aimZ =
-      truckPos.z + this.estimatedTruckVel.z * flightTime * leadScale + (Math.random() - 0.5) * 0.7;
+      targetPos.z +
+      this.estimatedTruckVel.z * flightTime * leadScale +
+      (Math.random() - 0.5) * scatter;
 
     const vx = (aimX - proj.pos.x) / flightTime;
     const vz = (aimZ - proj.pos.z) / flightTime;
@@ -1149,6 +1535,8 @@ export class LocalsManager {
     );
     proj.active = true;
     proj.hitTruck = false;
+    proj.hitPlayer = false;
+    proj.throwerLabel = agent.entity.label;
     proj.age = 0;
     proj.maxAge = 4.2;
     proj.mesh.position.copy(proj.pos);
@@ -1157,7 +1545,12 @@ export class LocalsManager {
     this.callbacks.onProjectileThrown?.(agent.entity.label);
   }
 
-  private updateProjectiles(dt: number, truckPos: THREE.Vector3): void {
+  private updateProjectiles(
+    dt: number,
+    truckPos: THREE.Vector3,
+    onFootTarget?: { pos: THREE.Vector3; active: boolean; isHidden: boolean }
+  ): void {
+    const checkOnFoot = Boolean(onFootTarget?.active);
     for (let i = 0; i < this.projectiles.length; i++) {
       const p = this.projectiles[i];
       if (!p.active) continue;
@@ -1186,6 +1579,22 @@ export class LocalsManager {
         p.vel.x *= 0.7;
         p.vel.z *= 0.7;
         p.angVel.multiplyScalar(0.7);
+      }
+
+      // Proximity collision check against the on-foot player (distXZ < 1.0 && y < 2.1 -> 10 damage)
+      if (checkOnFoot && onFootTarget && !p.hitPlayer) {
+        const pdx = p.pos.x - onFootTarget.pos.x;
+        const pdz = p.pos.z - onFootTarget.pos.z;
+        const pDistXZ = Math.hypot(pdx, pdz);
+        if (pDistXZ < 1.0 && p.pos.y < 2.1) {
+          p.hitPlayer = true;
+          const invDist = pDistXZ > 0.05 ? 1 / pDistXZ : 1;
+          const outX = pDistXZ > 0.05 ? pdx * invDist : Math.random() - 0.5;
+          const outZ = pDistXZ > 0.05 ? pdz * invDist : Math.random() - 0.5;
+          p.vel.set(outX * 3.8, 3.2 + Math.random() * 1.4, outZ * 3.8);
+          p.age = Math.max(p.age, p.maxAge - 1.2);
+          this.callbacks.onAttackPlayer?.(10, p.throwerLabel, onFootTarget.pos.clone());
+        }
       }
 
       // Proximity collision check against the truck cab/hopper bounding box
@@ -1225,83 +1634,396 @@ export class LocalsManager {
     }
   }
 
+  private dampStandingVelocity(body: CANNON.Body, dt: number): void {
+    const damp = Math.exp(-14 * dt);
+    body.velocity.x *= damp;
+    body.velocity.z *= damp;
+    if (Math.abs(body.velocity.x) < 0.03) body.velocity.x = 0;
+    if (Math.abs(body.velocity.z) < 0.03) body.velocity.z = 0;
+  }
+
+  private animateLegsFromSpeed(
+    agent: LocalAgent,
+    actualSpeed: number,
+    dt: number,
+    freq: number,
+    amp: number
+  ): void {
+    const { rig } = agent;
+    if (actualSpeed < 0.28) {
+      const legDamp = Math.exp(-12 * dt);
+      rig.leftLegPivot.rotation.x *= legDamp;
+      rig.rightLegPivot.rotation.x *= legDamp;
+      if (Math.abs(rig.leftLegPivot.rotation.x) < 0.002) rig.leftLegPivot.rotation.x = 0;
+      if (Math.abs(rig.rightLegPivot.rotation.x) < 0.002) rig.rightLegPivot.rotation.x = 0;
+    } else {
+      const speedScale = THREE.MathUtils.clamp(actualSpeed / 1.45, 0.45, 1.3);
+      const swing = Math.sin(agent.animTime * freq) * amp * Math.min(1, speedScale);
+      rig.leftLegPivot.rotation.x = swing;
+      rig.rightLegPivot.rotation.x = -swing;
+    }
+  }
+
+  private pickNextHomeRoutine(agent: LocalAgent): void {
+    const candidates = YARD_ROUTINES.filter((r) => r !== agent.routine);
+    agent.routine = pickRandom(candidates);
+    agent.routineTimer = 4.0 + Math.random() * 5.0;
+    if (agent.routine === 'check_mail') {
+      agent.mailSubPhase = 'to_kerb';
+      agent.mailPauseTimer = 2.0 + Math.random() * 1.2;
+    } else if (agent.routine === 'stroll') {
+      agent.pauseTimer = 0.25;
+      agent.waypointIndex = (agent.waypointIndex + 1) % agent.waypoints.length;
+    }
+  }
+
   private updateIdle(agent: LocalAgent, dt: number): void {
     const { body } = agent.entity;
-    const { rig } = agent;
     body.angularFactor.set(0, 1, 0);
     body.angularVelocity.set(0, 0, 0);
+
+    if (agent.role === 'home') {
+      this.updateHomeIdle(agent, dt);
+    } else {
+      this.updateAmbientIdle(agent, dt);
+    }
+  }
+
+  private updateHomeIdle(agent: LocalAgent, dt: number): void {
+    const { body } = agent.entity;
+    const { rig } = agent;
+    const house = agent.homeHouse;
+    const preStepSpeed = Math.hypot(body.velocity.x, body.velocity.z);
+    const armDamp = Math.exp(-10 * dt);
+    const streetYaw = Math.atan2(-house.lotNormal.x, -house.lotNormal.z);
+
+    agent.routineTimer -= dt;
+    if (agent.routine !== 'check_mail' && agent.routineTimer <= 0) {
+      this.pickNextHomeRoutine(agent);
+    } else if (agent.routine === 'check_mail' && agent.routineTimer <= -6.0) {
+      // Safety fallback in case a car or prop blocks the driveway
+      this.pickNextHomeRoutine(agent);
+    }
+
+    let wantsToMove = false;
+
+    if (agent.routine === 'stand') {
+      this.dampStandingVelocity(body, dt);
+      agent.yaw += shortestAngleDiff(agent.yaw, streetYaw) * Math.min(1, dt * 4);
+      rig.leftArmPivot.rotation.x *= armDamp;
+      rig.rightArmPivot.rotation.x *= armDamp;
+      rig.leftArmPivot.rotation.z *= armDamp;
+      rig.rightArmPivot.rotation.z *= armDamp;
+      rig.headGroup.rotation.y = Math.sin(agent.animTime * 1.15) * 0.42;
+    } else if (agent.routine === 'water_garden') {
+      this.dampStandingVelocity(body, dt);
+      rig.wateringCan.visible = true;
+      agent.yaw += shortestAngleDiff(agent.yaw, streetYaw + 0.35) * Math.min(1, dt * 4);
+      rig.leftArmPivot.rotation.x *= armDamp;
+      rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.z, -0.14, Math.min(1, dt * 8));
+      rig.rightArmPivot.rotation.x = -0.92 + Math.sin(agent.animTime * 2.2) * 0.12;
+      rig.rightArmPivot.rotation.z = 0.16 + Math.sin(agent.animTime * 1.85) * 0.28;
+      rig.headGroup.rotation.y = Math.sin(agent.animTime * 1.85) * 0.25;
+    } else if (agent.routine === 'grill_bbq') {
+      this.dampStandingVelocity(body, dt);
+      const yardYaw = Math.atan2(house.streetTangent.x, house.streetTangent.z);
+      agent.yaw += shortestAngleDiff(agent.yaw, yardYaw) * Math.min(1, dt * 4);
+      rig.leftArmPivot.rotation.x = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.x, -0.35, Math.min(1, dt * 8));
+      rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.z, -0.14, Math.min(1, dt * 8));
+      rig.rightArmPivot.rotation.x = -1.05 + Math.sin(agent.animTime * 5.2) * 0.2;
+      rig.rightArmPivot.rotation.z = 0.1 + Math.sin(agent.animTime * 2.6) * 0.1;
+      rig.headGroup.rotation.y = Math.sin(agent.animTime * 1.35) * 0.22;
+    } else if (agent.routine === 'check_mail') {
+      if (agent.mailSubPhase === 'to_kerb') {
+        const dx = agent.mailSpot.x - body.position.x;
+        const dz = agent.mailSpot.z - body.position.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 0.7) {
+          this.dampStandingVelocity(body, dt);
+          agent.mailSubPhase = 'checking';
+          agent.mailPauseTimer = 2.0 + Math.random() * 1.2;
+        } else {
+          wantsToMove = true;
+          const desiredYaw = Math.atan2(dx, dz);
+          agent.yaw += shortestAngleDiff(agent.yaw, desiredYaw) * Math.min(1, dt * 6);
+          body.velocity.x = (dx / dist) * agent.walkSpeed;
+          body.velocity.z = (dz / dist) * agent.walkSpeed;
+        }
+      } else if (agent.mailSubPhase === 'checking') {
+        this.dampStandingVelocity(body, dt);
+        agent.yaw += shortestAngleDiff(agent.yaw, streetYaw) * Math.min(1, dt * 5);
+        rig.leftArmPivot.rotation.x *= armDamp;
+        rig.leftArmPivot.rotation.z *= armDamp;
+        rig.rightArmPivot.rotation.x = -1.25 + Math.sin(agent.animTime * 3.0) * 0.12;
+        rig.rightArmPivot.rotation.z = 0.12;
+        rig.headGroup.rotation.y = Math.sin(agent.animTime * 1.8) * 0.2;
+        agent.mailPauseTimer -= dt;
+        if (agent.mailPauseTimer <= 0) {
+          agent.mailSubPhase = 'returning';
+        }
+      } else {
+        const dx = agent.homeSpot.x - body.position.x;
+        const dz = agent.homeSpot.z - body.position.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 0.75) {
+          this.dampStandingVelocity(body, dt);
+          this.pickNextHomeRoutine(agent);
+        } else {
+          wantsToMove = true;
+          const desiredYaw = Math.atan2(dx, dz);
+          agent.yaw += shortestAngleDiff(agent.yaw, desiredYaw) * Math.min(1, dt * 6);
+          body.velocity.x = (dx / dist) * agent.walkSpeed;
+          body.velocity.z = (dz / dist) * agent.walkSpeed;
+        }
+      }
+    } else {
+      // 'stroll' — walks smoothly between clear lawn waypoints, pausing still between moves
+      const target = agent.waypoints[agent.waypointIndex];
+      const dx = target.x - body.position.x;
+      const dz = target.z - body.position.z;
+      const dist = Math.hypot(dx, dz);
+
+      if (dist < 0.7) {
+        this.dampStandingVelocity(body, dt);
+        agent.pauseTimer -= dt;
+        if (agent.pauseTimer <= 0) {
+          agent.waypointIndex = (agent.waypointIndex + 1) % agent.waypoints.length;
+          agent.pauseTimer = 1.6 + Math.random() * 2.0;
+        }
+      } else {
+        wantsToMove = true;
+        const desiredYaw = Math.atan2(dx, dz);
+        agent.yaw += shortestAngleDiff(agent.yaw, desiredYaw) * Math.min(1, dt * 6);
+        body.velocity.x = (dx / dist) * agent.walkSpeed;
+        body.velocity.z = (dz / dist) * agent.walkSpeed;
+      }
+    }
+
+    body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), agent.yaw);
+
+    // Compute actual horizontal movement speed BEFORE animating legs (fixes walking-in-place!)
+    const postSpeed = Math.hypot(body.velocity.x, body.velocity.z);
+    const actualSpeed = wantsToMove ? Math.min(preStepSpeed, postSpeed) : postSpeed;
+    this.animateLegsFromSpeed(agent, actualSpeed, dt, 6.5, 0.55);
+
+    // Arm swing for walking routines (stroll & check_mail walking phases)
+    const isRoutineWalkingPose =
+      agent.routine === 'stroll' ||
+      (agent.routine === 'check_mail' && agent.mailSubPhase !== 'checking');
+    if (isRoutineWalkingPose) {
+      if (actualSpeed < 0.28) {
+        rig.leftArmPivot.rotation.x *= armDamp;
+        rig.rightArmPivot.rotation.x *= armDamp;
+        rig.leftArmPivot.rotation.z *= armDamp;
+        rig.rightArmPivot.rotation.z *= armDamp;
+        rig.headGroup.rotation.y = Math.sin(agent.animTime * 1.3) * 0.35;
+      } else {
+        const swing = Math.sin(agent.animTime * 6.5) * 0.55;
+        rig.leftArmPivot.rotation.x = -swing * 0.7;
+        rig.rightArmPivot.rotation.x = swing * 0.7;
+        rig.leftArmPivot.rotation.z = 0;
+        rig.rightArmPivot.rotation.z = 0;
+        rig.headGroup.rotation.y *= armDamp;
+      }
+    }
+  }
+
+  private updateAmbientIdle(agent: LocalAgent, dt: number): void {
+    const { body } = agent.entity;
+    const { rig } = agent;
+    const preStepSpeed = Math.hypot(body.velocity.x, body.velocity.z);
+    const armDamp = Math.exp(-10 * dt);
 
     const target = agent.waypoints[agent.waypointIndex];
     const dx = target.x - body.position.x;
     const dz = target.z - body.position.z;
     const dist = Math.hypot(dx, dz);
 
-    let isWalking = false;
-    if (dist < 0.7) {
-      body.velocity.x *= 0.8;
-      body.velocity.z *= 0.8;
-      agent.pauseTimer -= dt;
-      if (agent.pauseTimer <= 0) {
+    let wantsToMove = false;
+    let isChatting = false;
+
+    if (dist < 0.8) {
+      this.dampStandingVelocity(body, dt);
+      const shouldPauseHere =
+        !agent.pauseAtIndices || agent.pauseAtIndices.has(agent.waypointIndex);
+
+      if (shouldPauseHere && agent.pauseTimer > 0) {
+        agent.pauseTimer -= dt;
+
+        // Orient toward scenic point (duck pond, gazebo, storefront) or nearby shop patron
+        const lookPoint = agent.lookAtPoints?.get(agent.waypointIndex);
+        if (lookPoint) {
+          const lx = lookPoint.x - body.position.x;
+          const lz = lookPoint.z - body.position.z;
+          const lookYaw = Math.atan2(lx, lz);
+          agent.yaw += shortestAngleDiff(agent.yaw, lookYaw) * Math.min(1, dt * 4.5);
+        }
+
+        if (agent.role === 'shop') {
+          // Check if another shop patron is standing nearby for a relaxed plaza chat!
+          for (let i = 0; i < this.agents.length; i++) {
+            const other = this.agents[i];
+            if (other === agent || other.role !== 'shop' || other.state !== 'idle') continue;
+            const ox = other.entity.body.position.x - body.position.x;
+            const oz = other.entity.body.position.z - body.position.z;
+            if (ox * ox + oz * oz < 5.0 * 5.0) {
+              const chatYaw = Math.atan2(ox, oz);
+              agent.yaw += shortestAngleDiff(agent.yaw, chatYaw) * Math.min(1, dt * 5);
+              isChatting = true;
+              break;
+            }
+          }
+        }
+      } else {
         agent.waypointIndex = (agent.waypointIndex + 1) % agent.waypoints.length;
-        agent.pauseTimer = 1.6 + Math.random() * 2.2;
+        agent.pauseTimer =
+          agent.role === 'park'
+            ? 3.0 + Math.random() * 2.5
+            : agent.role === 'shop'
+              ? 3.2 + Math.random() * 2.6
+              : 1.4 + Math.random() * 1.8;
       }
     } else {
-      isWalking = true;
+      wantsToMove = true;
       const desiredYaw = Math.atan2(dx, dz);
       agent.yaw += shortestAngleDiff(agent.yaw, desiredYaw) * Math.min(1, dt * 6);
-      const speed = 1.45;
-      body.velocity.x = (dx / dist) * speed;
-      body.velocity.z = (dz / dist) * speed;
+      body.velocity.x = (dx / dist) * agent.walkSpeed;
+      body.velocity.z = (dz / dist) * agent.walkSpeed;
     }
 
     body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), agent.yaw);
 
-    // Gentle stroll animation
-    const swing = isWalking ? Math.sin(agent.animTime * 6.5) * 0.55 : 0;
-    rig.leftLegPivot.rotation.x = swing;
-    rig.rightLegPivot.rotation.x = -swing;
-    rig.leftArmPivot.rotation.x = -swing * 0.7;
-    rig.rightArmPivot.rotation.x = swing * 0.7;
-    rig.leftArmPivot.rotation.z = 0;
-    rig.rightArmPivot.rotation.z = 0;
-    rig.headGroup.rotation.y = isWalking ? 0 : Math.sin(agent.animTime * 1.4) * 0.35;
+    // Compute actual horizontal movement speed BEFORE animating legs
+    const postSpeed = Math.hypot(body.velocity.x, body.velocity.z);
+    const actualSpeed = wantsToMove ? Math.min(preStepSpeed, postSpeed) : postSpeed;
+    const walkFreq = agent.walkSpeed > 1.8 ? 8.2 : 6.4;
+    this.animateLegsFromSpeed(agent, actualSpeed, dt, walkFreq, 0.55);
+
+    if (actualSpeed < 0.28) {
+      rig.leftArmPivot.rotation.x *= armDamp;
+      rig.leftArmPivot.rotation.z *= armDamp;
+      if (isChatting) {
+        rig.rightArmPivot.rotation.x = -0.52 + Math.sin(agent.animTime * 3.6) * 0.18;
+        rig.rightArmPivot.rotation.z = 0.14 + Math.sin(agent.animTime * 2.2) * 0.08;
+        rig.headGroup.rotation.y = Math.sin(agent.animTime * 2.1) * 0.22;
+      } else {
+        rig.rightArmPivot.rotation.x *= armDamp;
+        rig.rightArmPivot.rotation.z *= armDamp;
+        rig.headGroup.rotation.y = Math.sin(agent.animTime * 1.1) * 0.36;
+      }
+    } else {
+      const swing = Math.sin(agent.animTime * walkFreq) * 0.55;
+      rig.leftArmPivot.rotation.x = -swing * 0.7;
+      rig.rightArmPivot.rotation.x = swing * 0.7;
+      rig.leftArmPivot.rotation.z = 0;
+      rig.rightArmPivot.rotation.z = 0;
+      rig.headGroup.rotation.y *= armDamp;
+    }
   }
 
-  private updateAnnoyed(agent: LocalAgent, dt: number, truckPos: THREE.Vector3): void {
+  private updateAnnoyed(
+    agent: LocalAgent,
+    dt: number,
+    targetPos: THREE.Vector3,
+    isTargetingOnFoot: boolean,
+    isPlayerHidden: boolean
+  ): void {
     const { body } = agent.entity;
     const { rig } = agent;
     body.angularFactor.set(0, 1, 0);
     body.angularVelocity.set(0, 0, 0);
 
-    agent.angerTimer -= dt;
-    agent.annoyedElapsed += dt;
-    agent.angerLevel = Math.min(100, agent.angerLevel + 10 * dt);
+    const preStepSpeed = Math.hypot(body.velocity.x, body.velocity.z);
 
-    const dx = truckPos.x - body.position.x;
-    const dz = truckPos.z - body.position.z;
+    // When on-foot player is hidden, anger drains 3x faster so stealth behind houses/bushes works!
+    agent.angerTimer -= isPlayerHidden ? dt * 3.0 : dt;
+    agent.annoyedElapsed += dt;
+    if (!isPlayerHidden) {
+      agent.angerLevel = Math.min(100, agent.angerLevel + 10 * dt);
+    }
+
+    const dx = targetPos.x - body.position.x;
+    const dz = targetPos.z - body.position.z;
     const dist = Math.hypot(dx, dz);
 
-    // Calm down if timer expires or truck drives far away
-    if (agent.angerTimer <= 0 || dist > 28) {
+    // Calm down if timer expires or target gets far away
+    if (agent.angerTimer <= 0 || (!isPlayerHidden && dist > 28)) {
       agent.state = 'idle';
       agent.throwWindup = 0;
       agent.throwFollowThrough = 0;
+      agent.meleeSwingTimer = 0;
       return;
     }
 
-    // Face the truck
+    // Stealth check: if player is hidden and beyond 8m, angry locals/officers lose sight!
+    if (isPlayerHidden && dist > 8.0) {
+      this.dampStandingVelocity(body, dt);
+      agent.throwWindup = 0;
+      agent.throwFollowThrough = 0;
+
+      const actualSpeed = Math.hypot(body.velocity.x, body.velocity.z);
+      this.animateLegsFromSpeed(agent, actualSpeed, dt, 10, 0.7);
+
+      const armDamp = Math.exp(-8 * dt);
+      rig.leftArmPivot.rotation.x *= armDamp;
+      rig.rightArmPivot.rotation.x *= armDamp;
+      rig.leftArmPivot.rotation.z = -0.2;
+      rig.rightArmPivot.rotation.z = 0.2;
+      rig.headGroup.rotation.y = Math.sin(agent.animTime * 2.8) * 0.65;
+      body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), agent.yaw);
+
+      if (agent.speechCooldown <= 0) {
+        this.speak(
+          agent,
+          agent.persona.isPolice ? 'SUSPECT LOST! SEARCH THE AREA!' : pickRandom(QUOTES_LOST_PLAYER),
+          agent.persona.isPolice ? 'police' : 'annoyed',
+          false,
+          2.6,
+          false
+        );
+      }
+      return;
+    }
+
+    // Face the active target (truck or on-foot player)
     const desiredYaw = Math.atan2(dx, dz);
     agent.yaw += shortestAngleDiff(agent.yaw, desiredYaw) * Math.min(1, dt * 9);
     body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), agent.yaw);
 
-    // Trigger projectile throw windup when angry enough and within 2.8m..24m
+    // On-foot melee attack when catching up within 2.1m (1.4s cooldown)
+    if (
+      isTargetingOnFoot &&
+      dist <= 2.1 &&
+      agent.meleeCooldown <= 0 &&
+      agent.throwWindup <= 0
+    ) {
+      agent.meleeCooldown = 1.4;
+      agent.meleeSwingTimer = 0.34;
+      const damage = agent.persona.isPolice ? 16 : 11;
+      this.callbacks.onAttackPlayer?.(damage, agent.entity.label, targetPos.clone());
+      if (agent.speechCooldown <= 0) {
+        this.speak(
+          agent,
+          agent.persona.isPolice ? pickRandom(QUOTES_MELEE_POLICE) : pickRandom(QUOTES_MELEE_LOCAL),
+          agent.persona.isPolice ? 'police' : 'furious',
+          false,
+          2.4,
+          false
+        );
+      }
+    }
+
+    // Trigger projectile throw windup when angry enough and within range
+    const minThrowDist = isTargetingOnFoot ? 3.5 : 2.8;
+    const maxThrowDist = isPlayerHidden ? 8.0 : 24.0;
     const readyToThrow =
       agent.throwWindup <= 0 &&
       agent.throwFollowThrough <= 0 &&
       agent.throwCooldown <= 0 &&
+      agent.meleeSwingTimer <= 0 &&
       (agent.angerLevel >= 40 || agent.annoyedElapsed > 1.8) &&
-      dist >= 2.8 &&
-      dist <= 24.0;
+      dist >= minThrowDist &&
+      dist <= maxThrowDist;
 
     if (readyToThrow) {
       agent.throwWindup = 0.36;
@@ -1318,20 +2040,24 @@ export class LocalsManager {
       );
     }
 
-    // Pause stomping briefly during throw windup for clean silhouette
-    const isStomping = dist > 4.6 && agent.throwWindup <= 0;
-    if (isStomping) {
+    // Chase target (close to 1.55m when on-foot so melee lands; 4.6m for the truck)
+    const stopDist = isTargetingOnFoot ? 1.55 : 4.6;
+    const wantsToStomp = dist > stopDist && agent.throwWindup <= 0;
+    if (wantsToStomp) {
       const speed = agent.persona.isPolice ? 3.7 : 3.35;
       body.velocity.x = (dx / dist) * speed;
       body.velocity.z = (dz / dist) * speed;
     } else {
-      body.velocity.x *= 0.75;
-      body.velocity.z *= 0.75;
+      this.dampStandingVelocity(body, dt);
       // Occasional follow-up grumble while shaking fist
-      if (agent.speechCooldown <= 0 && agent.throwWindup <= 0) {
+      if (agent.speechCooldown <= 0 && agent.throwWindup <= 0 && agent.meleeSwingTimer <= 0) {
         this.speak(
           agent,
-          agent.persona.isPolice ? 'STEP OUT OF THE CAB!' : pickRandom(QUOTES_ANNOYED_GENERIC),
+          agent.persona.isPolice
+            ? isTargetingOnFoot
+              ? 'FREEZE RIGHT THERE!'
+              : 'STEP OUT OF THE CAB!'
+            : pickRandom(QUOTES_ANNOYED_GENERIC),
           agent.persona.isPolice ? 'police' : 'annoyed',
           false,
           3.0,
@@ -1340,20 +2066,28 @@ export class LocalsManager {
       }
     }
 
-    // Angry stomp + throw windup / follow-through / raised fist shake!
-    const stompSwing = isStomping ? Math.sin(agent.animTime * 13) * 0.85 : 0;
-    rig.leftLegPivot.rotation.x = stompSwing;
-    rig.rightLegPivot.rotation.x = -stompSwing;
-    rig.leftArmPivot.rotation.x = -stompSwing * 0.6;
+    // Compute actual horizontal speed BEFORE animating legs so stopped/blocked locals never walk in place
+    const postSpeed = Math.hypot(body.velocity.x, body.velocity.z);
+    const actualSpeed = wantsToStomp ? Math.min(preStepSpeed, postSpeed) : postSpeed;
+    this.animateLegsFromSpeed(agent, actualSpeed, dt, 13, 0.85);
+
+    const stompArmSwing = actualSpeed >= 0.28 ? Math.sin(agent.animTime * 13) * 0.85 : 0;
+    rig.leftArmPivot.rotation.x = -stompArmSwing * 0.6;
     rig.leftArmPivot.rotation.z = -0.25;
 
-    if (agent.throwWindup > 0) {
+    if (agent.meleeSwingTimer > 0) {
+      // Energetic forward melee punch/swing!
+      const swingProgress = 1 - Math.max(0, agent.meleeSwingTimer / 0.34);
+      const punchCurve = Math.sin(swingProgress * Math.PI);
+      rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(-2.35, -1.35, punchCurve);
+      rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(0.28, -0.18, punchCurve);
+    } else if (agent.throwWindup > 0) {
       agent.throwWindup -= dt;
       const windProgress = 1 - Math.max(0, agent.throwWindup / 0.36);
       rig.rightArmPivot.rotation.x = -2.2 - windProgress * 1.45;
       rig.rightArmPivot.rotation.z = 0.38;
       if (agent.throwWindup <= 0) {
-        this.launchProjectileFrom(agent, truckPos);
+        this.launchProjectileFrom(agent, targetPos, isTargetingOnFoot);
         agent.throwFollowThrough = 0.28;
         agent.throwCooldown = 3.0 + Math.random() * 2.2;
       }

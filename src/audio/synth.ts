@@ -1597,6 +1597,474 @@ export class ProceduralAudioSynth implements AudioSynth {
     }
   }
 
+  public playDuckQuack(): void {
+    if (!this.canPlay() || !this.ctx || !this.compressor) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const dest = this.compressor;
+    const now = ctx.currentTime;
+    const jitter = 0.96 + Math.random() * 0.08;
+
+    // Two rapid cute nasal cartoon QUACK-QUACK! sawtooth pulses sweeping 680 -> 480 Hz
+    const pulses: Array<{ delay: number; dur: number; pitchMult: number }> = [
+      { delay: 0.0, dur: 0.115, pitchMult: 1.0 * jitter },
+      { delay: 0.145, dur: 0.14, pitchMult: 1.04 * jitter },
+    ];
+
+    for (const pulse of pulses) {
+      const t = now + pulse.delay;
+
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(680 * pulse.pitchMult, t);
+      osc.frequency.exponentialRampToValueAtTime(480 * pulse.pitchMult, t + pulse.dur);
+
+      // Resonant nasal bandpass formant for authentic duck quack character
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(5.2, t);
+      bp.frequency.setValueAtTime(1180 * pulse.pitchMult, t);
+      bp.frequency.exponentialRampToValueAtTime(760 * pulse.pitchMult, t + pulse.dur);
+
+      // Gentle secondary upper nasal warmth
+      const upperBp = ctx.createBiquadFilter();
+      upperBp.type = 'bandpass';
+      upperBp.Q.setValueAtTime(3.6, t);
+      upperBp.frequency.setValueAtTime(2150 * pulse.pitchMult, t);
+      upperBp.frequency.exponentialRampToValueAtTime(1480 * pulse.pitchMult, t + pulse.dur);
+
+      const mainMix = ctx.createGain();
+      mainMix.gain.setValueAtTime(0.85, t);
+      const upperMix = ctx.createGain();
+      upperMix.gain.setValueAtTime(0.32, t);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t);
+      env.gain.linearRampToValueAtTime(0.26, t + 0.01);
+      env.gain.setValueAtTime(0.22, t + pulse.dur * 0.62);
+      env.gain.exponentialRampToValueAtTime(0.0001, t + pulse.dur);
+
+      osc.connect(bp);
+      osc.connect(upperBp);
+      bp.connect(mainMix);
+      upperBp.connect(upperMix);
+      mainMix.connect(env);
+      upperMix.connect(env);
+      env.connect(dest);
+
+      osc.start(t);
+      osc.stop(t + pulse.dur + 0.02);
+    }
+  }
+
+  public playWaterSplash(): void {
+    if (!this.canPlay() || !this.ctx || !this.compressor) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const dest = this.compressor;
+    const now = ctx.currentTime;
+
+    // 1. Juicy bandpass-filtered noise splash sweeping 1400 -> 500 Hz
+    const noiseBuf = this.whiteNoiseBuffer ?? this.pinkNoiseBuffer;
+    if (noiseBuf) {
+      const splash = ctx.createBufferSource();
+      splash.buffer = noiseBuf;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(1.5, now);
+      bp.frequency.setValueAtTime(1400, now);
+      bp.frequency.exponentialRampToValueAtTime(500, now + 0.42);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(0.32, now + 0.018);
+      env.gain.setTargetAtTime(0.14, now + 0.08, 0.09);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + 0.46);
+
+      splash.connect(bp);
+      bp.connect(env);
+      env.connect(dest);
+      splash.start(now, Math.random() * 0.8, 0.48);
+
+      // Subtle high spray mist tail
+      const spray = ctx.createBufferSource();
+      spray.buffer = noiseBuf;
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(2200, now + 0.02);
+      const sprayGain = ctx.createGain();
+      sprayGain.gain.setValueAtTime(0.0001, now + 0.02);
+      sprayGain.gain.linearRampToValueAtTime(0.1, now + 0.05);
+      sprayGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
+
+      spray.connect(hp);
+      hp.connect(sprayGain);
+      sprayGain.connect(dest);
+      spray.start(now + 0.02, Math.random() * 0.8, 0.36);
+    }
+
+    // 2. Soft low water-plop transient
+    const plop = ctx.createOscillator();
+    plop.type = 'sine';
+    plop.frequency.setValueAtTime(145, now);
+    plop.frequency.exponentialRampToValueAtTime(58, now + 0.11);
+
+    const plopGain = ctx.createGain();
+    plopGain.gain.setValueAtTime(0.0001, now);
+    plopGain.gain.linearRampToValueAtTime(0.2, now + 0.008);
+    plopGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
+
+    plop.connect(plopGain);
+    plopGain.connect(dest);
+    plop.start(now);
+    plop.stop(now + 0.14);
+
+    // 3. Bubbly resonant rising sine blips!
+    const bubbles: Array<{ delay: number; startHz: number; endHz: number; dur: number; amp: number }> = [
+      { delay: 0.045, startHz: 290, endHz: 660, dur: 0.065, amp: 0.13 },
+      { delay: 0.115, startHz: 390, endHz: 860, dur: 0.06, amp: 0.12 },
+      { delay: 0.19, startHz: 340, endHz: 780, dur: 0.068, amp: 0.11 },
+      { delay: 0.265, startHz: 460, endHz: 1020, dur: 0.058, amp: 0.095 },
+      { delay: 0.34, startHz: 420, endHz: 910, dur: 0.062, amp: 0.075 },
+    ];
+
+    for (const b of bubbles) {
+      const t = now + b.delay + Math.random() * 0.014;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(b.startHz, t);
+      osc.frequency.exponentialRampToValueAtTime(b.endHz, t + b.dur);
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(3.2, t);
+      bp.frequency.setValueAtTime(b.endHz * 0.9, t);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(b.amp, t + 0.009);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + b.dur);
+
+      osc.connect(bp);
+      bp.connect(gain);
+      gain.connect(dest);
+      osc.start(t);
+      osc.stop(t + b.dur + 0.015);
+    }
+  }
+
+  public playMechTransform(toMech: boolean): void {
+    if (!this.canPlay() || !this.ctx || !this.compressor) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const dest = this.compressor;
+    const now = ctx.currentTime;
+
+    // Classic iconic Transformers-style "chk-chk-whirrr-KA-CHUNK!"
+    // 4 rapid staggered metallic pitch-stepping filtered square/sawtooth bursts
+    const ascendingSteps: Array<{
+      delay: number;
+      dur: number;
+      sqStart: number;
+      sqEnd: number;
+      bpStart: number;
+      bpEnd: number;
+    }> = [
+      { delay: 0.0, dur: 0.092, sqStart: 220, sqEnd: 340, bpStart: 920, bpEnd: 1520 },
+      { delay: 0.088, dur: 0.095, sqStart: 320, sqEnd: 490, bpStart: 1280, bpEnd: 2080 },
+      { delay: 0.182, dur: 0.105, sqStart: 440, sqEnd: 690, bpStart: 1680, bpEnd: 2680 },
+      { delay: 0.288, dur: 0.13, sqStart: 590, sqEnd: 940, bpStart: 2150, bpEnd: 3300 },
+    ];
+
+    const steps = toMech
+      ? ascendingSteps
+      : ascendingSteps.map((s, idx) => {
+          const rev = ascendingSteps[ascendingSteps.length - 1 - idx];
+          return {
+            delay: s.delay,
+            dur: s.dur,
+            sqStart: rev.sqEnd,
+            sqEnd: rev.sqStart,
+            bpStart: rev.bpEnd,
+            bpEnd: rev.bpStart,
+          };
+        });
+
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i];
+      const t = now + step.delay;
+
+      // Dual robotic oscillators (square + sawtooth octave/fifth harmonic)
+      const sqOsc = ctx.createOscillator();
+      sqOsc.type = 'square';
+      sqOsc.frequency.setValueAtTime(step.sqStart, t);
+      sqOsc.frequency.exponentialRampToValueAtTime(step.sqEnd, t + step.dur);
+
+      const sawOsc = ctx.createOscillator();
+      sawOsc.type = 'sawtooth';
+      sawOsc.frequency.setValueAtTime(step.sqStart * 1.5, t);
+      sawOsc.frequency.exponentialRampToValueAtTime(step.sqEnd * 1.5, t + step.dur);
+
+      // Fast metallic ratchet FM wobble for crunchy robotic gear texture
+      const modLfo = ctx.createOscillator();
+      modLfo.type = 'square';
+      modLfo.frequency.setValueAtTime(toMech ? 44 + i * 8 : 68 - i * 8, t);
+      const modDepth = ctx.createGain();
+      modDepth.gain.setValueAtTime(step.sqStart * 0.22, t);
+      modLfo.connect(modDepth);
+      modDepth.connect(sqOsc.frequency);
+      modDepth.connect(sawOsc.frequency);
+
+      const sqMix = ctx.createGain();
+      sqMix.gain.setValueAtTime(0.55, t);
+      const sawMix = ctx.createGain();
+      sawMix.gain.setValueAtTime(0.45, t);
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(4.6, t);
+      bp.frequency.setValueAtTime(step.bpStart, t);
+      bp.frequency.exponentialRampToValueAtTime(step.bpEnd, t + step.dur);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t);
+      env.gain.linearRampToValueAtTime(0.22, t + 0.008);
+      env.gain.setValueAtTime(0.18, t + step.dur * 0.7);
+      env.gain.exponentialRampToValueAtTime(0.0001, t + step.dur);
+
+      sqOsc.connect(sqMix);
+      sawOsc.connect(sawMix);
+      sqMix.connect(bp);
+      sawMix.connect(bp);
+      bp.connect(env);
+      env.connect(dest);
+
+      modLfo.start(t);
+      sqOsc.start(t);
+      sawOsc.start(t);
+      modLfo.stop(t + step.dur + 0.015);
+      sqOsc.stop(t + step.dur + 0.015);
+      sawOsc.stop(t + step.dur + 0.015);
+    }
+
+    // Final heavy mechanical KA-CHUNK! latch impact
+    const lockTime = now + 0.41;
+    const chunkOsc = ctx.createOscillator();
+    chunkOsc.type = 'triangle';
+    chunkOsc.frequency.setValueAtTime(toMech ? 165 : 130, lockTime);
+    chunkOsc.frequency.exponentialRampToValueAtTime(38, lockTime + 0.16);
+
+    const chunkGain = ctx.createGain();
+    chunkGain.gain.setValueAtTime(0.0001, lockTime);
+    chunkGain.gain.linearRampToValueAtTime(0.36, lockTime + 0.007);
+    chunkGain.gain.exponentialRampToValueAtTime(0.0001, lockTime + 0.18);
+
+    chunkOsc.connect(chunkGain);
+    chunkGain.connect(dest);
+    chunkOsc.start(lockTime);
+    chunkOsc.stop(lockTime + 0.2);
+
+    // Metallic servo latch clank + brief pneumatic click
+    if (this.whiteNoiseBuffer) {
+      const clank = ctx.createBufferSource();
+      clank.buffer = this.whiteNoiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(2.6, lockTime);
+      bp.frequency.setValueAtTime(toMech ? 2400 : 1600, lockTime);
+      bp.frequency.exponentialRampToValueAtTime(720, lockTime + 0.11);
+
+      const cGain = ctx.createGain();
+      cGain.gain.setValueAtTime(0.0001, lockTime);
+      cGain.gain.linearRampToValueAtTime(0.24, lockTime + 0.005);
+      cGain.gain.exponentialRampToValueAtTime(0.0001, lockTime + 0.12);
+
+      clank.connect(bp);
+      bp.connect(cGain);
+      cGain.connect(dest);
+      clank.start(lockTime, Math.random() * 0.9, 0.14);
+    }
+  }
+
+  public playMechStomp(): void {
+    if (!this.canPlay() || !this.ctx || !this.compressor) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const dest = this.compressor;
+    const now = ctx.currentTime;
+
+    // 1. Heavy bassy mechanical THOOM! (sub-sine pitch drop 95 -> 32 Hz)
+    const subOsc = ctx.createOscillator();
+    subOsc.type = 'sine';
+    subOsc.frequency.setValueAtTime(95, now);
+    subOsc.frequency.exponentialRampToValueAtTime(32, now + 0.26);
+
+    const subGain = ctx.createGain();
+    subGain.gain.setValueAtTime(0.0001, now);
+    subGain.gain.linearRampToValueAtTime(0.42, now + 0.008);
+    subGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.31);
+
+    subOsc.connect(subGain);
+    subGain.connect(dest);
+    subOsc.start(now);
+    subOsc.stop(now + 0.33);
+
+    // 2. Mid-bass impact body punch so stomp hits hard on small speakers too
+    const bodyOsc = ctx.createOscillator();
+    bodyOsc.type = 'triangle';
+    bodyOsc.frequency.setValueAtTime(145, now);
+    bodyOsc.frequency.exponentialRampToValueAtTime(46, now + 0.14);
+
+    const bodyGain = ctx.createGain();
+    bodyGain.gain.setValueAtTime(0.0001, now);
+    bodyGain.gain.linearRampToValueAtTime(0.22, now + 0.005);
+    bodyGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+
+    bodyOsc.connect(bodyGain);
+    bodyGain.connect(dest);
+    bodyOsc.start(now);
+    bodyOsc.stop(now + 0.18);
+
+    // 3. Brief metallic servo click + ground thud crunch
+    const servoOsc = ctx.createOscillator();
+    servoOsc.type = 'square';
+    servoOsc.frequency.setValueAtTime(1180, now);
+    servoOsc.frequency.exponentialRampToValueAtTime(640, now + 0.045);
+
+    const servoBp = ctx.createBiquadFilter();
+    servoBp.type = 'bandpass';
+    servoBp.Q.setValueAtTime(3.8, now);
+    servoBp.frequency.setValueAtTime(1550, now);
+
+    const servoGain = ctx.createGain();
+    servoGain.gain.setValueAtTime(0.0001, now);
+    servoGain.gain.linearRampToValueAtTime(0.14, now + 0.003);
+    servoGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.052);
+
+    servoOsc.connect(servoBp);
+    servoBp.connect(servoGain);
+    servoGain.connect(dest);
+    servoOsc.start(now);
+    servoOsc.stop(now + 0.06);
+
+    if (this.whiteNoiseBuffer) {
+      const thudNoise = ctx.createBufferSource();
+      thudNoise.buffer = this.whiteNoiseBuffer;
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(420, now);
+      lp.frequency.exponentialRampToValueAtTime(95, now + 0.16);
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.22, now + 0.006);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+
+      thudNoise.connect(lp);
+      lp.connect(nGain);
+      nGain.connect(dest);
+      thudNoise.start(now, Math.random() * 0.9, 0.2);
+    }
+  }
+
+  public playHealGulp(): void {
+    if (!this.canPlay() || !this.ctx || !this.compressor) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const dest = this.compressor;
+    const now = ctx.currentTime;
+
+    // 1. Two cartoon "gulp-gulp!" rising bubble tones (Aussie Servo Pie & Iced Coffee!)
+    const gulps: Array<{ delay: number; startHz: number; peakHz: number; endHz: number; dur: number }> = [
+      { delay: 0.0, startHz: 215, peakHz: 510, endHz: 320, dur: 0.12 },
+      { delay: 0.14, startHz: 255, peakHz: 600, endHz: 375, dur: 0.125 },
+    ];
+
+    for (const g of gulps) {
+      const t = now + g.delay;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(g.startHz, t);
+      osc.frequency.exponentialRampToValueAtTime(g.peakHz, t + g.dur * 0.62);
+      osc.frequency.exponentialRampToValueAtTime(g.endHz, t + g.dur);
+
+      const bodyHarm = ctx.createOscillator();
+      bodyHarm.type = 'triangle';
+      bodyHarm.frequency.setValueAtTime(g.startHz * 1.5, t);
+      bodyHarm.frequency.exponentialRampToValueAtTime(g.peakHz * 1.5, t + g.dur * 0.62);
+      bodyHarm.frequency.exponentialRampToValueAtTime(g.endHz * 1.5, t + g.dur);
+
+      const harmGain = ctx.createGain();
+      harmGain.gain.setValueAtTime(0.28, t);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t);
+      env.gain.linearRampToValueAtTime(0.24, t + 0.016);
+      env.gain.setValueAtTime(0.2, t + g.dur * 0.65);
+      env.gain.exponentialRampToValueAtTime(0.0001, t + g.dur);
+
+      osc.connect(env);
+      bodyHarm.connect(harmGain);
+      harmGain.connect(env);
+      env.connect(dest);
+
+      osc.start(t);
+      bodyHarm.start(t);
+      osc.stop(t + g.dur + 0.015);
+      bodyHarm.stop(t + g.dur + 0.015);
+    }
+
+    // 2. Refreshing sparkle heal chime (G5 -> B5 -> D6 -> G6)
+    const sparkles: Array<{ delay: number; freq: number; dur: number; amp: number }> = [
+      { delay: 0.28, freq: 783.99, dur: 0.16, amp: 0.14 },
+      { delay: 0.33, freq: 987.77, dur: 0.17, amp: 0.15 },
+      { delay: 0.38, freq: 1174.66, dur: 0.19, amp: 0.16 },
+      { delay: 0.43, freq: 1567.98, dur: 0.34, amp: 0.18 },
+    ];
+
+    for (const s of sparkles) {
+      const t = now + s.delay;
+      const chime = ctx.createOscillator();
+      chime.type = 'sine';
+      chime.frequency.setValueAtTime(s.freq, t);
+
+      const shimmer = ctx.createOscillator();
+      shimmer.type = 'triangle';
+      shimmer.frequency.setValueAtTime(s.freq * 2, t);
+
+      const shimmerGain = ctx.createGain();
+      shimmerGain.gain.setValueAtTime(0.22, t);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(s.amp, t + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + s.dur);
+
+      chime.connect(gain);
+      shimmer.connect(shimmerGain);
+      shimmerGain.connect(gain);
+      gain.connect(dest);
+
+      chime.start(t);
+      shimmer.start(t);
+      chime.stop(t + s.dur + 0.015);
+      shimmer.stop(t + s.dur + 0.015);
+    }
+  }
+
   public playCashRegister(): void {
     if (!this.canPlay() || !this.ctx || !this.compressor) {
       return;

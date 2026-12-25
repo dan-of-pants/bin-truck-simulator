@@ -59,6 +59,26 @@ function wrapAngleRad(angle: number): number {
   return a - Math.PI;
 }
 
+const NEUTRAL_TRUCK_INPUT: TruckInputState = {
+  throttle: 0,
+  steer: 0,
+  brake: false,
+  horn: false,
+  armActionPressed: false,
+  yeetPressed: false,
+  compactPressed: false,
+  cameraTogglePressed: false,
+  resetPressed: false,
+  checklistTogglePressed: false,
+  camOrbitX: 0,
+  camOrbitY: 0,
+  camRecenterPressed: false,
+  boost: false,
+  timeCyclePressed: false,
+  toggleOnFootPressed: false,
+  toggleMechPressed: false,
+};
+
 interface GamepadButtonSnapshot {
   arm: boolean;
   yeet: boolean;
@@ -67,6 +87,8 @@ interface GamepadButtonSnapshot {
   reset: boolean;
   checklist: boolean;
   recenter: boolean;
+  toggleOnFoot: boolean;
+  toggleMech: boolean;
 }
 
 export class TruckController {
@@ -89,6 +111,8 @@ export class TruckController {
     checklist: false,
     recenter: false,
     timeCycle: false,
+    toggleOnFoot: false,
+    toggleMech: false,
   };
   private prevGamepadButtons: GamepadButtonSnapshot = {
     arm: false,
@@ -98,6 +122,8 @@ export class TruckController {
     reset: false,
     checklist: false,
     recenter: false,
+    toggleOnFoot: false,
+    toggleMech: false,
   };
   private gamepadConnected = false;
 
@@ -122,9 +148,12 @@ export class TruckController {
   private cameraMode: 'follow' | 'arm' = 'follow';
   private cameraInitialized = false;
 
-  // Turbo nitro boost state
+  // Turbo nitro boost state (upgradeable via applyTurboUpgrade)
   private boostLevel = 100;
   private isBoosting = false;
+  private boostForwardSpeed = BOOST_FORWARD_SPEED;
+  private boostDrainRate = BOOST_DRAIN_RATE;
+  private boostRechargeRate = BOOST_RECHARGE_RATE;
 
   // Airtime stunt state
   private isAirborne = false;
@@ -398,6 +427,8 @@ export class TruckController {
       if (code === 'Tab') this.pendingEdges.checklist = true;
       if (code === 'KeyV') this.pendingEdges.recenter = true;
       if (code === 'KeyT') this.pendingEdges.timeCycle = true;
+      if (code === 'KeyG') this.pendingEdges.toggleOnFoot = true;
+      if (code === 'KeyM') this.pendingEdges.toggleMech = true;
     }
   }
 
@@ -531,6 +562,8 @@ export class TruckController {
     let checklistTogglePressed = this.pendingEdges.checklist;
     let camRecenterPressed = this.pendingEdges.recenter;
     const timeCyclePressed = this.pendingEdges.timeCycle;
+    let toggleOnFootPressed = this.pendingEdges.toggleOnFoot;
+    let toggleMechPressed = this.pendingEdges.toggleMech;
 
     this.pendingEdges.arm = false;
     this.pendingEdges.yeet = false;
@@ -540,6 +573,8 @@ export class TruckController {
     this.pendingEdges.checklist = false;
     this.pendingEdges.recenter = false;
     this.pendingEdges.timeCycle = false;
+    this.pendingEdges.toggleOnFoot = false;
+    this.pendingEdges.toggleMech = false;
 
     // --- Gamepad polling ---
     let gpThrottle = 0;
@@ -576,12 +611,10 @@ export class TruckController {
         camOrbitY = Math.sign(rawCamY) * Math.min(1, mag);
       }
 
-      // RT forward, LT reverse/brake, plus D-Pad Up/Down digital fallback
+      // RT forward, LT reverse/brake (D-Pad Up/Down map cleanly to On-Foot & Mech toggles)
       const rt = pad.buttons[7]?.value ?? 0;
       const lt = pad.buttons[6]?.value ?? 0;
-      const dpadUp = pad.buttons[12]?.pressed ? 1 : 0;
-      const dpadDown = pad.buttons[13]?.pressed ? 1 : 0;
-      gpThrottle = THREE.MathUtils.clamp(rt - lt + (dpadUp - dpadDown), -1, 1);
+      gpThrottle = THREE.MathUtils.clamp(rt - lt, -1, 1);
 
       // LB dedicated Turbo Nitro Boost; LT brakes when moving forward
       gpBoost = Boolean(pad.buttons[4]?.pressed);
@@ -597,6 +630,8 @@ export class TruckController {
       const currReset = Boolean(pad.buttons[8]?.pressed);
       const currChecklist = Boolean(pad.buttons[9]?.pressed);
       const currRecenter = Boolean(pad.buttons[11]?.pressed);
+      const currToggleOnFoot = Boolean(pad.buttons[12]?.pressed);
+      const currToggleMech = Boolean(pad.buttons[13]?.pressed);
 
       if (currArm && !this.prevGamepadButtons.arm) armActionPressed = true;
       if (currYeet && !this.prevGamepadButtons.yeet) yeetPressed = true;
@@ -605,6 +640,8 @@ export class TruckController {
       if (currReset && !this.prevGamepadButtons.reset) resetPressed = true;
       if (currChecklist && !this.prevGamepadButtons.checklist) checklistTogglePressed = true;
       if (currRecenter && !this.prevGamepadButtons.recenter) camRecenterPressed = true;
+      if (currToggleOnFoot && !this.prevGamepadButtons.toggleOnFoot) toggleOnFootPressed = true;
+      if (currToggleMech && !this.prevGamepadButtons.toggleMech) toggleMechPressed = true;
 
       this.prevGamepadButtons = {
         arm: currArm,
@@ -614,6 +651,8 @@ export class TruckController {
         reset: currReset,
         checklist: currChecklist,
         recenter: currRecenter,
+        toggleOnFoot: currToggleOnFoot,
+        toggleMech: currToggleMech,
       };
     } else {
       this.prevGamepadButtons = {
@@ -624,6 +663,8 @@ export class TruckController {
         reset: false,
         checklist: false,
         recenter: false,
+        toggleOnFoot: false,
+        toggleMech: false,
       };
     }
 
@@ -646,6 +687,8 @@ export class TruckController {
       camRecenterPressed,
       boost: kbBoost || gpBoost,
       timeCyclePressed,
+      toggleOnFootPressed,
+      toggleMechPressed,
     };
   }
 
@@ -751,10 +794,31 @@ export class TruckController {
     return this.rig;
   }
 
+  public applyTurboUpgrade(turboTier: number): void {
+    if (turboTier >= 2) {
+      this.boostForwardSpeed = 34.0;
+      this.boostDrainRate = 18.0;
+      this.boostRechargeRate = 29.0;
+    } else if (turboTier === 1) {
+      this.boostForwardSpeed = 30.0;
+      this.boostDrainRate = 24.0;
+      this.boostRechargeRate = 22.0;
+    } else {
+      this.boostForwardSpeed = 26.5;
+      this.boostDrainRate = 32.0;
+      this.boostRechargeRate = 16.0;
+    }
+  }
+
+  public updateIdle(dt: number): TruckTelemetry {
+    return this.update(dt, NEUTRAL_TRUCK_INPUT, undefined, true);
+  }
+
   public update(
     dt: number,
     input: TruckInputState,
-    camera: THREE.PerspectiveCamera,
+    camera?: THREE.PerspectiveCamera,
+    skipCameraUpdate = false,
   ): TruckTelemetry {
     const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
     this.elapsedTime += safeDt;
@@ -802,10 +866,10 @@ export class TruckController {
     const minBoostThreshold = this.isBoosting ? 0.1 : 2.0;
     if (wantsBoost && this.boostLevel > minBoostThreshold) {
       this.isBoosting = true;
-      this.boostLevel = Math.max(0, this.boostLevel - BOOST_DRAIN_RATE * safeDt);
+      this.boostLevel = Math.max(0, this.boostLevel - this.boostDrainRate * safeDt);
     } else {
       this.isBoosting = false;
-      this.boostLevel = Math.min(100, this.boostLevel + BOOST_RECHARGE_RATE * safeDt);
+      this.boostLevel = Math.min(100, this.boostLevel + this.boostRechargeRate * safeDt);
     }
 
     // Smooth steering input
@@ -830,7 +894,7 @@ export class TruckController {
           const reverseBrakeRate = this.isBoosting ? 24.0 : 17.0;
           forwardSpeed = Math.min(0, forwardSpeed + reverseBrakeRate * safeDt);
         } else {
-          const maxForward = this.isBoosting ? BOOST_FORWARD_SPEED : MAX_FORWARD_SPEED;
+          const maxForward = this.isBoosting ? this.boostForwardSpeed : MAX_FORWARD_SPEED;
           const effectiveThrottle = this.isBoosting ? Math.max(input.throttle, 1.0) : input.throttle;
           const target = effectiveThrottle * maxForward;
           const accelRate = this.isBoosting
@@ -1037,7 +1101,11 @@ export class TruckController {
     }
 
     // --- Smooth Damped Follow / Arm Camera (with Mouse & Right-Stick Orbit) ---
-    this.updateCamera(safeDt, camera, forwardSpeed, input);
+    if (camera && !skipCameraUpdate) {
+      this.updateCamera(safeDt, camera, forwardSpeed, input);
+    } else if (camera && skipCameraUpdate) {
+      this.camPos.copy(camera.position);
+    }
 
     return {
       speedKmh: horizontalSpeed * 3.6,
@@ -1402,7 +1470,7 @@ export class TruckController {
 
     // Dynamic Speed & Boost FOV Warp (60 -> 73)
     const speedFovFactor = THREE.MathUtils.clamp(
-      (Math.abs(forwardSpeed) - 4.0) / (BOOST_FORWARD_SPEED - 4.0),
+      (Math.abs(forwardSpeed) - 4.0) / Math.max(1.0, this.boostForwardSpeed - 4.0),
       0,
       1,
     );
