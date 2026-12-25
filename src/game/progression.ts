@@ -1,4 +1,26 @@
-import type { SaveProgressData, UpgradeId, UpgradeLevels } from '../types';
+import type { NeighborhoodId, SaveProgressData, UpgradeId, UpgradeLevels } from '../types';
+
+export interface NeighborhoodDefinition {
+  id: NeighborhoodId;
+  name: string;
+  subtitle: string;
+  badge: string;
+}
+
+export const NEIGHBORHOOD_CATALOG: readonly NeighborhoodDefinition[] = [
+  {
+    id: 'sunnyvale',
+    name: 'Sunnyvale Suburbs',
+    subtitle: 'Classic leafy suburb • Park, School, Hospital & Servo',
+    badge: '🏡',
+  },
+  {
+    id: 'bayside',
+    name: 'Bayside Heights',
+    subtitle: 'Coastal challenge • Narrow lanes, blocked bins & cyclist packs!',
+    badge: '🏖️',
+  },
+] as const;
 
 export interface UpgradeDefinition {
   id: UpgradeId;
@@ -66,6 +88,26 @@ export const UPGRADE_CATALOG: readonly UpgradeDefinition[] = [
       'Transform your truck into a stomping Transformers-style mech! (Warning: hopper contents slosh onto the road!)',
   },
   {
+    id: 'mechJetpackUnlocked',
+    name: 'Mech Jetpack',
+    icon: '🚀',
+    maxLevel: 1,
+    costs: [450],
+    levelLabels: ['Twin Back Thrusters (Fly in Mech Mode!)'],
+    description:
+      'Twin back thrusters for Bipedal Bin-Mech! Hold [F]/[LB] in Mech mode to fly over houses & cops!',
+  },
+  {
+    id: 'radioDropUnlocked',
+    name: 'Radio Truck Sky-Drop',
+    icon: '📡',
+    maxLevel: 1,
+    costs: [380],
+    levelLabels: ['Sky-Drop Truck Summon [R]/[B]'],
+    description:
+      'While on foot, press [R]/[B] to summon your Bin Truck from the sky—crushing anything underneath!',
+  },
+  {
     id: 'vestTier',
     name: 'Hi-Vis Kevlar Vest',
     icon: '🦺',
@@ -82,8 +124,14 @@ export const DEFAULT_UPGRADES: UpgradeLevels = {
   armTier: 0,
   turboTier: 0,
   mechUnlocked: 0,
+  mechJetpackUnlocked: 0,
+  radioDropUnlocked: 0,
   vestTier: 0,
 };
+
+const VALID_NEIGHBORHOOD_IDS = new Set<NeighborhoodId>(
+  NEIGHBORHOOD_CATALOG.map((entry) => entry.id),
+);
 
 function createFreshSave(): SaveProgressData {
   return {
@@ -92,6 +140,9 @@ function createFreshSave(): SaveProgressData {
     shiftNumber: 1,
     totalBinsAllTime: 0,
     upgrades: { ...DEFAULT_UPGRADES },
+    unlockedNeighborhoods: ['sunnyvale'],
+    selectedNeighborhood: 'sunnyvale',
+    startInJailNextShift: false,
   };
 }
 
@@ -112,17 +163,43 @@ function sanitizeUpgrades(raw: unknown): UpgradeLevels {
   return result;
 }
 
+function sanitizeUnlockedNeighborhoods(raw: unknown): NeighborhoodId[] {
+  const result: NeighborhoodId[] = ['sunnyvale'];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (
+        typeof item === 'string' &&
+        VALID_NEIGHBORHOOD_IDS.has(item as NeighborhoodId) &&
+        !result.includes(item as NeighborhoodId)
+      ) {
+        result.push(item as NeighborhoodId);
+      }
+    }
+  }
+  return result;
+}
+
 function sanitizeSaveData(raw: unknown): SaveProgressData {
   if (!raw || typeof raw !== 'object') {
     return createFreshSave();
   }
   const obj = raw as Partial<SaveProgressData>;
+  const unlockedNeighborhoods = sanitizeUnlockedNeighborhoods(obj.unlockedNeighborhoods);
+  const selectedNeighborhood: NeighborhoodId =
+    typeof obj.selectedNeighborhood === 'string' &&
+    unlockedNeighborhoods.includes(obj.selectedNeighborhood as NeighborhoodId)
+      ? (obj.selectedNeighborhood as NeighborhoodId)
+      : 'sunnyvale';
+
   return {
     version: SAVE_VERSION,
     bankCash: clampInt(obj.bankCash, 0, Number.MAX_SAFE_INTEGER, 0),
     shiftNumber: clampInt(obj.shiftNumber, 1, Number.MAX_SAFE_INTEGER, 1),
     totalBinsAllTime: clampInt(obj.totalBinsAllTime, 0, Number.MAX_SAFE_INTEGER, 0),
     upgrades: sanitizeUpgrades(obj.upgrades),
+    unlockedNeighborhoods,
+    selectedNeighborhood,
+    startInJailNextShift: Boolean(obj.startInJailNextShift),
   };
 }
 

@@ -35,6 +35,13 @@ const STAR_COUNT = 140;
 /** Exponential smoothing rate (~97% settled at 1.2s) */
 const BLEND_RATE = 3.0;
 
+// Shift clock constants: 07:00 -> 17:30 Day, 17:30 -> 20:00 Sunset, >= 20:00 Night (Tip Closes!)
+// 13 game hours (7.0 -> 20.0) across 270 real seconds (~4.5 minutes)
+const SHIFT_START_HOUR = 7.0;
+const SUNSET_START_HOUR = 17.5;
+const NIGHT_START_HOUR = 20.0;
+const SHIFT_HOURS_PER_SECOND = (NIGHT_START_HOUR - SHIFT_START_HOUR) / 270.0;
+
 function makeSkyPos(x: number, y: number, z: number): THREE.Vector3 {
   return new THREE.Vector3(x, y, z).normalize().multiplyScalar(CELESTIAL_RADIUS);
 }
@@ -245,6 +252,8 @@ export class AtmosphereController {
 
   private mode: TimeOfDayMode = 'day';
   private elapsed = 0;
+  private shiftHour = SHIFT_START_HOUR;
+  private clockPaused = false;
 
   // Smoothly interpolated atmosphere state
   private readonly currentSkyColor: THREE.Color;
@@ -527,13 +536,65 @@ export class AtmosphereController {
 
   public setMode(mode: TimeOfDayMode): void {
     this.mode = mode;
+    if (mode === 'day' && this.shiftHour >= SUNSET_START_HOUR) {
+      this.shiftHour = SHIFT_START_HOUR;
+    } else if (
+      mode === 'sunset' &&
+      (this.shiftHour < SUNSET_START_HOUR || this.shiftHour >= NIGHT_START_HOUR)
+    ) {
+      this.shiftHour = 18.0;
+    } else if (mode === 'night' && this.shiftHour < NIGHT_START_HOUR) {
+      this.shiftHour = 20.5;
+    }
   }
 
   public cycleMode(): TimeOfDayMode {
     const idx = MODE_ORDER.indexOf(this.mode);
     const nextMode = MODE_ORDER[(idx + 1) % MODE_ORDER.length];
+    if (nextMode === 'day') {
+      this.shiftHour = 9.0;
+    } else if (nextMode === 'sunset') {
+      this.shiftHour = 18.0;
+    } else {
+      this.shiftHour = 20.5;
+    }
     this.mode = nextMode;
     return nextMode;
+  }
+
+  public resetShiftClock(startHour = SHIFT_START_HOUR): void {
+    this.shiftHour = Math.max(SHIFT_START_HOUR, Math.min(23.99, startHour));
+    this.mode = this.getModeForHour(this.shiftHour);
+  }
+
+  public getShiftHour(): number {
+    return this.shiftHour;
+  }
+
+  public getShiftClockLabel(): string {
+    const clamped = Math.max(0, Math.min(23.99, this.shiftHour));
+    const totalMinutes = Math.floor(clamped * 60);
+    const h24 = Math.floor(totalMinutes / 60) % 24;
+    const mins = totalMinutes % 60;
+    const period = h24 >= 12 ? 'PM' : 'AM';
+    const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+    const hh = String(h12).padStart(2, '0');
+    const mm = String(mins).padStart(2, '0');
+    return `${hh}:${mm} ${period}`;
+  }
+
+  public isTipClosedForNight(): boolean {
+    return this.shiftHour >= NIGHT_START_HOUR;
+  }
+
+  public setClockPaused(paused: boolean): void {
+    this.clockPaused = paused;
+  }
+
+  private getModeForHour(hour: number): TimeOfDayMode {
+    if (hour >= NIGHT_START_HOUR) return 'night';
+    if (hour >= SUNSET_START_HOUR) return 'sunset';
+    return 'day';
   }
 
   public update(
@@ -542,6 +603,14 @@ export class AtmosphereController {
   ): { headlightFactor: number; sunOffset: THREE.Vector3 } {
     const clampedDt = Math.min(Math.max(dt, 0), 0.1);
     this.elapsed += clampedDt;
+
+    if (!this.clockPaused) {
+      this.shiftHour = Math.min(23.99, this.shiftHour + clampedDt * SHIFT_HOURS_PER_SECOND);
+      const clockMode = this.getModeForHour(this.shiftHour);
+      if (clockMode !== this.mode) {
+        this.setMode(clockMode);
+      }
+    }
 
     const target = PRESETS[this.mode];
     const blend = 1 - Math.exp(-clampedDt * BLEND_RATE);

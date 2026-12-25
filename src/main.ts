@@ -4,6 +4,7 @@ import * as CANNON from 'cannon-es';
 import {
   type GameHudState,
   type GrabbableEntity,
+  type NeighborhoodId,
   type ShiftObjective,
   type SpeechBubbleSource,
   type TipDumpModalData,
@@ -33,6 +34,8 @@ import { DestructiblesManager } from './world/destructibles';
 import { TrafficAndPoliceManager } from './world/traffic';
 import { SuburbanSpecialsManager } from './world/specials';
 import { SideJobsManager } from './world/jobs';
+import { CyclistsManager } from './world/cyclists';
+import { JailbreakController, RadioSkyDropController } from './world/jail';
 import { AtmosphereController } from './world/atmosphere';
 import { ProceduralAudioSynth } from './audio/synth';
 import { HudOverlay } from './ui/hud';
@@ -51,6 +54,14 @@ const COMBO_WINDOW_SEC = 5.5;
 const SERVO_MEAL_COST = 15;
 const SERVO_MEAL_HEAL = 60;
 
+const INTERIOR_OCCUPANT_QUOTES = [
+  'HEY! I WAS WATCHING THE FOOTY!',
+  'MY LIVING ROOM!!',
+  'I JUST VACUUMED IN HERE!',
+  'WHO KNOCKED DOWN MY WALL?!',
+  'MIND THE TELLEY, MATE!',
+];
+
 function bootstrap(): void {
   const appEl = document.getElementById('app');
   const hudEl = document.getElementById('hud-root');
@@ -58,8 +69,13 @@ function bootstrap(): void {
     throw new Error('Missing #app or #hud-root container elements.');
   }
 
-  // --- Load Persistent Save & Upgrades ---
+  // --- Load Persistent Save, Upgrades & Selected Neighbourhood ---
   let saveData = loadProgress();
+  const startedInJail = saveData.startInJailNextShift;
+  if (startedInJail) {
+    saveData.startInJailNextShift = false;
+    saveProgress(saveData);
+  }
 
   // --- Three.js Scene, Camera & Renderer ---
   const scene = new THREE.Scene();
@@ -155,19 +171,27 @@ function bootstrap(): void {
   let dropOffCooldown = 0;
   let servoBuyCooldown = 0;
   let savedFlashTimer = 0;
+  let announcedNightClosed = false;
   let tipDumpModal: TipDumpModalData | null = null;
   let upgradeShopModal: UpgradeShopModalData | null = null;
   const activePopups: WorldPopupSource[] = [];
 
-  // Build world first so we know exact totalTownBins
-  const layout = createSuburb(scene, world, groundMaterial);
+  // Build selected neighbourhood (Sunnyvale Suburbs or Bayside Heights!)
+  const layout = createSuburb(scene, world, groundMaterial, saveData.selectedNeighborhood);
   const truckRig = createTruckModel();
-  const spawnGroundPos = new THREE.Vector3(layout.truckSpawnPos.x, 0.05, layout.truckSpawnPos.z);
+  const initialTruckPos = startedInJail
+    ? layout.policeStation.truckOutsidePos.clone()
+    : new THREE.Vector3(layout.truckSpawnPos.x, 0.05, layout.truckSpawnPos.z);
+  const initialTruckYaw = startedInJail
+    ? layout.policeStation.truckOutsideYaw
+    : layout.truckSpawnYaw;
 
   // Forward declarations for callbacks referenced by HUD
   let truckController!: TruckController;
   let armSystem!: HydraulicArmSystem;
+  let mechController!: BipedalMechController;
   let onFootPlayer!: OnFootPlayerController;
+  let trafficManager!: TrafficAndPoliceManager;
   let totalTownBins = 28;
 
   const objectives: ShiftObjective[] = [
@@ -188,6 +212,8 @@ function bootstrap(): void {
       bankCash: saveData.bankCash,
       shiftNumber: saveData.shiftNumber,
       upgrades: { ...saveData.upgrades },
+      unlockedNeighborhoods: [...saveData.unlockedNeighborhoods],
+      selectedNeighborhood: saveData.selectedNeighborhood,
       savedFlash: savedFlashTimer > 0,
     };
   }
@@ -195,7 +221,49 @@ function bootstrap(): void {
   function applyAllUpgrades(): void {
     armSystem.applyUpgrades(saveData.upgrades);
     truckController.applyTurboUpgrade(saveData.upgrades.turboTier);
+    mechController.setJetpackUnlocked(saveData.upgrades.mechJetpackUnlocked >= 1);
     onFootPlayer.setMaxHp(getPlayerMaxHp(saveData.upgrades.vestTier));
+  }
+
+  function openEndOfShiftGarage(wasArrested: boolean): void {
+    tipDumpModal = null;
+    const { payout } = computeShiftPayout(binsEmptied, totalTownBins);
+    const finalPayout = wasArrested ? Math.round(payout * 0.5) : payout;
+    saveData.bankCash += finalPayout;
+    saveData.totalBinsAllTime += binsEmptied;
+
+    let newlyUnlocked: NeighborhoodId | null = null;
+    if (
+      !wasArrested &&
+      binsEmptied >= totalTownBins &&
+      !saveData.unlockedNeighborhoods.includes('bayside')
+    ) {
+      saveData.unlockedNeighborhoods.push('bayside');
+      newlyUnlocked = 'bayside';
+    }
+
+    if (wasArrested) {
+      saveData.startInJailNextShift = true;
+    }
+
+    saveProgress(saveData);
+    if (finalPayout > 0 && !wasArrested) {
+      audio.playCashRegister();
+    }
+
+    upgradeShopModal = {
+      bankCash: saveData.bankCash,
+      shiftNumber: saveData.shiftNumber,
+      lastShiftEarnings: finalPayout,
+      lastShiftBins: binsEmptied,
+      lastShiftTotalBins: totalTownBins,
+      upgrades: { ...saveData.upgrades },
+      unlockedNeighborhoods: [...saveData.unlockedNeighborhoods],
+      selectedNeighborhood: saveData.selectedNeighborhood,
+      newlyUnlockedNeighborhood: newlyUnlocked,
+      wasArrested,
+      savedFlash: false,
+    };
   }
 
   const hud = new HudOverlay(hudEl, {
@@ -207,7 +275,7 @@ function bootstrap(): void {
       unlockAudio();
       const next = atmosphere.cycleMode();
       hud.showToast(
-        `Sky: ${next === 'day' ? 'Sunny Day' : next === 'sunset' ? 'Golden Sunset' : 'Neon Night'}`,
+        `Sky: ${next === 'day' ? 'Sunny Day' : next === 'sunset' ? 'Golden Sunset' : 'Neon Night (Tip Closing!)'}`,
         'info'
       );
     },
@@ -216,26 +284,11 @@ function bootstrap(): void {
       hud.showToast(`Bloom: ${postFx.isEnabled() ? 'ON' : 'OFF'}`, 'info');
     },
     onTipContinueShift: () => {
+      if (atmosphere.isTipClosedForNight()) return;
       tipDumpModal = null;
     },
     onTipEndShift: () => {
-      tipDumpModal = null;
-      const { payout } = computeShiftPayout(binsEmptied, totalTownBins);
-      saveData.bankCash += payout;
-      saveData.totalBinsAllTime += binsEmptied;
-      saveProgress(saveData);
-      if (payout > 0) {
-        audio.playCashRegister();
-      }
-      upgradeShopModal = {
-        bankCash: saveData.bankCash,
-        shiftNumber: saveData.shiftNumber,
-        lastShiftEarnings: payout,
-        lastShiftBins: binsEmptied,
-        lastShiftTotalBins: totalTownBins,
-        upgrades: { ...saveData.upgrades },
-        savedFlash: false,
-      };
+      openEndOfShiftGarage(false);
     },
     onBuyUpgrade: (upgradeId: UpgradeId) => {
       const def = UPGRADE_CATALOG.find((u) => u.id === upgradeId);
@@ -255,6 +308,12 @@ function bootstrap(): void {
       hud.showToast(`UPGRADED: ${def.name} → ${def.levelLabels[curLvl]}!`, 'cash');
       refreshShopModal();
     },
+    onSelectNeighborhood: (id: NeighborhoodId) => {
+      if (!saveData.unlockedNeighborhoods.includes(id)) return;
+      saveData.selectedNeighborhood = id;
+      saveProgress(saveData);
+      refreshShopModal();
+    },
     onSaveProgress: () => {
       saveProgress(saveData);
       savedFlashTimer = 2.2;
@@ -265,15 +324,7 @@ function bootstrap(): void {
       saveData = resetSavedProgress();
       applyAllUpgrades();
       hud.showToast('Save data reset to Shift #1.', 'info');
-      if (upgradeShopModal) {
-        upgradeShopModal = {
-          ...upgradeShopModal,
-          bankCash: saveData.bankCash,
-          shiftNumber: saveData.shiftNumber,
-          upgrades: { ...saveData.upgrades },
-          savedFlash: false,
-        };
-      }
+      refreshShopModal();
     },
     onStartNextShift: () => {
       saveData.shiftNumber += 1;
@@ -322,7 +373,6 @@ function bootstrap(): void {
     });
   }
 
-  /** Tracks Chaos Combo streak (pure fun/style — NEVER awards mischief cash!) */
   function bumpChaosCombo(): number {
     comboCount = Math.min(20, comboCount + 1);
     comboTimer = COMBO_WINDOW_SEC;
@@ -348,13 +398,53 @@ function bootstrap(): void {
     menace = Math.min(100, Math.max(0, menace + delta));
   }
 
+  // --- Jailbreak & Radio Truck Sky-Drop Controllers ---
+  const jailbreak = new JailbreakController(scene, world, layout, {
+    onEscapedJail: (method) => {
+      audio.playCashRegister();
+      const msg =
+        method === 'keys'
+          ? '🔑 SNATCHED THE KEYS! Jail door unlocked — grab your Bin Truck outside!'
+          : method === 'vent'
+            ? '🔩 ESCAPED THROUGH THE AIR VENT! Your Bin Truck is out front!'
+            : '🧱 SMASHED THROUGH THE JAIL WALL! Run to your Bin Truck!';
+      hud.showToast(msg, 'cash');
+    },
+    onWallHit: (hitsLeft, pos) => {
+      audio.playCrash('house', 0.55);
+      truckController.triggerCameraShake(0.22, 0.16);
+      spawnWorldPopup(hitsLeft > 0 ? `CRACK! (${hitsLeft} left)` : 'SMASHED!', pos, 'gold');
+    },
+  });
+
+  const radioSkyDrop = new RadioSkyDropController(scene, world, {
+    onDropCalled: (targetPos) => {
+      audio.playYeetWhoosh();
+      spawnWorldPopup('📡 INCOMING BIN TRUCK!', targetPos, 'cyan');
+      hud.showToast('📡 RADIO CALL SENT — STAND CLEAR OF DROP ZONE!', 'info');
+    },
+    onDropImpact: (impactPos, crushedCount) => {
+      audio.playExplosion();
+      truckController.triggerCameraShake(0.85, 0.45);
+      truckController.triggerHopperBounce(1.8);
+      if (crushedCount > 0) {
+        bumpChaosCombo();
+        adjustMenace(Math.min(20, crushedCount * 5));
+        spawnWorldPopup(`SKY-DROP CRUSH ×${crushedCount}!`, impactPos, 'red');
+        hud.showToast(`💥 BIN TRUCK LANDED! Crushed ${crushedCount} target(s)!`, 'menace');
+      } else {
+        spawnWorldPopup('TOUCHDOWN!', impactPos, 'cyan');
+      }
+    },
+  });
+
   // --- Truck, Mech & On-Foot Player Controllers ---
   truckController = new TruckController(
     scene,
     world,
     truckRig,
-    spawnGroundPos,
-    layout.truckSpawnYaw,
+    initialTruckPos,
+    initialTruckYaw,
     truckMaterial,
     {
       onAirtimeLanded: (airSeconds, pos) => {
@@ -366,7 +456,7 @@ function bootstrap(): void {
     }
   );
 
-  const mechController = new BipedalMechController(scene, world, {
+  mechController = new BipedalMechController(scene, world, {
     onStomp: () => {
       audio.playMechStomp();
       truckController.triggerCameraShake(0.22, 0.16);
@@ -392,7 +482,6 @@ function bootstrap(): void {
       saveData.bankCash -= bill;
       saveProgress(saveData);
       menace = Math.min(menace, 20);
-      // Wake up outside Suburb General Hospital with truck parked nearby
       onFootPlayer.teleportTo(new THREE.Vector3(38, 0.2, -83));
       truckController.resetTruck(new THREE.Vector3(31, 0.05, -79), -Math.PI / 2);
       hud.showToast(
@@ -401,6 +490,10 @@ function bootstrap(): void {
           : '🏥 HOSPITALIZED! Woke up outside Suburb General!',
         'menace'
       );
+    },
+    onPunch: (hitPos) => {
+      audio.playGrabClank();
+      jailbreak.handlePlayerPunch(hitPos, (p) => onFootPlayer.teleportTo(p));
     },
   });
 
@@ -431,9 +524,7 @@ function bootstrap(): void {
         'red'
       );
       hud.showToast(
-        isCop
-          ? `🚨 MENACE! ${entity.label} Binned!`
-          : `MENACE! ${entity.label} Binned!`,
+        isCop ? `🚨 MENACE! ${entity.label} Binned!` : `MENACE! ${entity.label} Binned!`,
         'menace'
       );
       audio.playAngryGibberish(true);
@@ -468,8 +559,27 @@ function bootstrap(): void {
     },
   });
 
+  const cyclistsManager = new CyclistsManager(scene, world, layout, propMaterial, {
+    onCyclistSpeak: (_bubble, isPanic) => {
+      audio.playAngryGibberish(isPanic);
+    },
+    onCyclistHit: (entity, causedByPlayer) => {
+      if (!causedByPlayer) return;
+      bumpChaosCombo();
+      adjustMenace(5);
+      audio.playBinClatter(0.8);
+      spawnWorldPopup('PELOTON SCATTER!', new THREE.Vector3(entity.body.position.x, entity.body.position.y, entity.body.position.z), 'red');
+    },
+    onCyclistHoppered: (entity) => {
+      bumpChaosCombo();
+      adjustMenace(10);
+      hud.showToast(`${entity.label} Binned! +10 MENACE`, 'menace');
+    },
+  });
+
   const propsManager = new PropsManager(scene, world, layout, propMaterial, {
-    onBinTipped: (entity) => {
+    onBinTipped: (entity, causedByPlayer) => {
+      if (!causedByPlayer) return;
       if (tippedBinIds.has(entity.id)) return;
       tippedBinIds.add(entity.id);
       adjustMenace(4);
@@ -514,7 +624,6 @@ function bootstrap(): void {
     },
   });
 
-  // Update totalTownBins from exact spawned wheelie bins
   const binGrabbables = propsManager.getGrabbables().filter((g) => g.isBin);
   totalTownBins = binGrabbables.length;
   const binObj = objectives.find((o) => o.id === 'empty_bins');
@@ -588,7 +697,8 @@ function bootstrap(): void {
     layout,
     propMaterial,
     {
-      onDestroyed: (kind, pos, houseIndex) => {
+      onDestroyed: (kind, pos, houseIndex, causedByPlayer = true) => {
+        if (!causedByPlayer) return;
         bumpChaosCombo();
         incrementObjective('wreck_stuff', 1);
         if (kind === 'fence') {
@@ -619,28 +729,28 @@ function bootstrap(): void {
           );
         }
       },
-      onHouseDamaged: (houseIndex, pos, collapsed) => {
+      onHouseDamaged: (houseIndex, _pos, collapsed, causedByPlayer = true) => {
+        if (!causedByPlayer) return;
         truckController.triggerHopperBounce(collapsed ? 1.45 : 0.8);
         truckController.triggerCameraShake(collapsed ? 0.85 : 0.42, collapsed ? 0.5 : 0.28);
         const p = truckController.getBody().position;
+        localsManager.notifyDisturbance(houseIndex, 'lawn_driven', new THREE.Vector3(p.x, p.y, p.z));
+      },
+      onHouseInteriorRevealed: (houseIndex, interiorPos) => {
+        const p = truckController.getBody().position;
         const truckPos = new THREE.Vector3(p.x, p.y, p.z);
-        localsManager.notifyDisturbance(houseIndex, 'lawn_driven', truckPos);
-        if (collapsed) {
-          const spawnOut = pos.clone().add(new THREE.Vector3(0, 0.2, 0));
-          const dirToTruck = truckPos.clone().sub(pos);
-          dirToTruck.y = 0;
-          if (dirToTruck.lengthSq() > 0.1) {
-            dirToTruck.normalize();
-            spawnOut.addScaledVector(dirToTruck, 5.5);
-          }
-          const homeowner = localsManager.spawnAngryLocal(spawnOut, {
-            label: 'Outraged Homeowner',
-            quote: 'MY MORTGAGE!! WHO DRIVES THROUGH A LIVING ROOM?!',
+        const quote =
+          INTERIOR_OCCUPANT_QUOTES[houseIndex % INTERIOR_OCCUPANT_QUOTES.length];
+        const resident = localsManager.spawnAngryLocal(
+          interiorPos.clone().add(new THREE.Vector3(0.6, 0.2, 0.4)),
+          {
+            label: 'Startled Resident',
+            quote,
             truckPos,
             houseIndex,
-          });
-          dynamicGrabbables.push(homeowner);
-        }
+          }
+        );
+        dynamicGrabbables.push(resident);
       },
       onCrashImpact: (kind, intensity) => {
         audio.playCrash(kind, intensity);
@@ -648,14 +758,15 @@ function bootstrap(): void {
     }
   );
 
-  const trafficManager = new TrafficAndPoliceManager(
+  trafficManager = new TrafficAndPoliceManager(
     scene,
     world,
     layout,
     vehicleMaterial,
     {
-      onVehicleCrash: (pos, intensity, isPolice) => {
+      onVehicleCrash: (pos, intensity, isPolice, causedByPlayer = true) => {
         audio.playCrash('car', intensity);
+        if (!causedByPlayer) return;
         truckController.triggerHopperBounce(0.45 + intensity * 0.55);
         truckController.triggerCameraShake(0.25 + intensity * 0.45, 0.3);
         bumpChaosCombo();
@@ -710,6 +821,12 @@ function bootstrap(): void {
         } else {
           hud.showToast('🚨 POLICE CRUISERS DISABLED! PURSUIT ENDED!', 'cash');
         }
+      },
+      onPlayerArrested: (reason) => {
+        trafficManager.clearPolice();
+        audio.playCompactorMaxed();
+        hud.showToast(`🚓 BUSTED! ${reason} — Off to the Police Station Jail!`, 'menace');
+        openEndOfShiftGarage(true);
       },
       onCouncilFine: (amount, reason) => {
         const deduct = Math.min(saveData.bankCash, amount);
@@ -772,7 +889,6 @@ function bootstrap(): void {
       onBinEmptied: (entity) => {
         binsEmptied += 1;
         bumpChaosCombo();
-        // Proper civic duty lowers menace (cash is paid out at End of Shift!)
         adjustMenace(-6);
         incrementObjective('empty_bins', 1);
         const p = truckController.getBody().position;
@@ -794,6 +910,7 @@ function bootstrap(): void {
           entity.kind !== 'police_officer' &&
           entity.kind !== 'ibis' &&
           entity.kind !== 'duck' &&
+          entity.kind !== 'cyclist' &&
           entity.kind !== 'school_child' &&
           entity.kind !== 'patient'
         ) {
@@ -849,14 +966,24 @@ function bootstrap(): void {
     hopperContents
   );
 
-  // Apply loaded save upgrades right away!
   applyAllUpgrades();
+
+  // If arrested last shift, start locked inside the Police Station Jail Cell!
+  if (startedInJail) {
+    jailbreak.activateJail();
+    onFootPlayer.enterInJail(layout.policeStation.cellSpawnPos);
+    hud.showToast(
+      '🚓 YOU STARTED IN JAIL! Escape via the Keys, Air Vent, or Cracked Wall — your Truck is right outside!',
+      'menace'
+    );
+  }
 
   // Base static-list grabbables
   const baseGrabbables: GrabbableEntity[] = [
     ...propsManager.getGrabbables(),
     ...specialsManager.getGrabbables(),
     ...localsManager.getGrabbables(),
+    ...cyclistsManager.getGrabbables(),
   ];
   const minimapBins = binGrabbables.map((b) => ({
     x: b.body.position.x,
@@ -864,7 +991,6 @@ function bootstrap(): void {
     emptied: b.isEmptied,
   }));
 
-  // Deduplicate static materials once after full world construction
   const dynamicMats = new Set<THREE.Material>([
     ...truckRig.reverseLightMats,
     ...truckRig.brakeLightMats,
@@ -872,12 +998,11 @@ function bootstrap(): void {
   ]);
   deduplicateSceneMaterials(scene, dynamicMats);
 
-  // Reusable per-frame combined arrays
   const combinedGrabbables: GrabbableEntity[] = [];
   const combinedBubbles: SpeechBubbleSource[] = [];
   const truckVelTmp = new THREE.Vector3();
 
-  // --- Lightweight Exhaust Puff Pool ---
+  // --- Exhaust Puff Pool ---
   const exhaustPuffs: ExhaustPuff[] = [];
   const puffGeo = new THREE.DodecahedronGeometry(0.18, 0);
   const puffMat = new THREE.MeshStandardMaterial({
@@ -941,12 +1066,10 @@ function bootstrap(): void {
     }
   }
 
-  // --- Disturbance Timers ---
   let lawnDisturbCooldown = 0;
   let hornDisturbCooldown = 0;
   let wasHonking = false;
 
-  // --- Resize Handling ---
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
@@ -975,7 +1098,7 @@ function bootstrap(): void {
       }
     }
 
-    // Gentle natural menace decay (faster while hiding on foot!)
+    // Gentle natural menace decay
     if (menace > 0) {
       const hidingBoost = onFootPlayer.isActive() ? 1.8 : 0.55;
       if (!trafficManager.isPoliceActive() || onFootPlayer.isActive()) {
@@ -983,15 +1106,11 @@ function bootstrap(): void {
       }
     }
 
-    // Update Chaos Combo decay
     if (comboTimer > 0) {
       comboTimer = Math.max(0, comboTimer - dt);
-      if (comboTimer <= 0) {
-        comboCount = 0;
-      }
+      if (comboTimer <= 0) comboCount = 0;
     }
 
-    // Age floating 3D world popups
     for (let i = activePopups.length - 1; i >= 0; i--) {
       activePopups[i].age += dt;
       if (activePopups[i].age >= activePopups[i].maxAge) {
@@ -999,7 +1118,7 @@ function bootstrap(): void {
       }
     }
 
-    // 1. Poll input (Keyboard + Mouse + Gamepad)
+    // 1. Poll Input (Keyboard + Mouse + Gamepad)
     const input = truckController.pollInput();
     if (
       !audioUnlocked &&
@@ -1007,24 +1126,48 @@ function bootstrap(): void {
         Math.abs(input.steer) > 0.1 ||
         input.armActionPressed ||
         input.boost ||
-        input.horn)
+        input.horn ||
+        input.uiConfirmPressed)
     ) {
       unlockAudio();
     }
 
-    if (input.checklistTogglePressed) {
+    const modalOpen = tipDumpModal !== null || upgradeShopModal !== null;
+    atmosphere.setClockPaused(modalOpen);
+
+    // Full Gamepad / Arrow Modal Navigation (Bug 2 Fix!)
+    if (modalOpen) {
+      hud.handleModalGamepad(
+        input.uiNavX,
+        input.uiNavY,
+        input.uiConfirmPressed,
+        input.uiCancelPressed
+      );
+    }
+
+    if (!modalOpen && input.checklistTogglePressed) {
       hud.toggleChecklist();
     }
 
-    if (input.timeCyclePressed) {
+    if (!modalOpen && input.timeCyclePressed) {
       const next = atmosphere.cycleMode();
       hud.showToast(
-        `Sky: ${next === 'day' ? 'Sunny Day' : next === 'sunset' ? 'Golden Sunset' : 'Neon Night'}`,
+        `Sky: ${next === 'day' ? 'Sunny Day' : next === 'sunset' ? 'Golden Sunset' : 'Neon Night (Tip Closing!)'}`,
         'info'
       );
     }
 
-    const modalOpen = tipDumpModal !== null || upgradeShopModal !== null;
+    // Announce Nightfall Tip Closure once automatically when clock crosses 20:00
+    const tipClosedForNight = atmosphere.isTipClosedForNight();
+    if (tipClosedForNight && !announcedNightClosed) {
+      announcedNightClosed = true;
+      hud.showToast(
+        '🌙 NIGHTFALL! Tip Gate Closing — Return to Tip for final drop-off & End Shift!',
+        'menace'
+      );
+    } else if (!tipClosedForNight) {
+      announcedNightClosed = false;
+    }
 
     // --- Toggle On-Foot Mode [G] ---
     if (!modalOpen && input.toggleOnFootPressed) {
@@ -1038,7 +1181,7 @@ function bootstrap(): void {
         );
         onFootPlayer.enterOnFoot(new THREE.Vector3(bodyP.x, bodyP.y, bodyP.z), right);
         hud.showToast(
-          '🦺 On Foot! Hide behind houses/park [C] to lose heat. [G] near truck to re-enter.',
+          '🦺 On Foot! [F] Punch • [Shift] Sprint • [C] Crouch/Hide • [G] Re-enter Truck',
           'info'
         );
       } else {
@@ -1056,8 +1199,8 @@ function bootstrap(): void {
       }
     }
 
-    // --- Toggle Bipedal Bin-Mech Mode [M] ---
-    if (!modalOpen && input.toggleMechPressed) {
+    // --- Toggle Bipedal Bin-Mech Mode [M] (with Smooth Reverse Transform Animation!) ---
+    if (!modalOpen && input.toggleMechPressed && !mechController.isTransforming()) {
       if (saveData.upgrades.mechUnlocked < 1) {
         hud.showToast('🤖 Unlock Bipedal Bin-Mech ($550) in the Garage between shifts!', 'info');
       } else if (onFootPlayer.isActive()) {
@@ -1079,19 +1222,37 @@ function bootstrap(): void {
         hud.showToast(
           spilledSomething
             ? '🤖 BIN-MECH ACTIVATED! Hopper contents sloshed onto the road!'
-            : '🤖 BIN-MECH ACTIVATED! [SPACE] Smash Punch • [M] Return to Truck',
+            : '🤖 BIN-MECH ACTIVATED! [SPACE] Smash • [F] Jetpack • [M] Return to Truck',
           'menace'
         );
       } else {
-        mechController.exitMech(truckController.getBody(), truckRig);
-        armSystem.setVisible(true);
+        // Bug 4 Fix: Smooth reverse fold-back animation before showing truck!
         audio.playMechTransform(false);
-        truckController.triggerCameraShake(0.35, 0.25);
-        hud.showToast('🚚 Transformed back into Bin Truck!', 'info');
+        truckController.triggerCameraShake(0.3, 0.25);
+        mechController.beginExitMech(() => {
+          truckRig.root.visible = true;
+          armSystem.setVisible(true);
+          hud.showToast('🚚 Transformed back into Bin Truck!', 'info');
+        });
       }
     }
 
-    // Check Zones
+    // --- Radio Truck Sky-Drop while On Foot ([R] / [B]) ---
+    if (!modalOpen && onFootPlayer.isActive() && input.radioDropPressed) {
+      if (saveData.upgrades.radioDropUnlocked < 1) {
+        hud.showToast('📡 Unlock Radio Truck Sky-Drop ($380) in the Garage!', 'info');
+      } else {
+        const fwd = onFootPlayer.getForwardDir();
+        const pPos = onFootPlayer.getWorldPosition();
+        const dropTarget = pPos.clone().addScaledVector(fwd, 7.5);
+        const yaw = Math.atan2(-fwd.x, -fwd.z);
+        if (!radioSkyDrop.triggerDrop(dropTarget, truckController.getBody(), yaw)) {
+          hud.showToast(`📡 Radio cooling down (${Math.ceil(radioSkyDrop.getCooldown())}s)...`, 'info');
+        }
+      }
+    }
+
+    // Check Zones & Jail Interaction
     const bodyPos = truckController.getBody().position;
     const inTipZone = !onFootPlayer.isActive() && !mechController.isActive() && layout.isInTipZone(bodyPos.x, bodyPos.z);
     const inSchoolZone = !onFootPlayer.isActive() && !mechController.isActive() && layout.isInSchoolZone(bodyPos.x, bodyPos.z);
@@ -1100,11 +1261,23 @@ function bootstrap(): void {
     const activePlayerZ = onFootPlayer.isActive() ? onFootPlayer.getWorldPosition().z : bodyPos.z;
     const inServoZone = layout.isInServoZone(activePlayerX, activePlayerZ);
 
-    let armInput = modalOpen ? { ...input, armActionPressed: false, yeetPressed: false, compactPressed: false } : input;
+    let armInput = modalOpen
+      ? { ...input, armActionPressed: false, yeetPressed: false, compactPressed: false }
+      : input;
+    let suppressOnFootJump = false;
+
+    // --- Jail Cell Interact ([E] / [Space]) ---
+    if (!modalOpen && onFootPlayer.isActive() && jailbreak.isPlayerInJail() && input.armActionPressed) {
+      if (jailbreak.tryInteract(onFootPlayer.getWorldPosition(), (p) => onFootPlayer.teleportTo(p))) {
+        suppressOnFootJump = true;
+        armInput = { ...armInput, armActionPressed: false };
+      }
+    }
 
     // --- Suburb Servo Pie & Iced Coffee Healing ($15, +60 HP) ---
-    if (!modalOpen && inServoZone && input.armActionPressed && servoBuyCooldown <= 0) {
+    if (!modalOpen && inServoZone && armInput.armActionPressed && servoBuyCooldown <= 0) {
       servoBuyCooldown = 1.0;
+      suppressOnFootJump = true;
       const curHp = onFootPlayer.getHp();
       const maxHp = onFootPlayer.getMaxHp();
       if (curHp >= maxHp) {
@@ -1116,14 +1289,13 @@ function bootstrap(): void {
         saveProgress(saveData);
         const healed = onFootPlayer.heal(SERVO_MEAL_HEAL);
         audio.playHealGulp();
-        const healPos = new THREE.Vector3(activePlayerX, 1.8, activePlayerZ);
-        spawnWorldPopup(`🥧☕ +${healed} HP!`, healPos, 'green');
+        spawnWorldPopup(`🥧☕ +${healed} HP!`, new THREE.Vector3(activePlayerX, 1.8, activePlayerZ), 'green');
         hud.showToast(`PIE & ICED COFFEE (-$${SERVO_MEAL_COST})! Healed +${healed} HP!`, 'cash');
       }
       armInput = { ...armInput, armActionPressed: false };
     }
 
-    // --- Tip Zone Multi-Visit Dump & Shift Summary Modal ---
+    // --- Tip Zone Multi-Visit Dump & Shift Summary Modal (Enforces Night Closure!) ---
     if (!modalOpen && inTipZone && armInput.armActionPressed) {
       const dumped = armSystem.dumpHopperAtTip();
       if (dumped.dumpedFill > 0) {
@@ -1147,6 +1319,7 @@ function bootstrap(): void {
         fullShiftPay: payCalc.fullShiftPay,
         sideJobPayThisShift,
         earlyPenaltyApplies: payCalc.earlyPenaltyApplies,
+        tipClosedForNight,
       };
       armInput = { ...armInput, armActionPressed: false };
     }
@@ -1154,12 +1327,18 @@ function bootstrap(): void {
     // 2. Step Physics World
     world.step(FIXED_TIME_STEP, dt, 3);
 
-    // 3. Update Active Vehicle / Mech / On-Foot Controller
+    // 3. Update Active Vehicle / Mech / On-Foot Controller & Radio Sky-Drop
     const truckBody = truckController.getBody();
-    let activeTelemetry: TruckTelemetry;
+    radioSkyDrop.update(dt, truckBody);
 
+    let activeTelemetry: TruckTelemetry;
     if (mechController.isActive()) {
-      activeTelemetry = mechController.update(dt, modalOpen ? { ...input, throttle: 0, steer: 0, armActionPressed: false, yeetPressed: false } : input, truckBody, camera);
+      activeTelemetry = mechController.update(
+        dt,
+        modalOpen ? { ...input, throttle: 0, steer: 0, boost: false, armActionPressed: false, yeetPressed: false } : input,
+        truckBody,
+        camera
+      );
     } else if (onFootPlayer.isActive()) {
       activeTelemetry = truckController.updateIdle(dt);
     } else {
@@ -1173,15 +1352,20 @@ function bootstrap(): void {
     const onFootInPond = layout.isInPond(onFootPosBefore.x, onFootPosBefore.z);
     const onFootTelemetry = onFootPlayer.update(
       dt,
-      modalOpen ? { ...input, throttle: 0, steer: 0, armActionPressed: false } : input,
+      modalOpen ? { ...input, throttle: 0, steer: 0, armActionPressed: false, punchPressed: false } : input,
       camera,
       activeTelemetry.worldPosition,
-      onFootInPond
+      onFootInPond,
+      suppressOnFootJump
     );
+
+    if (onFootTelemetry.active) {
+      jailbreak.update(dt, onFootTelemetry.worldPosition);
+    }
 
     truckVelTmp.set(truckBody.velocity.x, truckBody.velocity.y, truckBody.velocity.z);
 
-    // Update Atmosphere, Night Lights, Bloom & sun target grid snap around active player
+    // Update Atmosphere, Night Lights, Bloom & sun shadow grid
     const focusX = onFootTelemetry.active ? onFootTelemetry.worldPosition.x : activeTelemetry.worldPosition.x;
     const focusZ = onFootTelemetry.active ? onFootTelemetry.worldPosition.z : activeTelemetry.worldPosition.z;
     const focusPos = onFootTelemetry.active ? onFootTelemetry.worldPosition : activeTelemetry.worldPosition;
@@ -1195,7 +1379,7 @@ function bootstrap(): void {
     sunLight.target.position.set(snapX, 0, snapZ);
     sunLight.position.set(snapX + atmo.sunOffset.x, atmo.sunOffset.y, snapZ + atmo.sunOffset.z);
 
-    // 4. Rebuild combined grabbables list (including cars at Arm Lv2+ & houses at Doc-Ock Lv3!)
+    // 4. Rebuild combined grabbables list
     combinedGrabbables.length = 0;
     for (let i = 0; i < baseGrabbables.length; i++) combinedGrabbables.push(baseGrabbables[i]);
     const jobGrabbables = sideJobsManager.getGrabbables();
@@ -1212,14 +1396,14 @@ function bootstrap(): void {
       for (let i = 0; i < houseGrabbables.length; i++) combinedGrabbables.push(houseGrabbables[i]);
     }
 
-    // 5. Update Hydraulic Arm (paused when on foot or in Mech mode)
+    // 5. Update Hydraulic Arm
     const armEffectiveInput =
       onFootTelemetry.active || mechController.isActive()
         ? { ...armInput, armActionPressed: false, yeetPressed: false, compactPressed: false }
         : armInput;
     const armTelemetry = armSystem.update(dt, armEffectiveInput, combinedGrabbables);
 
-    // 6. Update World Systems (BEFORE hopperContents.update so hopper visuals stay anchored!)
+    // 6. Update World Systems (BEFORE hopperContents.update!)
     destructiblesManager.update(dt);
     specialsManager.update(dt, truckBody, activeTelemetry.worldPosition);
     propsManager.update(dt);
@@ -1235,15 +1419,17 @@ function bootstrap(): void {
         : undefined
     );
     sideJobsManager.update(dt, focusPos);
+    cyclistsManager.update(dt, focusPos);
     trafficManager.update(
       dt,
       onFootTelemetry.active && !onFootTelemetry.isHidden ? onFootTelemetry.worldPosition : activeTelemetry.worldPosition,
       truckVelTmp,
       onFootTelemetry.active ? onFootTelemetry.speedKmh : activeTelemetry.speedKmh,
-      menace
+      menace,
+      mechController.isActive() || modalOpen || jailbreak.isPlayerInJail()
     );
 
-    // 7. Update Physical Visible Hopper Contents (sloshing rubbish + riding people + non-job auto-escape on stop!)
+    // 7. Update Physical Visible Hopper Contents
     hopperContents.update(
       dt,
       truckVelTmp,
@@ -1252,7 +1438,7 @@ function bootstrap(): void {
       armTelemetry.compactedFloor
     );
 
-    // 8. Check Stop-and-Honk Side Job Drop-Offs at School & Hospital (THESE pay immediate cash!)
+    // 8. Stop-and-Honk Side Job Drop-Offs at School & Hospital
     const hornJustPressed = !onFootTelemetry.active && !mechController.isActive() && activeTelemetry.isHonking && !wasHonking;
     if (!modalOpen && hornJustPressed && dropOffCooldown <= 0) {
       if (inSchoolZone && hopperContents.hasRelevantPassengers('school')) {
@@ -1346,7 +1532,7 @@ function bootstrap(): void {
     }
     wasHonking = activeTelemetry.isHonking;
 
-    // 10. Update Procedural & Directional Audio
+    // 10. Procedural & Directional Audio
     audio.updateEngine(
       onFootTelemetry.active ? 0.08 : activeTelemetry.rpmNormalized,
       onFootTelemetry.active ? 0 : activeTelemetry.speedKmh
@@ -1375,7 +1561,7 @@ function bootstrap(): void {
       !mechController.isActive() && !onFootTelemetry.active
     );
 
-    // 12. Update HUD, Radar Minimap, 3D Speech Bubbles & 3D World Score Popups
+    // 12. Update HUD, Radar Minimap, Speech Bubbles & World Popups
     const displayYaw = onFootTelemetry.active
       ? -onFootTelemetry.yaw + Math.PI
       : Math.atan2(-activeTelemetry.forwardDir.x, -activeTelemetry.forwardDir.z);
@@ -1401,30 +1587,42 @@ function bootstrap(): void {
       comboCount,
       comboTimerRatio: comboCount > 0 ? comboTimer / COMBO_WINDOW_SEC : 0,
       timeOfDay: atmosphere.getMode(),
+      shiftClockLabel: atmosphere.getShiftClockLabel(),
+      tipClosedForNight,
       cameraMode: activeTelemetry.cameraMode,
       armPhase: armTelemetry.phase,
-      targetedLabel: !onFootTelemetry.active && !mechController.isActive() && armTelemetry.targetedEntity
-        ? armTelemetry.targetedEntity.label
-        : null,
-      heldLabel: !onFootTelemetry.active && !mechController.isActive() && armTelemetry.heldEntity
-        ? armTelemetry.heldEntity.label
-        : null,
+      targetedLabel:
+        !onFootTelemetry.active && !mechController.isActive() && armTelemetry.targetedEntity
+          ? armTelemetry.targetedEntity.label
+          : null,
+      heldLabel:
+        !onFootTelemetry.active && !mechController.isActive() && armTelemetry.heldEntity
+          ? armTelemetry.heldEntity.label
+          : null,
       inTipZone,
       inSchoolZone,
       inHospitalZone,
       inServoZone,
       isOnFoot: onFootTelemetry.active,
       isHidden: onFootTelemetry.isHidden,
+      inJail: jailbreak.isPlayerInJail(),
+      jailPrompt: onFootTelemetry.active ? jailbreak.getActivePrompt(onFootTelemetry.worldPosition) : null,
       playerHp: onFootTelemetry.hp,
       playerMaxHp: onFootTelemetry.maxHp,
       canEnterTruck: onFootTelemetry.canEnterTruck,
       isMechMode: mechController.isActive(),
       mechUnlocked: saveData.upgrades.mechUnlocked >= 1,
+      mechJetpackUnlocked: saveData.upgrades.mechJetpackUnlocked >= 1,
+      mechJetpackFuel: mechController.getJetpackFuel(),
+      radioDropUnlocked: saveData.upgrades.radioDropUnlocked >= 1,
+      radioDropCooldown: radioSkyDrop.getCooldown(),
       armTier: saveData.upgrades.armTier,
       binsCollected: binsEmptied,
       totalTownBins,
+      neighborhoodName: layout.neighborhoodName,
       policeActive: trafficManager.isPoliceActive(),
       policeCount: trafficManager.getPoliceCount(),
+      policeArrestProgress: trafficManager.getArrestProgress(),
       gamepadConnected: truckController.isGamepadConnected(),
       audioMuted: audio.isMuted(),
       bloomEnabled: postFx.isEnabled(),
@@ -1461,6 +1659,8 @@ function bootstrap(): void {
     for (let i = 0; i < jobBubbles.length; i++) combinedBubbles.push(jobBubbles[i]);
     const hopperBubbles = hopperContents.getActiveBubbles();
     for (let i = 0; i < hopperBubbles.length; i++) combinedBubbles.push(hopperBubbles[i]);
+    const cyclistBubbles = cyclistsManager.getActiveBubbles();
+    for (let i = 0; i < cyclistBubbles.length; i++) combinedBubbles.push(cyclistBubbles[i]);
 
     hud.update(hudState);
     hud.updateSpeechBubbles(combinedBubbles, camera);

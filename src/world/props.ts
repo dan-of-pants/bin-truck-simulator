@@ -9,7 +9,7 @@ import {
 import { mergeStaticChildren } from '../utils/optimize';
 
 export interface PropsCallbacks {
-  onBinTipped?: (entity: GrabbableEntity) => void;
+  onBinTipped?: (entity: GrabbableEntity, causedByPlayer: boolean) => void;
   onPropStolen?: (entity: GrabbableEntity) => void;
   onRubbishSpilled?: (pos: THREE.Vector3, count: number) => void;
   onClatter?: (intensity: number) => void;
@@ -32,6 +32,7 @@ interface BinRecord {
   lidPivot: THREE.Group;
   lidAngle: number;
   shakeOpenTimer: number;
+  lastTouchedByPlayerTime: number;
 }
 
 interface RubbishParticle {
@@ -49,6 +50,7 @@ interface RubbishParticle {
 }
 
 interface CollideEventLike {
+  body?: CANNON.Body;
   contact: CANNON.ContactEquation;
 }
 
@@ -451,12 +453,17 @@ export class PropsManager {
 
   private readonly grabbables: GrabbableEntity[] = [];
   private readonly bins: BinRecord[] = [];
+  private readonly propPlayerTouchTime = new Map<string, number>();
   private readonly stolenPropIds = new Set<string>();
   private readonly rubbishPool: RubbishParticle[] = [];
   private readonly rubbishInstancedMeshes: THREE.InstancedMesh[] = [];
   private readonly rubbishActiveCounts: number[] = [];
   private readonly rubbishDirty: boolean[] = [];
   private nextRubbishIndex = 0;
+
+  // High-visibility uncollected bin indicators (2 InstancedMesh draw calls total!)
+  private binRingInstancedMesh!: THREE.InstancedMesh;
+  private binBeaconInstancedMesh!: THREE.InstancedMesh;
 
   private lastGlobalClatterTime = 0;
   private elapsedTime = 0;
@@ -466,6 +473,11 @@ export class PropsManager {
   private readonly tmpScale = new THREE.Vector3();
   private readonly tmpMat4 = new THREE.Matrix4();
   private readonly zeroMat4 = new THREE.Matrix4().makeScale(0, 0, 0);
+  private readonly tmpIndicatorPos = new THREE.Vector3();
+  private readonly tmpIndicatorQuat = new THREE.Quaternion();
+  private readonly tmpIndicatorScale = new THREE.Vector3();
+  private readonly upAxis = new THREE.Vector3(0, 1, 0);
+  private readonly identityQuat = new THREE.Quaternion();
 
   constructor(
     scene: THREE.Scene,
@@ -481,6 +493,7 @@ export class PropsManager {
 
     this.initRubbishPool();
     this.spawnWheelieBins(layout);
+    this.initBinIndicators();
     this.spawnMischiefProps(layout);
   }
 
@@ -558,9 +571,95 @@ export class PropsManager {
     }
   }
 
-  private attachClatterListener(body: CANNON.Body): void {
+  private initBinIndicators(): void {
+    const count = Math.max(1, this.bins.length);
+
+    // 1. Glowing golden ground rings around every uncollected bin base
+    const ringGeo = new THREE.RingGeometry(0.62, 0.84, 16);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xffe066,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.binRingInstancedMesh = new THREE.InstancedMesh(ringGeo, ringMat, count);
+    this.binRingInstancedMesh.name = 'UncollectedBinRings';
+    this.binRingInstancedMesh.castShadow = false;
+    this.binRingInstancedMesh.receiveShadow = false;
+    this.binRingInstancedMesh.frustumCulled = false;
+    this.scene.add(this.binRingInstancedMesh);
+
+    // 2. Hovering bobbing golden beacon diamonds ~2.1m above every uncollected bin
+    const beaconGeo = new THREE.OctahedronGeometry(0.24, 0);
+    beaconGeo.scale(0.85, 1.48, 0.85);
+    const beaconMat = new THREE.MeshStandardMaterial({
+      color: 0xffd43b,
+      emissive: 0xffb703,
+      emissiveIntensity: 1.5,
+      flatShading: true,
+    });
+    this.binBeaconInstancedMesh = new THREE.InstancedMesh(beaconGeo, beaconMat, count);
+    this.binBeaconInstancedMesh.name = 'UncollectedBinBeacons';
+    this.binBeaconInstancedMesh.castShadow = false;
+    this.binBeaconInstancedMesh.receiveShadow = false;
+    this.binBeaconInstancedMesh.frustumCulled = false;
+    this.scene.add(this.binBeaconInstancedMesh);
+
+    this.updateBinIndicators();
+  }
+
+  private updateBinIndicators(): void {
+    let activeCount = 0;
+    const t = this.elapsedTime;
+
+    for (let i = 0; i < this.bins.length; i++) {
+      const entity = this.bins[i].entity;
+      const show = !entity.isEmptied && !entity.isInHopper && !entity.isGrabbed;
+
+      if (!show) {
+        this.binRingInstancedMesh.setMatrixAt(i, this.zeroMat4);
+        this.binBeaconInstancedMesh.setMatrixAt(i, this.zeroMat4);
+        continue;
+      }
+
+      activeCount++;
+      const px = entity.body.position.x;
+      const py = entity.body.position.y;
+      const pz = entity.body.position.z;
+
+      // Ground ring pulsing cleanly around the base
+      const ringPulse = 1.0 + 0.1 * Math.sin(t * 3.8 + i * 0.7);
+      this.tmpIndicatorPos.set(px, Math.max(0.06, py - 0.46), pz);
+      this.tmpIndicatorScale.set(ringPulse, 1, ringPulse);
+      this.tmpMat4.compose(this.tmpIndicatorPos, this.identityQuat, this.tmpIndicatorScale);
+      this.binRingInstancedMesh.setMatrixAt(i, this.tmpMat4);
+
+      // Hovering bobbing + spinning golden diamond ~2.1m above bin
+      const bob = Math.sin(t * 3.3 + i * 0.9) * 0.22;
+      const beaconPulse = 1.0 + 0.08 * Math.sin(t * 4.5 + i * 0.5);
+      this.tmpIndicatorPos.set(px, Math.max(0.54, py) + 1.62 + bob, pz);
+      this.tmpIndicatorQuat.setFromAxisAngle(this.upAxis, t * 2.1 + i * 0.5);
+      this.tmpIndicatorScale.setScalar(beaconPulse);
+      this.tmpMat4.compose(this.tmpIndicatorPos, this.tmpIndicatorQuat, this.tmpIndicatorScale);
+      this.binBeaconInstancedMesh.setMatrixAt(i, this.tmpMat4);
+    }
+
+    this.binRingInstancedMesh.visible = activeCount > 0;
+    this.binBeaconInstancedMesh.visible = activeCount > 0;
+    this.binRingInstancedMesh.instanceMatrix.needsUpdate = true;
+    this.binBeaconInstancedMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private attachClatterListener(body: CANNON.Body, onPlayerTouch?: () => void): void {
     let lastBodyClatter = 0;
     body.addEventListener('collide', (ev: CollideEventLike) => {
+      const otherBody =
+        ev.body ?? (ev.contact.bi === body ? ev.contact.bj : ev.contact.bi);
+      if (otherBody && otherBody.collisionFilterGroup === COLLISION_GROUPS.TRUCK) {
+        onPlayerTouch?.();
+      }
       if (this.elapsedTime < 3.0) return;
       if (!this.callbacks.onClatter) return;
       const now = performance.now();
@@ -624,7 +723,6 @@ export class PropsManager {
         });
         body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), yaw);
         this.world.addBody(body);
-        this.attachClatterListener(body);
 
         const id = `bin_${binIndex++}`;
         const entity: GrabbableEntity = {
@@ -651,15 +749,22 @@ export class PropsManager {
           lidPivot,
           lidAngle: 0,
           shakeOpenTimer: 0,
+          lastTouchedByPlayerTime: -999,
         };
+
+        this.attachClatterListener(body, () => {
+          record.lastTouchedByPlayerTime = this.elapsedTime;
+        });
 
         entity.onGrabStart = () => {
           entity.isGrabbed = true;
+          record.lastTouchedByPlayerTime = this.elapsedTime;
           body.wakeUp();
         };
 
         entity.onGrabEnd = () => {
           entity.isGrabbed = false;
+          record.lastTouchedByPlayerTime = this.elapsedTime;
           body.wakeUp();
         };
 
@@ -728,7 +833,10 @@ export class PropsManager {
       body.sleep();
     }
     this.world.addBody(body);
-    this.attachClatterListener(body);
+    this.propPlayerTouchTime.set(opts.id, -999);
+    this.attachClatterListener(body, () => {
+      this.propPlayerTouchTime.set(opts.id, this.elapsedTime);
+    });
 
     const markStolen = (entity: GrabbableEntity) => {
       if (this.elapsedTime < 3.0) return;
@@ -757,11 +865,13 @@ export class PropsManager {
       grabOffsetY: opts.grabOffsetY ?? 0,
       onGrabStart: () => {
         entity.isGrabbed = true;
+        this.propPlayerTouchTime.set(opts.id, this.elapsedTime);
         body.wakeUp();
         markStolen(entity);
       },
       onGrabEnd: () => {
         entity.isGrabbed = false;
+        this.propPlayerTouchTime.set(opts.id, this.elapsedTime);
         body.wakeUp();
       },
       onHoppered: () => {
@@ -1052,10 +1162,14 @@ export class PropsManager {
         const spillCount = 10;
         this.spawnRubbishBurst(this.tmpMouthPos, spillCount, 2.7);
         entity.onTipped?.();
-        this.callbacks.onBinTipped?.(entity);
+        const causedByPlayer = this.elapsedTime - record.lastTouchedByPlayerTime < 3.5;
+        this.callbacks.onBinTipped?.(entity, causedByPlayer);
         this.callbacks.onRubbishSpilled?.(this.tmpMouthPos.clone(), spillCount);
       }
     }
+
+    // 2b. Update glowing rings & hovering beacon diamonds for uncollected bins
+    this.updateBinIndicators();
 
     // 3. Update lightweight pooled rubbish particles (instanced)
     const gravity = -14.5;

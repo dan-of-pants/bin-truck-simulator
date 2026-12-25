@@ -98,6 +98,10 @@ interface LocalAgent {
   panicSpeakTimer: number;
   animTime: number;
   yaw: number;
+  prevPosX: number;
+  prevPosZ: number;
+  smoothedMovedSpeed: number;
+  stuckTimer: number;
   activeBubble: SpeechBubbleSource | null;
 }
 
@@ -856,6 +860,7 @@ export class LocalsManager {
   private readonly world: CANNON.World;
   private readonly layout: SuburbLayout;
   private readonly propMaterial: CANNON.Material;
+  private readonly localWalkMaterial: CANNON.Material;
   private readonly callbacks: LocalsCallbacks;
 
   private readonly agents: LocalAgent[] = [];
@@ -881,6 +886,27 @@ export class LocalsManager {
     this.propMaterial = propMaterial;
     this.callbacks = callbacks ?? {};
     this.lastTruckPos.copy(layout.truckSpawnPos);
+
+    // Dedicated zero-ground-friction walking material so ground friction never stalls walking locals
+    this.localWalkMaterial = new CANNON.Material('local_walk');
+    const groundBody = this.world.bodies.find(
+      (b) => (b.collisionFilterGroup & COLLISION_GROUPS.GROUND) !== 0
+    );
+    const groundMat = groundBody?.material ?? this.world.defaultMaterial;
+    if (groundMat) {
+      this.world.addContactMaterial(
+        new CANNON.ContactMaterial(groundMat, this.localWalkMaterial, {
+          friction: 0.0,
+          restitution: 0.05,
+        })
+      );
+    }
+    this.world.addContactMaterial(
+      new CANNON.ContactMaterial(this.propMaterial, this.localWalkMaterial, {
+        friction: 0.12,
+        restitution: 0.15,
+      })
+    );
 
     this.initProjectilePool();
     this.spawnLocals();
@@ -980,11 +1006,12 @@ export class LocalsManager {
 
     const body = new CANNON.Body({
       mass: 65,
-      material: this.propMaterial,
+      material: this.localWalkMaterial,
       shape: new CANNON.Box(new CANNON.Vec3(0.3, 0.85, 0.24)),
       position: new CANNON.Vec3(spawnPos.x, spawnPos.y, spawnPos.z),
-      linearDamping: 0.28,
+      linearDamping: 0.08,
       angularDamping: 0.4,
+      allowSleep: false,
       collisionFilterGroup: COLLISION_GROUPS.LOCAL,
       collisionFilterMask: LOCAL_COLLISION_MASK,
     });
@@ -1066,6 +1093,10 @@ export class LocalsManager {
       panicSpeakTimer: 0,
       animTime: idx * 1.3,
       yaw: initialYaw,
+      prevPosX: spawnPos.x,
+      prevPosZ: spawnPos.z,
+      smoothedMovedSpeed: 0,
+      stuckTimer: 0,
       activeBubble: null,
     };
 
@@ -1080,9 +1111,12 @@ export class LocalsManager {
         agent.tumbleTimer = 0;
         agent.throwWindup = 0;
         agent.angerLevel = Math.min(100, agent.angerLevel + 45);
+        body.material = this.propMaterial;
+        body.linearDamping = 0.35;
+        body.wakeUp();
         body.angularFactor.set(1, 1, 1);
         this.speak(agent, pickRandom(QUOTES_YEET), 'panic', true, 2.8, true);
-      } else if (agent.state === 'idle') {
+      } else if (agent.state === 'idle' && (this.elapsedTime >= 5.0 || impact > 1.2)) {
         agent.state = 'annoyed';
         agent.angerTimer = 12;
         agent.angerLevel = Math.min(100, Math.max(agent.angerLevel + 45, 50));
@@ -1104,6 +1138,8 @@ export class LocalsManager {
       agent.throwWindup = 0;
       agent.angerLevel = 100;
       agent.panicSpeakTimer = 2.1;
+      body.material = this.propMaterial;
+      body.linearDamping = 0.28;
       body.wakeUp();
       body.angularFactor.set(1, 1, 1);
       this.speak(
@@ -1122,6 +1158,8 @@ export class LocalsManager {
       if (agent.state === 'hoppered') return;
       agent.state = 'tumbled';
       agent.tumbleTimer = 0;
+      body.material = this.propMaterial;
+      body.linearDamping = 0.35;
       body.wakeUp();
       body.angularFactor.set(1, 1, 1);
       if (wasYeeted) {
@@ -1311,6 +1349,11 @@ export class LocalsManager {
     reason: DisturbanceReason,
     truckPos: THREE.Vector3
   ): void {
+    const truckSpeed = Math.hypot(this.estimatedTruckVel.x, this.estimatedTruckVel.z);
+    if (reason === 'lawn_driven' && (this.elapsedTime < 5.0 || truckSpeed <= 1.5)) {
+      return;
+    }
+
     const quotes = QUOTES_BY_REASON[reason];
     for (let i = 0; i < this.agents.length; i++) {
       const agent = this.agents[i];
@@ -1382,6 +1425,7 @@ export class LocalsManager {
     }
     this.lastTruckPos.copy(truckPos);
     const lawnHouseIndex = this.layout.getHouseLawnAt(truckPos.x, truckPos.z);
+    const truckSpeed = Math.hypot(this.estimatedTruckVel.x, this.estimatedTruckVel.z);
     const targetingPlayer = Boolean(onFootTarget?.active);
     const isPlayerHidden = Boolean(targetingPlayer && onFootTarget?.isHidden);
     const activeTargetPos = targetingPlayer && onFootTarget ? onFootTarget.pos : truckPos;
@@ -1390,6 +1434,20 @@ export class LocalsManager {
       const agent = this.agents[i];
       const { body } = agent.entity;
       const { rig } = agent;
+
+      // Measure true horizontal ground speed from position delta (fixes walking-in-place!)
+      const rawMovedSpeed =
+        Math.hypot(body.position.x - agent.prevPosX, body.position.z - agent.prevPosZ) / clampedDt;
+      agent.prevPosX = body.position.x;
+      agent.prevPosZ = body.position.z;
+      if (rawMovedSpeed < 0.01) {
+        agent.smoothedMovedSpeed *= Math.exp(-16 * clampedDt);
+        if (agent.smoothedMovedSpeed < 0.01) agent.smoothedMovedSpeed = 0;
+      } else {
+        const speedAlpha = 1 - Math.exp(-18 * clampedDt);
+        agent.smoothedMovedSpeed += (rawMovedSpeed - agent.smoothedMovedSpeed) * speedAlpha;
+      }
+      const movedSpeed = agent.smoothedMovedSpeed;
 
       agent.animTime += clampedDt;
       if (agent.speechCooldown > 0) {
@@ -1405,9 +1463,10 @@ export class LocalsManager {
         agent.meleeSwingTimer = Math.max(0, agent.meleeSwingTimer - clampedDt);
       }
 
-      // Passive lawn-intrusion check (home locals only; suppressed during initial 3.5s grace)
+      // Passive lawn-intrusion check (calm start: suppressed during first 5.0s and requires moving truck > 1.5 m/s)
       if (
-        this.elapsedTime >= 3.5 &&
+        this.elapsedTime >= 5.0 &&
+        truckSpeed > 1.5 &&
         agent.role === 'home' &&
         agent.state === 'idle' &&
         lawnHouseIndex === agent.homeHouse.index
@@ -1429,9 +1488,16 @@ export class LocalsManager {
       // State machine
       if (agent.state === 'idle') {
         agent.angerLevel = Math.max(0, agent.angerLevel - 6 * clampedDt);
-        this.updateIdle(agent, clampedDt);
+        this.updateIdle(agent, clampedDt, movedSpeed);
       } else if (agent.state === 'annoyed') {
-        this.updateAnnoyed(agent, clampedDt, activeTargetPos, targetingPlayer, isPlayerHidden);
+        this.updateAnnoyed(
+          agent,
+          clampedDt,
+          activeTargetPos,
+          targetingPlayer,
+          isPlayerHidden,
+          movedSpeed
+        );
       } else if (agent.state === 'grabbed') {
         this.updateGrabbed(agent, clampedDt);
       } else if (agent.state === 'tumbled') {
@@ -1644,20 +1710,20 @@ export class LocalsManager {
 
   private animateLegsFromSpeed(
     agent: LocalAgent,
-    actualSpeed: number,
+    movedSpeed: number,
     dt: number,
     freq: number,
     amp: number
   ): void {
     const { rig } = agent;
-    if (actualSpeed < 0.28) {
-      const legDamp = Math.exp(-12 * dt);
+    if (movedSpeed < 0.25) {
+      const legDamp = Math.exp(-14 * dt);
       rig.leftLegPivot.rotation.x *= legDamp;
       rig.rightLegPivot.rotation.x *= legDamp;
       if (Math.abs(rig.leftLegPivot.rotation.x) < 0.002) rig.leftLegPivot.rotation.x = 0;
       if (Math.abs(rig.rightLegPivot.rotation.x) < 0.002) rig.rightLegPivot.rotation.x = 0;
     } else {
-      const speedScale = THREE.MathUtils.clamp(actualSpeed / 1.45, 0.45, 1.3);
+      const speedScale = THREE.MathUtils.clamp(movedSpeed / 1.45, 0.45, 1.3);
       const swing = Math.sin(agent.animTime * freq) * amp * Math.min(1, speedScale);
       rig.leftLegPivot.rotation.x = swing;
       rig.rightLegPivot.rotation.x = -swing;
@@ -1668,6 +1734,7 @@ export class LocalsManager {
     const candidates = YARD_ROUTINES.filter((r) => r !== agent.routine);
     agent.routine = pickRandom(candidates);
     agent.routineTimer = 4.0 + Math.random() * 5.0;
+    agent.stuckTimer = 0;
     if (agent.routine === 'check_mail') {
       agent.mailSubPhase = 'to_kerb';
       agent.mailPauseTimer = 2.0 + Math.random() * 1.2;
@@ -1677,23 +1744,22 @@ export class LocalsManager {
     }
   }
 
-  private updateIdle(agent: LocalAgent, dt: number): void {
+  private updateIdle(agent: LocalAgent, dt: number, movedSpeed: number): void {
     const { body } = agent.entity;
     body.angularFactor.set(0, 1, 0);
     body.angularVelocity.set(0, 0, 0);
 
     if (agent.role === 'home') {
-      this.updateHomeIdle(agent, dt);
+      this.updateHomeIdle(agent, dt, movedSpeed);
     } else {
-      this.updateAmbientIdle(agent, dt);
+      this.updateAmbientIdle(agent, dt, movedSpeed);
     }
   }
 
-  private updateHomeIdle(agent: LocalAgent, dt: number): void {
+  private updateHomeIdle(agent: LocalAgent, dt: number, movedSpeed: number): void {
     const { body } = agent.entity;
     const { rig } = agent;
     const house = agent.homeHouse;
-    const preStepSpeed = Math.hypot(body.velocity.x, body.velocity.z);
     const armDamp = Math.exp(-10 * dt);
     const streetYaw = Math.atan2(-house.lotNormal.x, -house.lotNormal.z);
 
@@ -1744,6 +1810,7 @@ export class LocalsManager {
           agent.mailPauseTimer = 2.0 + Math.random() * 1.2;
         } else {
           wantsToMove = true;
+          body.wakeUp();
           const desiredYaw = Math.atan2(dx, dz);
           agent.yaw += shortestAngleDiff(agent.yaw, desiredYaw) * Math.min(1, dt * 6);
           body.velocity.x = (dx / dist) * agent.walkSpeed;
@@ -1770,6 +1837,7 @@ export class LocalsManager {
           this.pickNextHomeRoutine(agent);
         } else {
           wantsToMove = true;
+          body.wakeUp();
           const desiredYaw = Math.atan2(dx, dz);
           agent.yaw += shortestAngleDiff(agent.yaw, desiredYaw) * Math.min(1, dt * 6);
           body.velocity.x = (dx / dist) * agent.walkSpeed;
@@ -1792,6 +1860,7 @@ export class LocalsManager {
         }
       } else {
         wantsToMove = true;
+        body.wakeUp();
         const desiredYaw = Math.atan2(dx, dz);
         agent.yaw += shortestAngleDiff(agent.yaw, desiredYaw) * Math.min(1, dt * 6);
         body.velocity.x = (dx / dist) * agent.walkSpeed;
@@ -1799,19 +1868,32 @@ export class LocalsManager {
       }
     }
 
+    // If obstructed while trying to walk, skip to next waypoint/routine instead of wedging forever
+    if (wantsToMove && movedSpeed < 0.15) {
+      agent.stuckTimer += dt;
+      if (agent.stuckTimer > 3.0) {
+        agent.stuckTimer = 0;
+        if (agent.routine === 'stroll') {
+          agent.waypointIndex = (agent.waypointIndex + 1) % agent.waypoints.length;
+        } else {
+          this.pickNextHomeRoutine(agent);
+        }
+      }
+    } else {
+      agent.stuckTimer = 0;
+    }
+
     body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), agent.yaw);
 
-    // Compute actual horizontal movement speed BEFORE animating legs (fixes walking-in-place!)
-    const postSpeed = Math.hypot(body.velocity.x, body.velocity.z);
-    const actualSpeed = wantsToMove ? Math.min(preStepSpeed, postSpeed) : postSpeed;
-    this.animateLegsFromSpeed(agent, actualSpeed, dt, 6.5, 0.55);
+    // Drive legs strictly from true position-delta ground speed
+    this.animateLegsFromSpeed(agent, movedSpeed, dt, 6.5, 0.55);
 
     // Arm swing for walking routines (stroll & check_mail walking phases)
     const isRoutineWalkingPose =
       agent.routine === 'stroll' ||
       (agent.routine === 'check_mail' && agent.mailSubPhase !== 'checking');
     if (isRoutineWalkingPose) {
-      if (actualSpeed < 0.28) {
+      if (movedSpeed < 0.25) {
         rig.leftArmPivot.rotation.x *= armDamp;
         rig.rightArmPivot.rotation.x *= armDamp;
         rig.leftArmPivot.rotation.z *= armDamp;
@@ -1828,10 +1910,9 @@ export class LocalsManager {
     }
   }
 
-  private updateAmbientIdle(agent: LocalAgent, dt: number): void {
+  private updateAmbientIdle(agent: LocalAgent, dt: number, movedSpeed: number): void {
     const { body } = agent.entity;
     const { rig } = agent;
-    const preStepSpeed = Math.hypot(body.velocity.x, body.velocity.z);
     const armDamp = Math.exp(-10 * dt);
 
     const target = agent.waypoints[agent.waypointIndex];
@@ -1885,21 +1966,30 @@ export class LocalsManager {
       }
     } else {
       wantsToMove = true;
+      body.wakeUp();
       const desiredYaw = Math.atan2(dx, dz);
       agent.yaw += shortestAngleDiff(agent.yaw, desiredYaw) * Math.min(1, dt * 6);
       body.velocity.x = (dx / dist) * agent.walkSpeed;
       body.velocity.z = (dz / dist) * agent.walkSpeed;
     }
 
+    if (wantsToMove && movedSpeed < 0.15) {
+      agent.stuckTimer += dt;
+      if (agent.stuckTimer > 3.0) {
+        agent.stuckTimer = 0;
+        agent.waypointIndex = (agent.waypointIndex + 1) % agent.waypoints.length;
+      }
+    } else {
+      agent.stuckTimer = 0;
+    }
+
     body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), agent.yaw);
 
-    // Compute actual horizontal movement speed BEFORE animating legs
-    const postSpeed = Math.hypot(body.velocity.x, body.velocity.z);
-    const actualSpeed = wantsToMove ? Math.min(preStepSpeed, postSpeed) : postSpeed;
+    // Drive legs strictly from true position-delta ground speed
     const walkFreq = agent.walkSpeed > 1.8 ? 8.2 : 6.4;
-    this.animateLegsFromSpeed(agent, actualSpeed, dt, walkFreq, 0.55);
+    this.animateLegsFromSpeed(agent, movedSpeed, dt, walkFreq, 0.55);
 
-    if (actualSpeed < 0.28) {
+    if (movedSpeed < 0.25) {
       rig.leftArmPivot.rotation.x *= armDamp;
       rig.leftArmPivot.rotation.z *= armDamp;
       if (isChatting) {
@@ -1926,14 +2016,13 @@ export class LocalsManager {
     dt: number,
     targetPos: THREE.Vector3,
     isTargetingOnFoot: boolean,
-    isPlayerHidden: boolean
+    isPlayerHidden: boolean,
+    movedSpeed: number
   ): void {
     const { body } = agent.entity;
     const { rig } = agent;
     body.angularFactor.set(0, 1, 0);
     body.angularVelocity.set(0, 0, 0);
-
-    const preStepSpeed = Math.hypot(body.velocity.x, body.velocity.z);
 
     // When on-foot player is hidden, anger drains 3x faster so stealth behind houses/bushes works!
     agent.angerTimer -= isPlayerHidden ? dt * 3.0 : dt;
@@ -1961,8 +2050,7 @@ export class LocalsManager {
       agent.throwWindup = 0;
       agent.throwFollowThrough = 0;
 
-      const actualSpeed = Math.hypot(body.velocity.x, body.velocity.z);
-      this.animateLegsFromSpeed(agent, actualSpeed, dt, 10, 0.7);
+      this.animateLegsFromSpeed(agent, movedSpeed, dt, 10, 0.7);
 
       const armDamp = Math.exp(-8 * dt);
       rig.leftArmPivot.rotation.x *= armDamp;
@@ -2044,6 +2132,7 @@ export class LocalsManager {
     const stopDist = isTargetingOnFoot ? 1.55 : 4.6;
     const wantsToStomp = dist > stopDist && agent.throwWindup <= 0;
     if (wantsToStomp) {
+      body.wakeUp();
       const speed = agent.persona.isPolice ? 3.7 : 3.35;
       body.velocity.x = (dx / dist) * speed;
       body.velocity.z = (dz / dist) * speed;
@@ -2066,12 +2155,10 @@ export class LocalsManager {
       }
     }
 
-    // Compute actual horizontal speed BEFORE animating legs so stopped/blocked locals never walk in place
-    const postSpeed = Math.hypot(body.velocity.x, body.velocity.z);
-    const actualSpeed = wantsToStomp ? Math.min(preStepSpeed, postSpeed) : postSpeed;
-    this.animateLegsFromSpeed(agent, actualSpeed, dt, 13, 0.85);
+    // Drive legs strictly from true position-delta ground speed
+    this.animateLegsFromSpeed(agent, movedSpeed, dt, 13, 0.85);
 
-    const stompArmSwing = actualSpeed >= 0.28 ? Math.sin(agent.animTime * 13) * 0.85 : 0;
+    const stompArmSwing = movedSpeed >= 0.25 ? Math.sin(agent.animTime * 13) * 0.85 : 0;
     rig.leftArmPivot.rotation.x = -stompArmSwing * 0.6;
     rig.leftArmPivot.rotation.z = -0.25;
 
@@ -2144,6 +2231,9 @@ export class LocalsManager {
       agent.angerTimer = 14.0;
       agent.angerLevel = Math.min(100, Math.max(agent.angerLevel + 35, 65));
       agent.annoyedElapsed = 1.2;
+      body.material = this.localWalkMaterial;
+      body.linearDamping = 0.08;
+      body.wakeUp();
       body.angularFactor.set(0, 1, 0);
       body.angularVelocity.set(0, 0, 0);
       body.velocity.set(0, 1.8, 0);

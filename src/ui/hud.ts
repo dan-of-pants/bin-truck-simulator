@@ -3,6 +3,7 @@ import type {
   GameHudState,
   HopperManifest,
   MinimapState,
+  NeighborhoodId,
   ShiftObjective,
   ShiftSummaryData,
   SpeechBubbleSource,
@@ -12,7 +13,7 @@ import type {
   UpgradeShopModalData,
   WorldPopupSource,
 } from '../types';
-import { UPGRADE_CATALOG } from '../game/progression';
+import { NEIGHBORHOOD_CATALOG, UPGRADE_CATALOG } from '../game/progression';
 
 export interface HudCallbacks {
   onToggleMute?: () => void;
@@ -23,6 +24,7 @@ export interface HudCallbacks {
   onTipContinueShift?: () => void;
   onTipEndShift?: () => void;
   onBuyUpgrade?: (upgradeId: UpgradeId) => void;
+  onSelectNeighborhood?: (id: NeighborhoodId) => void;
   onSaveProgress?: () => void;
   onResetSave?: () => void;
   onStartNextShift?: () => void;
@@ -67,16 +69,20 @@ function getComboSpiceLabel(comboCount: number): string {
   return '';
 }
 
-function getTimeOfDayPillText(mode: TimeOfDayMode): string {
-  switch (mode) {
-    case 'sunset':
-      return '🌅 Sunset [T]';
-    case 'night':
-      return '🌙 Night [T]';
-    case 'day':
-    default:
-      return '☀️ Day [T]';
+function getTimeOfDayPillText(
+  mode: TimeOfDayMode,
+  clockLabel: string,
+  tipClosedForNight: boolean,
+): string {
+  const clock = clockLabel && clockLabel.trim().length > 0 ? clockLabel.trim() : null;
+  if (mode === 'night') {
+    const base = clock ? `🌙 ${clock}` : '🌙 Night';
+    return tipClosedForNight ? `${base} • TIP CLOSED` : `${base} [T]`;
   }
+  if (mode === 'sunset') {
+    return clock ? `🌅 ${clock} [T]` : '🌅 Sunset [T]';
+  }
+  return clock ? `☀️ ${clock} [T]` : '☀️ Day [T]';
 }
 
 const HUD_CSS = `
@@ -433,6 +439,12 @@ const HUD_CSS = `
   color: #e0e7ff;
 }
 
+.bts-time-pill.tip-closed {
+  border-color: #f59e0b;
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 12px rgba(245, 158, 11, 0.72);
+  color: #fef08a;
+}
+
 .bts-bloom-pill {
   pointer-events: auto;
   cursor: pointer;
@@ -680,6 +692,63 @@ const HUD_CSS = `
 
 .bts-police-banner.visible {
   display: inline-flex;
+}
+
+/* Flashing Red/Blue Arrest Pull-Out Progress Bar */
+.bts-arrest-card {
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  width: min(390px, 86vw);
+  padding: 9px 14px 10px;
+  border-radius: 15px;
+  border: 3px solid #1b1f2a;
+  color: #ffffff;
+  text-align: center;
+  text-shadow: 1.5px 1.5px 0 #0f172a;
+  animation: bts-police-siren-flash 0.42s linear infinite;
+}
+
+.bts-arrest-card.visible {
+  display: flex;
+}
+
+.bts-arrest-title {
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.bts-arrest-track {
+  position: relative;
+  height: 16px;
+  width: 100%;
+  border-radius: 999px;
+  border: 2.5px solid #1b1f2a;
+  background: rgba(15, 23, 42, 0.78);
+  overflow: hidden;
+}
+
+.bts-arrest-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #fde047 0%, #fb923c 45%, #ef4444 100%);
+  transition: width 0.06s linear;
+}
+
+.bts-arrest-pct {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10.5px;
+  font-weight: 900;
+  color: #ffffff;
+  text-shadow: 1px 1px 0 #0f172a;
+  font-variant-numeric: tabular-nums;
 }
 
 @keyframes bts-police-siren-flash {
@@ -1078,6 +1147,31 @@ const HUD_CSS = `
   display: inline-flex;
 }
 
+.bts-radio-drop-pill {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 3px solid #1b1f2a;
+  background: linear-gradient(135deg, #22d3ee 0%, #fde047 100%);
+  color: #082f49;
+  font-size: 12.5px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  box-shadow: 3px 3px 0 #1b1f2a, 0 0 12px rgba(34, 211, 238, 0.65);
+}
+
+.bts-radio-drop-pill.visible {
+  display: inline-flex;
+}
+
+.bts-radio-drop-pill.cooling {
+  background: linear-gradient(180deg, #e2e8f0 0%, #cbd5e1 100%);
+  color: #475569;
+  box-shadow: 3px 3px 0 #1b1f2a;
+}
+
 .bts-controls-strip {
   display: flex;
   flex-wrap: wrap;
@@ -1185,6 +1279,13 @@ const HUD_CSS = `
 .bts-context-prompt.mode-enter-truck {
   background: linear-gradient(180deg, #86efac 0%, #4ade80 100%);
   color: #052e16;
+  animation: bts-pulse-prompt 1.05s ease-in-out infinite;
+}
+
+.bts-context-prompt.mode-jail {
+  background: linear-gradient(135deg, #fde047 0%, #f97316 100%);
+  color: #1b1f2a;
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 16px rgba(249, 115, 22, 0.72);
   animation: bts-pulse-prompt 1.05s ease-in-out infinite;
 }
 
@@ -1429,6 +1530,38 @@ const HUD_CSS = `
 .bts-hopper-card {
   padding: 10px 12px;
   background: #ffffff;
+}
+
+.bts-jetpack-card {
+  display: none;
+  padding: 9px 12px;
+  background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%);
+  color: #f8fafc;
+}
+
+.bts-jetpack-card.visible {
+  display: block;
+}
+
+.bts-jetpack-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-size: 11.5px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #67e8f9;
+}
+
+.bts-jetpack-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #06b6d4 0%, #38bdf8 45%, #fb923c 80%, #fde047 100%);
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.75);
+  transition: width 0.06s linear;
 }
 
 .bts-hopper-header {
@@ -1781,6 +1914,24 @@ const HUD_CSS = `
   color: #166534;
 }
 
+.bts-tip-night-banner {
+  display: none;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 3px solid #1b1f2a;
+  background: linear-gradient(135deg, #1e1b4b 0%, #312e81 65%, #7c2d12 100%);
+  color: #fef08a;
+  font-size: 13.5px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  text-align: center;
+  box-shadow: 3px 3px 0 #1b1f2a;
+}
+
+.bts-tip-night-banner.visible {
+  display: block;
+}
+
 .bts-tip-actions {
   display: flex;
   flex-direction: column;
@@ -2061,6 +2212,148 @@ const HUD_CSS = `
   font-size: 15.5px;
   padding: 12px 18px;
 }
+
+/* Garage Status Banners & Neighbourhood Picker */
+.bts-shop-banner-alert {
+  display: none;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 3px solid #1b1f2a;
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  text-align: center;
+  box-shadow: 3px 3px 0 #1b1f2a;
+}
+
+.bts-shop-banner-alert.visible {
+  display: block;
+}
+
+.bts-shop-banner-alert.arrested {
+  background: linear-gradient(135deg, #dc2626 0%, #ef4444 100%);
+  color: #ffffff;
+  text-shadow: 1.5px 1.5px 0 #1b1f2a;
+}
+
+.bts-shop-banner-alert.unlocked {
+  background: linear-gradient(135deg, #fde047 0%, #fbbf24 55%, #f59e0b 100%);
+  color: #451a03;
+  box-shadow: 3px 3px 0 #1b1f2a, 0 0 16px rgba(250, 204, 21, 0.72);
+}
+
+.bts-neighborhood-section {
+  display: none;
+  padding: 12px 18px 13px;
+  border-top: 3px solid #1b1f2a;
+  background: #fef9c3;
+  flex-shrink: 0;
+}
+
+.bts-neighborhood-section.visible {
+  display: block;
+}
+
+.bts-neighborhood-heading {
+  font-size: 11.5px;
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: #713f12;
+  margin-bottom: 8px;
+}
+
+.bts-neighborhood-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.bts-neighborhood-card {
+  pointer-events: auto;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 13px;
+  border: 3px solid #1b1f2a;
+  background: #ffffff;
+  color: #1b1f2a;
+  text-align: left;
+  box-shadow: 3px 3px 0 #1b1f2a;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, background 0.14s ease;
+}
+
+.bts-neighborhood-card:hover:not(:disabled) {
+  background: #f0fdf4;
+}
+
+.bts-neighborhood-card.selected {
+  background: linear-gradient(180deg, #dcfce7 0%, #bbf7d0 100%);
+  border-color: #15803d;
+  box-shadow: 3px 3px 0 #1b1f2a, 0 0 12px rgba(34, 197, 94, 0.55);
+}
+
+.bts-neighborhood-badge {
+  font-size: 24px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.bts-neighborhood-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.bts-neighborhood-name-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.bts-neighborhood-name {
+  font-size: 13.5px;
+  font-weight: 900;
+  color: #1b1f2a;
+}
+
+.bts-neighborhood-active-tag {
+  display: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 2px solid #1b1f2a;
+  background: #22c55e;
+  color: #052e16;
+  font-size: 10px;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+.bts-neighborhood-card.selected .bts-neighborhood-active-tag {
+  display: inline-block;
+}
+
+.bts-neighborhood-sub {
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #475569;
+  line-height: 1.25;
+}
+
+/* Crisp High-Contrast Gamepad / Keyboard Modal Focus Ring */
+.bts-gp-focus {
+  outline: 4px solid #facc15 !important;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px #1b1f2a, 0 0 18px 4px rgba(250, 204, 21, 0.95) !important;
+  transform: scale(1.03);
+  position: relative;
+  z-index: 2;
+}
 `;
 
 export class HudOverlay {
@@ -2091,6 +2384,9 @@ export class HudOverlay {
   // Top-center elements
   private readonly audioBannerEl: HTMLDivElement;
   private readonly policeBannerEl: HTMLDivElement;
+  private readonly arrestCardEl: HTMLDivElement;
+  private readonly arrestFillEl: HTMLDivElement;
+  private readonly arrestPctEl: HTMLSpanElement;
   private readonly comboCardEl: HTMLDivElement;
   private readonly comboTitleEl: HTMLSpanElement;
   private readonly comboSpiceEl: HTMLSpanElement;
@@ -2107,6 +2403,7 @@ export class HudOverlay {
   private readonly minimapCanvas: HTMLCanvasElement;
   private readonly minimapCtx: CanvasRenderingContext2D | null;
   private readonly gamepadPillEl: HTMLDivElement;
+  private readonly radioDropPillEl: HTMLDivElement;
   private readonly controlsStripEl: HTMLDivElement;
 
   // Bottom-center context prompt
@@ -2121,6 +2418,10 @@ export class HudOverlay {
   private readonly boostLabelEl: HTMLSpanElement;
   private readonly boostPctEl: HTMLSpanElement;
   private readonly boostFillEl: HTMLDivElement;
+  private readonly jetpackCardEl: HTMLDivElement;
+  private readonly jetpackLabelEl: HTMLSpanElement;
+  private readonly jetpackPctEl: HTMLSpanElement;
+  private readonly jetpackFillEl: HTMLDivElement;
   private readonly manifestPillEl: HTMLDivElement;
   private readonly hopperPctEl: HTMLSpanElement;
   private readonly hopperFillEl: HTMLDivElement;
@@ -2137,10 +2438,12 @@ export class HudOverlay {
   private readonly modalLocalsEl: HTMLDivElement;
   private readonly modalPropsEl: HTMLDivElement;
   private readonly modalStructuresEl: HTMLDivElement;
+  private readonly summaryChaosBtn: HTMLButtonElement;
 
   // Tip Zone Dump Summary modal elements
   private readonly tipBackdropEl: HTMLDivElement;
   private readonly tipSubtitleEl: HTMLSpanElement;
+  private readonly tipNightBannerEl: HTMLDivElement;
   private readonly tipBinsTitleEl: HTMLDivElement;
   private readonly tipProgressFillEl: HTMLDivElement;
   private readonly tipProgressPctEl: HTMLSpanElement;
@@ -2152,13 +2455,20 @@ export class HudOverlay {
   private readonly tipPrimaryBtn: HTMLButtonElement;
   private readonly tipSecondaryBtn: HTMLButtonElement;
   private currentTipAllBins = false;
+  private currentTipClosedForNight = false;
 
   // Between-Shifts Garage & Upgrade Shop modal elements
   private readonly shopBackdropEl: HTMLDivElement;
   private readonly shopTitleEl: HTMLHeadingElement;
   private readonly shopBankCashEl: HTMLSpanElement;
   private readonly shopEarnedEl: HTMLSpanElement;
+  private readonly shopArrestedBannerEl: HTMLDivElement;
+  private readonly shopUnlockBannerEl: HTMLDivElement;
+  private readonly shopNeighborhoodSectionEl: HTMLDivElement;
+  private readonly shopNeighborhoodBtns = new Map<NeighborhoodId, HTMLButtonElement>();
   private readonly shopSaveBtn: HTMLButtonElement;
+  private readonly shopResetBtn: HTMLButtonElement;
+  private readonly shopNextShiftBtn: HTMLButtonElement;
   private readonly shopUpgradeCards = new Map<
     UpgradeId,
     {
@@ -2168,6 +2478,11 @@ export class HudOverlay {
       buyBtn: HTMLButtonElement;
     }
   >();
+
+  // Modal gamepad/keyboard focus state
+  private activeModalKind: 'tip' | 'shop' | 'summary' | null = null;
+  private modalFocusIndex = 0;
+  private focusedModalBtn: HTMLButtonElement | null = null;
 
   // Cached state to avoid unnecessary DOM work at 60fps
   private lastCash = 0;
@@ -2182,12 +2497,15 @@ export class HudOverlay {
   private lastIsMechMode = false;
   private lastBoostLevel = -1;
   private lastIsBoosting = false;
+  private lastJetpackSig = '';
+  private lastRadioDropSig = '';
+  private lastArrestSig = '';
   private lastHopperFill = -1;
   private lastCompactedFloor = -1;
   private lastCompactAlertMode = '';
   private lastComboCount = 0;
   private lastComboTimerPct = -1;
-  private lastTimeOfDay: TimeOfDayMode | null = null;
+  private lastTimePillSig = '';
   private lastBloomEnabled: boolean | null = null;
   private lastMinimapDrawMs = 0;
   private lastMinimapVisible = false;
@@ -2344,6 +2662,21 @@ export class HudOverlay {
     this.policeBannerEl = document.createElement('div');
     this.policeBannerEl.className = 'bts-police-banner';
 
+    this.arrestCardEl = document.createElement('div');
+    this.arrestCardEl.className = 'bts-arrest-card';
+    const arrestTitle = document.createElement('div');
+    arrestTitle.className = 'bts-arrest-title';
+    arrestTitle.textContent = '🚨 POLICE PULLING YOU OUT! DRIVE AWAY!';
+    const arrestTrack = document.createElement('div');
+    arrestTrack.className = 'bts-arrest-track';
+    this.arrestFillEl = document.createElement('div');
+    this.arrestFillEl.className = 'bts-arrest-fill';
+    this.arrestPctEl = document.createElement('span');
+    this.arrestPctEl.className = 'bts-arrest-pct';
+    this.arrestPctEl.textContent = '0%';
+    arrestTrack.append(this.arrestFillEl, this.arrestPctEl);
+    this.arrestCardEl.append(arrestTitle, arrestTrack);
+
     this.comboCardEl = document.createElement('div');
     this.comboCardEl.className = 'bts-combo-card';
     const comboHeader = document.createElement('div');
@@ -2368,6 +2701,7 @@ export class HudOverlay {
     topCenter.append(
       this.audioBannerEl,
       this.policeBannerEl,
+      this.arrestCardEl,
       this.comboCardEl,
       this.toastStackEl,
     );
@@ -2427,11 +2761,20 @@ export class HudOverlay {
     this.gamepadPillEl.className = 'bts-gamepad-pill';
     this.gamepadPillEl.textContent = '🎮 CONTROLLER';
 
+    this.radioDropPillEl = document.createElement('div');
+    this.radioDropPillEl.className = 'bts-radio-drop-pill';
+    this.radioDropPillEl.textContent = '📡 [R] RADIO SKY-DROP TRUCK!';
+
     this.controlsStripEl = document.createElement('div');
     this.controlsStripEl.className = 'bts-controls-strip';
     this.renderControlsStrip(false, false);
 
-    bottomLeft.append(this.minimapCardEl, this.gamepadPillEl, this.controlsStripEl);
+    bottomLeft.append(
+      this.minimapCardEl,
+      this.radioDropPillEl,
+      this.gamepadPillEl,
+      this.controlsStripEl,
+    );
     this.container.appendChild(bottomLeft);
 
     // 6. Bottom-Center: Context Prompt
@@ -2497,6 +2840,23 @@ export class HudOverlay {
     this.manifestPillEl = document.createElement('div');
     this.manifestPillEl.className = 'bts-manifest-pill';
 
+    this.jetpackCardEl = document.createElement('div');
+    this.jetpackCardEl.className = 'bts-card bts-jetpack-card';
+    const jetpackHeader = document.createElement('div');
+    jetpackHeader.className = 'bts-jetpack-header';
+    this.jetpackLabelEl = document.createElement('span');
+    this.jetpackLabelEl.textContent = '🚀 MECH JETPACK [F]';
+    this.jetpackPctEl = document.createElement('span');
+    this.jetpackPctEl.className = 'bts-hopper-pct';
+    this.jetpackPctEl.textContent = '100%';
+    jetpackHeader.append(this.jetpackLabelEl, this.jetpackPctEl);
+    const jetpackTrack = document.createElement('div');
+    jetpackTrack.className = 'bts-boost-track';
+    this.jetpackFillEl = document.createElement('div');
+    this.jetpackFillEl.className = 'bts-jetpack-fill';
+    jetpackTrack.appendChild(this.jetpackFillEl);
+    this.jetpackCardEl.append(jetpackHeader, jetpackTrack);
+
     const hopperCard = document.createElement('div');
     hopperCard.className = 'bts-card bts-hopper-card';
 
@@ -2523,7 +2883,7 @@ export class HudOverlay {
     this.compactAlertEl.textContent = 'PRESS R TO COMPACT!';
 
     hopperCard.append(hopperHeader, hopperTrack, this.compactAlertEl);
-    bottomRight.append(speedBoostRow, this.manifestPillEl, hopperCard);
+    bottomRight.append(speedBoostRow, this.jetpackCardEl, this.manifestPillEl, hopperCard);
     this.container.appendChild(bottomRight);
 
     // 8. End-of-Shift Summary Modal
@@ -2575,11 +2935,11 @@ export class HudOverlay {
     const modalActions = document.createElement('div');
     modalActions.className = 'bts-modal-actions';
 
-    const chaosBtn = document.createElement('button');
-    chaosBtn.type = 'button';
-    chaosBtn.className = 'bts-btn bts-btn-chaos';
-    chaosBtn.textContent = 'Keep Causing Chaos';
-    chaosBtn.addEventListener('click', () => {
+    this.summaryChaosBtn = document.createElement('button');
+    this.summaryChaosBtn.type = 'button';
+    this.summaryChaosBtn.className = 'bts-btn bts-btn-chaos';
+    this.summaryChaosBtn.textContent = 'Keep Causing Chaos';
+    this.summaryChaosBtn.addEventListener('click', () => {
       this.callbacks.onContinueShift?.();
     });
 
@@ -2591,7 +2951,7 @@ export class HudOverlay {
       this.callbacks.onRestartShift?.();
     });
 
-    modalActions.append(chaosBtn, restartBtn);
+    modalActions.append(this.summaryChaosBtn, restartBtn);
     modalBody.append(receiptRows, statsGrid, modalActions);
     modalCard.append(modalBanner, modalBody);
     this.modalBackdropEl.appendChild(modalCard);
@@ -2616,6 +2976,11 @@ export class HudOverlay {
 
     const tipBody = document.createElement('div');
     tipBody.className = 'bts-modal-body';
+
+    this.tipNightBannerEl = document.createElement('div');
+    this.tipNightBannerEl.className = 'bts-tip-night-banner';
+    this.tipNightBannerEl.textContent =
+      '🌙 TIP CLOSED FOR NIGHT — Final Drop-Off Only! Shift Must End.';
 
     const tipProgressCard = document.createElement('div');
     tipProgressCard.className = 'bts-tip-progress-card';
@@ -2656,7 +3021,7 @@ export class HudOverlay {
     this.tipPrimaryBtn.className = 'bts-btn bts-btn-primary-green';
     this.tipPrimaryBtn.textContent = '🚚 Continue Shift (Collect Remaining Bins)';
     this.tipPrimaryBtn.addEventListener('click', () => {
-      if (this.currentTipAllBins) {
+      if (this.currentTipClosedForNight || this.currentTipAllBins) {
         this.callbacks.onTipEndShift?.();
       } else {
         this.callbacks.onTipContinueShift?.();
@@ -2668,6 +3033,9 @@ export class HudOverlay {
     this.tipSecondaryBtn.className = 'bts-btn bts-btn-muted';
     this.tipSecondaryBtn.textContent = 'End Shift Early ($0)';
     this.tipSecondaryBtn.addEventListener('click', () => {
+      if (this.currentTipClosedForNight) {
+        return;
+      }
       if (this.currentTipAllBins) {
         this.callbacks.onTipContinueShift?.();
       } else {
@@ -2676,7 +3044,13 @@ export class HudOverlay {
     });
 
     tipActions.append(this.tipPrimaryBtn, this.tipSecondaryBtn);
-    tipBody.append(tipProgressCard, tipPayRows, this.tipPayNoteEl, tipActions);
+    tipBody.append(
+      this.tipNightBannerEl,
+      tipProgressCard,
+      tipPayRows,
+      this.tipPayNoteEl,
+      tipActions,
+    );
     tipCard.append(tipBanner, tipBody);
     this.tipBackdropEl.appendChild(tipCard);
     this.container.appendChild(this.tipBackdropEl);
@@ -2707,6 +3081,19 @@ export class HudOverlay {
 
     const shopBody = document.createElement('div');
     shopBody.className = 'bts-shop-body';
+
+    this.shopArrestedBannerEl = document.createElement('div');
+    this.shopArrestedBannerEl.className = 'bts-shop-banner-alert arrested';
+    this.shopArrestedBannerEl.textContent =
+      "🚓 BUSTED! Shift Ended Early — You'll Start Next Shift in Jail!";
+
+    this.shopUnlockBannerEl = document.createElement('div');
+    this.shopUnlockBannerEl.className = 'bts-shop-banner-alert unlocked';
+    this.shopUnlockBannerEl.textContent =
+      '🏖️ NEW NEIGHBOURHOOD UNLOCKED: BAYSIDE HEIGHTS!';
+
+    shopBody.append(this.shopArrestedBannerEl, this.shopUnlockBannerEl);
+
     const shopGrid = document.createElement('div');
     shopGrid.className = 'bts-shop-grid';
 
@@ -2755,6 +3142,51 @@ export class HudOverlay {
 
     shopBody.appendChild(shopGrid);
 
+    // Neighbourhood Selector (visible whenever > 1 neighbourhood is unlocked)
+    this.shopNeighborhoodSectionEl = document.createElement('div');
+    this.shopNeighborhoodSectionEl.className = 'bts-neighborhood-section';
+    const neighborhoodHeading = document.createElement('div');
+    neighborhoodHeading.className = 'bts-neighborhood-heading';
+    neighborhoodHeading.textContent = '🗺️ Select Next Shift Neighbourhood';
+    const neighborhoodGrid = document.createElement('div');
+    neighborhoodGrid.className = 'bts-neighborhood-grid';
+
+    for (const def of NEIGHBORHOOD_CATALOG) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'bts-neighborhood-card';
+      btn.addEventListener('click', () => {
+        this.callbacks.onSelectNeighborhood?.(def.id);
+      });
+
+      const badge = document.createElement('span');
+      badge.className = 'bts-neighborhood-badge';
+      badge.textContent = def.badge;
+
+      const info = document.createElement('div');
+      info.className = 'bts-neighborhood-info';
+      const nameRow = document.createElement('div');
+      nameRow.className = 'bts-neighborhood-name-row';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'bts-neighborhood-name';
+      nameEl.textContent = def.name;
+      const activeTag = document.createElement('span');
+      activeTag.className = 'bts-neighborhood-active-tag';
+      activeTag.textContent = '✓ SELECTED';
+      nameRow.append(nameEl, activeTag);
+
+      const subEl = document.createElement('div');
+      subEl.className = 'bts-neighborhood-sub';
+      subEl.textContent = def.subtitle;
+
+      info.append(nameRow, subEl);
+      btn.append(badge, info);
+      neighborhoodGrid.appendChild(btn);
+      this.shopNeighborhoodBtns.set(def.id, btn);
+    }
+
+    this.shopNeighborhoodSectionEl.append(neighborhoodHeading, neighborhoodGrid);
+
     const shopFooter = document.createElement('div');
     shopFooter.className = 'bts-shop-footer';
     const footerLeft = document.createElement('div');
@@ -2768,26 +3200,26 @@ export class HudOverlay {
       this.callbacks.onSaveProgress?.();
     });
 
-    const shopResetBtn = document.createElement('button');
-    shopResetBtn.type = 'button';
-    shopResetBtn.className = 'bts-btn bts-btn-reset';
-    shopResetBtn.textContent = '🗑 Reset Save';
-    shopResetBtn.addEventListener('click', () => {
+    this.shopResetBtn = document.createElement('button');
+    this.shopResetBtn.type = 'button';
+    this.shopResetBtn.className = 'bts-btn bts-btn-reset';
+    this.shopResetBtn.textContent = '🗑 Reset Save';
+    this.shopResetBtn.addEventListener('click', () => {
       this.callbacks.onResetSave?.();
     });
 
-    footerLeft.append(this.shopSaveBtn, shopResetBtn);
+    footerLeft.append(this.shopSaveBtn, this.shopResetBtn);
 
-    const shopNextShiftBtn = document.createElement('button');
-    shopNextShiftBtn.type = 'button';
-    shopNextShiftBtn.className = 'bts-btn bts-btn-next-shift';
-    shopNextShiftBtn.textContent = '🚚 Start Next Shift';
-    shopNextShiftBtn.addEventListener('click', () => {
+    this.shopNextShiftBtn = document.createElement('button');
+    this.shopNextShiftBtn.type = 'button';
+    this.shopNextShiftBtn.className = 'bts-btn bts-btn-next-shift';
+    this.shopNextShiftBtn.textContent = '🚚 Start Next Shift';
+    this.shopNextShiftBtn.addEventListener('click', () => {
       this.callbacks.onStartNextShift?.();
     });
 
-    shopFooter.append(footerLeft, shopNextShiftBtn);
-    shopCard.append(shopBanner, shopBody, shopFooter);
+    shopFooter.append(footerLeft, this.shopNextShiftBtn);
+    shopCard.append(shopBanner, shopBody, this.shopNeighborhoodSectionEl, shopFooter);
     this.shopBackdropEl.appendChild(shopCard);
     this.container.appendChild(this.shopBackdropEl);
 
@@ -2826,10 +3258,17 @@ export class HudOverlay {
       this.muteBtn.setAttribute('aria-label', state.audioMuted ? 'Unmute audio' : 'Mute audio');
     }
 
-    if (state.timeOfDay !== this.lastTimeOfDay) {
-      this.lastTimeOfDay = state.timeOfDay;
-      this.timePillBtn.textContent = getTimeOfDayPillText(state.timeOfDay);
-      this.timePillBtn.className = `bts-time-pill mode-${state.timeOfDay}`;
+    const timePillSig = `${state.timeOfDay}|${state.shiftClockLabel}|${state.tipClosedForNight ? 1 : 0}`;
+    if (timePillSig !== this.lastTimePillSig) {
+      this.lastTimePillSig = timePillSig;
+      this.timePillBtn.textContent = getTimeOfDayPillText(
+        state.timeOfDay,
+        state.shiftClockLabel,
+        state.tipClosedForNight,
+      );
+      this.timePillBtn.className = state.tipClosedForNight
+        ? `bts-time-pill mode-${state.timeOfDay} tip-closed`
+        : `bts-time-pill mode-${state.timeOfDay}`;
     }
 
     if (state.bloomEnabled !== this.lastBloomEnabled) {
@@ -2885,6 +3324,43 @@ export class HudOverlay {
       this.boostCardEl.classList.toggle('boosting', state.isBoosting);
     }
 
+    // 4b. Mech Jetpack Fuel Bar (when in Mech mode with Jetpack unlocked)
+    const showJetpack = state.isMechMode && state.mechJetpackUnlocked;
+    const jpFuel = Math.max(0, Math.min(100, Math.round(state.mechJetpackFuel)));
+    const jpSig = showJetpack ? `1|${jpFuel}|${state.gamepadConnected ? 1 : 0}` : '0';
+    if (jpSig !== this.lastJetpackSig) {
+      this.lastJetpackSig = jpSig;
+      this.jetpackCardEl.classList.toggle('visible', showJetpack);
+      if (showJetpack) {
+        this.jetpackLabelEl.textContent = state.gamepadConnected
+          ? '🚀 MECH JETPACK [LB]'
+          : '🚀 MECH JETPACK [F]';
+        this.jetpackPctEl.textContent = `${jpFuel}%`;
+        this.jetpackFillEl.style.width = `${jpFuel}%`;
+      }
+    }
+
+    // 4c. On-Foot Radio Sky-Drop Hint Pill
+    const showRadioDrop = state.isOnFoot && state.radioDropUnlocked;
+    const dropCooldownSec = Math.ceil(Math.max(0, state.radioDropCooldown));
+    const dropSig = showRadioDrop
+      ? `1|${dropCooldownSec}|${state.gamepadConnected ? 1 : 0}`
+      : '0';
+    if (dropSig !== this.lastRadioDropSig) {
+      this.lastRadioDropSig = dropSig;
+      this.radioDropPillEl.classList.toggle('visible', showRadioDrop);
+      if (showRadioDrop) {
+        if (dropCooldownSec > 0) {
+          this.radioDropPillEl.classList.add('cooling');
+          this.radioDropPillEl.textContent = `📡 SKY-DROP COOLING: ${dropCooldownSec}s`;
+        } else {
+          const dropKey = state.gamepadConnected ? 'B' : 'R';
+          this.radioDropPillEl.classList.remove('cooling');
+          this.radioDropPillEl.textContent = `📡 [${dropKey}] RADIO SKY-DROP TRUCK!`;
+        }
+      }
+    }
+
     // 5. Hopper manifest pill + fill gauge + compacted solid floor layer
     this.updateHopperManifest(state.hopperManifest);
 
@@ -2928,7 +3404,7 @@ export class HudOverlay {
       }
     }
 
-    // 6. Police Pursuit Banner & Live Chaos Combo Meter
+    // 6. Police Pursuit Banner, Arrest Pull-Out Progress Bar & Live Chaos Combo Meter
     const policeSig = state.policeActive ? `1:${state.policeCount}` : '0';
     if (policeSig !== this.lastPoliceBannerSig) {
       this.lastPoliceBannerSig = policeSig;
@@ -2937,6 +3413,18 @@ export class HudOverlay {
         this.policeBannerEl.classList.add('visible');
       } else {
         this.policeBannerEl.classList.remove('visible');
+      }
+    }
+
+    const showArrest = state.policeArrestProgress > 0.02;
+    const arrestPct = Math.max(0, Math.min(100, Math.round(state.policeArrestProgress * 100)));
+    const arrestSig = showArrest ? `1|${arrestPct}` : '0';
+    if (arrestSig !== this.lastArrestSig) {
+      this.lastArrestSig = arrestSig;
+      this.arrestCardEl.classList.toggle('visible', showArrest);
+      if (showArrest) {
+        this.arrestFillEl.style.width = `${arrestPct}%`;
+        this.arrestPctEl.textContent = `${arrestPct}%`;
       }
     }
 
@@ -3185,6 +3673,66 @@ export class HudOverlay {
     this.checklistCollapsed = !this.checklistCollapsed;
     this.clipboardEl.classList.toggle('collapsed', this.checklistCollapsed);
     this.checklistToggleLabelEl.textContent = this.checklistCollapsed ? 'TAB ▸' : 'TAB ▾';
+  }
+
+  public handleModalGamepad(
+    navX: number,
+    navY: number,
+    confirmPressed: boolean,
+    cancelPressed: boolean,
+  ): void {
+    const activeKind = this.getActiveModalKind();
+    if (!activeKind) {
+      this.clearModalFocus();
+      return;
+    }
+
+    const buttons = this.getEnabledModalButtons(activeKind);
+    if (buttons.length === 0) {
+      this.clearModalFocus();
+      return;
+    }
+
+    if (this.activeModalKind !== activeKind) {
+      this.activeModalKind = activeKind;
+      this.modalFocusIndex = 0;
+    } else if (this.modalFocusIndex >= buttons.length) {
+      this.modalFocusIndex = buttons.length - 1;
+    } else if (this.modalFocusIndex < 0) {
+      this.modalFocusIndex = 0;
+    }
+
+    const step = navX !== 0 ? Math.sign(navX) : navY !== 0 ? Math.sign(navY) : 0;
+    if (step !== 0) {
+      this.modalFocusIndex = (this.modalFocusIndex + step + buttons.length) % buttons.length;
+    }
+
+    this.applyModalFocus(buttons[this.modalFocusIndex]);
+
+    if (confirmPressed) {
+      buttons[this.modalFocusIndex]?.click();
+      return;
+    }
+
+    if (cancelPressed) {
+      if (activeKind === 'tip') {
+        if (!this.currentTipClosedForNight) {
+          if (this.currentTipAllBins && this.tipSecondaryBtn.style.display !== 'none') {
+            this.tipSecondaryBtn.click();
+          } else if (!this.currentTipAllBins && !this.tipPrimaryBtn.disabled) {
+            this.tipPrimaryBtn.click();
+          }
+        }
+      } else if (activeKind === 'shop') {
+        if (!this.shopNextShiftBtn.disabled) {
+          this.shopNextShiftBtn.click();
+        }
+      } else if (activeKind === 'summary') {
+        if (!this.summaryChaosBtn.disabled) {
+          this.summaryChaosBtn.click();
+        }
+      }
+    }
   }
 
   public dispose(): void {
@@ -3648,11 +4196,15 @@ export class HudOverlay {
     const kidsInHopper = state.hopperManifest?.kids ?? 0;
     const patientsInHopper = state.hopperManifest?.patients ?? 0;
 
-    if (state.inServoZone) {
+    if (state.jailPrompt) {
+      text = state.jailPrompt;
+      modeClass = 'mode-jail';
+    } else if (state.inServoZone) {
       text = `🥧☕ PRESS [${servoKey}] — Pie & Iced Coffee ($15, +60 HP)`;
       modeClass = 'mode-servo';
     } else if (state.isOnFoot && state.canEnterTruck) {
-      text = '🚚 PRESS [G] TO GET BACK IN TRUCK';
+      const enterKey = state.gamepadConnected ? 'D-UP' : 'G';
+      text = `🚚 PRESS [${enterKey}] TO GET BACK IN TRUCK`;
       modeClass = 'mode-enter-truck';
     } else if (!state.isOnFoot && state.inTipZone) {
       text = `PRESS [${grabKey}] TO DUMP LOAD AT TIP!`;
@@ -3785,10 +4337,14 @@ export class HudOverlay {
       if (this.lastSummarySig !== '') {
         this.lastSummarySig = '';
         this.modalBackdropEl.classList.remove('visible');
+        if (this.activeModalKind === 'summary') {
+          this.clearModalFocus();
+        }
       }
       return;
     }
 
+    const wasHidden = this.lastSummarySig === '';
     const sig = `${summary.binsEmptied}|${summary.officialPay}|${summary.mischiefBonus}|${summary.totalPay}|${summary.menaceRank}|${summary.localsBinned}|${summary.propsStolen}|${summary.structuresSmashed}`;
     if (sig === this.lastSummarySig) {
       return;
@@ -3805,6 +4361,7 @@ export class HudOverlay {
     this.modalStructuresEl.textContent = `${summary.structuresSmashed}`;
 
     this.modalBackdropEl.classList.add('visible');
+    this.syncModalFocus('summary', wasHidden);
   }
 
   private updateTipDumpModal(modal: TipDumpModalData | null): void {
@@ -3812,17 +4369,24 @@ export class HudOverlay {
       if (this.lastTipModalSig !== '') {
         this.lastTipModalSig = '';
         this.tipBackdropEl.classList.remove('visible');
+        if (this.activeModalKind === 'tip') {
+          this.clearModalFocus();
+        }
       }
       return;
     }
 
+    const wasHidden = this.lastTipModalSig === '';
     const dumpedPct = Math.max(0, Math.round(modal.dumpedFill));
-    const sig = `${dumpedPct}|${modal.binsCollected}/${modal.totalTownBins}|${modal.allBinsCollected ? 1 : 0}|${Math.round(modal.projectedShiftPay)}|${Math.round(modal.fullShiftPay)}|${Math.round(modal.sideJobPayThisShift)}|${modal.earlyPenaltyApplies ? 1 : 0}`;
+    const sig = `${dumpedPct}|${modal.binsCollected}/${modal.totalTownBins}|${modal.allBinsCollected ? 1 : 0}|${Math.round(modal.projectedShiftPay)}|${Math.round(modal.fullShiftPay)}|${Math.round(modal.sideJobPayThisShift)}|${modal.earlyPenaltyApplies ? 1 : 0}|${modal.tipClosedForNight ? 1 : 0}`;
     if (sig === this.lastTipModalSig) {
       return;
     }
     this.lastTipModalSig = sig;
     this.currentTipAllBins = modal.allBinsCollected;
+    this.currentTipClosedForNight = modal.tipClosedForNight;
+
+    this.tipNightBannerEl.classList.toggle('visible', modal.tipClosedForNight);
 
     this.tipSubtitleEl.textContent =
       dumpedPct > 0 ? `Dumped ${dumpedPct}% Hopper Load` : 'Tip Zone Check-In';
@@ -3856,19 +4420,27 @@ export class HudOverlay {
       this.tipPayNoteEl.textContent = '🎉 100% Town Completion Bonus Unlocked!';
     }
 
-    if (!modal.allBinsCollected) {
+    if (modal.tipClosedForNight) {
+      const finalPay = modal.allBinsCollected ? modal.fullShiftPay : modal.projectedShiftPay;
+      this.tipPrimaryBtn.className = 'bts-btn bts-btn-primary-gold';
+      this.tipPrimaryBtn.textContent = `🌙 End Shift & Go to Garage (${formatMoney(finalPay)})`;
+      this.tipSecondaryBtn.style.display = 'none';
+    } else if (!modal.allBinsCollected) {
       this.tipPrimaryBtn.className = 'bts-btn bts-btn-primary-green';
       this.tipPrimaryBtn.textContent = '🚚 Continue Shift (Collect Remaining Bins)';
+      this.tipSecondaryBtn.style.display = '';
       this.tipSecondaryBtn.className = 'bts-btn bts-btn-muted';
       this.tipSecondaryBtn.textContent = `End Shift Early (${formatMoney(modal.projectedShiftPay)})`;
     } else {
       this.tipPrimaryBtn.className = 'bts-btn bts-btn-primary-gold';
       this.tipPrimaryBtn.textContent = `💰 End Shift & Collect Full Pay (${formatMoney(modal.fullShiftPay)})!`;
+      this.tipSecondaryBtn.style.display = '';
       this.tipSecondaryBtn.className = 'bts-btn bts-btn-muted';
       this.tipSecondaryBtn.textContent = 'Keep Cruising Around';
     }
 
     this.tipBackdropEl.classList.add('visible');
+    this.syncModalFocus('tip', wasHidden);
   }
 
   private updateUpgradeShopModal(modal: UpgradeShopModalData | null): void {
@@ -3876,12 +4448,17 @@ export class HudOverlay {
       if (this.lastShopModalSig !== '') {
         this.lastShopModalSig = '';
         this.shopBackdropEl.classList.remove('visible');
+        if (this.activeModalKind === 'shop') {
+          this.clearModalFocus();
+        }
       }
       return;
     }
 
+    const wasHidden = this.lastShopModalSig === '';
     const u = modal.upgrades;
-    const sig = `${Math.round(modal.bankCash)}|${modal.shiftNumber}|${Math.round(modal.lastShiftEarnings)}|${modal.lastShiftBins}/${modal.lastShiftTotalBins}|${u.hopperCapacity},${u.armTier},${u.turboTier},${u.mechUnlocked},${u.vestTier}|${modal.savedFlash ? 1 : 0}`;
+    const unlockedSig = (modal.unlockedNeighborhoods ?? ['sunnyvale']).join(',');
+    const sig = `${Math.round(modal.bankCash)}|${modal.shiftNumber}|${Math.round(modal.lastShiftEarnings)}|${modal.lastShiftBins}/${modal.lastShiftTotalBins}|${u.hopperCapacity},${u.armTier},${u.turboTier},${u.mechUnlocked},${u.mechJetpackUnlocked},${u.radioDropUnlocked},${u.vestTier}|${unlockedSig}|${modal.selectedNeighborhood}|${modal.newlyUnlockedNeighborhood ?? ''}|${modal.wasArrested ? 1 : 0}|${modal.savedFlash ? 1 : 0}`;
     if (sig === this.lastShopModalSig) {
       return;
     }
@@ -3890,6 +4467,26 @@ export class HudOverlay {
     this.shopTitleEl.textContent = `COUNCIL DEPOT GARAGE — SHIFT #${modal.shiftNumber} COMPLETE`;
     this.shopBankCashEl.textContent = `Banked Cash: ${formatMoney(modal.bankCash)}`;
     this.shopEarnedEl.textContent = `+${formatMoney(modal.lastShiftEarnings)} Earned This Shift (${modal.lastShiftBins}/${modal.lastShiftTotalBins} Bins)`;
+
+    this.shopArrestedBannerEl.classList.toggle('visible', Boolean(modal.wasArrested));
+    this.shopUnlockBannerEl.classList.toggle(
+      'visible',
+      modal.newlyUnlockedNeighborhood === 'bayside',
+    );
+
+    const unlockedList = modal.unlockedNeighborhoods ?? ['sunnyvale'];
+    const showNeighborhoodPicker = unlockedList.length > 1;
+    this.shopNeighborhoodSectionEl.classList.toggle('visible', showNeighborhoodPicker);
+    if (showNeighborhoodPicker) {
+      for (const def of NEIGHBORHOOD_CATALOG) {
+        const btn = this.shopNeighborhoodBtns.get(def.id);
+        if (!btn) continue;
+        const isUnlocked = unlockedList.includes(def.id);
+        btn.style.display = isUnlocked ? '' : 'none';
+        btn.disabled = !isUnlocked;
+        btn.classList.toggle('selected', def.id === modal.selectedNeighborhood);
+      }
+    }
 
     if (modal.savedFlash) {
       this.shopSaveBtn.classList.add('saved');
@@ -3935,6 +4532,92 @@ export class HudOverlay {
     }
 
     this.shopBackdropEl.classList.add('visible');
+    this.syncModalFocus('shop', wasHidden);
+  }
+
+  private getActiveModalKind(): 'tip' | 'shop' | 'summary' | null {
+    if (this.tipBackdropEl.classList.contains('visible')) return 'tip';
+    if (this.shopBackdropEl.classList.contains('visible')) return 'shop';
+    if (this.modalBackdropEl.classList.contains('visible')) return 'summary';
+    return null;
+  }
+
+  private getEnabledModalButtons(kind: 'tip' | 'shop' | 'summary'): HTMLButtonElement[] {
+    if (kind === 'tip') {
+      const list: HTMLButtonElement[] = [];
+      if (!this.tipPrimaryBtn.disabled && this.tipPrimaryBtn.style.display !== 'none') {
+        list.push(this.tipPrimaryBtn);
+      }
+      if (!this.tipSecondaryBtn.disabled && this.tipSecondaryBtn.style.display !== 'none') {
+        list.push(this.tipSecondaryBtn);
+      }
+      return list;
+    }
+
+    if (kind === 'shop') {
+      const list: HTMLButtonElement[] = [];
+      for (const def of UPGRADE_CATALOG) {
+        const refs = this.shopUpgradeCards.get(def.id);
+        if (refs && !refs.buyBtn.disabled) {
+          list.push(refs.buyBtn);
+        }
+      }
+      if (this.shopNeighborhoodSectionEl.classList.contains('visible')) {
+        for (const def of NEIGHBORHOOD_CATALOG) {
+          const btn = this.shopNeighborhoodBtns.get(def.id);
+          if (btn && !btn.disabled && btn.style.display !== 'none') {
+            list.push(btn);
+          }
+        }
+      }
+      // Put primary "Start Next Shift" before Save / Reset so default focus never lands on Reset Save!
+      if (!this.shopNextShiftBtn.disabled) list.push(this.shopNextShiftBtn);
+      if (!this.shopSaveBtn.disabled) list.push(this.shopSaveBtn);
+      if (!this.shopResetBtn.disabled) list.push(this.shopResetBtn);
+      return list;
+    }
+
+    const buttons = Array.from(
+      this.modalBackdropEl.querySelectorAll<HTMLButtonElement>('button'),
+    );
+    return buttons.filter((btn) => !btn.disabled && btn.style.display !== 'none');
+  }
+
+  private syncModalFocus(kind: 'tip' | 'shop' | 'summary', resetToFirst: boolean): void {
+    const buttons = this.getEnabledModalButtons(kind);
+    if (buttons.length === 0) {
+      this.clearModalFocus();
+      return;
+    }
+    this.activeModalKind = kind;
+    if (resetToFirst) {
+      this.modalFocusIndex = 0;
+    } else {
+      this.modalFocusIndex = Math.max(0, Math.min(this.modalFocusIndex, buttons.length - 1));
+    }
+    this.applyModalFocus(buttons[this.modalFocusIndex]);
+  }
+
+  private applyModalFocus(btn: HTMLButtonElement | undefined): void {
+    if (this.focusedModalBtn && this.focusedModalBtn !== btn) {
+      this.focusedModalBtn.classList.remove('bts-gp-focus');
+    }
+    this.focusedModalBtn = btn ?? null;
+    if (this.focusedModalBtn) {
+      this.focusedModalBtn.classList.add('bts-gp-focus');
+      if (typeof this.focusedModalBtn.scrollIntoView === 'function') {
+        this.focusedModalBtn.scrollIntoView({ block: 'nearest' });
+      }
+    }
+  }
+
+  private clearModalFocus(): void {
+    if (this.focusedModalBtn) {
+      this.focusedModalBtn.classList.remove('bts-gp-focus');
+      this.focusedModalBtn = null;
+    }
+    this.activeModalKind = null;
+    this.modalFocusIndex = 0;
   }
 
   private createReceiptRow(

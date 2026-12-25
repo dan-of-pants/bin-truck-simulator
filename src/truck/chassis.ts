@@ -18,6 +18,9 @@ const MAX_REVERSE_SPEED = 7.0; // ~25 km/h
 const MAX_VISUAL_STEER = 0.48; // ~27.5 deg
 const GAMEPAD_DEADZONE = 0.15;
 const RIGHT_STICK_DEADZONE = 0.16;
+const UI_NAV_STICK_THRESHOLD = 0.55;
+const UI_NAV_REPEAT_SEC = 0.22;
+const PUNCH_CLICK_MAX_DRAG_PX = 6;
 const SUSPENSION_PIVOT_Y = 0.72;
 const CAM_PITCH_MIN = -0.18;
 const CAM_PITCH_MAX = 0.72;
@@ -77,6 +80,12 @@ const NEUTRAL_TRUCK_INPUT: TruckInputState = {
   timeCyclePressed: false,
   toggleOnFootPressed: false,
   toggleMechPressed: false,
+  punchPressed: false,
+  radioDropPressed: false,
+  uiNavX: 0,
+  uiNavY: 0,
+  uiConfirmPressed: false,
+  uiCancelPressed: false,
 };
 
 interface GamepadButtonSnapshot {
@@ -113,7 +122,17 @@ export class TruckController {
     timeCycle: false,
     toggleOnFoot: false,
     toggleMech: false,
+    punch: false,
+    radioDrop: false,
+    uiConfirm: false,
+    uiCancel: false,
+    uiNavX: 0,
+    uiNavY: 0,
   };
+  private prevUiNavX = 0;
+  private prevUiNavY = 0;
+  private nextUiNavXTime = 0;
+  private nextUiNavYTime = 0;
   private prevGamepadButtons: GamepadButtonSnapshot = {
     arm: false,
     yeet: false,
@@ -135,6 +154,10 @@ export class TruckController {
   private isRecenteringCamera = false;
   private isDraggingCamera = false;
   private activePointerId: number | null = null;
+  private pointerDownButton: number | null = null;
+  private pointerDownX = 0;
+  private pointerDownY = 0;
+  private pointerTotalDrag = 0;
   private lastPointerX = 0;
   private lastPointerY = 0;
 
@@ -421,7 +444,11 @@ export class TruckController {
     if (!wasDown && !e.repeat) {
       if (code === 'Space' || code === 'KeyE') this.pendingEdges.arm = true;
       if (code === 'KeyQ') this.pendingEdges.yeet = true;
-      if (code === 'KeyR') this.pendingEdges.compact = true;
+      if (code === 'KeyR') {
+        this.pendingEdges.compact = true;
+        this.pendingEdges.radioDrop = true;
+      }
+      if (code === 'KeyF') this.pendingEdges.punch = true;
       if (code === 'KeyC') this.pendingEdges.camera = true;
       if (code === 'Backspace') this.pendingEdges.reset = true;
       if (code === 'Tab') this.pendingEdges.checklist = true;
@@ -429,6 +456,12 @@ export class TruckController {
       if (code === 'KeyT') this.pendingEdges.timeCycle = true;
       if (code === 'KeyG') this.pendingEdges.toggleOnFoot = true;
       if (code === 'KeyM') this.pendingEdges.toggleMech = true;
+      if (code === 'Enter' || code === 'NumpadEnter') this.pendingEdges.uiConfirm = true;
+      if (code === 'Escape') this.pendingEdges.uiCancel = true;
+      if (code === 'ArrowLeft') this.pendingEdges.uiNavX = -1;
+      if (code === 'ArrowRight') this.pendingEdges.uiNavX = 1;
+      if (code === 'ArrowUp') this.pendingEdges.uiNavY = -1;
+      if (code === 'ArrowDown') this.pendingEdges.uiNavY = 1;
     }
   }
 
@@ -440,6 +473,12 @@ export class TruckController {
     this.keysDown.clear();
     this.isDraggingCamera = false;
     this.activePointerId = null;
+    this.pointerDownButton = null;
+    this.pointerTotalDrag = 0;
+    this.prevUiNavX = 0;
+    this.prevUiNavY = 0;
+    this.nextUiNavXTime = 0;
+    this.nextUiNavYTime = 0;
   }
 
   private handlePointerDown(e: PointerEvent): void {
@@ -452,6 +491,7 @@ export class TruckController {
       target &&
       (target.tagName === 'BUTTON' ||
         target.closest('button') !== null ||
+        target.closest('[role="button"]') !== null ||
         target.closest('.bts-modal') !== null ||
         target.tagName === 'INPUT' ||
         target.tagName === 'TEXTAREA' ||
@@ -463,6 +503,10 @@ export class TruckController {
 
     this.isDraggingCamera = true;
     this.activePointerId = e.pointerId;
+    this.pointerDownButton = e.button;
+    this.pointerDownX = e.clientX;
+    this.pointerDownY = e.clientY;
+    this.pointerTotalDrag = 0;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
   }
@@ -477,6 +521,7 @@ export class TruckController {
     this.lastPointerY = e.clientY;
 
     if (dx !== 0 || dy !== 0) {
+      this.pointerTotalDrag += Math.hypot(dx, dy);
       this.userCamYawOffset = wrapAngleRad(this.userCamYawOffset - dx * 0.0055);
       this.userCamPitchOffset = THREE.MathUtils.clamp(
         this.userCamPitchOffset + dy * 0.0045,
@@ -490,8 +535,16 @@ export class TruckController {
 
   private handlePointerUp(e: PointerEvent): void {
     if (this.activePointerId === null || e.pointerId === this.activePointerId) {
+      if (e.type === 'pointerup' && this.pointerDownButton === 0) {
+        const netDrag = Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY);
+        if (this.pointerTotalDrag <= PUNCH_CLICK_MAX_DRAG_PX && netDrag <= PUNCH_CLICK_MAX_DRAG_PX) {
+          this.pendingEdges.punch = true;
+        }
+      }
       this.isDraggingCamera = false;
       this.activePointerId = null;
+      this.pointerDownButton = null;
+      this.pointerTotalDrag = 0;
     }
   }
 
@@ -553,7 +606,7 @@ export class TruckController {
     const kbHorn = this.keysDown.has('KeyH');
     const kbBoost = this.keysDown.has('KeyF');
 
-    // Consume latched keyboard rising edges
+    // Consume latched keyboard / mouse rising edges
     let armActionPressed = this.pendingEdges.arm;
     let yeetPressed = this.pendingEdges.yeet;
     let compactPressed = this.pendingEdges.compact;
@@ -564,6 +617,12 @@ export class TruckController {
     const timeCyclePressed = this.pendingEdges.timeCycle;
     let toggleOnFootPressed = this.pendingEdges.toggleOnFoot;
     let toggleMechPressed = this.pendingEdges.toggleMech;
+    let punchPressed = this.pendingEdges.punch;
+    let radioDropPressed = this.pendingEdges.radioDrop;
+    let uiConfirmPressed = this.pendingEdges.uiConfirm;
+    let uiCancelPressed = this.pendingEdges.uiCancel;
+    const pendingArrowX = this.pendingEdges.uiNavX;
+    const pendingArrowY = this.pendingEdges.uiNavY;
 
     this.pendingEdges.arm = false;
     this.pendingEdges.yeet = false;
@@ -575,6 +634,12 @@ export class TruckController {
     this.pendingEdges.timeCycle = false;
     this.pendingEdges.toggleOnFoot = false;
     this.pendingEdges.toggleMech = false;
+    this.pendingEdges.punch = false;
+    this.pendingEdges.radioDrop = false;
+    this.pendingEdges.uiConfirm = false;
+    this.pendingEdges.uiCancel = false;
+    this.pendingEdges.uiNavX = 0;
+    this.pendingEdges.uiNavY = 0;
 
     // --- Gamepad polling ---
     let gpThrottle = 0;
@@ -584,6 +649,8 @@ export class TruckController {
     let gpBoost = false;
     let camOrbitX = 0;
     let camOrbitY = 0;
+    let gpUiX = 0;
+    let gpUiY = 0;
 
     const pad = this.getActiveGamepad();
     this.gamepadConnected = pad !== null;
@@ -591,13 +658,24 @@ export class TruckController {
     if (pad) {
       // Left Stick X + D-Pad Left/Right steering
       const rawStickX = pad.axes[0] ?? 0;
+      const rawStickY = pad.axes[1] ?? 0;
       if (Math.abs(rawStickX) > GAMEPAD_DEADZONE) {
         const mag = (Math.abs(rawStickX) - GAMEPAD_DEADZONE) / (1 - GAMEPAD_DEADZONE);
         gpSteer = Math.sign(rawStickX) * Math.min(1, mag);
       }
       const dpadLeft = pad.buttons[14]?.pressed ? 1 : 0;
       const dpadRight = pad.buttons[15]?.pressed ? 1 : 0;
+      const dpadUp = pad.buttons[12]?.pressed ? 1 : 0;
+      const dpadDown = pad.buttons[13]?.pressed ? 1 : 0;
       gpSteer = THREE.MathUtils.clamp(gpSteer + (dpadRight - dpadLeft), -1, 1);
+
+      // Gamepad UI modal navigation from D-Pad and Left Stick (> 0.55)
+      const stickUiX =
+        rawStickX > UI_NAV_STICK_THRESHOLD ? 1 : rawStickX < -UI_NAV_STICK_THRESHOLD ? -1 : 0;
+      const stickUiY =
+        rawStickY > UI_NAV_STICK_THRESHOLD ? 1 : rawStickY < -UI_NAV_STICK_THRESHOLD ? -1 : 0;
+      gpUiX = Math.sign((dpadRight - dpadLeft) + stickUiX);
+      gpUiY = Math.sign((dpadDown - dpadUp) + stickUiY);
 
       // Right Stick X/Y camera orbit (0.16 deadzone)
       const rawCamX = pad.axes[2] ?? 0;
@@ -633,9 +711,19 @@ export class TruckController {
       const currToggleOnFoot = Boolean(pad.buttons[12]?.pressed);
       const currToggleMech = Boolean(pad.buttons[13]?.pressed);
 
-      if (currArm && !this.prevGamepadButtons.arm) armActionPressed = true;
-      if (currYeet && !this.prevGamepadButtons.yeet) yeetPressed = true;
-      if (currCompact && !this.prevGamepadButtons.compact) compactPressed = true;
+      if (currArm && !this.prevGamepadButtons.arm) {
+        armActionPressed = true;
+        uiConfirmPressed = true;
+      }
+      if (currYeet && !this.prevGamepadButtons.yeet) {
+        yeetPressed = true;
+        punchPressed = true;
+      }
+      if (currCompact && !this.prevGamepadButtons.compact) {
+        compactPressed = true;
+        radioDropPressed = true;
+        uiCancelPressed = true;
+      }
       if (currCamera && !this.prevGamepadButtons.camera) cameraTogglePressed = true;
       if (currReset && !this.prevGamepadButtons.reset) resetPressed = true;
       if (currChecklist && !this.prevGamepadButtons.checklist) checklistTogglePressed = true;
@@ -668,6 +756,41 @@ export class TruckController {
       };
     }
 
+    // Rising-edge + 0.22s repeat-throttled UI navigation (Arrow keys + Gamepad D-Pad + Left Stick)
+    const nowSec = typeof performance !== 'undefined' ? performance.now() * 0.001 : Date.now() * 0.001;
+    const kbUiX = (this.keysDown.has('ArrowRight') ? 1 : 0) - (this.keysDown.has('ArrowLeft') ? 1 : 0);
+    const kbUiY = (this.keysDown.has('ArrowDown') ? 1 : 0) - (this.keysDown.has('ArrowUp') ? 1 : 0);
+    const rawUiX = Math.sign(kbUiX + gpUiX);
+    const rawUiY = Math.sign(kbUiY + gpUiY);
+
+    let uiNavX = 0;
+    if (rawUiX !== 0) {
+      if (rawUiX !== this.prevUiNavX || nowSec >= this.nextUiNavXTime) {
+        uiNavX = rawUiX;
+        this.nextUiNavXTime = nowSec + UI_NAV_REPEAT_SEC;
+      }
+    } else {
+      if (pendingArrowX !== 0) {
+        uiNavX = pendingArrowX;
+      }
+      this.nextUiNavXTime = 0;
+    }
+    this.prevUiNavX = rawUiX;
+
+    let uiNavY = 0;
+    if (rawUiY !== 0) {
+      if (rawUiY !== this.prevUiNavY || nowSec >= this.nextUiNavYTime) {
+        uiNavY = rawUiY;
+        this.nextUiNavYTime = nowSec + UI_NAV_REPEAT_SEC;
+      }
+    } else {
+      if (pendingArrowY !== 0) {
+        uiNavY = pendingArrowY;
+      }
+      this.nextUiNavYTime = 0;
+    }
+    this.prevUiNavY = rawUiY;
+
     const throttle = THREE.MathUtils.clamp(kbThrottle + gpThrottle, -1, 1);
     const steer = THREE.MathUtils.clamp(kbSteer + gpSteer, -1, 1);
 
@@ -689,6 +812,12 @@ export class TruckController {
       timeCyclePressed,
       toggleOnFootPressed,
       toggleMechPressed,
+      punchPressed,
+      radioDropPressed,
+      uiNavX,
+      uiNavY,
+      uiConfirmPressed,
+      uiCancelPressed,
     };
   }
 
@@ -1521,6 +1650,8 @@ export class TruckController {
     this.keysDown.clear();
     this.isDraggingCamera = false;
     this.activePointerId = null;
+    this.pointerDownButton = null;
+    this.pointerTotalDrag = 0;
     this.world.removeBody(this.body);
     this.scene.remove(this.rig.root);
     this.scene.remove(this.wheelParticleGroup);

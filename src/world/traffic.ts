@@ -11,7 +11,12 @@ import {
 import { mergeStaticChildren } from '../utils/optimize';
 
 export interface TrafficCallbacks {
-  onVehicleCrash?: (pos: THREE.Vector3, intensity: number, isPolice: boolean) => void;
+  onVehicleCrash?: (
+    pos: THREE.Vector3,
+    intensity: number,
+    isPolice: boolean,
+    causedByPlayer?: boolean
+  ) => void;
   onCarHorn?: () => void;
   onDriverEject?: (
     pos: THREE.Vector3,
@@ -23,6 +28,7 @@ export interface TrafficCallbacks {
   onPoliceSpeak?: (bubble: SpeechBubbleSource) => void;
   onOfficerDeploy?: (pos: THREE.Vector3, truckPos: THREE.Vector3) => string | void;
   onCouncilFine?: (amount: number, reason: string) => void;
+  onPlayerArrested?: (reason: string) => void;
   onPoliceSirenBroken?: (pos: THREE.Vector3) => void;
   onPolicePursuitEnded?: (reason: 'evaded' | 'disabled' | 'officers_binned') => void;
 }
@@ -160,6 +166,30 @@ interface SmokePuff {
   maxAge: number;
   baseScale: number;
 }
+
+type BuildingObstacle =
+  | {
+      kind: 'circle';
+      x: number;
+      z: number;
+      radius: number;
+    }
+  | {
+      kind: 'box';
+      x: number;
+      z: number;
+      halfW: number;
+      halfD: number;
+      cosY: number;
+      sinY: number;
+      boundR: number;
+    };
+
+const POLICE_WHISKER_LEN = 14.0;
+const POLICE_WHISKER_ANGLE = (35 * Math.PI) / 180;
+const POLICE_WHISKER_COS = Math.cos(POLICE_WHISKER_ANGLE);
+const POLICE_WHISKER_SIN = Math.sin(POLICE_WHISKER_ANGLE);
+const ARREST_PIN_DURATION = 3.5;
 
 const CAR_CENTER_Y = 0.72;
 const WHEEL_RADIUS = 0.34;
@@ -821,6 +851,7 @@ export class TrafficAndPoliceManager {
   private readonly callbacks: TrafficCallbacks;
 
   private readonly nodeMap = new Map<number, RoadNode>();
+  private readonly buildingObstacles: BuildingObstacle[] = [];
   private readonly parkedCars: ParkedCarEntity[] = [];
   private readonly trafficCars: TrafficCarEntity[] = [];
   private readonly policeCars: PoliceCruiserEntity[] = [];
@@ -836,7 +867,7 @@ export class TrafficAndPoliceManager {
 
   private policeIdCounter = 0;
   private bubbleCounter = 0;
-  private globalFineCooldown = 0;
+  private arrestCooldown = 0;
   private globalHornCooldown = 0;
   private policeDispatchCooldown = 0;
   private evadeTimer = 0;
@@ -879,6 +910,8 @@ export class TrafficAndPoliceManager {
       this.nodeMap.set(node.id, node);
     }
 
+    this.initBuildingObstacles(layout);
+
     const parkedCount = (layout.parkedCarSpawns ?? []).length;
     this.initWheelInstancedMesh(parkedCount);
     this.initContactShadowInstancedMesh(parkedCount);
@@ -888,6 +921,132 @@ export class TrafficAndPoliceManager {
     this.spawnTrafficCars();
     this.syncAllVehicleWheels();
     this.syncAllVehicleContactShadows();
+  }
+
+  private initBuildingObstacles(layout: SuburbLayout): void {
+    // 1. Pre-extract oriented footprints for every residential house (with 1.6m cruiser clearance)
+    for (const house of layout.houses ?? []) {
+      const halfW = (house.width ?? 10.0) * 0.5 + 1.6;
+      const halfD = (house.depth ?? 8.4) * 0.5 + 1.6;
+      const yaw = house.yaw ?? 0;
+      this.buildingObstacles.push({
+        kind: 'box',
+        x: house.housePos.x,
+        z: house.housePos.z,
+        halfW,
+        halfD,
+        cosY: Math.cos(yaw),
+        sinY: Math.sin(yaw),
+        boundR: Math.hypot(halfW, halfD),
+      });
+    }
+
+    // 2. Major civic & commercial building obstacles (School, Hospital, Corner Shops)
+    this.buildingObstacles.push(
+      { kind: 'circle', x: -38, z: -118, radius: 24 },
+      { kind: 'circle', x: 38, z: -124, radius: 26 },
+      { kind: 'circle', x: -38, z: 18, radius: 18 }
+    );
+  }
+
+  /**
+   * Lightweight 2D raycast against static building obstacles (houses, school, hospital, shops).
+   * Returns hit distance in [0, maxLen] or Infinity if clear.
+   */
+  private castBuildingWhisker(
+    ox: number,
+    oz: number,
+    dx: number,
+    dz: number,
+    maxLen: number
+  ): number {
+    let bestT = Infinity;
+
+    for (let i = 0; i < this.buildingObstacles.length; i++) {
+      const obs = this.buildingObstacles[i];
+      const rx = ox - obs.x;
+      const rz = oz - obs.z;
+      const reach = maxLen + (obs.kind === 'circle' ? obs.radius : obs.boundR);
+      if (rx * rx + rz * rz > reach * reach) continue;
+
+      if (obs.kind === 'circle') {
+        const c = rx * rx + rz * rz - obs.radius * obs.radius;
+        if (c <= 0) return 0;
+        const b = rx * dx + rz * dz;
+        if (b >= 0) continue;
+        const disc = b * b - c;
+        if (disc < 0) continue;
+        const t = -b - Math.sqrt(disc);
+        if (t >= 0 && t <= maxLen && t < bestT) {
+          bestT = t;
+        }
+      } else {
+        // Transform ray into house OBB local 2D space (inverse Y rotation by -yaw)
+        const lox = rx * obs.cosY - rz * obs.sinY;
+        const loz = rx * obs.sinY + rz * obs.cosY;
+        const ldx = dx * obs.cosY - dz * obs.sinY;
+        const ldz = dx * obs.sinY + dz * obs.cosY;
+
+        let tMin = 0;
+        let tMax = maxLen;
+
+        if (Math.abs(ldx) < 1e-6) {
+          if (lox < -obs.halfW || lox > obs.halfW) continue;
+        } else {
+          const inv = 1 / ldx;
+          let t1 = (-obs.halfW - lox) * inv;
+          let t2 = (obs.halfW - lox) * inv;
+          if (t1 > t2) {
+            const tmp = t1;
+            t1 = t2;
+            t2 = tmp;
+          }
+          if (t1 > tMin) tMin = t1;
+          if (t2 < tMax) tMax = t2;
+          if (tMin > tMax) continue;
+        }
+
+        if (Math.abs(ldz) < 1e-6) {
+          if (loz < -obs.halfD || loz > obs.halfD) continue;
+        } else {
+          const inv = 1 / ldz;
+          let t1 = (-obs.halfD - loz) * inv;
+          let t2 = (obs.halfD - loz) * inv;
+          if (t1 > t2) {
+            const tmp = t1;
+            t1 = t2;
+            t2 = tmp;
+          }
+          if (t1 > tMin) tMin = t1;
+          if (t2 < tMax) tMax = t2;
+          if (tMin > tMax) continue;
+        }
+
+        if (tMin <= maxLen && tMin < bestT) {
+          bestT = tMin;
+        }
+      }
+    }
+
+    return bestT;
+  }
+
+  private findNearestRoadNode(x: number, z: number): RoadNode | null {
+    const nodes = this.layout.roadNodes ?? [];
+    if (nodes.length === 0) return null;
+    let best: RoadNode | null = null;
+    let bestDistSq = Infinity;
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      const dx = n.x - x;
+      const dz = n.z - z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        best = n;
+      }
+    }
+    return best;
   }
 
   private initContactShadowInstancedMesh(parkedCount: number): void {
@@ -1330,8 +1489,12 @@ export class TrafficAndPoliceManager {
       // Process queued collision events safely outside cannon-es step
       let maxImpact = 0;
       let hitByTruckOrVehicle = false;
+      let hitByTruck = false;
       for (let j = 0; j < car.pendingImpacts.length; j++) {
         const imp = car.pendingImpacts[j];
+        if (imp.otherGroup === COLLISION_GROUPS.TRUCK) {
+          hitByTruck = true;
+        }
         if (
           imp.otherGroup === COLLISION_GROUPS.TRUCK ||
           imp.otherGroup === COLLISION_GROUPS.VEHICLE
@@ -1358,7 +1521,7 @@ export class TrafficAndPoliceManager {
           const pos = new THREE.Vector3(body.position.x, body.position.y, body.position.z);
           const distToTruck = Math.hypot(pos.x - truckPos.x, pos.z - truckPos.z);
           if (distToTruck <= CRASH_HEAR_RADIUS) {
-            this.callbacks.onVehicleCrash?.(pos, intensity, false);
+            this.callbacks.onVehicleCrash?.(pos, intensity, false, hitByTruck);
           }
 
           // Trigger car alarm & horn chirp!
@@ -1680,7 +1843,8 @@ export class TrafficAndPoliceManager {
             this.callbacks.onVehicleCrash?.(
               new THREE.Vector3(body.position.x, body.position.y, body.position.z),
               intensity,
-              false
+              false,
+              hitByTruck
             );
           }
           this.emitHoodSmoke(body, rig.hoodLocalZ, true);
@@ -2438,7 +2602,8 @@ export class TrafficAndPoliceManager {
     dt: number,
     truckPos: THREE.Vector3,
     truckVel: THREE.Vector3,
-    truckSpeedKmh: number
+    truckSpeedKmh: number,
+    isMechOrArrested: boolean
   ): void {
     for (let i = this.policeCars.length - 1; i >= 0; i--) {
       const cruiser = this.policeCars[i];
@@ -2535,7 +2700,8 @@ export class TrafficAndPoliceManager {
           this.callbacks.onVehicleCrash?.(
             new THREE.Vector3(body.position.x, body.position.y, body.position.z),
             intensity,
-            true
+            true,
+            hitByTruck
           );
           this.emitHoodSmoke(body, rig.hoodLocalZ, true);
         }
@@ -2696,8 +2862,90 @@ export class TrafficAndPoliceManager {
       const toTargetX = targetX - body.position.x;
       const toTargetZ = targetZ - body.position.z;
       const toTargetLen = Math.hypot(toTargetX, toTargetZ) || 1;
-      const dirX = toTargetX / toTargetLen;
-      const dirZ = toTargetZ / toTargetLen;
+      let dirX = toTargetX / toTargetLen;
+      let dirZ = toTargetZ / toTargetLen;
+
+      // Cast 3 lightweight 2D forward whiskers (center, left 35 deg, right 35 deg, length 14m)
+      // against houses & civic buildings so Police Cruisers steer AROUND houses instead of plowing through them!
+      const bx = body.position.x;
+      const bz = body.position.z;
+      const fwdX = this.tmpForwardXZ.x;
+      const fwdZ = this.tmpForwardXZ.z;
+      const rightX = this.tmpRightXZ.x;
+      const rightZ = this.tmpRightXZ.z;
+
+      const leftWhiskerX = fwdX * POLICE_WHISKER_COS - rightX * POLICE_WHISKER_SIN;
+      const leftWhiskerZ = fwdZ * POLICE_WHISKER_COS - rightZ * POLICE_WHISKER_SIN;
+      const rightWhiskerX = fwdX * POLICE_WHISKER_COS + rightX * POLICE_WHISKER_SIN;
+      const rightWhiskerZ = fwdZ * POLICE_WHISKER_COS + rightZ * POLICE_WHISKER_SIN;
+
+      const centerHit = this.castBuildingWhisker(bx, bz, fwdX, fwdZ, POLICE_WHISKER_LEN);
+      const targetHit = this.castBuildingWhisker(
+        bx,
+        bz,
+        dirX,
+        dirZ,
+        Math.min(POLICE_WHISKER_LEN, toTargetLen)
+      );
+      const buildingAhead = centerHit < POLICE_WHISKER_LEN || targetHit < Math.min(POLICE_WHISKER_LEN, toTargetLen);
+
+      if (buildingAhead) {
+        const leftHit = this.castBuildingWhisker(
+          bx,
+          bz,
+          leftWhiskerX,
+          leftWhiskerZ,
+          POLICE_WHISKER_LEN
+        );
+        const rightHit = this.castBuildingWhisker(
+          bx,
+          bz,
+          rightWhiskerX,
+          rightWhiskerZ,
+          POLICE_WHISKER_LEN
+        );
+
+        if (leftHit < 6.0 && rightHit < 6.0) {
+          // Boxed in by buildings ahead — route back toward nearest road intersection!
+          const roadNode = this.findNearestRoadNode(bx, bz);
+          if (roadNode) {
+            const nx = roadNode.x - bx;
+            const nz = roadNode.z - bz;
+            const nLen = Math.hypot(nx, nz) || 1;
+            dirX = nx / nLen;
+            dirZ = nz / nLen;
+          } else {
+            dirX = leftHit >= rightHit ? leftWhiskerX : rightWhiskerX;
+            dirZ = leftHit >= rightHit ? leftWhiskerZ : rightWhiskerZ;
+          }
+        } else if (leftHit > rightHit + 0.5) {
+          dirX = leftWhiskerX;
+          dirZ = leftWhiskerZ;
+        } else if (rightHit > leftHit + 0.5) {
+          dirX = rightWhiskerX;
+          dirZ = rightWhiskerZ;
+        } else {
+          // Both side whiskers equally clear — bias toward nearest road intersection so cruiser commits cleanly
+          const roadNode = this.findNearestRoadNode(bx, bz);
+          if (roadNode) {
+            const nx = roadNode.x - bx;
+            const nz = roadNode.z - bz;
+            const leftDot = nx * leftWhiskerX + nz * leftWhiskerZ;
+            const rightDot = nx * rightWhiskerX + nz * rightWhiskerZ;
+            if (leftDot >= rightDot) {
+              dirX = leftWhiskerX;
+              dirZ = leftWhiskerZ;
+            } else {
+              dirX = rightWhiskerX;
+              dirZ = rightWhiskerZ;
+            }
+          } else {
+            const sidePref = dirX * rightX + dirZ * rightZ;
+            dirX = sidePref >= 0 ? rightWhiskerX : leftWhiskerX;
+            dirZ = sidePref >= 0 ? rightWhiskerZ : leftWhiskerZ;
+          }
+        }
+      }
 
       const crossY = this.tmpForwardXZ.z * dirX - this.tmpForwardXZ.x * dirZ;
       const dot = this.tmpForwardXZ.x * dirX + this.tmpForwardXZ.z * dirZ;
@@ -2735,9 +2983,12 @@ export class TrafficAndPoliceManager {
           forwardSpeed += THREE.MathUtils.clamp(revSpeed - forwardSpeed, -14 * dt, 14 * dt);
           targetYawRate = cruiser.reverseSteerDir * 1.9;
         } else {
-          // Aggressive pursuit speed, easing slightly when right alongside the truck
+          // Aggressive pursuit speed, easing slightly when right alongside the truck or steering around a building
           const turnScale = THREE.MathUtils.clamp(1.0 - Math.abs(yawError) * 0.35, 0.48, 1.0);
           let desiredSpeed = (cruiser.disengaging ? 12.5 : cruiser.topSpeed) * turnScale;
+          if (centerHit < 6.0) {
+            desiredSpeed = Math.min(desiredSpeed, 8.5);
+          }
           if (!cruiser.disengaging && distToTruck < 6.8 && truckSpeedKmh < 12) {
             desiredSpeed = Math.min(desiredSpeed, 3.2);
           }
@@ -2786,27 +3037,32 @@ export class TrafficAndPoliceManager {
         this.tryDeployOfficer(cruiser, truckPos, false);
       }
 
-      // Council Fine check: pinned within 8.5m while truckSpeedKmh < 8 for 3.0 continuous seconds
-      if (
+      // Police Pull-Out / Arrest check: pinned within 8.5m while truckSpeedKmh < 7.0 for 3.5s
+      // (disabled while player is in Mech mode or already arrested!)
+      if (isMechOrArrested) {
+        cruiser.pinTimer = 0;
+      } else if (
         !cruiser.disengaging &&
         distToTruck < 8.5 &&
-        truckSpeedKmh < 8.0 &&
-        this.globalFineCooldown <= 0
+        truckSpeedKmh < 7.0 &&
+        this.arrestCooldown <= 0
       ) {
         cruiser.pinTimer += dt;
-        if (cruiser.pinTimer >= 3.0) {
-          cruiser.pinTimer = 0;
-          this.globalFineCooldown = 12.0;
-          this.callbacks.onCouncilFine?.(75, 'Council Menace Fine');
-          this.policeSpeak(cruiser, "THAT'S A $75 FINE, MATE!", 4.0, true);
+        if (cruiser.pinTimer >= ARREST_PIN_DURATION) {
+          for (let k = 0; k < this.policeCars.length; k++) {
+            this.policeCars[k].pinTimer = 0;
+          }
+          this.arrestCooldown = 8.0;
+          this.policeSpeak(cruiser, "OUT OF THE CAB! YOU'RE GOING TO JAIL!", 4.0, true);
+          this.callbacks.onPlayerArrested?.('Pulled out of cab by Police');
 
-          // Nudge cruiser back slightly so gameplay keeps rolling
+          // Nudge cruiser back slightly
           const awayX = body.position.x - truckPos.x;
           const awayZ = body.position.z - truckPos.z;
           const awayLen = Math.hypot(awayX, awayZ) || 1;
           body.velocity.x = (awayX / awayLen) * 6.0;
           body.velocity.z = (awayZ / awayLen) * 6.0;
-          cruiser.backoffTimer = 1.2;
+          cruiser.backoffTimer = 1.4;
         }
       } else {
         cruiser.pinTimer = Math.max(0, cruiser.pinTimer - dt * 1.5);
@@ -2984,13 +3240,14 @@ export class TrafficAndPoliceManager {
     truckPos: THREE.Vector3,
     truckVel: THREE.Vector3,
     truckSpeedKmh: number,
-    menace: number
+    menace: number,
+    isMechOrArrested = false
   ): void {
     const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
     this.lastTruckPos.copy(truckPos);
 
-    if (this.globalFineCooldown > 0) {
-      this.globalFineCooldown = Math.max(0, this.globalFineCooldown - safeDt);
+    if (this.arrestCooldown > 0) {
+      this.arrestCooldown = Math.max(0, this.arrestCooldown - safeDt);
     }
     if (this.globalHornCooldown > 0) {
       this.globalHornCooldown = Math.max(0, this.globalHornCooldown - safeDt);
@@ -3002,12 +3259,32 @@ export class TrafficAndPoliceManager {
     this.updateParkedCars(safeDt, truckPos);
     this.updateTrafficCars(safeDt, truckPos);
     this.updatePoliceDispatch(menace, truckPos);
-    this.updatePoliceCruisers(safeDt, truckPos, truckVel, truckSpeedKmh);
+    this.updatePoliceCruisers(safeDt, truckPos, truckVel, truckSpeedKmh, isMechOrArrested);
     this.updatePoliceEvade(safeDt, truckPos);
     this.syncAllVehicleWheels();
     this.syncAllVehicleContactShadows();
     this.updateSmokePool(safeDt);
     this.updateSparkPool(safeDt);
+  }
+
+  public getArrestProgress(): number {
+    let maxPin = 0;
+    for (let i = 0; i < this.policeCars.length; i++) {
+      const c = this.policeCars[i];
+      if (this.isCruiserPursuing(c) && c.pinTimer > maxPin) {
+        maxPin = c.pinTimer;
+      }
+    }
+    return THREE.MathUtils.clamp(maxPin / ARREST_PIN_DURATION, 0, 1);
+  }
+
+  public clearPolice(): void {
+    for (let i = this.policeCars.length - 1; i >= 0; i--) {
+      this.despawnPoliceCruiser(i);
+    }
+    this.hadActivePursuit = false;
+    this.evadeTimer = 0;
+    this.arrestCooldown = 4.0;
   }
 
   public notifyOfficerBinned(entityId: string): void {

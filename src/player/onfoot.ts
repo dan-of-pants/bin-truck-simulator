@@ -9,6 +9,7 @@ import {
 export interface OnFootCallbacks {
   onPlayerHurt?: (damage: number, newHp: number, source: string) => void;
   onPlayerHospitalized?: () => void;
+  onPunch?: (hitPos: THREE.Vector3, forwardDir: THREE.Vector3) => void;
 }
 
 export interface OnFootTelemetry {
@@ -49,12 +50,30 @@ interface CollideEventLike {
   contact: CANNON.ContactEquation;
 }
 
+interface DustPuff {
+  mesh: THREE.Mesh;
+  active: boolean;
+  vel: THREE.Vector3;
+  age: number;
+  maxAge: number;
+  baseScale: number;
+}
+
 const PLAYER_HALF_HEIGHT = 0.84;
 const WALK_SPEED = 5.5;
-const SPRINT_SPEED = 8.8;
+const SPRINT_SPEED = 9.2;
 const CROUCH_SPEED = 3.0;
-const JUMP_VELOCITY = 7.2;
+const JUMP_VELOCITY = 7.6;
+const COYOTE_TIME = 0.12;
 const POND_SPEED_MULT = 0.64;
+
+const PUNCH_DURATION = 0.34;
+const PUNCH_COOLDOWN = 0.42;
+const PUNCH_RANGE = 2.4;
+const PUNCH_HIT_FORWARD = 1.35;
+const PUNCH_HIT_Y_OFFSET = 0.9;
+
+const DUST_POOL_SIZE = 18;
 
 const CAM_DISTANCE = 6.8;
 const CAM_HEIGHT = 3.2;
@@ -64,6 +83,7 @@ const CAM_PITCH_MAX = 0.85;
 const CAM_ZOOM_MIN = 0.72;
 const CAM_ZOOM_MAX = 1.48;
 const BASE_CAMERA_FOV = 60.0;
+const SPRINT_CAMERA_FOV = 63.2;
 
 const INVULN_DURATION = 0.75;
 const HURT_FLASH_DURATION = 0.36;
@@ -388,8 +408,24 @@ export class OnFootPlayerController {
   private crouchBlend = 0;
   private isCrouching = false;
   private isHidden = false;
-  private groundedGraceTimer = 0;
+  private contactGroundTimer = 0;
+  private coyoteTimer = 0;
+  private jumpLockTimer = 0;
+  private wasGrounded = true;
   private elapsedTime = 0;
+
+  // On-foot punch / shove state
+  private punchTimer = 0;
+  private punchCooldown = 0;
+  private punchSide: 1 | -1 = 1;
+
+  // Pooled dust / footstep puffs for sprint & jumps
+  private readonly dustGeo: THREE.BufferGeometry;
+  private readonly dustMat: THREE.MeshStandardMaterial;
+  private readonly dustPuffs: DustPuff[] = [];
+  private dustCursor = 0;
+  private sprintDustTimer = 0;
+  private sprintFootSide: 1 | -1 = 1;
 
   // Camera orbit state
   private camYaw = Math.PI;
@@ -416,6 +452,7 @@ export class OnFootPlayerController {
   private readonly tmpDesiredCamPos = new THREE.Vector3();
   private readonly tmpDesiredLook = new THREE.Vector3();
   private readonly tmpWorldPos = new THREE.Vector3();
+  private readonly tmpImpulse = new CANNON.Vec3();
 
   // Bound event listeners
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
@@ -442,6 +479,31 @@ export class OnFootPlayerController {
     this.rig = buildWorkerRig();
     this.rig.root.visible = false;
     this.scene.add(this.rig.root);
+
+    // Lightweight pooled dust puffs for sprint footsteps and jumps
+    this.dustGeo = new THREE.IcosahedronGeometry(0.11, 0);
+    this.dustMat = new THREE.MeshStandardMaterial({
+      color: 0xe6dcc8,
+      roughness: 0.95,
+      metalness: 0.0,
+      transparent: true,
+      opacity: 0.56,
+      depthWrite: false,
+      flatShading: true,
+    });
+    for (let i = 0; i < DUST_POOL_SIZE; i++) {
+      const mesh = new THREE.Mesh(this.dustGeo, this.dustMat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.dustPuffs.push({
+        mesh,
+        active: false,
+        vel: new THREE.Vector3(),
+        age: 0,
+        maxAge: 0.4,
+        baseScale: 1,
+      });
+    }
 
     // Compound capsule-like physics body: lower sphere climbs kerbs smoothly, upper box protects torso
     this.body = new CANNON.Body({
@@ -471,7 +533,7 @@ export class OnFootPlayerController {
       const ni = ev.contact.ni;
       const normalY = ev.contact.bi === this.body ? -ni.y : ni.y;
       if (normalY > 0.42) {
-        this.groundedGraceTimer = 0.14;
+        this.contactGroundTimer = 0.12;
       }
     };
     this.body.addEventListener('collide', this.onCollideBound);
@@ -614,7 +676,13 @@ export class OnFootPlayerController {
     this.walkPhase = 0;
     this.crouchBlend = 0;
     this.isCrouching = false;
-    this.groundedGraceTimer = 0.12;
+    this.contactGroundTimer = 0.12;
+    this.coyoteTimer = COYOTE_TIME;
+    this.jumpLockTimer = 0;
+    this.wasGrounded = true;
+    this.punchTimer = 0;
+    this.punchCooldown = 0;
+    this.sprintDustTimer = 0;
 
     this.active = true;
     this.body.collisionFilterMask = PLAYER_COLLISION_MASK;
@@ -631,15 +699,83 @@ export class OnFootPlayerController {
     this.rig.root.visible = true;
   }
 
+  public enterInJail(cellPos: THREE.Vector3): void {
+    const maxCoord = Math.max(20, this.layout.worldHalfExtent - 3);
+    const spawnX = THREE.MathUtils.clamp(cellPos.x, -maxCoord, maxCoord);
+    const spawnZ = THREE.MathUtils.clamp(cellPos.z, -maxCoord, maxCoord);
+    const spawnY =
+      cellPos.y < PLAYER_HALF_HEIGHT ? cellPos.y + PLAYER_HALF_HEIGHT + 0.04 : cellPos.y;
+
+    // Face out toward the station exit / parked truck if available
+    let initialYaw = 0;
+    const outside = this.layout.policeStation?.truckOutsidePos;
+    if (outside) {
+      const dx = outside.x - spawnX;
+      const dz = outside.z - spawnZ;
+      if (dx * dx + dz * dz > 0.25) {
+        initialYaw = Math.atan2(dx, dz);
+      }
+    }
+
+    this.yaw = initialYaw;
+    this.camYaw = initialYaw;
+    this.camPitch = 0.28;
+    this.camZoom = 1.0;
+    this.cameraInitialized = false;
+    this.timeSinceCamInput = 0;
+    this.isRecenteringCam = false;
+    this.isDraggingCamera = false;
+    this.activePointerId = null;
+    this.walkPhase = 0;
+    this.crouchBlend = 0;
+    this.isCrouching = false;
+    this.isHidden = false;
+    this.contactGroundTimer = 0.12;
+    this.coyoteTimer = COYOTE_TIME;
+    this.jumpLockTimer = 0;
+    this.wasGrounded = true;
+    this.punchTimer = 0;
+    this.punchCooldown = 0;
+    this.sprintDustTimer = 0;
+    this.invulnTimer = 0;
+    this.hurtFlashTimer = 0;
+    if (this.hp <= 0) {
+      this.hp = this.maxHp;
+    }
+
+    this.active = true;
+    this.body.collisionFilterMask = PLAYER_COLLISION_MASK;
+    this.body.position.set(spawnX, spawnY, spawnZ);
+    this.body.velocity.set(0, 0, 0);
+    this.body.angularVelocity.set(0, 0, 0);
+    this.body.force.set(0, 0, 0);
+    this.body.torque.set(0, 0, 0);
+    this.body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), this.yaw);
+    this.body.wakeUp();
+
+    this.rig.root.position.set(spawnX, spawnY, spawnZ);
+    this.rig.root.rotation.set(0, this.yaw, 0);
+    this.rig.root.visible = true;
+    this.resetHurtTint();
+  }
+
+  public getForwardDir(out?: THREE.Vector3): THREE.Vector3 {
+    const target = out ?? new THREE.Vector3();
+    return target.set(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+  }
+
   public exitOnFoot(): void {
     this.active = false;
     this.isCrouching = false;
     this.isHidden = false;
     this.isDraggingCamera = false;
     this.activePointerId = null;
+    this.punchTimer = 0;
+    this.punchCooldown = 0;
 
     this.rig.root.visible = false;
     this.resetHurtTint();
+    this.hideAllDustPuffs();
 
     this.body.collisionFilterMask = 0;
     this.body.position.set(0, -40, 0);
@@ -733,6 +869,7 @@ export class OnFootPlayerController {
     camera: THREE.PerspectiveCamera,
     truckPos: THREE.Vector3,
     isInPond = false,
+    suppressJumpForInteract = false,
   ): OnFootTelemetry {
     const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
     this.elapsedTime += safeDt;
@@ -743,6 +880,14 @@ export class OnFootPlayerController {
     if (this.hurtFlashTimer > 0) {
       this.hurtFlashTimer = Math.max(0, this.hurtFlashTimer - safeDt);
     }
+    if (this.punchTimer > 0) {
+      this.punchTimer = Math.max(0, this.punchTimer - safeDt);
+    }
+    if (this.punchCooldown > 0) {
+      this.punchCooldown = Math.max(0, this.punchCooldown - safeDt);
+    }
+
+    this.updateDustPuffs(safeDt);
 
     if (!this.active) {
       this.body.position.set(0, -40, 0);
@@ -805,13 +950,27 @@ export class OnFootPlayerController {
       }
     }
 
-    // --- Grounded Check ---
-    if (this.groundedGraceTimer > 0) {
-      this.groundedGraceTimer = Math.max(0, this.groundedGraceTimer - safeDt);
+    // --- Grounded & Coyote-Time Check ---
+    if (this.contactGroundTimer > 0) {
+      this.contactGroundTimer = Math.max(0, this.contactGroundTimer - safeDt);
+    }
+    if (this.jumpLockTimer > 0) {
+      this.jumpLockTimer = Math.max(0, this.jumpLockTimer - safeDt);
     }
     const nearFloor =
       this.body.position.y <= PLAYER_HALF_HEIGHT + 0.16 && Math.abs(this.body.velocity.y) < 1.25;
-    const isGrounded = this.groundedGraceTimer > 0 || nearFloor;
+    const isGrounded = this.jumpLockTimer <= 0 && (this.contactGroundTimer > 0 || nearFloor);
+
+    const feetY = this.body.position.y - PLAYER_HALF_HEIGHT;
+    if (isGrounded) {
+      if (!this.wasGrounded && !isInPond) {
+        this.spawnBurstDust(this.body.position.x, feetY + 0.05, this.body.position.z, 4, 1.5);
+      }
+      this.coyoteTimer = COYOTE_TIME;
+    } else if (this.coyoteTimer > 0) {
+      this.coyoteTimer = Math.max(0, this.coyoteTimer - safeDt);
+    }
+    this.wasGrounded = isGrounded;
 
     // --- Crouch & Sprint State ---
     this.isCrouching =
@@ -854,7 +1013,7 @@ export class OnFootPlayerController {
     const targetVx = this.tmpMoveDir.x * targetSpeed;
     const targetVz = this.tmpMoveDir.z * targetSpeed;
 
-    const accelLambda = isGrounded ? (moveMag > 0.04 ? 14.0 : 12.0) : 4.2;
+    const accelLambda = isGrounded ? (moveMag > 0.04 ? 14.5 : 12.5) : 4.5;
     const velBlend = 1 - Math.exp(-accelLambda * safeDt);
     this.body.velocity.x += (targetVx - this.body.velocity.x) * velBlend;
     this.body.velocity.z += (targetVz - this.body.velocity.z) * velBlend;
@@ -870,10 +1029,22 @@ export class OnFootPlayerController {
       }
     }
 
-    // --- Jumping (Space / armActionPressed) ---
-    if (input.armActionPressed && isGrounded) {
+    // --- Jumping (Space / armActionPressed, with 0.12s coyote-time) ---
+    const jumpAllowed = !suppressJumpForInteract || this.keysDown.has('Space');
+    if (input.armActionPressed && jumpAllowed && this.coyoteTimer > 0) {
       this.body.velocity.y = JUMP_VELOCITY;
-      this.groundedGraceTimer = 0;
+      this.coyoteTimer = 0;
+      this.contactGroundTimer = 0;
+      this.jumpLockTimer = 0.12;
+      this.wasGrounded = false;
+      if (!isInPond) {
+        this.spawnBurstDust(this.body.position.x, feetY + 0.05, this.body.position.z, 4, 1.85);
+      }
+    }
+
+    // --- On-Foot Punch / Shove (F / Left-Click / Gamepad X) ---
+    if (input.punchPressed && this.punchCooldown <= 0) {
+      this.performPunch();
     }
 
     // --- Playable World Bounds Clamp ---
@@ -931,11 +1102,41 @@ export class OnFootPlayerController {
     this.rig.root.rotation.set(0, this.yaw, 0);
 
     const actualSpeed = Math.hypot(this.body.velocity.x, this.body.velocity.z);
-    this.updateCharacterAnimation(safeDt, actualSpeed, isGrounded, isInPond);
+    const isActivelySprinting = wantsSprint && !this.isCrouching && actualSpeed > WALK_SPEED + 0.5;
+
+    // Sprint footstep dust puffs behind alternating boots
+    if (isGrounded && !isInPond && isActivelySprinting) {
+      this.sprintDustTimer -= safeDt;
+      if (this.sprintDustTimer <= 0) {
+        this.sprintDustTimer = 0.095;
+        this.sprintFootSide = this.sprintFootSide === 1 ? -1 : 1;
+        const fwdX = Math.sin(this.yaw);
+        const fwdZ = Math.cos(this.yaw);
+        const rightX = -fwdZ;
+        const rightZ = fwdX;
+        const puffX = this.tmpWorldPos.x - fwdX * 0.28 + rightX * (this.sprintFootSide * 0.16);
+        const puffZ = this.tmpWorldPos.z - fwdZ * 0.28 + rightZ * (this.sprintFootSide * 0.16);
+        const puffY = this.tmpWorldPos.y - PLAYER_HALF_HEIGHT + 0.06;
+        this.spawnDustPuff(
+          puffX,
+          puffY,
+          puffZ,
+          -fwdX * 1.15 + (Math.random() - 0.5) * 0.5,
+          0.65 + Math.random() * 0.45,
+          -fwdZ * 1.15 + (Math.random() - 0.5) * 0.5,
+          0.9 + Math.random() * 0.4,
+          0.34 + Math.random() * 0.12,
+        );
+      }
+    } else {
+      this.sprintDustTimer = 0;
+    }
+
+    this.updateCharacterAnimation(safeDt, actualSpeed, isGrounded, isInPond, isActivelySprinting);
     this.updateHurtFeedback();
 
     // --- Smooth Over-the-Shoulder Camera ---
-    this.updateCamera(safeDt, camera);
+    this.updateCamera(safeDt, camera, isActivelySprinting);
 
     // --- Stealth / Hiding & Zone Detection ---
     this.isHidden = this.computeIsHidden(this.tmpWorldPos);
@@ -995,11 +1196,179 @@ export class OnFootPlayerController {
     return false;
   }
 
+  private performPunch(): void {
+    this.punchTimer = PUNCH_DURATION;
+    this.punchCooldown = PUNCH_COOLDOWN;
+    this.punchSide = this.punchSide === 1 ? -1 : 1;
+
+    const forwardDir = this.getForwardDir(new THREE.Vector3());
+    const px = this.body.position.x;
+    const py = this.body.position.y;
+    const pz = this.body.position.z;
+    const feetY = py - PLAYER_HALF_HEIGHT;
+
+    const punchPos = new THREE.Vector3(
+      px + forwardDir.x * PUNCH_HIT_FORWARD,
+      feetY + PUNCH_HIT_Y_OFFSET,
+      pz + forwardDir.z * PUNCH_HIT_FORWARD,
+    );
+
+    this.callbacks?.onPunch?.(punchPos, forwardDir);
+
+    // Subtle punch air-puff at the fist
+    this.spawnDustPuff(
+      punchPos.x,
+      punchPos.y,
+      punchPos.z,
+      forwardDir.x * 2.2,
+      0.5,
+      forwardDir.z * 2.2,
+      0.75,
+      0.22,
+    );
+
+    // Directly shove nearby dynamic bodies (locals, cops, bins, props) within 2.4m in front
+    const rangeSq = PUNCH_RANGE * PUNCH_RANGE;
+    const bodies = this.world.bodies;
+    for (let i = 0; i < bodies.length; i++) {
+      const b = bodies[i];
+      if (
+        b === this.body ||
+        b.mass <= 0 ||
+        b.mass >= 250 ||
+        b.collisionFilterMask === 0 ||
+        b.position.y < -4
+      ) {
+        continue;
+      }
+
+      const dx = b.position.x - px;
+      const dy = b.position.y - py;
+      const dz = b.position.z - pz;
+      if (Math.abs(dy) > 2.1) continue;
+
+      const horizDistSq = dx * dx + dz * dz;
+      if (horizDistSq > rangeSq) continue;
+
+      const horizDist = Math.sqrt(horizDistSq);
+      const fwdDot = dx * forwardDir.x + dz * forwardDir.z;
+      if (horizDist > 0.55) {
+        if (fwdDot / horizDist < 0.22) continue;
+      } else if (fwdDot < -0.2) {
+        continue;
+      }
+
+      let pushX = forwardDir.x;
+      let pushZ = forwardDir.z;
+      if (horizDist > 0.05) {
+        pushX = forwardDir.x * 0.72 + (dx / horizDist) * 0.28;
+        pushZ = forwardDir.z * 0.72 + (dz / horizDist) * 0.28;
+        const pushLen = Math.hypot(pushX, pushZ);
+        if (pushLen > 1e-4) {
+          pushX /= pushLen;
+          pushZ /= pushLen;
+        }
+      }
+
+      const closeFactor = 1 - Math.min(1, horizDist / PUNCH_RANGE);
+      const outwardSpeed = 10.5 + closeFactor * 3.5; // 10.5 - 14.0 m/s crisp shove
+      const upwardSpeed = 3.5;
+
+      b.wakeUp();
+      this.tmpImpulse.set(
+        pushX * outwardSpeed * b.mass,
+        upwardSpeed * b.mass,
+        pushZ * outwardSpeed * b.mass,
+      );
+      b.applyImpulse(this.tmpImpulse);
+
+      // Add a fun tumble spin to free-rotating props/bins
+      if (b.angularFactor.lengthSquared() > 0.01) {
+        b.angularVelocity.x += -pushZ * 4.2;
+        b.angularVelocity.z += pushX * 4.2;
+      }
+    }
+  }
+
+  private spawnDustPuff(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    baseScale: number,
+    maxAge: number,
+  ): void {
+    const puff = this.dustPuffs[this.dustCursor];
+    this.dustCursor = (this.dustCursor + 1) % this.dustPuffs.length;
+    puff.active = true;
+    puff.age = 0;
+    puff.maxAge = maxAge;
+    puff.baseScale = baseScale;
+    puff.vel.set(vx, vy, vz);
+    puff.mesh.position.set(x, y, z);
+    puff.mesh.scale.setScalar(baseScale * 0.45);
+    puff.mesh.rotation.set(
+      Math.random() * Math.PI,
+      Math.random() * Math.PI,
+      Math.random() * Math.PI,
+    );
+    puff.mesh.visible = true;
+  }
+
+  private spawnBurstDust(x: number, y: number, z: number, count: number, spreadSpeed: number): void {
+    for (let i = 0; i < count; i++) {
+      const angle = (i / count) * Math.PI * 2 + Math.random() * 0.6;
+      const spd = spreadSpeed * (0.65 + Math.random() * 0.45);
+      this.spawnDustPuff(
+        x + Math.cos(angle) * 0.16,
+        y,
+        z + Math.sin(angle) * 0.16,
+        Math.cos(angle) * spd,
+        0.55 + Math.random() * 0.45,
+        Math.sin(angle) * spd,
+        0.95 + Math.random() * 0.4,
+        0.32 + Math.random() * 0.12,
+      );
+    }
+  }
+
+  private updateDustPuffs(dt: number): void {
+    const drag = Math.exp(-4.2 * dt);
+    for (let i = 0; i < this.dustPuffs.length; i++) {
+      const puff = this.dustPuffs[i];
+      if (!puff.active) continue;
+      puff.age += dt;
+      if (puff.age >= puff.maxAge) {
+        puff.active = false;
+        puff.mesh.visible = false;
+        continue;
+      }
+      puff.mesh.position.addScaledVector(puff.vel, dt);
+      puff.vel.multiplyScalar(drag);
+      puff.vel.y += 0.35 * dt;
+
+      const t = puff.age / puff.maxAge;
+      const scaleCurve = t < 0.25 ? 0.45 + (t / 0.25) * 0.75 : (1 - (t - 0.25) / 0.75) * 1.2;
+      puff.mesh.scale.setScalar(Math.max(0.01, puff.baseScale * scaleCurve));
+    }
+  }
+
+  private hideAllDustPuffs(): void {
+    for (let i = 0; i < this.dustPuffs.length; i++) {
+      const puff = this.dustPuffs[i];
+      puff.active = false;
+      puff.mesh.visible = false;
+    }
+  }
+
   private updateCharacterAnimation(
     dt: number,
     actualSpeed: number,
     isGrounded: boolean,
     isInPond: boolean,
+    isSprinting: boolean,
   ): void {
     // Smooth crouch squat (keeps feet planted via stancePivot at y = -PLAYER_HALF_HEIGHT)
     const targetCrouch = this.isCrouching ? 1 : 0;
@@ -1013,68 +1382,77 @@ export class OnFootPlayerController {
     const isMoving = actualSpeed > 0.25;
 
     if (!isGrounded) {
-      // Mid-air jump tuck
-      const airAlpha = 1 - Math.exp(-12.0 * dt);
+      // Responsive airborne pose: hero leap while rising, landing brace while descending
+      const airAlpha = 1 - Math.exp(-13.5 * dt);
+      const isRising = this.body.velocity.y > 0.5;
       this.rig.leftLegPivot.rotation.x = THREE.MathUtils.lerp(
         this.rig.leftLegPivot.rotation.x,
-        -0.38,
+        isRising ? -0.52 : -0.24,
         airAlpha,
       );
       this.rig.rightLegPivot.rotation.x = THREE.MathUtils.lerp(
         this.rig.rightLegPivot.rotation.x,
-        0.32,
+        isRising ? 0.42 : 0.26,
         airAlpha,
       );
       this.rig.leftArmPivot.rotation.x = THREE.MathUtils.lerp(
         this.rig.leftArmPivot.rotation.x,
-        -0.55,
+        isRising ? -0.84 : -0.45,
         airAlpha,
       );
       this.rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(
         this.rig.rightArmPivot.rotation.x,
-        -0.55,
+        isRising ? -0.84 : -0.45,
         airAlpha,
       );
       this.rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(
         this.rig.leftArmPivot.rotation.z,
-        0.32,
+        isRising ? 0.44 : 0.5,
         airAlpha,
       );
       this.rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(
         this.rig.rightArmPivot.rotation.z,
-        -0.32,
+        isRising ? -0.44 : -0.5,
         airAlpha,
       );
       this.rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(
         this.rig.torsoGroup.rotation.x,
-        0.1,
+        isRising ? 0.14 : 0.06,
         airAlpha,
       );
       this.rig.torsoGroup.position.y = 0.6;
-      return;
-    }
-
-    if (isMoving) {
+    } else if (isMoving) {
       const speedNorm = THREE.MathUtils.clamp(actualSpeed / SPRINT_SPEED, 0.15, 1.0);
-      const strideFreq = (isInPond ? 5.8 : 7.2) + speedNorm * 6.5;
+      const baseFreq = isInPond ? 5.8 : isSprinting ? 8.6 : 7.2;
+      const strideFreq = baseFreq + speedNorm * (isSprinting ? 8.0 : 6.0);
       this.walkPhase += dt * strideFreq;
 
-      const maxSwing = this.isCrouching ? 0.45 : 0.52 + speedNorm * 0.42;
+      const maxSwing = this.isCrouching
+        ? 0.45
+        : isSprinting
+          ? 0.62 + speedNorm * 0.46
+          : 0.5 + speedNorm * 0.36;
       const swing = Math.sin(this.walkPhase) * maxSwing;
-      const bob = Math.abs(Math.sin(this.walkPhase)) * (this.isCrouching ? 0.025 : 0.045);
+      const bobAmp = this.isCrouching ? 0.025 : isSprinting ? 0.06 : 0.042;
+      const bob = Math.abs(Math.sin(this.walkPhase)) * bobAmp;
+      const armMult = isSprinting ? 0.98 : 0.84;
 
       this.rig.leftLegPivot.rotation.x = swing;
       this.rig.rightLegPivot.rotation.x = -swing;
-      this.rig.leftArmPivot.rotation.x = -swing * 0.85;
-      this.rig.rightArmPivot.rotation.x = swing * 0.85;
-      this.rig.leftArmPivot.rotation.z = 0.06;
-      this.rig.rightArmPivot.rotation.z = -0.06;
+      this.rig.leftArmPivot.rotation.x = -swing * armMult;
+      this.rig.rightArmPivot.rotation.x = swing * armMult;
+      this.rig.leftArmPivot.rotation.z = isSprinting ? 0.12 : 0.06;
+      this.rig.rightArmPivot.rotation.z = isSprinting ? -0.12 : -0.06;
 
-      const forwardLean = this.isCrouching ? 0.28 : 0.06 + speedNorm * 0.12;
+      const forwardLean = this.isCrouching
+        ? 0.28
+        : isSprinting
+          ? 0.22 + speedNorm * 0.06
+          : 0.06 + speedNorm * 0.09;
       this.rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(
         this.rig.torsoGroup.rotation.x,
         forwardLean,
-        1 - Math.exp(-12.0 * dt),
+        1 - Math.exp(-13.0 * dt),
       );
       this.rig.torsoGroup.position.y = 0.6 + bob;
       this.rig.headGroup.rotation.y = THREE.MathUtils.lerp(
@@ -1119,6 +1497,55 @@ export class OnFootPlayerController {
       this.rig.torsoGroup.position.y = 0.6 + Math.sin(this.elapsedTime * 2.4) * 0.008;
       this.rig.headGroup.rotation.y = Math.sin(this.elapsedTime * 1.1) * 0.14;
     }
+
+    // --- Alternating Hook Punch & Torso Twist Overlay ---
+    if (this.punchTimer > 0) {
+      const progress = 1 - this.punchTimer / PUNCH_DURATION;
+      const thrust =
+        progress < 0.3
+          ? Math.sin((progress / 0.3) * (Math.PI * 0.5))
+          : Math.cos(((progress - 0.3) / 0.7) * (Math.PI * 0.5));
+      const hookCurve = Math.sin(progress * Math.PI);
+
+      const punchArm = this.punchSide > 0 ? this.rig.rightArmPivot : this.rig.leftArmPivot;
+      const guardArm = this.punchSide > 0 ? this.rig.leftArmPivot : this.rig.rightArmPivot;
+
+      punchArm.rotation.x = THREE.MathUtils.lerp(punchArm.rotation.x, -1.68, thrust);
+      punchArm.rotation.z = THREE.MathUtils.lerp(
+        punchArm.rotation.z,
+        -this.punchSide * 0.45,
+        hookCurve,
+      );
+      punchArm.rotation.y = this.punchSide * 0.38 * thrust;
+
+      guardArm.rotation.x = THREE.MathUtils.lerp(guardArm.rotation.x, -0.52, thrust * 0.75);
+      guardArm.rotation.z = THREE.MathUtils.lerp(
+        guardArm.rotation.z,
+        this.punchSide * 0.26,
+        thrust * 0.75,
+      );
+      guardArm.rotation.y = 0;
+
+      this.rig.torsoGroup.rotation.y = -this.punchSide * 0.55 * thrust;
+      this.rig.torsoGroup.rotation.x += 0.14 * thrust;
+    } else {
+      const resetAlpha = 1 - Math.exp(-16.0 * dt);
+      this.rig.torsoGroup.rotation.y = THREE.MathUtils.lerp(
+        this.rig.torsoGroup.rotation.y,
+        0,
+        resetAlpha,
+      );
+      this.rig.leftArmPivot.rotation.y = THREE.MathUtils.lerp(
+        this.rig.leftArmPivot.rotation.y,
+        0,
+        resetAlpha,
+      );
+      this.rig.rightArmPivot.rotation.y = THREE.MathUtils.lerp(
+        this.rig.rightArmPivot.rotation.y,
+        0,
+        resetAlpha,
+      );
+    }
   }
 
   private updateHurtFeedback(): void {
@@ -1150,7 +1577,7 @@ export class OnFootPlayerController {
     }
   }
 
-  private updateCamera(dt: number, camera: THREE.PerspectiveCamera): void {
+  private updateCamera(dt: number, camera: THREE.PerspectiveCamera, isSprinting: boolean): void {
     const pivotY = this.isCrouching ? CAM_PIVOT_Y - 0.34 : CAM_PIVOT_Y;
     const baseHeightAbovePivot = Math.max(0.5, CAM_HEIGHT - CAM_PIVOT_Y);
     const baseRadius = Math.hypot(CAM_DISTANCE, baseHeightAbovePivot);
@@ -1196,9 +1623,10 @@ export class OnFootPlayerController {
       this.camLookTarget.lerp(this.tmpDesiredLook, lookAlpha);
     }
 
-    // Smoothly return camera FOV to normal 60 deg if coming out of a turbo boost
-    if (Math.abs(camera.fov - BASE_CAMERA_FOV) > 0.05) {
-      camera.fov = THREE.MathUtils.lerp(camera.fov, BASE_CAMERA_FOV, 1 - Math.exp(-6.0 * dt));
+    // Smoothly widen FOV slightly while sprinting, or settle back to normal 60 deg
+    const desiredFov = isSprinting ? SPRINT_CAMERA_FOV : BASE_CAMERA_FOV;
+    if (Math.abs(camera.fov - desiredFov) > 0.05) {
+      camera.fov = THREE.MathUtils.lerp(camera.fov, desiredFov, 1 - Math.exp(-6.5 * dt));
       camera.updateProjectionMatrix();
     }
 
@@ -1220,6 +1648,12 @@ export class OnFootPlayerController {
     this.keysDown.clear();
     this.world.removeBody(this.body);
     this.scene.remove(this.rig.root);
+
+    for (let i = 0; i < this.dustPuffs.length; i++) {
+      this.scene.remove(this.dustPuffs[i].mesh);
+    }
+    this.dustGeo.dispose();
+    this.dustMat.dispose();
 
     for (let i = 0; i < this.rig.disposables.geometries.length; i++) {
       this.rig.disposables.geometries[i].dispose();

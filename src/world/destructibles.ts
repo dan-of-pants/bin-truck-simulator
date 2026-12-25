@@ -12,9 +12,16 @@ export interface DestructiblesCallbacks {
   onDestroyed?: (
     kind: 'tree' | 'lamp' | 'fence' | 'house',
     pos: THREE.Vector3,
-    houseIndex?: number
+    houseIndex?: number,
+    causedByPlayer?: boolean
   ) => void;
-  onHouseDamaged?: (houseIndex: number, pos: THREE.Vector3, collapsed: boolean) => void;
+  onHouseDamaged?: (
+    houseIndex: number,
+    pos: THREE.Vector3,
+    collapsed: boolean,
+    causedByPlayer?: boolean
+  ) => void;
+  onHouseInteriorRevealed?: (houseIndex: number, interiorPos: THREE.Vector3) => void;
   onCrashImpact?: (kind: 'wood' | 'metal' | 'house', intensity: number) => void;
 }
 
@@ -93,6 +100,8 @@ interface HouseRecord {
   wallsGroup: THREE.Group;
   roofGroup: THREE.Group;
   porchGroup: THREE.Group;
+  interiorGroup: THREE.Group;
+  interiorRevealed: boolean;
   chimneyMesh: THREE.Mesh;
   windowMesh: THREE.Mesh;
   crackMeshes: THREE.Mesh[];
@@ -121,6 +130,7 @@ interface PendingImpact {
   impactSpeed: number;
   impactDir: THREE.Vector3;
   otherBody: CANNON.Body;
+  otherGroup: number;
 }
 
 interface DebrisChunk {
@@ -296,6 +306,14 @@ export class DestructiblesManager {
     side: THREE.DoubleSide,
   });
   private readonly lampConeGeo = new THREE.ConeGeometry(3.2, 5.2, 10, 1, true);
+  private readonly tvScreenMat = new THREE.MeshStandardMaterial({
+    color: 0x48cae4,
+    emissive: new THREE.Color(0x00e5ff),
+    emissiveIntensity: 1.75,
+    roughness: 0.2,
+    metalness: 0.1,
+    flatShading: true,
+  });
   private lastNightLightFactor = 0;
 
   private readonly tmpVec = new THREE.Vector3();
@@ -550,6 +568,7 @@ export class DestructiblesManager {
           impactSpeed,
           impactDir: computeImpactDir(ev.body, spawn.x, spawn.z),
           otherBody: ev.body,
+          otherGroup: ev.body.collisionFilterGroup,
         });
       }
     });
@@ -642,6 +661,7 @@ export class DestructiblesManager {
           impactSpeed,
           impactDir: computeImpactDir(ev.body, spawn.x, spawn.z),
           otherBody: ev.body,
+          otherGroup: ev.body.collisionFilterGroup,
         });
       }
     });
@@ -783,6 +803,7 @@ export class DestructiblesManager {
           impactSpeed,
           impactDir: computeImpactDir(ev.body, spawn.x, spawn.z),
           otherBody: ev.body,
+          otherGroup: ev.body.collisionFilterGroup,
         });
       }
     });
@@ -970,6 +991,10 @@ export class DestructiblesManager {
     });
     root.add(porchGroup);
 
+    // Compact living-room interior (hidden until Hit 2 or Collapse / Doc-Ock roof rip!)
+    const interiorGroup = this.buildHouseInteriorGroup(width, depth, houseIndex);
+    root.add(interiorGroup);
+
     this.scene.add(root);
 
     const body = new CANNON.Body({
@@ -1045,6 +1070,8 @@ export class DestructiblesManager {
       wallsGroup,
       roofGroup,
       porchGroup,
+      interiorGroup,
+      interiorRevealed: false,
       chimneyMesh,
       windowMesh,
       crackMeshes,
@@ -1086,7 +1113,7 @@ export class DestructiblesManager {
       this.scene.add(chunkMesh);
 
       // Immediately collapse the house foundations dramatically!
-      this.collapseHouse(record, new THREE.Vector3(0, 1, 0), true);
+      this.collapseHouse(record, new THREE.Vector3(0, 1, 0), true, true);
     };
 
     grabbableEntity.onGrabEnd = () => {
@@ -1111,6 +1138,8 @@ export class DestructiblesManager {
 
     body.addEventListener('collide', (ev: CollideEventLike) => {
       if (record.destroyed || record.hitCooldown > 0) return;
+      // Prevent police & AI traffic cars from demolishing houses; they bounce cleanly off walls
+      if (ev.body.collisionFilterGroup === COLLISION_GROUPS.VEHICLE) return;
       const impactSpeed = computeImpactSpeed(ev);
       if (impactSpeed > 6.0) {
         this.pendingImpacts.push({
@@ -1118,11 +1147,182 @@ export class DestructiblesManager {
           impactSpeed,
           impactDir: computeImpactDir(ev.body, spawn.x, spawn.z),
           otherBody: ev.body,
+          otherGroup: ev.body.collisionFilterGroup,
         });
       }
     });
 
     this.houses.push(record);
+  }
+
+  private buildHouseInteriorGroup(
+    width: number,
+    depth: number,
+    houseIndex: number
+  ): THREE.Group {
+    const interior = new THREE.Group();
+    interior.position.y = 0.06;
+    interior.visible = false;
+
+    const floorColors = [0xc68b59, 0xd4a373, 0xb87a4b, 0xc9966b];
+    const rugColors = [0xb5384a, 0x2a9d8f, 0xe09f3e, 0x355070, 0x6a4c93];
+    const sofaColors = [0xe76f51, 0x3a86ff, 0x52b788, 0xd64550, 0x9b5de5];
+
+    const floorMat = flatMat(floorColors[houseIndex % floorColors.length], 0.85, 0.05);
+    const rugOuterMat = flatMat(rugColors[houseIndex % rugColors.length], 0.85, 0.05);
+    const rugInnerMat = flatMat(0xf4e8c1, 0.85, 0.05);
+    const sofaMat = flatMat(sofaColors[houseIndex % sofaColors.length], 0.85, 0.05);
+    const pillowMat = flatMat(0xffd166, 0.85, 0.05);
+    const woodMat = flatMat(0x7f4f24, 0.85, 0.05);
+    const lightWoodMat = flatMat(0xa67c52, 0.85, 0.05);
+    const tvBodyMat = flatMat(0x2b2d42, 0.85, 0.05);
+    const lampShadeMat = flatMat(0xfff3b0, 0.85, 0.05);
+    const metalMat = flatMat(0x495057, 0.85, 0.05);
+    const mugMat = flatMat(0xf8f9fa, 0.85, 0.05);
+
+    const floorW = Math.max(6.2, width * 0.86);
+    const floorD = Math.max(5.4, depth * 0.84);
+
+    // 1. Warm hardwood/tiled floor slab
+    const floorSlab = new THREE.Mesh(new THREE.BoxGeometry(floorW, 0.12, floorD), floorMat);
+    floorSlab.position.y = 0.06;
+    interior.add(floorSlab);
+
+    // 2. Cozy patterned living-room rug
+    const rugOuter = new THREE.Mesh(new THREE.BoxGeometry(3.5, 0.04, 2.4), rugOuterMat);
+    rugOuter.position.set(-0.9, 0.14, -0.15);
+    interior.add(rugOuter);
+
+    const rugInner = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.045, 1.55), rugInnerMat);
+    rugInner.position.set(-0.9, 0.145, -0.15);
+    interior.add(rugInner);
+
+    // 3. Low-poly colorful sofa/couch facing the TV (-Z)
+    const sofaX = -0.9;
+    const sofaZ = 1.3;
+    const sofaBase = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.44, 0.95), sofaMat);
+    sofaBase.position.set(sofaX, 0.34, sofaZ);
+    interior.add(sofaBase);
+
+    const sofaBack = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.62, 0.26), sofaMat);
+    sofaBack.position.set(sofaX, 0.72, sofaZ + 0.35);
+    interior.add(sofaBack);
+
+    for (const armX of [-1.14, 1.14]) {
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.58, 0.95), sofaMat);
+      arm.position.set(sofaX + armX, 0.48, sofaZ);
+      interior.add(arm);
+    }
+    const pillow1 = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.32, 0.18), pillowMat);
+    pillow1.position.set(sofaX - 0.75, 0.68, sofaZ + 0.12);
+    pillow1.rotation.z = 0.18;
+    const pillow2 = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.32, 0.18), rugInnerMat);
+    pillow2.position.set(sofaX + 0.75, 0.68, sofaZ + 0.12);
+    pillow2.rotation.z = -0.15;
+    interior.add(pillow1, pillow2);
+
+    // 4. Coffee table + tiny mug
+    const ctX = -0.9;
+    const ctZ = -0.1;
+    const ctTop = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.09, 0.78), woodMat);
+    ctTop.position.set(ctX, 0.48, ctZ);
+    interior.add(ctTop);
+
+    for (const [lx, lz] of [
+      [-0.6, -0.28],
+      [0.6, -0.28],
+      [-0.6, 0.28],
+      [0.6, 0.28],
+    ]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.36, 0.09), woodMat);
+      leg.position.set(ctX + lx, 0.3, ctZ + lz);
+      interior.add(leg);
+    }
+    const mug = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.055, 0.12, 6), mugMat);
+    mug.position.set(ctX + 0.28, 0.58, ctZ - 0.05);
+    interior.add(mug);
+
+    // 5. Retro TV stand + boxy TV + glowing cyan screen facing the couch
+    const tvX = -0.9;
+    const tvZ = -1.65;
+    const tvStand = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.54, 0.56), lightWoodMat);
+    tvStand.position.set(tvX, 0.39, tvZ);
+    interior.add(tvStand);
+
+    const tvBox = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.76, 0.5), tvBodyMat);
+    tvBox.position.set(tvX, 1.04, tvZ);
+    interior.add(tvBox);
+
+    for (const antSign of [-1, 1]) {
+      const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.018, 0.46, 5), metalMat);
+      ant.position.set(tvX + antSign * 0.16, 1.6, tvZ);
+      ant.rotation.z = -antSign * 0.42;
+      interior.add(ant);
+    }
+
+    const tvScreen = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.56, 0.06), this.tvScreenMat);
+    tvScreen.position.set(tvX, 1.05, tvZ + 0.25);
+    tvScreen.castShadow = false;
+    tvScreen.receiveShadow = false;
+    interior.add(tvScreen);
+
+    // 6. Dining table + 2 chairs on the right (+X) side
+    const dtX = Math.min(2.4, floorW * 0.27);
+    const dtZ = 0.15;
+    const diningTop = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.1, 1.25), lightWoodMat);
+    diningTop.position.set(dtX, 0.82, dtZ);
+    interior.add(diningTop);
+
+    for (const [lx, lz] of [
+      [-0.62, -0.5],
+      [0.62, -0.5],
+      [-0.62, 0.5],
+      [0.62, 0.5],
+    ]) {
+      const dLeg = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.7, 0.1), woodMat);
+      dLeg.position.set(dtX + lx, 0.47, dtZ + lz);
+      interior.add(dLeg);
+    }
+
+    for (const chairDir of [-1, 1]) {
+      const cz = dtZ + chairDir * 0.92;
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.08, 0.48), woodMat);
+      seat.position.set(dtX, 0.5, cz);
+      const cBack = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.08), woodMat);
+      cBack.position.set(dtX, 0.78, cz + chairDir * 0.21);
+      const cBase = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.36, 0.38), woodMat);
+      cBase.position.set(dtX, 0.3, cz);
+      interior.add(seat, cBack, cBase);
+    }
+
+    // 7. Standing floor lamp beside the sofa
+    const lampX = Math.max(-floorW * 0.38, sofaX - 1.65);
+    const lampZ = sofaZ + 0.1;
+    const lampFoot = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.24, 0.08, 7), metalMat);
+    lampFoot.position.set(lampX, 0.16, lampZ);
+    const lampPole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.04, 1.48, 6), metalMat);
+    lampPole.position.set(lampX, 0.92, lampZ);
+    const lampShade = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.4, 7), lampShadeMat);
+    lampShade.position.set(lampX, 1.72, lampZ);
+    interior.add(lampFoot, lampPole, lampShade);
+
+    // Merge all static interior pieces into 1 draw call (+ 1 shared emissive TV screen = 2 draw calls!)
+    mergeStaticChildren(interior, {
+      castShadow: false,
+      receiveShadow: true,
+      skip: (o) => o === tvScreen,
+    });
+
+    return interior;
+  }
+
+  private revealHouseInterior(record: HouseRecord): void {
+    record.interiorGroup.visible = true;
+    if (!record.interiorRevealed) {
+      record.interiorRevealed = true;
+      const interiorWorldPos = new THREE.Vector3(record.spawn.x, 0.25, record.spawn.z);
+      this.callbacks.onHouseInteriorRevealed?.(record.houseIndex, interiorWorldPos);
+    }
   }
 
   private buildUprootedHouseChunkMesh(
@@ -1233,7 +1433,8 @@ export class DestructiblesManager {
   private collapseHouse(
     record: HouseRecord,
     impactDir: THREE.Vector3,
-    uprootedByArm = false
+    uprootedByArm = false,
+    causedByPlayer = true
   ): void {
     if (record.destroyed) return;
     record.destroyed = true;
@@ -1249,14 +1450,15 @@ export class DestructiblesManager {
       record.roofGroup.visible = false;
       record.chimneyMesh.visible = false;
     }
+    this.revealHouseInterior(record);
     this.destroyedCount++;
 
-    // Replace tall house collider with a low rubble pile collider
+    // Replace tall house collider with a low floor slab so revealed living room & occupants are accessible
     this.world.removeBody(record.body);
     const rubbleBody = new CANNON.Body({
       mass: 0,
-      shape: new CANNON.Box(new CANNON.Vec3(record.width * 0.46, 0.75, record.depth * 0.46)),
-      position: new CANNON.Vec3(record.spawn.x, 0.75, record.spawn.z),
+      shape: new CANNON.Box(new CANNON.Vec3(record.width * 0.46, 0.1, record.depth * 0.46)),
+      position: new CANNON.Vec3(record.spawn.x, 0.08, record.spawn.z),
       collisionFilterGroup: COLLISION_GROUPS.STATIC,
       collisionFilterMask: -1,
     });
@@ -1269,13 +1471,14 @@ export class DestructiblesManager {
 
     const housePos = new THREE.Vector3(record.spawn.x, 2.2, record.spawn.z);
     this.callbacks.onCrashImpact?.('house', 1.0);
-    this.callbacks.onHouseDamaged?.(record.houseIndex, housePos, true);
-    this.callbacks.onDestroyed?.('house', housePos, record.houseIndex);
+    this.callbacks.onHouseDamaged?.(record.houseIndex, housePos, true, causedByPlayer);
+    this.callbacks.onDestroyed?.('house', housePos, record.houseIndex, causedByPlayer);
   }
 
   // --- Impact Processing (safely outside world.step()) ---
   private processImpact(impact: PendingImpact): void {
-    const { record, impactSpeed, impactDir, otherBody } = impact;
+    const { record, impactSpeed, impactDir, otherBody, otherGroup } = impact;
+    const causedByPlayer = otherGroup === COLLISION_GROUPS.TRUCK;
 
     if (record.kind === 'fence') {
       if (record.destroyed) return;
@@ -1312,7 +1515,7 @@ export class DestructiblesManager {
 
       const intensity = THREE.MathUtils.clamp(impactSpeed / 12, 0.35, 1.0);
       this.callbacks.onCrashImpact?.('wood', intensity);
-      this.callbacks.onDestroyed?.('fence', pos, record.spawn.houseIndex);
+      this.callbacks.onDestroyed?.('fence', pos, record.spawn.houseIndex, causedByPlayer);
       return;
     }
 
@@ -1409,7 +1612,7 @@ export class DestructiblesManager {
 
       const intensity = THREE.MathUtils.clamp(impactSpeed / 12, 0.45, 1.0);
       this.callbacks.onCrashImpact?.('metal', intensity);
-      this.callbacks.onDestroyed?.('lamp', snapPos);
+      this.callbacks.onDestroyed?.('lamp', snapPos, undefined, causedByPlayer);
       return;
     }
 
@@ -1472,12 +1675,14 @@ export class DestructiblesManager {
 
       const intensity = THREE.MathUtils.clamp(impactSpeed / 13, 0.5, 1.0);
       this.callbacks.onCrashImpact?.('wood', intensity);
-      this.callbacks.onDestroyed?.('tree', stumpPos, record.spawn.houseIndex);
+      this.callbacks.onDestroyed?.('tree', stumpPos, record.spawn.houseIndex, causedByPlayer);
       return;
     }
 
     if (record.kind === 'house') {
       if (record.destroyed || record.hitCooldown > 0) return;
+      // Only player truck, Doc-Ock grab, or heavy prop/BBQ blast can damage houses (never police/AI cars!)
+      if (otherGroup === COLLISION_GROUPS.VEHICLE) return;
 
       record.hp = Math.max(0, record.hp - 1);
       record.hitCooldown = 0.7;
@@ -1496,24 +1701,29 @@ export class DestructiblesManager {
 
         this.spawnHouseDebris(record, impactDir, 4, 12);
         this.callbacks.onCrashImpact?.('house', 0.78);
-        this.callbacks.onHouseDamaged?.(record.houseIndex, housePos, false);
+        this.callbacks.onHouseDamaged?.(record.houseIndex, housePos, false, causedByPlayer);
       } else if (record.hp === 1) {
-        // Hit 2: heavy damage, roof & walls sag noticeably, more cracks & debris
+        // Hit 2: heavy damage, roof & walls crack open to reveal the living room interior!
         record.chimneyMesh.rotation.z = 0.52;
         record.chimneyMesh.rotation.x = 0.18;
         record.porchGroup.rotation.z = -0.18;
         record.porchGroup.position.y = -0.22;
-        record.roofGroup.rotation.z = 0.11;
-        record.roofGroup.rotation.x = 0.06;
+        record.roofGroup.position.x = 1.85;
+        record.roofGroup.position.z = 1.25;
+        record.roofGroup.rotation.z = 0.22;
+        record.roofGroup.rotation.x = 0.08;
+        record.wallsGroup.scale.set(0.96, 0.7, 0.58);
+        record.wallsGroup.position.z = record.depth * 0.22;
         record.wallsGroup.rotation.z = -0.04;
         for (const c of record.crackMeshes) c.visible = true;
 
+        this.revealHouseInterior(record);
         this.spawnHouseDebris(record, impactDir, 6, 15);
         this.callbacks.onCrashImpact?.('house', 0.9);
-        this.callbacks.onHouseDamaged?.(record.houseIndex, housePos, false);
+        this.callbacks.onHouseDamaged?.(record.houseIndex, housePos, false, causedByPlayer);
       } else {
         // Hit 3: CARTOON STRUCTURAL COLLAPSE!
-        this.collapseHouse(record, impactDir, false);
+        this.collapseHouse(record, impactDir, false, causedByPlayer);
       }
     }
   }
@@ -1645,21 +1855,29 @@ export class DestructiblesManager {
         const t = h.collapseProgress;
         const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
 
-        // Walls crunch inward/downward
-        h.wallsGroup.scale.set(1 + ease * 0.08, 1 - ease * 0.76, 1 + ease * 0.08);
-        h.wallsGroup.rotation.z = -0.04 - ease * 0.08;
+        // Walls squash low & slide back/aside so the revealed living room & furniture stay clearly visible!
+        h.wallsGroup.scale.set(
+          0.96 + ease * 0.08,
+          Math.max(0.05, 0.7 - ease * 0.64),
+          Math.max(0.22, 0.58 - ease * 0.34)
+        );
+        h.wallsGroup.position.z = h.depth * (0.22 + ease * 0.28);
+        h.wallsGroup.position.x = -ease * (h.width * 0.16);
+        h.wallsGroup.rotation.z = -0.04 - ease * 0.12;
 
-        // Roof slides dramatically down & tilts onto the collapsed heap
-        h.roofGroup.position.y = h.height * (1 - ease * 0.75);
-        h.roofGroup.position.x = ease * 0.95;
-        h.roofGroup.position.z = ease * 0.55;
-        h.roofGroup.rotation.z = 0.11 + ease * 0.24;
-        h.roofGroup.rotation.x = 0.06 + ease * 0.16;
+        // Roof slides off to the side/back onto the lawn so the interior is wide open!
+        h.roofGroup.position.y = h.height * (1 - ease * 0.86);
+        h.roofGroup.position.x = 1.85 + ease * (h.width * 0.42);
+        h.roofGroup.position.z = 1.25 + ease * 1.35;
+        h.roofGroup.rotation.z = 0.22 + ease * 0.38;
+        h.roofGroup.rotation.x = 0.08 + ease * 0.14;
 
-        // Chimney & porch topple into the wreckage
-        h.chimneyMesh.position.y = (h.height + 1.5) * (1 - ease * 0.78);
+        // Chimney & porch topple clear of the exposed living room
+        h.chimneyMesh.position.y = (h.height + 1.5) * (1 - ease * 0.82);
+        h.chimneyMesh.position.x = h.width * 0.28 + ease * 2.4;
         h.chimneyMesh.rotation.z = 0.52 + ease * 0.95;
-        h.porchGroup.position.y = -0.22 - ease * 0.5;
+        h.porchGroup.position.y = -0.22 - ease * 0.45;
+        h.porchGroup.position.z = -ease * 1.1;
         h.porchGroup.rotation.z = -0.18 - ease * 0.35;
         h.porchGroup.rotation.x = -ease * 0.28;
       }

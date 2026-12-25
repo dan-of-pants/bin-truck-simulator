@@ -29,6 +29,14 @@ const TURN_SPEED = 2.2;
 const BOOST_DRAIN_RATE = 28.0;
 const BOOST_RECHARGE_RATE = 18.0;
 
+const JETPACK_DRAIN_RATE = 28.0;
+const JETPACK_RECHARGE_RATE = 22.0;
+const JETPACK_LIFT_SPEED = 11.5;
+const JETPACK_MAX_ALTITUDE = 22.0;
+const JETPACK_GLIDE_SPEED = 16.0;
+const JETPACK_GRAVITY = 24.0;
+const SEISMIC_LANDING_HEIGHT = 4.5;
+
 const CAM_BASE_DISTANCE = 16.0;
 const CAM_BASE_HEIGHT = 7.5;
 const CAM_LOOK_HEIGHT = 3.25;
@@ -110,6 +118,8 @@ interface MechRigParts {
   bodyPivot: THREE.Group;
   pelvisGroup: THREE.Group;
   torsoPivot: THREE.Group;
+  leftPauldronPivot: THREE.Group;
+  rightPauldronPivot: THREE.Group;
   leftLegPivot: THREE.Group;
   leftKneePivot: THREE.Group;
   rightLegPivot: THREE.Group;
@@ -118,6 +128,8 @@ interface MechRigParts {
   rightArmPivot: THREE.Group;
   beaconPivot: THREE.Group;
   boostFlameMeshes: THREE.Mesh[];
+  jetpackGroup: THREE.Group;
+  jetpackFlames: THREE.Mesh[];
   shockwaveMesh: THREE.Mesh;
   shockwaveMat: THREE.MeshBasicMaterial;
 }
@@ -446,11 +458,15 @@ function buildMechRig(): MechRigParts {
   torsoStatic.add(councilBadge);
 
   // SPLIT-HOPPER SHOULDER PAULDRONS (massive open hopper halves with hazard-striped edges!)
+  // Mounted directly on torsoPivot so they fold cleanly during enter/exit transforms
+  let leftPauldronPivot!: THREE.Group;
+  let rightPauldronPivot!: THREE.Group;
   for (const side of [-1, 1] as const) {
     const pauldronGroup = new THREE.Group();
+    pauldronGroup.name = side < 0 ? 'MechLeftPauldron' : 'MechRightPauldron';
     pauldronGroup.position.set(side * 1.54, 1.82, 0.04);
     pauldronGroup.rotation.z = -side * 0.22;
-    torsoStatic.add(pauldronGroup);
+    torsoPivot.add(pauldronGroup);
 
     // Main split hopper panel shell
     const pauldronShell = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.88, 1.72), councilLimeMat);
@@ -481,6 +497,13 @@ function buildMechRig(): MechRigParts {
       const hs = new THREE.Mesh(new THREE.BoxGeometry(pStripeW * 0.92, 0.24, 0.1), sMat);
       hs.position.set(-0.44 + pStripeW * (i + 0.5), 0.22, -0.88);
       pauldronGroup.add(hs);
+    }
+
+    mergeStaticChildren(pauldronGroup, { castShadow: true, receiveShadow: true });
+    if (side < 0) {
+      leftPauldronPivot = pauldronGroup;
+    } else {
+      rightPauldronPivot = pauldronGroup;
     }
   }
 
@@ -621,6 +644,104 @@ function buildMechRig(): MechRigParts {
   }
 
   mergeStaticChildren(torsoStatic, { castShadow: true, receiveShadow: true });
+
+  // =========================================================
+  // 3b. TWIN SLEEK METALLIC MECH JETPACK THRUSTER PODS (upgradeable)
+  // =========================================================
+  const jetpackGroup = new THREE.Group();
+  jetpackGroup.name = 'MechJetpackGroup';
+  jetpackGroup.position.set(0, 1.52, 1.66);
+  jetpackGroup.rotation.x = 0.16;
+  jetpackGroup.visible = false;
+  torsoPivot.add(jetpackGroup);
+
+  const jetpackStatic = new THREE.Group();
+  jetpackStatic.name = 'MechJetpackStatic';
+  jetpackGroup.add(jetpackStatic);
+
+  // Central mounting harness & core manifold
+  const jpBridge = new THREE.Mesh(new THREE.BoxGeometry(1.28, 0.42, 0.34), chassisDarkMat);
+  jpBridge.position.set(0, 0.1, -0.14);
+  jetpackStatic.add(jpBridge);
+
+  const jpCoreTank = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.72, 10), chromeMat);
+  jpCoreTank.position.set(0, 0.08, 0.04);
+  jetpackStatic.add(jpCoreTank);
+
+  const jpCoreBand = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.16, 10), safetyOrangeMat);
+  jpCoreBand.position.set(0, 0.08, 0.04);
+  jetpackStatic.add(jpCoreBand);
+
+  const jetpackFlames: THREE.Mesh[] = [];
+  const jpOuterFlameGeo = new THREE.ConeGeometry(0.32, 2.3, 8);
+  jpOuterFlameGeo.rotateX(Math.PI);
+  jpOuterFlameGeo.translate(0, -1.15, 0);
+  const jpOuterFlameMat = makeFlatMat(0xff7b00, {
+    roughness: 0.18,
+    emissive: 0xff5a00,
+    emissiveIntensity: 3.1,
+    transparent: true,
+    opacity: 0.88,
+  });
+  jpOuterFlameMat.depthWrite = false;
+
+  const jpInnerFlameGeo = new THREE.ConeGeometry(0.18, 1.55, 8);
+  jpInnerFlameGeo.rotateX(Math.PI);
+  jpInnerFlameGeo.translate(0, -0.78, 0);
+  const jpInnerFlameMat = makeFlatMat(0x38e8ff, {
+    roughness: 0.12,
+    emissive: 0x00d9ff,
+    emissiveIntensity: 3.8,
+    transparent: true,
+    opacity: 0.95,
+  });
+  jpInnerFlameMat.depthWrite = false;
+
+  for (const side of [-1, 1] as const) {
+    const px = side * 0.66;
+    // Sleek metallic thruster pod body
+    const podBody = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.32, 1.38, 10), chromeMat);
+    podBody.position.set(px, 0.06, 0.08);
+    jetpackStatic.add(podBody);
+
+    // Aerodynamic top intake cone
+    const podCap = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.42, 10), safetyOrangeMat);
+    podCap.position.set(px, 0.96, 0.08);
+    jetpackStatic.add(podCap);
+
+    // Metallic armor collar + glowing cyan vent band
+    const podBand = new THREE.Mesh(new THREE.CylinderGeometry(0.33, 0.33, 0.18, 10), steelMat);
+    podBand.position.set(px, 0.32, 0.08);
+    jetpackStatic.add(podBand);
+
+    // Swept mini aero stabilizer fin
+    const podFin = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.56, 0.08), councilLimeMat);
+    podFin.position.set(px + side * 0.38, 0.14, 0.12);
+    podFin.rotation.z = -side * 0.36;
+    jetpackStatic.add(podFin);
+
+    // Flared dark-steel thruster bell nozzle pointing down
+    const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.34, 0.38, 10), chassisDarkMat);
+    nozzle.position.set(px, -0.76, 0.08);
+    jetpackStatic.add(nozzle);
+
+    // Bright blue/orange thruster flame cones (unmerged so they flicker smoothly!)
+    const outerJet = new THREE.Mesh(jpOuterFlameGeo, jpOuterFlameMat);
+    outerJet.position.set(px, -0.92, 0.08);
+    outerJet.visible = false;
+    outerJet.castShadow = false;
+    jetpackGroup.add(outerJet);
+
+    const innerJet = new THREE.Mesh(jpInnerFlameGeo, jpInnerFlameMat);
+    innerJet.position.set(px, -0.92, 0.08);
+    innerJet.visible = false;
+    innerJet.castShadow = false;
+    jetpackGroup.add(innerJet);
+
+    jetpackFlames.push(outerJet, innerJet);
+  }
+
+  mergeStaticChildren(jetpackStatic, { castShadow: true, receiveShadow: true });
 
   // SPINNING AMBER WARNING BEACON MOUNTED ON THE RIGHT SHOULDER (+X)!
   const beaconBase = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.24, 0.12, 8), chassisDarkMat);
@@ -788,6 +909,8 @@ function buildMechRig(): MechRigParts {
     bodyPivot,
     pelvisGroup,
     torsoPivot,
+    leftPauldronPivot,
+    rightPauldronPivot,
     leftLegPivot: leftLeg.legPivot,
     leftKneePivot: leftLeg.kneePivot,
     rightLegPivot: rightLeg.legPivot,
@@ -796,6 +919,8 @@ function buildMechRig(): MechRigParts {
     rightArmPivot,
     beaconPivot,
     boostFlameMeshes,
+    jetpackGroup,
+    jetpackFlames,
     shockwaveMesh,
     shockwaveMat,
   };
@@ -814,7 +939,9 @@ export class BipedalMechController {
   private elapsedTime = 0;
 
   // Transformation state (0..TRANSFORM_DURATION)
+  private transformDir: 'none' | 'entering' | 'exiting' = 'none';
   private transformTimer = TRANSFORM_DURATION;
+  private onExitComplete: (() => void) | null = null;
 
   // Walk & stomp cycle state
   private walkPhase = 0;
@@ -822,6 +949,14 @@ export class BipedalMechController {
   private stompRecoil = 0;
   private boostLevel = 100;
   private isBoosting = false;
+
+  // Jetpack upgrade state
+  private jetpackUnlocked = false;
+  private jetpackFuel = 100;
+  private isJetpacking = false;
+  private wasAirborne = false;
+  private maxAirAltitude = 0;
+  private airTimeSeconds = 0;
 
   // Haymaker punch / kick state
   private punchTimer = -1;
@@ -872,6 +1007,22 @@ export class BipedalMechController {
     return this.active;
   }
 
+  public isTransforming(): boolean {
+    return this.transformDir !== 'none';
+  }
+
+  public setJetpackUnlocked(unlocked: boolean): void {
+    this.jetpackUnlocked = unlocked;
+    this.rig.jetpackGroup.visible = unlocked;
+    if (!unlocked) {
+      this.isJetpacking = false;
+    }
+  }
+
+  public getJetpackFuel(): number {
+    return this.jetpackFuel;
+  }
+
   public enterMech(truckBody: CANNON.Body, truckRig: TruckVisualRig): void {
     // Extract truck yaw from quaternion (forward is local -Z)
     this.tmpQuat.set(
@@ -892,16 +1043,24 @@ export class BipedalMechController {
     // Hide regular bin truck, reveal the Mech at the truck's XZ & yaw
     truckRig.root.visible = false;
     this.root.visible = true;
+    this.rig.jetpackGroup.visible = this.jetpackUnlocked;
     this.active = true;
 
     // Reset animation state and kick off the punchy 0.65s rise-up transform!
+    this.transformDir = 'entering';
     this.transformTimer = 0;
+    this.onExitComplete = null;
     this.walkPhase = 0;
     this.lastStepIndex = 0;
     this.stompRecoil = 0;
     this.punchTimer = -1;
     this.punchHitFired = false;
     this.isBoosting = false;
+    this.isJetpacking = false;
+    this.jetpackFuel = 100;
+    this.wasAirborne = false;
+    this.maxAirAltitude = 0;
+    this.airTimeSeconds = 0;
     this.camInitialized = false;
     this.userCamYawOffset = 0;
     this.userCamPitchOffset = 0;
@@ -925,12 +1084,41 @@ export class BipedalMechController {
     this.spawnShockwave(posX, posZ, 0xc4e028, 4.4, 0.45);
   }
 
+  public beginExitMech(onComplete: () => void): void {
+    if (!this.active) {
+      onComplete();
+      return;
+    }
+    this.onExitComplete = onComplete;
+    if (this.transformDir === 'exiting') {
+      return;
+    }
+    // Reverse cleanly from current progress (1.0 when fully stood up) down to 0.0!
+    if (this.transformDir === 'none') {
+      this.transformTimer = TRANSFORM_DURATION;
+    }
+    this.transformDir = 'exiting';
+    this.isBoosting = false;
+    this.isJetpacking = false;
+    this.punchTimer = -1;
+    this.punchHitFired = false;
+    this.triggerShake(0.28, 0.35);
+    this.spawnShockwave(this.root.position.x, this.root.position.z, 0xffd040, 3.8, 0.4);
+  }
+
   public exitMech(truckBody: CANNON.Body, truckRig: TruckVisualRig): void {
     this.active = false;
+    this.transformDir = 'none';
+    this.transformTimer = TRANSFORM_DURATION;
+    this.onExitComplete = null;
     this.root.visible = false;
     this.rig.shockwaveMesh.visible = false;
     this.shockwaveAge = -1;
     this.isBoosting = false;
+    this.isJetpacking = false;
+    this.wasAirborne = false;
+    this.maxAirAltitude = 0;
+    this.airTimeSeconds = 0;
     this.punchTimer = -1;
 
     // Restore truck visual and set physics body cleanly back upright on the road
@@ -971,7 +1159,7 @@ export class BipedalMechController {
     // --- Steering (A/D) ---
     // Positive steer = turn right = negative yaw around +Y (since forward is -Z)
     const steerInput = Math.abs(input.steer) > 0.05 ? input.steer : 0;
-    const transforming = this.transformTimer < TRANSFORM_DURATION;
+    const transforming = this.transformDir !== 'none';
     if (!transforming && steerInput !== 0) {
       this.yaw = wrapAngleRad(this.yaw - steerInput * TURN_SPEED * safeDt);
     }
@@ -980,26 +1168,54 @@ export class BipedalMechController {
     this.tmpForward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
     this.tmpRight.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
 
-    // --- Boost Management (F / LB) ---
+    // --- Boost vs Mech Jetpack Management (F / LB) ---
     const throttleInput = transforming ? 0 : Math.abs(input.throttle) > 0.05 ? input.throttle : 0;
-    const wantsBoost = input.boost && throttleInput > 0.1 && !transforming && this.boostLevel > 1;
-    this.isBoosting = wantsBoost;
-    if (this.isBoosting) {
-      this.boostLevel = Math.max(0, this.boostLevel - BOOST_DRAIN_RATE * safeDt);
+
+    if (this.jetpackUnlocked) {
+      // Hold F / LB to ignite twin back thrusters and soar over houses & cops!
+      const fuelThreshold = this.isJetpacking ? 2.0 : 5.0;
+      const wantsJetpack = input.boost && !transforming && this.jetpackFuel > fuelThreshold;
+      this.isJetpacking = wantsJetpack;
+      this.isBoosting = false;
+
+      if (this.isJetpacking) {
+        this.jetpackFuel = Math.max(0, this.jetpackFuel - JETPACK_DRAIN_RATE * safeDt);
+        if (this.jetpackFuel <= 2.0) {
+          this.isJetpacking = false;
+        }
+      } else {
+        this.jetpackFuel = Math.min(100, this.jetpackFuel + JETPACK_RECHARGE_RATE * safeDt);
+      }
+      this.boostLevel = this.jetpackFuel;
     } else {
-      this.boostLevel = Math.min(100, this.boostLevel + BOOST_RECHARGE_RATE * safeDt);
+      this.isJetpacking = false;
+      const wantsBoost = input.boost && throttleInput > 0.1 && !transforming && this.boostLevel > 1;
+      this.isBoosting = wantsBoost;
+      if (this.isBoosting) {
+        this.boostLevel = Math.max(0, this.boostLevel - BOOST_DRAIN_RATE * safeDt);
+      } else {
+        this.boostLevel = Math.min(100, this.boostLevel + BOOST_RECHARGE_RATE * safeDt);
+      }
     }
 
-    // --- Desired Walk Speed & Kinematic-Style Velocity Control on truckBody ---
+    // --- Desired Walk / Flight Glide Speed & Kinematic-Style Velocity Control on truckBody ---
+    const currentAltitude = Math.max(0, truckBody.position.y - BODY_CENTER_Y);
+    const currentlyAirborne = this.isJetpacking || currentAltitude > 0.25;
+
     let targetForwardSpeed = 0;
     if (throttleInput > 0) {
-      const maxWalk = this.isBoosting ? BOOST_WALK_SPEED : WALK_SPEED;
-      targetForwardSpeed = throttleInput * maxWalk;
+      const maxSpeed =
+        this.isJetpacking || (this.jetpackUnlocked && currentlyAirborne)
+          ? JETPACK_GLIDE_SPEED
+          : this.isBoosting
+            ? BOOST_WALK_SPEED
+            : WALK_SPEED;
+      targetForwardSpeed = throttleInput * maxSpeed;
     } else if (throttleInput < 0) {
       targetForwardSpeed = throttleInput * REVERSE_WALK_SPEED;
     }
 
-    if (input.brake) {
+    if (input.brake && !currentlyAirborne) {
       targetForwardSpeed *= 0.25;
     }
 
@@ -1007,19 +1223,43 @@ export class BipedalMechController {
     const desiredVz = this.tmpForward.z * targetForwardSpeed;
 
     // Smoothly drive truckBody velocity so Cannon resolves building/car/police collisions cleanly
-    const velBlend = 1 - Math.exp(-12.0 * safeDt);
+    const velBlend = 1 - Math.exp(-(currentlyAirborne ? 7.5 : 12.0) * safeDt);
     truckBody.velocity.x = THREE.MathUtils.lerp(truckBody.velocity.x, desiredVx, velBlend);
     truckBody.velocity.z = THREE.MathUtils.lerp(truckBody.velocity.z, desiredVz, velBlend);
 
-    // Keep truckBody grounded & strictly upright so the Mech never tips over on impacts
-    if (truckBody.position.y < BODY_CENTER_Y) {
+    // Vertical physics: Jetpack lift, airborne gravity arc, or grounded upright lock
+    if (this.isJetpacking) {
+      if (currentAltitude >= JETPACK_MAX_ALTITUDE) {
+        truckBody.position.y = BODY_CENTER_Y + JETPACK_MAX_ALTITUDE;
+        truckBody.velocity.y = Math.min(0, truckBody.velocity.y);
+      } else {
+        truckBody.velocity.y = THREE.MathUtils.lerp(
+          truckBody.velocity.y,
+          JETPACK_LIFT_SPEED,
+          Math.min(1, safeDt * 6.0),
+        );
+      }
+    } else if (this.transformDir === 'exiting' && truckBody.position.y > BODY_CENTER_Y + 0.04) {
+      // Gently bring the Mech down to the road while folding back into the truck
+      truckBody.position.y = THREE.MathUtils.lerp(
+        truckBody.position.y,
+        BODY_CENTER_Y,
+        1 - Math.exp(-9.0 * safeDt),
+      );
+      truckBody.velocity.y = 0;
+    } else if (truckBody.position.y > BODY_CENTER_Y + 0.04) {
+      // Smooth arcade gravity arc when descending from a jetpack boost
+      truckBody.velocity.y = Math.max(-28.0, truckBody.velocity.y - JETPACK_GRAVITY * safeDt);
+    }
+
+    if (truckBody.position.y <= BODY_CENTER_Y) {
       truckBody.position.y = BODY_CENTER_Y;
       if (truckBody.velocity.y < 0) truckBody.velocity.y = 0;
-    } else if (truckBody.position.y > BODY_CENTER_Y + 0.45) {
-      truckBody.velocity.y = Math.min(truckBody.velocity.y, -2.5);
-    } else {
-      truckBody.velocity.y *= Math.exp(-8.0 * safeDt);
+    } else if (truckBody.position.y > BODY_CENTER_Y + JETPACK_MAX_ALTITUDE) {
+      truckBody.position.y = BODY_CENTER_Y + JETPACK_MAX_ALTITUDE;
+      if (truckBody.velocity.y > 0) truckBody.velocity.y = 0;
     }
+
     truckBody.quaternion.setFromAxisAngle(CANNON_UP, this.yaw);
     truckBody.angularVelocity.set(0, 0, 0);
     truckBody.wakeUp();
@@ -1030,6 +1270,24 @@ export class BipedalMechController {
     const mechZ = truckBody.position.z;
     this.root.position.set(mechX, mechY, mechZ);
     this.root.rotation.set(0, this.yaw, 0);
+
+    // Track altitude & trigger massive seismic stomp when landing from y > 4.5m!
+    const isAirborneNow = mechY > 0.25;
+    if (isAirborneNow) {
+      this.wasAirborne = true;
+      this.airTimeSeconds += safeDt;
+      if (mechY > this.maxAirAltitude) {
+        this.maxAirAltitude = mechY;
+      }
+    } else if (this.wasAirborne) {
+      const peakHeight = this.maxAirAltitude;
+      this.wasAirborne = false;
+      this.maxAirAltitude = 0;
+      this.airTimeSeconds = 0;
+      if (peakHeight > SEISMIC_LANDING_HEIGHT && this.transformDir !== 'exiting') {
+        this.executeSeismicLanding(mechX, mechZ, truckBody);
+      }
+    }
 
     // Measure actual resolved horizontal speed
     const actualVx = truckBody.velocity.x;
@@ -1049,24 +1307,64 @@ export class BipedalMechController {
       this.punchIsKick = input.yeetPressed && !input.armActionPressed;
     }
 
-    // --- Advance Animation (Transform vs Walk/Stomp + Haymaker) ---
-    if (transforming) {
+    // --- Advance Animation (Transform Entering/Exiting vs Walk/Flight + Haymaker) ---
+    if (this.transformDir === 'entering') {
       this.transformTimer = Math.min(TRANSFORM_DURATION, this.transformTimer + safeDt);
       const t = this.transformTimer / TRANSFORM_DURATION;
       this.applyTransformPose(t);
+      if (this.transformTimer >= TRANSFORM_DURATION) {
+        this.transformDir = 'none';
+      }
+    } else if (this.transformDir === 'exiting') {
+      this.transformTimer = Math.max(0, this.transformTimer - safeDt);
+      const t = this.transformTimer / TRANSFORM_DURATION;
+      this.applyTransformPose(t);
+      if (this.transformTimer <= 0) {
+        this.transformDir = 'none';
+        this.active = false;
+        this.root.visible = false;
+        this.rig.shockwaveMesh.visible = false;
+        this.shockwaveAge = -1;
+        this.isBoosting = false;
+        this.isJetpacking = false;
+        this.wasAirborne = false;
+        this.maxAirAltitude = 0;
+        this.airTimeSeconds = 0;
+        this.punchTimer = -1;
+
+        truckBody.position.set(mechX, BODY_CENTER_Y + 0.02, mechZ);
+        truckBody.quaternion.setFromAxisAngle(CANNON_UP, this.yaw);
+        truckBody.velocity.set(0, 0, 0);
+        truckBody.angularVelocity.set(0, 0, 0);
+        truckBody.wakeUp();
+
+        const cb = this.onExitComplete;
+        this.onExitComplete = null;
+        cb?.();
+      }
     } else {
-      this.updateWalkAndCombatAnimation(safeDt, forwardSpeed, horizontalSpeed, steerInput, truckBody);
+      this.updateWalkAndCombatAnimation(
+        safeDt,
+        forwardSpeed,
+        horizontalSpeed,
+        steerInput,
+        truckBody,
+        isAirborneNow,
+      );
     }
 
-    // --- Boost Exhaust Flames Animation ---
+    // --- Boost Exhaust & Jetpack Flames Animation ---
     this.updateBoostFlames();
 
     // --- Smooth Heroic Third-Person Mech Camera ---
-    this.updateCamera(safeDt, camera, input, forwardSpeed);
+    this.updateCamera(safeDt, camera, input, forwardSpeed, mechY);
 
     const isReversing = forwardSpeed < -0.4 || (throttleInput < -0.1 && forwardSpeed <= 0.25);
     const rpmNormalized = THREE.MathUtils.clamp(
-      0.18 + (horizontalSpeed / BOOST_WALK_SPEED) * 0.72 + (this.punchTimer >= 0 ? 0.25 : 0),
+      0.18 +
+        (horizontalSpeed / BOOST_WALK_SPEED) * 0.72 +
+        (this.punchTimer >= 0 ? 0.25 : 0) +
+        (this.isJetpacking ? 0.35 : 0),
       0.18,
       1.0,
     );
@@ -1077,10 +1375,10 @@ export class BipedalMechController {
       rpmNormalized,
       isReversing,
       isHonking: input.horn,
-      isBoosting: this.isBoosting,
+      isBoosting: this.isBoosting || this.isJetpacking,
       boostLevel: this.boostLevel,
-      isAirborne: false,
-      airTimeSeconds: 0,
+      isAirborne: isAirborneNow,
+      airTimeSeconds: this.airTimeSeconds,
       cameraMode: 'follow',
       worldPosition: this.root.position.clone(),
       worldQuaternion: this.root.quaternion.clone(),
@@ -1091,20 +1389,30 @@ export class BipedalMechController {
 
   private applyTransformPose(t: number): void {
     const clamped = THREE.MathUtils.clamp(t, 0, 1);
-    const eased = easeOutBack(clamped);
     const smooth = clamped * clamped * (3 - 2 * clamped);
+    const yCurve = this.transformDir === 'exiting' ? smooth : Math.max(0.42, easeOutBack(clamped));
 
-    // Unfold height & width from squat bin-truck stance up to full 5.8m towering Mech!
+    // Unfold (0->1) or crouch-fold (1->0) between squat bin-truck proportions and 5.8m Mech!
     const scaleX = THREE.MathUtils.lerp(1.08, 1.0, smooth);
-    const scaleY = THREE.MathUtils.lerp(0.42, 1.0, Math.max(0.42, eased));
+    const scaleY = THREE.MathUtils.lerp(0.42, 1.0, yCurve);
     const scaleZ = THREE.MathUtils.lerp(1.22, 1.0, smooth);
     this.rig.bodyPivot.scale.set(scaleX, scaleY, scaleZ);
     this.rig.bodyPivot.position.set(0, THREE.MathUtils.lerp(-0.35, 0, smooth), 0);
 
-    // Unfold torso upright from tilted truck cab orientation
+    // Unfold/fold torso upright from tilted truck cab orientation
     this.rig.torsoPivot.rotation.set(THREE.MathUtils.lerp(-0.92, 0, smooth), 0, 0);
 
-    // Unfold legs from deep mechanical crouch into sturdy bipedal stance
+    // Fold/unfold split-hopper shoulder pauldrons inward to reform rear truck hopper box!
+    const pauldronX = THREE.MathUtils.lerp(0.86, 1.54, smooth);
+    const pauldronY = THREE.MathUtils.lerp(1.32, 1.82, smooth);
+    const pauldronZ = THREE.MathUtils.lerp(0.74, 0.04, smooth);
+    const pauldronRoll = THREE.MathUtils.lerp(0.0, 0.22, smooth);
+    this.rig.leftPauldronPivot.position.set(-pauldronX, pauldronY, pauldronZ);
+    this.rig.leftPauldronPivot.rotation.set(0, 0, pauldronRoll);
+    this.rig.rightPauldronPivot.position.set(pauldronX, pauldronY, pauldronZ);
+    this.rig.rightPauldronPivot.rotation.set(0, 0, -pauldronRoll);
+
+    // Unfold/fold legs between deep mechanical crouch and sturdy bipedal stance
     const crouchHip = THREE.MathUtils.lerp(0.95, 0, smooth);
     const crouchKnee = THREE.MathUtils.lerp(-1.45, 0, smooth);
     this.rig.leftLegPivot.rotation.set(crouchHip, 0, 0);
@@ -1112,7 +1420,7 @@ export class BipedalMechController {
     this.rig.rightLegPivot.rotation.set(crouchHip, 0, 0);
     this.rig.rightKneePivot.rotation.set(crouchKnee, 0, 0);
 
-    // Swing hydraulic claw arms out from tucked sides into heroic ready pose
+    // Swing hydraulic claw arms out from tucked truck sides into heroic ready pose
     const armOut = THREE.MathUtils.lerp(0.55, 0.1, smooth);
     const armFwd = THREE.MathUtils.lerp(-0.85, 0.14, smooth);
     this.rig.leftArmPivot.rotation.set(armFwd, 0, -armOut);
@@ -1125,16 +1433,22 @@ export class BipedalMechController {
     horizontalSpeed: number,
     steerInput: number,
     truckBody: CANNON.Body,
+    isAirborne: boolean,
   ): void {
     this.rig.bodyPivot.scale.set(1, 1, 1);
+    // Keep pauldrons locked in heroic open Mech shoulders
+    this.rig.leftPauldronPivot.position.set(-1.54, 1.82, 0.04);
+    this.rig.leftPauldronPivot.rotation.set(0, 0, 0.22);
+    this.rig.rightPauldronPivot.position.set(1.54, 1.82, 0.04);
+    this.rig.rightPauldronPivot.rotation.set(0, 0, -0.22);
 
     // Decay footstep stomp recoil smoothly
     this.stompRecoil *= Math.exp(-11.0 * dt);
 
-    // Advance walk cycle based on speed + gentle in-place stepping while turning
+    // Advance walk cycle based on speed + gentle in-place stepping while turning (grounded only)
     const movingIntensity = THREE.MathUtils.clamp(horizontalSpeed / WALK_SPEED, 0, 1.45);
     const turnIntensity = Math.abs(steerInput) * 0.45;
-    const strideActivity = Math.max(movingIntensity, turnIntensity);
+    const strideActivity = isAirborne ? 0 : Math.max(movingIntensity, turnIntensity);
 
     if (strideActivity > 0.06) {
       const strideFreq = (this.isBoosting ? 8.8 : 6.4) * Math.max(0.55, strideActivity);
@@ -1156,34 +1470,62 @@ export class BipedalMechController {
     const strideSway = Math.sin(this.walkPhase) * 0.065 * Math.min(1, strideActivity);
     const forwardLean =
       THREE.MathUtils.clamp(forwardSpeed / BOOST_WALK_SPEED, -0.4, 1.0) *
-      (this.isBoosting ? 0.18 : 0.09);
+      (this.isBoosting || this.isJetpacking ? 0.22 : 0.09);
 
     this.rig.bodyPivot.position.set(0, walkBob - this.stompRecoil * 0.16 + idleBreath, 0);
 
-    // Alternating heavy bipedal leg stride
-    // Positive rotation.x swings limb forward (-Z); negative rotation.x bends knee backward (+Z)
-    const strideAmp = 0.56 * Math.min(1.15, strideActivity);
-    const leftHipWave = Math.sin(this.walkPhase);
-    const rightHipWave = -leftHipWave;
+    let leftHipX: number;
+    let rightHipX: number;
+    let leftKneeX: number;
+    let rightKneeX: number;
+    let leftArmX: number;
+    let rightArmX: number;
+    let leftArmZ: number;
+    let rightArmZ: number;
+    let torsoYaw: number;
+    let torsoPitch: number;
+    let torsoRoll: number;
 
-    let leftHipX = leftHipWave * strideAmp;
-    let rightHipX = rightHipWave * strideAmp;
+    if (isAirborne) {
+      // Heroic jetpack hover / rocket-glide pose!
+      const hoverSway = Math.sin(this.elapsedTime * 5.2) * 0.06;
+      leftHipX = -0.18 + hoverSway;
+      rightHipX = -0.34 - hoverSway;
+      leftKneeX = -0.35;
+      rightKneeX = -0.58;
+      leftArmX = -0.22;
+      rightArmX = -0.22;
+      leftArmZ = -0.36;
+      rightArmZ = 0.36;
+      torsoYaw = 0;
+      torsoPitch = -(0.14 + forwardLean * 1.15);
+      torsoRoll = -steerInput * 0.18;
+    } else {
+      // Alternating heavy bipedal leg stride
+      // Positive rotation.x swings limb forward (-Z); negative rotation.x bends knee backward (+Z)
+      const strideAmp = 0.56 * Math.min(1.15, strideActivity);
+      const leftHipWave = Math.sin(this.walkPhase);
+      const rightHipWave = -leftHipWave;
 
-    // Bend knee as the leg lifts forward, straighten sharply on foot plant
-    const leftLift = Math.max(0, Math.cos(this.walkPhase));
-    const rightLift = Math.max(0, -Math.cos(this.walkPhase));
-    let leftKneeX = -(leftLift * 0.72 + Math.max(0, -leftHipWave) * 0.25) * Math.min(1, strideActivity);
-    let rightKneeX = -(rightLift * 0.72 + Math.max(0, -rightHipWave) * 0.25) * Math.min(1, strideActivity);
+      leftHipX = leftHipWave * strideAmp;
+      rightHipX = rightHipWave * strideAmp;
 
-    // Counter-swinging hydraulic claw arms during walk
-    const armSwingAmp = 0.42 * Math.min(1.15, strideActivity);
-    let leftArmX = 0.16 + rightHipWave * armSwingAmp;
-    let rightArmX = 0.16 + leftHipWave * armSwingAmp;
-    let leftArmZ = -0.12 - strideActivity * 0.04;
-    let rightArmZ = 0.12 + strideActivity * 0.04;
-    let torsoYaw = -leftHipWave * 0.11 * Math.min(1, strideActivity);
-    let torsoPitch = -forwardLean - this.stompRecoil * 0.04;
-    let torsoRoll = strideSway;
+      // Bend knee as the leg lifts forward, straighten sharply on foot plant
+      const leftLift = Math.max(0, Math.cos(this.walkPhase));
+      const rightLift = Math.max(0, -Math.cos(this.walkPhase));
+      leftKneeX = -(leftLift * 0.72 + Math.max(0, -leftHipWave) * 0.25) * Math.min(1, strideActivity);
+      rightKneeX = -(rightLift * 0.72 + Math.max(0, -rightHipWave) * 0.25) * Math.min(1, strideActivity);
+
+      // Counter-swinging hydraulic claw arms during walk
+      const armSwingAmp = 0.42 * Math.min(1.15, strideActivity);
+      leftArmX = 0.16 + rightHipWave * armSwingAmp;
+      rightArmX = 0.16 + leftHipWave * armSwingAmp;
+      leftArmZ = -0.12 - strideActivity * 0.04;
+      rightArmZ = 0.12 + strideActivity * 0.04;
+      torsoYaw = -leftHipWave * 0.11 * Math.min(1, strideActivity);
+      torsoPitch = -forwardLean - this.stompRecoil * 0.04;
+      torsoRoll = strideSway;
+    }
 
     // --- MECH HAYMAKER PUNCH / KICK OVERRIDE (0.45s swing!) ---
     if (this.punchTimer >= 0) {
@@ -1261,6 +1603,49 @@ export class BipedalMechController {
     this.rig.torsoPivot.rotation.set(torsoPitch, torsoYaw, torsoRoll);
     this.rig.leftArmPivot.rotation.set(leftArmX, 0, leftArmZ);
     this.rig.rightArmPivot.rotation.set(rightArmX, 0, rightArmZ);
+  }
+
+  private executeSeismicLanding(mechX: number, mechZ: number, truckBody: CANNON.Body): void {
+    this.stompRecoil = 1.65;
+    this.triggerShake(0.82, 0.46);
+    this.spawnShockwave(mechX, mechZ, 0x38bdf8, 11.5, 0.55);
+    this.callbacks?.onStomp?.(new THREE.Vector3(mechX, 0.05, mechZ));
+
+    // Radial seismic landing shockwave blasts nearby dynamic bodies outward & skyward!
+    const seismicRadius = 9.5;
+    const bodies = this.world.bodies;
+    for (let i = 0; i < bodies.length; i++) {
+      const body = bodies[i];
+      if (body === truckBody) continue;
+      if (body.type !== CANNON.Body.DYNAMIC || body.mass <= 0) continue;
+      if (body.collisionFilterGroup === COLLISION_GROUPS.GROUND) continue;
+
+      const dx = body.position.x - mechX;
+      const dz = body.position.z - mechZ;
+      const distXZ = Math.hypot(dx, dz);
+      if (distXZ > seismicRadius || body.position.y > 7.5) continue;
+
+      this.tmpBlastDelta.set(dx, 0, dz);
+      if (this.tmpBlastDelta.lengthSq() > 1e-4) {
+        this.tmpBlastDelta.normalize();
+      } else {
+        this.tmpBlastDelta.set(1, 0, 0);
+      }
+
+      const closeness = 1 - THREE.MathUtils.clamp(distXZ / seismicRadius, 0, 1);
+      const speed = THREE.MathUtils.lerp(11.0, 21.0, closeness);
+      body.wakeUp();
+      body.velocity.set(
+        this.tmpBlastDelta.x * speed,
+        Math.max(8.5, speed * 0.62),
+        this.tmpBlastDelta.z * speed,
+      );
+      body.angularVelocity.set(
+        (Math.random() - 0.5) * 8.0,
+        (Math.random() - 0.5) * 8.0,
+        (Math.random() - 0.5) * 8.0,
+      );
+    }
   }
 
   private onFootstepStomp(footSide: -1 | 1, movingIntensity: number): void {
@@ -1351,15 +1736,29 @@ export class BipedalMechController {
 
   private updateBoostFlames(): void {
     const flames = this.rig.boostFlameMeshes;
+    const showExhaustFlames = this.isBoosting || this.isJetpacking;
     for (let i = 0; i < flames.length; i++) {
       const flame = flames[i];
-      flame.visible = this.isBoosting;
-      if (this.isBoosting) {
+      flame.visible = showExhaustFlames;
+      if (showExhaustFlames) {
         const phase = this.elapsedTime * (36.0 + i * 17.0) + i * 1.9;
         const flickerY = 0.85 + Math.sin(phase) * 0.28 + Math.cos(phase * 1.7) * 0.14;
         const flickerXZ = 0.9 + Math.cos(phase * 1.3) * 0.18;
         flame.scale.set(flickerXZ, flickerY, flickerXZ);
         flame.rotation.y = this.elapsedTime * (i % 2 === 0 ? 11.0 : -14.0);
+      }
+    }
+
+    const jpFlames = this.rig.jetpackFlames;
+    for (let i = 0; i < jpFlames.length; i++) {
+      const flame = jpFlames[i];
+      flame.visible = this.isJetpacking && this.jetpackUnlocked;
+      if (flame.visible) {
+        const phase = this.elapsedTime * (42.0 + i * 19.0) + i * 2.1;
+        const flickerY = 0.82 + Math.sin(phase) * 0.34 + Math.cos(phase * 1.9) * 0.16;
+        const flickerXZ = 0.88 + Math.cos(phase * 1.4) * 0.2;
+        flame.scale.set(flickerXZ, flickerY, flickerXZ);
+        flame.rotation.y = this.elapsedTime * (i % 2 === 0 ? 15.0 : -18.0);
       }
     }
   }
@@ -1403,6 +1802,7 @@ export class BipedalMechController {
     camera: THREE.PerspectiveCamera,
     input: TruckInputState,
     forwardSpeed: number,
+    mechAltitude = 0,
   ): void {
     // Support right-stick orbit & recenter cleanly
     if (input.camRecenterPressed) {
@@ -1422,10 +1822,15 @@ export class BipedalMechController {
       this.userCamYawOffset *= Math.exp(-1.8 * dt);
     }
 
-    // Heroic framing for the towering 5.8m Bin-Mech (~16m back, ~7.5m high)
-    const speedPullback = this.isBoosting ? 1.8 : Math.min(Math.abs(forwardSpeed) * 0.08, 1.0);
-    const backDist = CAM_BASE_DISTANCE + speedPullback;
-    const heightAbovePivot = CAM_BASE_HEIGHT - CAM_LOOK_HEIGHT + speedPullback * 0.2;
+    // Heroic framing for the towering 5.8m Bin-Mech (~16m back, ~7.5m high) + altitude pullback when jetpacking
+    const altitudePullback = THREE.MathUtils.clamp(mechAltitude * 0.18, 0, 3.2);
+    const speedPullback =
+      this.isBoosting || this.isJetpacking
+        ? 1.8
+        : Math.min(Math.abs(forwardSpeed) * 0.08, 1.0);
+    const backDist = CAM_BASE_DISTANCE + speedPullback + altitudePullback;
+    const heightAbovePivot =
+      CAM_BASE_HEIGHT - CAM_LOOK_HEIGHT + speedPullback * 0.2 + altitudePullback * 0.25;
 
     this.tmpCamPivot.copy(this.root.position).addScaledVector(WORLD_UP, CAM_LOOK_HEIGHT);
 
@@ -1462,8 +1867,8 @@ export class BipedalMechController {
     this.camPos.lerp(this.tmpDesiredCamPos, posAlpha);
     this.camLookTarget.lerp(this.tmpDesiredLook, lookAlpha);
 
-    // Dynamic FOV punch when boosting
-    const targetFov = this.isBoosting ? CAM_BOOST_FOV : CAM_BASE_FOV;
+    // Dynamic FOV punch when boosting or jetpacking
+    const targetFov = this.isBoosting || this.isJetpacking ? CAM_BOOST_FOV : CAM_BASE_FOV;
     if (Math.abs(camera.fov - targetFov) > 0.05) {
       camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1 - Math.exp(-7.0 * dt));
       camera.updateProjectionMatrix();

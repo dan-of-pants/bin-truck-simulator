@@ -38,6 +38,7 @@ export type GrabbableKind =
   | 'police_officer'
   | 'school_child'
   | 'patient'
+  | 'cyclist'
   | 'ibis'
   | 'duck'
   | 'bbq'
@@ -98,6 +99,15 @@ export interface TruckInputState {
   toggleOnFootPressed: boolean;
   /** Toggle Bipedal Mech Transform rising edge (M / Gamepad D-Pad Down) */
   toggleMechPressed: boolean;
+  /** On-foot punch / action (F / Left-click / Gamepad X) */
+  punchPressed: boolean;
+  /** Radio Sky-Drop truck while on foot (R / Gamepad B) */
+  radioDropPressed: boolean;
+  /** Gamepad UI navigation rising edges for modals */
+  uiNavX: number; // -1, 0, +1
+  uiNavY: number; // -1, 0, +1
+  uiConfirmPressed: boolean; // Gamepad A
+  uiCancelPressed: boolean; // Gamepad B
 }
 
 export interface TruckVisualRig {
@@ -242,13 +252,26 @@ export interface PondZoneInfo {
   waterLevel: number;
 }
 
+export type NeighborhoodId = 'sunnyvale' | 'bayside';
+
+export interface PoliceStationInfo {
+  center: THREE.Vector3;
+  cellSpawnPos: THREE.Vector3;
+  truckOutsidePos: THREE.Vector3;
+  truckOutsideYaw: number;
+  cellBounds: { minX: number; maxX: number; minZ: number; maxZ: number };
+}
+
 export interface SuburbLayout {
+  neighborhoodId: NeighborhoodId;
+  neighborhoodName: string;
   houses: HousePlot[];
   tipZone: TipZoneInfo;
   schoolZone: TipZoneInfo;
   hospitalZone: TipZoneInfo;
   servoZone: TipZoneInfo;
   pondZone: PondZoneInfo;
+  policeStation: PoliceStationInfo;
   truckSpawnPos: THREE.Vector3;
   truckSpawnYaw: number;
   /** Total playable half-extent (world runs approx -worldHalfExtent..+worldHalfExtent) */
@@ -312,13 +335,22 @@ export interface MinimapState {
   passengers?: Array<{ x: number; z: number; kind: 'school_child' | 'patient' }>;
 }
 
-export type UpgradeId = 'hopperCapacity' | 'armTier' | 'turboTier' | 'mechUnlocked' | 'vestTier';
+export type UpgradeId =
+  | 'hopperCapacity'
+  | 'armTier'
+  | 'turboTier'
+  | 'mechUnlocked'
+  | 'mechJetpackUnlocked'
+  | 'radioDropUnlocked'
+  | 'vestTier';
 
 export interface UpgradeLevels {
   hopperCapacity: number; // 0..3
   armTier: number; // 0..3 (3 = Doc-Ock tentacle arm!)
   turboTier: number; // 0..2
   mechUnlocked: number; // 0..1
+  mechJetpackUnlocked: number; // 0..1
+  radioDropUnlocked: number; // 0..1
   vestTier: number; // 0..2
 }
 
@@ -328,6 +360,9 @@ export interface SaveProgressData {
   shiftNumber: number;
   totalBinsAllTime: number;
   upgrades: UpgradeLevels;
+  unlockedNeighborhoods: NeighborhoodId[];
+  selectedNeighborhood: NeighborhoodId;
+  startInJailNextShift: boolean;
 }
 
 export interface TipDumpModalData {
@@ -339,6 +374,7 @@ export interface TipDumpModalData {
   fullShiftPay: number;
   sideJobPayThisShift: number;
   earlyPenaltyApplies: boolean;
+  tipClosedForNight: boolean;
 }
 
 export interface UpgradeShopModalData {
@@ -348,6 +384,10 @@ export interface UpgradeShopModalData {
   lastShiftBins: number;
   lastShiftTotalBins: number;
   upgrades: UpgradeLevels;
+  unlockedNeighborhoods: NeighborhoodId[];
+  selectedNeighborhood: NeighborhoodId;
+  newlyUnlockedNeighborhood?: NeighborhoodId | null;
+  wasArrested?: boolean;
   savedFlash: boolean;
 }
 
@@ -387,6 +427,8 @@ export interface GameHudState {
   comboCount: number;
   comboTimerRatio: number; // 0..1
   timeOfDay: TimeOfDayMode;
+  shiftClockLabel: string;
+  tipClosedForNight: boolean;
   cameraMode: 'follow' | 'arm';
   armPhase: ArmPhase;
   targetedLabel: string | null;
@@ -397,16 +439,24 @@ export interface GameHudState {
   inServoZone: boolean;
   isOnFoot: boolean;
   isHidden: boolean;
+  inJail: boolean;
+  jailPrompt: string | null;
   playerHp: number;
   playerMaxHp: number;
   canEnterTruck: boolean;
   isMechMode: boolean;
   mechUnlocked: boolean;
+  mechJetpackUnlocked: boolean;
+  mechJetpackFuel: number; // 0..100
+  radioDropUnlocked: boolean;
+  radioDropCooldown: number; // seconds remaining
   armTier: number;
   binsCollected: number;
   totalTownBins: number;
+  neighborhoodName: string;
   policeActive: boolean;
   policeCount: number;
+  policeArrestProgress: number; // 0..1 when being pulled from truck!
   gamepadConnected: boolean;
   audioMuted: boolean;
   bloomEnabled: boolean;
