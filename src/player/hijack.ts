@@ -56,6 +56,7 @@ export class BorrowedVehicleController {
   private airTimeSeconds = 0;
   private bloodyTireTimer = 0;
   private bloodyTireAccum = 0;
+  private onIceSurface = false;
 
   // Mouse / right-stick camera orbit state
   private userCamYawOffset = 0;
@@ -300,6 +301,10 @@ export class BorrowedVehicleController {
     return new THREE.Vector3(p.x, p.y, p.z);
   }
 
+  public setOnIce(onIce: boolean): void {
+    this.onIceSurface = onIce;
+  }
+
   public update(
     dt: number,
     input: TruckInputState,
@@ -413,8 +418,8 @@ export class BorrowedVehicleController {
         }
       }
 
-      // Snappy lateral grip normally, playful tail-out drift when handbraking!
-      const lateralGrip = input.brake ? 2.4 : 9.8;
+      // Snappy lateral grip normally, playful tail-out drift on handbrake, super slippery on Alpine black ice!
+      const lateralGrip = this.onIceSurface ? 1.15 : input.brake ? 2.4 : 9.8;
       lateralSpeed *= Math.exp(-lateralGrip * safeDt);
 
       body.velocity.x =
@@ -422,7 +427,7 @@ export class BorrowedVehicleController {
       body.velocity.z =
         this.tmpForwardXZ.z * forwardSpeed + this.tmpRightXZ.z * lateralSpeed;
 
-      // Speed-sensitive arcade steering (with extra drift yaw kick on handbrake!)
+      // Speed-sensitive arcade steering (with extra drift yaw kick on handbrake, sluggish bite on ice!)
       const absSpeed = Math.abs(forwardSpeed);
       let targetYawRate = 0;
       if (absSpeed > 0.12) {
@@ -434,12 +439,12 @@ export class BorrowedVehicleController {
           Math.min(absSpeed / maxForwardBase, 1),
         );
         const baseTurnRate = handle.isPolice ? 2.55 : 2.35;
-        const driftMultiplier = input.brake ? 1.28 : 1.0;
+        const driftMultiplier = this.onIceSurface ? 0.55 : input.brake ? 1.28 : 1.0;
         targetYawRate =
           -this.currentSteer * baseTurnRate * driftMultiplier * lowSpeedRamp * highSpeedTaper * dirSign;
       }
 
-      const yawBlend = 1 - Math.exp(-12.5 * safeDt);
+      const yawBlend = 1 - Math.exp(-(this.onIceSurface ? 4.2 : 12.5) * safeDt);
       body.angularVelocity.y += (targetYawRate - body.angularVelocity.y) * yawBlend;
     }
 

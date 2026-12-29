@@ -8,6 +8,7 @@ import {
   getWaterRippleTexture,
 } from '../utils/textures';
 import {
+  AlpineInfo,
   COLLISION_GROUPS,
   DestructibleSpawn,
   HousePlot,
@@ -535,6 +536,46 @@ const BAYSIDE_HOUSE_SPECS: HouseSpec[] = [
 // Indices of the 7 Bayside house plots that have a parked car blocking their wheelie bin
 const BAYSIDE_BLOCKED_BIN_HOUSE_INDICES = new Set<number>([1, 2, 5, 7, 9, 14, 18]);
 
+// 22 Alpine Timber Chalet Plots for Mt. Snowy Alpine Resort:
+// - ZERO houses East of x = 82 so Ski Patrol Lodge, Ski Lift Base & Ski Mountain Slope stay 100% open!
+// - Warm timber chalet wood walls (0x6b4423, 0x7c5130, 0x5c3d2e, 0x8c5e3c, 0x4e3629)
+// - Snowy slate / crimson / forest steep alpine roofs
+const ALPINE_HOUSE_SPECS: HouseSpec[] = [
+  // --- SE Block East Side (Index 0 sits close to Alpine Council Depot spawn!) ---
+  { kerbX: 70, kerbZ: 57, lotNormal: [-1, 0, 0], wallColor: 0x6b4423, roofColor: 0x9b2226, width: 10.0, depth: 8.4, height: 4.8 },
+  { kerbX: 70, kerbZ: 38, lotNormal: [-1, 0, 0], wallColor: 0x7c5130, roofColor: 0x2f3e46, width: 9.8, depth: 8.2, height: 4.6 },
+  { kerbX: 70, kerbZ: 19, lotNormal: [-1, 0, 0], wallColor: 0x5c3d2e, roofColor: 0x2d6a4f, width: 10.2, depth: 8.4, height: 4.9 },
+  // --- SE Block West Side ---
+  { kerbX: 6, kerbZ: 19, lotNormal: [1, 0, 0], wallColor: 0x8c5e3c, roofColor: 0x3d405b, width: 9.8, depth: 8.2, height: 4.7 },
+  { kerbX: 6, kerbZ: 38, lotNormal: [1, 0, 0], wallColor: 0x4e3629, roofColor: 0x7f1d1d, width: 10.0, depth: 8.4, height: 4.8 },
+  { kerbX: 6, kerbZ: 57, lotNormal: [1, 0, 0], wallColor: 0x6b4423, roofColor: 0x1b4332, width: 9.8, depth: 8.2, height: 4.6 },
+
+  // --- NE Block East Side (facing the Ski Patrol Lodge & Ski Mountain Slope!) ---
+  { kerbX: 70, kerbZ: -19, lotNormal: [-1, 0, 0], wallColor: 0x7c5130, roofColor: 0x9b2226, width: 10.0, depth: 8.4, height: 4.8 },
+  { kerbX: 70, kerbZ: -38, lotNormal: [-1, 0, 0], wallColor: 0x5c3d2e, roofColor: 0x2f3e46, width: 9.8, depth: 8.2, height: 4.7 },
+  { kerbX: 70, kerbZ: -57, lotNormal: [-1, 0, 0], wallColor: 0x8c5e3c, roofColor: 0x2d6a4f, width: 10.2, depth: 8.4, height: 4.9 },
+  // --- NE Block West Side ---
+  { kerbX: 6, kerbZ: -57, lotNormal: [1, 0, 0], wallColor: 0x4e3629, roofColor: 0x3d405b, width: 9.8, depth: 8.2, height: 4.6 },
+  { kerbX: 6, kerbZ: -38, lotNormal: [1, 0, 0], wallColor: 0x6b4423, roofColor: 0x7f1d1d, width: 10.0, depth: 8.4, height: 4.8 },
+  { kerbX: 6, kerbZ: -19, lotNormal: [1, 0, 0], wallColor: 0x7c5130, roofColor: 0x1b4332, width: 9.8, depth: 8.2, height: 4.7 },
+
+  // --- West Ave North Civic Outer Flank (kerb x = -82) ---
+  { kerbX: -82, kerbZ: -131, lotNormal: [-1, 0, 0], wallColor: 0x5c3d2e, roofColor: 0x9b2226, width: 10.0, depth: 8.4, height: 4.8 },
+  { kerbX: -82, kerbZ: -112, lotNormal: [-1, 0, 0], wallColor: 0x8c5e3c, roofColor: 0x2f3e46, width: 9.8, depth: 8.4, height: 4.6 },
+  { kerbX: -82, kerbZ: -93, lotNormal: [-1, 0, 0], wallColor: 0x6b4423, roofColor: 0x2d6a4f, width: 10.2, depth: 8.4, height: 4.9 },
+
+  // --- West Ave Main Outer Flank (kerb x = -82, 6 Alpine timber chalets) ---
+  { kerbX: -82, kerbZ: -57, lotNormal: [-1, 0, 0], wallColor: 0x4e3629, roofColor: 0x3d405b, width: 10.0, depth: 8.4, height: 4.8 },
+  { kerbX: -82, kerbZ: -38, lotNormal: [-1, 0, 0], wallColor: 0x7c5130, roofColor: 0x7f1d1d, width: 9.8, depth: 8.4, height: 4.7 },
+  { kerbX: -82, kerbZ: -19, lotNormal: [-1, 0, 0], wallColor: 0x5c3d2e, roofColor: 0x1b4332, width: 10.0, depth: 8.4, height: 4.6 },
+  { kerbX: -82, kerbZ: 19, lotNormal: [-1, 0, 0], wallColor: 0x8c5e3c, roofColor: 0x9b2226, width: 10.2, depth: 8.4, height: 4.8 },
+  { kerbX: -82, kerbZ: 38, lotNormal: [-1, 0, 0], wallColor: 0x6b4423, roofColor: 0x2f3e46, width: 9.8, depth: 8.4, height: 4.7 },
+  { kerbX: -82, kerbZ: 57, lotNormal: [-1, 0, 0], wallColor: 0x4e3629, roofColor: 0x2d6a4f, width: 10.0, depth: 8.4, height: 4.9 },
+
+  // --- South-Central Outer Flank (clear of Police Station & Tip Depot!) ---
+  { kerbX: -15, kerbZ: 82, lotNormal: [0, 0, 1], wallColor: 0x7c5130, roofColor: 0x9b2226, width: 10.0, depth: 8.4, height: 4.8 },
+];
+
 function flatMat(
   color: number,
   roughness = 0.85,
@@ -614,23 +655,23 @@ function createTipZoneSignTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createCouncilDepotSignTexture(): THREE.CanvasTexture {
+function createCouncilDepotSignTexture(isAlpine = false): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 1024;
   canvas.height = 160;
   const ctx = canvas.getContext('2d');
   if (ctx) {
     // Deep council navy-blue header panel
-    ctx.fillStyle = '#123b6d';
+    ctx.fillStyle = isAlpine ? '#1e293b' : '#123b6d';
     ctx.fillRect(0, 0, 1024, 160);
 
-    // Council emerald-green top & bottom stripes
-    ctx.fillStyle = '#1b7a52';
+    // Council emerald-green (or frosted snow-blue in Alpine) top & bottom stripes
+    ctx.fillStyle = isAlpine ? '#38bdf8' : '#1b7a52';
     ctx.fillRect(0, 0, 1024, 18);
     ctx.fillRect(0, 142, 1024, 18);
 
     // Crisp gold-amber inner accent border
-    ctx.strokeStyle = '#facc15';
+    ctx.strokeStyle = isAlpine ? '#f8fafc' : '#facc15';
     ctx.lineWidth = 5;
     ctx.strokeRect(10, 22, 1004, 116);
 
@@ -660,10 +701,14 @@ function createCouncilDepotSignTexture(): THREE.CanvasTexture {
     drawBadge(956, 80);
 
     ctx.fillStyle = '#ffffff';
-    ctx.font = '900 40px system-ui, -apple-system, sans-serif';
+    ctx.font = '900 38px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('COUNCIL DEPOT — UPGRADES & REPAIRS', 512, 82);
+    ctx.fillText(
+      isAlpine ? 'ALPINE COUNCIL DEPOT — UPGRADES' : 'COUNCIL DEPOT — UPGRADES & REPAIRS',
+      512,
+      82
+    );
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -746,32 +791,40 @@ function createShopSignTexture(text: string, bg: string, fg: string): THREE.Canv
   return tex;
 }
 
-function createServoCounterBoardTexture(isBayside = false): THREE.CanvasTexture {
+function createServoCounterBoardTexture(isBayside = false, isAlpine = false): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 256;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.fillStyle = isBayside ? '#0c4a6e' : '#0f172a';
+    ctx.fillStyle = isAlpine ? '#2b1b12' : isBayside ? '#0c4a6e' : '#0f172a';
     ctx.fillRect(0, 0, 512, 256);
 
-    ctx.strokeStyle = '#22d3ee';
+    ctx.strokeStyle = isAlpine ? '#f8fafc' : '#22d3ee';
     ctx.lineWidth = 10;
     ctx.strokeRect(8, 8, 496, 240);
 
-    ctx.strokeStyle = isBayside ? '#ff7b6b' : '#facc15';
+    ctx.strokeStyle = isAlpine ? '#f59e0b' : isBayside ? '#ff7b6b' : '#facc15';
     ctx.lineWidth = 4;
     ctx.strokeRect(20, 20, 472, 216);
 
-    ctx.fillStyle = isBayside ? '#67e8f9' : '#22d3ee';
-    ctx.font = '900 26px system-ui, -apple-system, sans-serif';
+    ctx.fillStyle = isAlpine ? '#bae6fd' : isBayside ? '#67e8f9' : '#22d3ee';
+    ctx.font = '900 24px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(isBayside ? 'BAYSIDE SURF & FUEL' : 'SUBURB SERVO SPECIAL', 256, 58);
+    ctx.fillText(
+      isAlpine
+        ? 'SNOWY PEAK FUEL & HOT CHOC'
+        : isBayside
+          ? 'BAYSIDE SURF & FUEL'
+          : 'SUBURB SERVO SPECIAL',
+      256,
+      58
+    );
 
-    ctx.fillStyle = isBayside ? '#ffd6c2' : '#fde047';
-    ctx.font = '900 40px system-ui, -apple-system, sans-serif';
-    ctx.fillText('PIE & ICED COFFEE', 256, 126);
+    ctx.fillStyle = isAlpine ? '#fde68a' : isBayside ? '#ffd6c2' : '#fde047';
+    ctx.font = '900 38px system-ui, -apple-system, sans-serif';
+    ctx.fillText(isAlpine ? 'HOT CHOC & MEAT PIE' : 'PIE & ICED COFFEE', 256, 126);
 
     ctx.fillStyle = '#ffffff';
     ctx.font = '900 54px system-ui, -apple-system, sans-serif';
@@ -968,17 +1021,17 @@ function createRedWhiteChevronTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createPoliceSignTexture(isBayside = false): THREE.CanvasTexture {
+function createPoliceSignTexture(isBayside = false, isAlpine = false): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 1024;
   canvas.height = 176;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.fillStyle = isBayside ? '#075985' : '#172554';
+    ctx.fillStyle = isAlpine ? '#7f1d1d' : isBayside ? '#075985' : '#172554';
     ctx.fillRect(0, 0, 1024, 176);
 
-    // Crisp white & ocean/royal blue top/bottom trim bars
-    ctx.fillStyle = isBayside ? '#0ea5e9' : '#2563eb';
+    // Crisp white & ocean/royal/alpine top/bottom trim bars
+    ctx.fillStyle = isAlpine ? '#dc2626' : isBayside ? '#0ea5e9' : '#2563eb';
     ctx.fillRect(0, 0, 1024, 18);
     ctx.fillRect(0, 158, 1024, 18);
     ctx.fillStyle = '#ffffff';
@@ -987,7 +1040,7 @@ function createPoliceSignTexture(isBayside = false): THREE.CanvasTexture {
 
     // Flanking police shield/star badges
     const drawBadge = (cx: number, cy: number) => {
-      ctx.fillStyle = isBayside ? '#22d3ee' : '#3b82f6';
+      ctx.fillStyle = isAlpine ? '#ef4444' : isBayside ? '#22d3ee' : '#3b82f6';
       ctx.beginPath();
       ctx.arc(cx, cy, 40, 0, Math.PI * 2);
       ctx.fill();
@@ -995,19 +1048,25 @@ function createPoliceSignTexture(isBayside = false): THREE.CanvasTexture {
       ctx.lineWidth = 4;
       ctx.stroke();
 
-      // Golden 5-point star
-      ctx.fillStyle = '#facc15';
-      ctx.beginPath();
-      for (let i = 0; i < 10; i++) {
-        const r = i % 2 === 0 ? 24 : 10;
-        const a = -Math.PI / 2 + (i * Math.PI) / 5;
-        const px = cx + Math.cos(a) * r;
-        const py = cy + Math.sin(a) * r;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
+      if (isAlpine) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(cx - 22, cy - 8, 44, 16);
+        ctx.fillRect(cx - 8, cy - 22, 16, 44);
+      } else {
+        // Golden 5-point star
+        ctx.fillStyle = '#facc15';
+        ctx.beginPath();
+        for (let i = 0; i < 10; i++) {
+          const r = i % 2 === 0 ? 24 : 10;
+          const a = -Math.PI / 2 + (i * Math.PI) / 5;
+          const px = cx + Math.cos(a) * r;
+          const py = cy + Math.sin(a) * r;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fill();
       }
-      ctx.closePath();
-      ctx.fill();
     };
     drawBadge(76, 88);
     drawBadge(948, 88);
@@ -1016,7 +1075,59 @@ function createPoliceSignTexture(isBayside = false): THREE.CanvasTexture {
     ctx.font = '900 50px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(isBayside ? 'BAYSIDE BEACH PATROL' : 'SUBURB POLICE STATION', 512, 90);
+    ctx.fillText(
+      isAlpine
+        ? 'ALPINE SKI PATROL HQ'
+        : isBayside
+          ? 'BAYSIDE BEACH PATROL'
+          : 'SUBURB POLICE STATION',
+      512,
+      90
+    );
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createAlpineSignTexture(
+  line1: string,
+  line2: string | null,
+  bg: string,
+  border: string,
+  fg: string,
+  width = 1024,
+  height = 176
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.fillStyle = border;
+    ctx.fillRect(0, 0, width, 16);
+    ctx.fillRect(0, height - 16, width, 16);
+
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 5;
+    ctx.strokeRect(10, 20, width - 20, height - 40);
+
+    ctx.fillStyle = fg;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (line2) {
+      ctx.font = '900 44px system-ui, -apple-system, sans-serif';
+      ctx.fillText(line1, width / 2, height * 0.39);
+      ctx.font = '800 28px system-ui, -apple-system, sans-serif';
+      ctx.fillStyle = '#fde68a';
+      ctx.fillText(line2, width / 2, height * 0.72);
+    } else {
+      ctx.font = '900 42px system-ui, -apple-system, sans-serif';
+      ctx.fillText(line1, width / 2, height / 2 + 2);
+    }
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -1053,30 +1164,42 @@ function createBlueWhiteChevronTexture(isBayside = false): THREE.CanvasTexture {
 function createRoadGrid(
   staticGroundGroup: THREE.Group,
   staticCastersGroup: THREE.Group,
-  isBayside: boolean
+  isBayside: boolean,
+  isAlpine = false
 ): {
   roadNodes: RoadNode[];
   roadSegments: RoadSegment[];
 } {
   const roadGroup = new THREE.Group();
-  const kerbMat = flatMat(isBayside ? 0xf7f5ef : 0xd5d9df, 0.88);
+  const kerbMat = flatMat(isAlpine ? 0xf1f5f9 : isBayside ? 0xf7f5ef : 0xd5d9df, 0.88);
   const coastalTurqTrimMat = flatMat(0x22d3ee, 0.58);
   const coastalSandstoneMat = flatMat(0xe9d8b4, 0.92);
   const coastalSandstoneTrimMat = flatMat(0xdcc59b, 0.92);
-  const dashMat = flatMat(isBayside ? 0xfff8dc : 0xfff4c4, 0.8);
-  const crossMat = flatMat(isBayside ? 0xfafcff : 0xf4f6f8, 0.82);
+  const dashMat = flatMat(isAlpine ? 0xe2e8f0 : isBayside ? 0xfff8dc : 0xfff4c4, 0.8);
+  const crossMat = flatMat(isAlpine ? 0xf8fafc : isBayside ? 0xfafcff : 0xf4f6f8, 0.82);
 
   const nsLen = ROAD_SOUTH_EDGE - ROAD_NORTH_EDGE;
   const nsCenterZ = (ROAD_NORTH_EDGE + ROAD_SOUTH_EDGE) / 2;
   const asphaltTexNS = getAsphaltTexture(1, nsLen / ROAD_WIDTH);
   const asphaltMatNS = new THREE.MeshStandardMaterial({
-    color: asphaltTexNS ? (isBayside ? 0xeef5fc : 0xffffff) : isBayside ? 0x4e5863 : 0x454a52,
-    map: asphaltTexNS,
-    emissive: isBayside ? 0x16202a : 0x000000,
-    emissiveIntensity: isBayside ? 0.42 : 0,
-    roughness: isBayside ? 0.88 : 0.9,
-    metalness: 0.04,
+    color: isAlpine
+      ? 0x9fb0c2
+      : asphaltTexNS
+        ? isBayside
+          ? 0xeef5fc
+          : 0xffffff
+        : isBayside
+          ? 0x4e5863
+          : 0x454a52,
+    map: isAlpine ? null : asphaltTexNS,
+    emissive: isAlpine ? 0x0f172a : isBayside ? 0x16202a : 0x000000,
+    emissiveIntensity: isAlpine ? 0.16 : isBayside ? 0.42 : 0,
+    roughness: isAlpine ? 0.78 : isBayside ? 0.88 : 0.9,
+    metalness: isAlpine ? 0.08 : 0.04,
   });
+  if (isAlpine) {
+    asphaltMatNS.color.setHex(0x3e4b59);
+  }
 
   // 3 continuous N-S avenues spanning z = -154..+82 (length 236m, center z = -36)
   for (const rx of ROAD_X_COORDS) {
@@ -1096,12 +1219,20 @@ function createRoadGrid(
   const ewLen = 64;
   const asphaltTexEW = getAsphaltTexture(1, ewLen / ROAD_WIDTH);
   const asphaltMatEW = new THREE.MeshStandardMaterial({
-    color: asphaltTexEW ? (isBayside ? 0xeef5fc : 0xffffff) : isBayside ? 0x4e5863 : 0x454a52,
-    map: asphaltTexEW,
-    emissive: isBayside ? 0x16202a : 0x000000,
-    emissiveIntensity: isBayside ? 0.42 : 0,
-    roughness: isBayside ? 0.88 : 0.9,
-    metalness: 0.04,
+    color: isAlpine
+      ? 0x3e4b59
+      : asphaltTexEW
+        ? isBayside
+          ? 0xeef5fc
+          : 0xffffff
+        : isBayside
+          ? 0x4e5863
+          : 0x454a52,
+    map: isAlpine ? null : asphaltTexEW,
+    emissive: isAlpine ? 0x0f172a : isBayside ? 0x16202a : 0x000000,
+    emissiveIntensity: isAlpine ? 0.16 : isBayside ? 0.42 : 0,
+    roughness: isAlpine ? 0.78 : isBayside ? 0.88 : 0.9,
+    metalness: isAlpine ? 0.08 : 0.04,
   });
   for (const rz of ROAD_Z_COORDS) {
     for (const [x1, x2] of ewSpans) {
@@ -1412,6 +1543,20 @@ function createRoadGrid(
       seg.receiveShadow = true;
       roadGroup.add(seg);
     }
+  } else if (isAlpine) {
+    // Split east outer kerb cleanly around Ski Patrol bay (z=-42..-26) and wide ski slope access (-18..+64)
+    const eastSegs: [number, number][] = [
+      [ROAD_NORTH_EDGE, -42],
+      [-26, -18],
+      [64, ROAD_SOUTH_EDGE],
+    ];
+    for (const [z1, z2] of eastSegs) {
+      const segLen = z2 - z1;
+      const seg = new THREE.Mesh(new THREE.BoxGeometry(kerbW, 0.05, segLen), kerbMat);
+      seg.position.set(ROAD_EAST_EDGE + kerbW / 2, 0.025, (z1 + z2) / 2);
+      seg.receiveShadow = true;
+      roadGroup.add(seg);
+    }
   } else {
     const eastOuterKerb = new THREE.Mesh(new THREE.BoxGeometry(kerbW, 0.05, nsLen), kerbMat);
     eastOuterKerb.position.set(ROAD_EAST_EDGE + kerbW / 2, 0.025, nsCenterZ);
@@ -1660,7 +1805,8 @@ function createSunnyParkBlock(
   staticCastersGroup: THREE.Group,
   world: CANNON.World,
   destructibleSpawns: DestructibleSpawn[],
-  isBayside: boolean
+  isBayside: boolean,
+  isAlpine = false
 ): void {
   // NW Block: x in [-70, -6], z in [-70, -6], center (-38, -38)
   const parkGroundGroup = new THREE.Group();
@@ -2132,6 +2278,205 @@ function createSunnyParkBlock(
     return;
   }
 
+  if (isAlpine) {
+    // =========================================================================
+    // MT. SNOWY ALPINE WINTER PARK & NW FROZEN SKATING RINK (at (-22, 0, -21)!)
+    // =========================================================================
+    const snowGroundMat = flatMat(0xeef6ff, 0.88);
+    const snowPathMat = flatMat(0xdbe6f0, 0.9);
+    const stoneMat = flatMat(0x64748b, 0.9);
+    const timberMat = flatMat(0x6b4423, 0.88);
+    const darkTimberMat = flatMat(0x452b1a, 0.9);
+    const snowCapMat = flatMat(0xf8fafc, 0.78);
+    const roofRedMat = flatMat(0x9b2226, 0.78);
+    const rinkRedMat = flatMat(0xdc2626, 0.65);
+
+    const parkSnow = new THREE.Mesh(new THREE.BoxGeometry(61.2, 0.04, 61.2), snowGroundMat);
+    parkSnow.position.set(cx, 0.015, cz);
+    parkSnow.receiveShadow = true;
+    parkGroundGroup.add(parkSnow);
+
+    // Cleared frosted stone park footpaths & central plaza
+    const pathNS = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.045, 61.2), snowPathMat);
+    pathNS.position.set(cx, 0.025, cz);
+    pathNS.receiveShadow = true;
+    parkGroundGroup.add(pathNS);
+
+    const pathEW = new THREE.Mesh(new THREE.BoxGeometry(61.2, 0.045, 3.8), snowPathMat);
+    pathEW.position.set(cx, 0.025, cz);
+    pathEW.receiveShadow = true;
+    parkGroundGroup.add(pathEW);
+
+    const plaza = new THREE.Mesh(new THREE.CylinderGeometry(8.6, 8.8, 0.05, 18), snowPathMat);
+    plaza.position.set(cx, 0.03, cz);
+    plaza.receiveShadow = true;
+    parkGroundGroup.add(plaza);
+
+    // Cozy Alpine Timber Warming Pavilion Gazebo at (-38, 0, -38) with snow-capped roof & glowing hearth!
+    const gazebo = new THREE.Group();
+    gazebo.position.set(cx, 0, cz);
+    const deck = new THREE.Mesh(new THREE.CylinderGeometry(4.4, 4.7, 0.44, 8), darkTimberMat);
+    deck.position.y = 0.22;
+    deck.castShadow = true;
+    deck.receiveShadow = true;
+    gazebo.add(deck);
+
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.24, 3.2, 0.24), timberMat);
+      post.position.set(Math.cos(a) * 3.55, 2.0, Math.sin(a) * 3.55);
+      post.castShadow = true;
+      gazebo.add(post);
+    }
+
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(5.1, 2.7, 8), roofRedMat);
+    roof.position.y = 4.75;
+    roof.castShadow = true;
+    gazebo.add(roof);
+
+    const roofSnow = new THREE.Mesh(new THREE.ConeGeometry(4.85, 2.2, 8), snowCapMat);
+    roofSnow.position.y = 5.15;
+    roofSnow.castShadow = true;
+    gazebo.add(roofSnow);
+
+    // Glowing stone warming firepit right in the center of the pavilion
+    const hearth = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.3, 0.65, 8), stoneMat);
+    hearth.position.y = 0.72;
+    gazebo.add(hearth);
+    const embers = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(0.68, 0),
+      new THREE.MeshStandardMaterial({
+        color: 0xff922b,
+        emissive: 0xf97316,
+        emissiveIntensity: 1.5,
+        roughness: 0.4,
+        flatShading: true,
+      })
+    );
+    embers.position.y = 1.15;
+    gazebo.add(embers);
+    parkCastersGroup.add(gazebo);
+    addStaticBox(world, cx, 2.1, cz, 3.5, 2.1, 3.5);
+
+    // --- NW Frozen Skating Rink at exact (-22, 0, -21) matching pondZone (solid glassy ice!) ---
+    const rinkGroup = new THREE.Group();
+    rinkGroup.position.set(-22, 0, -21);
+
+    const snowBankRim = new THREE.Mesh(
+      new THREE.CylinderGeometry(8.4, 8.9, 0.14, 22),
+      snowCapMat
+    );
+    snowBankRim.scale.set(1.15, 1, 0.88);
+    snowBankRim.position.y = 0.04;
+    snowBankRim.receiveShadow = true;
+    rinkGroup.add(snowBankRim);
+
+    const iceSheetMat = new THREE.MeshStandardMaterial({
+      color: 0xcffafe,
+      roughness: 0.08,
+      metalness: 0.25,
+      transparent: true,
+      opacity: 0.84,
+      flatShading: false,
+    });
+    const iceSurface = new THREE.Mesh(new THREE.CylinderGeometry(7.6, 7.6, 0.06, 24), iceSheetMat);
+    iceSurface.scale.set(1.15, 1, 0.88);
+    iceSurface.position.y = 0.055;
+    iceSurface.receiveShadow = true;
+    iceSurface.userData.noMerge = true;
+    rinkGroup.add(iceSurface);
+
+    // Painted rink center red circle & blue goal lines beneath the ice sheen
+    const centerRing = new THREE.Mesh(new THREE.RingGeometry(1.55, 1.75, 24), rinkRedMat);
+    centerRing.rotation.x = -Math.PI / 2;
+    centerRing.position.y = 0.092;
+    rinkGroup.add(centerRing);
+
+    const blueLineMat = flatMat(0x38bdf8, 0.4);
+    for (const lx of [-3.4, 3.4]) {
+      const bLine = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.014, 10.6), blueLineMat);
+      bLine.position.set(lx, 0.09, 0);
+      rinkGroup.add(bLine);
+    }
+
+    // Low scenic timber dasher boards around the rink rim (with wide gaps so truck slides right in!)
+    for (let seg = 0; seg < 12; seg++) {
+      if (seg === 0 || seg === 6 || seg === 3 || seg === 9) continue; // Wide open entryways!
+      const ang = (seg / 12) * Math.PI * 2;
+      const bx = Math.cos(ang) * 8.4;
+      const bz = Math.sin(ang) * 6.5;
+      const board = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.65, 0.22), snowCapMat);
+      board.position.set(bx, 0.34, bz);
+      board.rotation.y = -ang + Math.PI / 2;
+      board.castShadow = true;
+      const redRail = new THREE.Mesh(new THREE.BoxGeometry(2.64, 0.14, 0.26), rinkRedMat);
+      redRail.position.set(bx, 0.68, bz);
+      redRail.rotation.y = -ang + Math.PI / 2;
+      parkCastersGroup.add(board, redRail);
+    }
+    parkGroundGroup.add(rinkGroup);
+
+    // Snow-dusted timber park benches
+    const benchPositions: [number, number, number][] = [
+      [cx - 8.6, cz - 8.6, Math.PI / 4],
+      [cx + 8.6, cz - 8.6, -Math.PI / 4],
+      [cx - 8.6, cz + 8.6, (Math.PI * 3) / 4],
+      [cx + 8.6, cz + 8.6, -(Math.PI * 3) / 4],
+      [-33.5, -21, Math.PI / 2],
+      [-22, -31.5, 0],
+    ];
+    for (const [bx, bz, rot] of benchPositions) {
+      const bench = new THREE.Group();
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.14, 0.65), timberMat);
+      seat.position.y = 0.48;
+      seat.castShadow = true;
+      const seatSnow = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.06, 0.52), snowCapMat);
+      seatSnow.position.y = 0.57;
+      const back = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.48, 0.12), darkTimberMat);
+      back.position.set(0, 0.82, -0.28);
+      back.rotation.x = -0.18;
+      back.castShadow = true;
+      bench.add(seat, seatSnow, back);
+      bench.position.set(bx, 0.03, bz);
+      bench.rotation.y = rot;
+      parkCastersGroup.add(bench);
+    }
+
+    // Evergreen snow-dusted Alpine pine trees across the winter park!
+    const alpineParkTrees: [number, number][] = [
+      [-61, -61],
+      [-51, -56],
+      [-46, -63],
+      [-28, -60],
+      [-16, -61],
+      [-14, -49],
+      [-25, -49],
+      [-60, -47],
+      [-50, -45],
+      [-62, -26],
+      [-51, -24],
+      [-60, -14],
+      [-48, -14],
+      [-13, -33],
+      [-12, -13],
+      [-33, -12],
+    ];
+    for (let i = 0; i < alpineParkTrees.length; i++) {
+      const [tx, tz] = alpineParkTrees[i];
+      destructibleSpawns.push({
+        kind: 'tree',
+        x: tx,
+        z: tz,
+        yaw: (i * 1.37) % (Math.PI * 2),
+        treeVariant: 'pine',
+      });
+    }
+
+    staticGroundGroup.add(parkGroundGroup);
+    staticCastersGroup.add(parkCastersGroup);
+    return;
+  }
+
   // Lush manicured park lawn with mowed grass texture
   const parkGrassTex = getLawnGrassTexture(5, 5);
   const lawn = new THREE.Mesh(
@@ -2322,7 +2667,8 @@ function createCornerShopPlazaBlock(
   staticCastersGroup: THREE.Group,
   world: CANNON.World,
   destructibleSpawns: DestructibleSpawn[],
-  isBayside = false
+  isBayside = false,
+  isAlpine = false
 ): TipZoneInfo {
   // SW Block: x in [-70, -6], z in [+6, +70], center (-38, +38)
   const plazaGroundGroup = new THREE.Group();
@@ -2330,8 +2676,8 @@ function createCornerShopPlazaBlock(
   const cx = -38;
   const cz = 38;
 
-  // Paved plaza base slab (sunlit sandstone resort plaza in Bayside!)
-  const pavingMat = flatMat(isBayside ? 0xe9d8b4 : 0xc4c9d1, 0.92);
+  // Paved plaza base slab (sunlit sandstone resort plaza in Bayside, frosted alpine slate in Alpine!)
+  const pavingMat = flatMat(isAlpine ? 0xdbe6f0 : isBayside ? 0xe9d8b4 : 0xc4c9d1, 0.92);
   const plazaSlab = new THREE.Mesh(new THREE.BoxGeometry(61.2, 0.04, 61.2), pavingMat);
   plazaSlab.position.set(cx, 0.015, cz);
   plazaSlab.receiveShadow = true;
@@ -2357,7 +2703,7 @@ function createCornerShopPlazaBlock(
   }
 
   // Darker asphalt parking bay lot in front of shops (x in -58..-18, z in 25..44)
-  const lotMat = flatMat(isBayside ? 0x4e5863 : 0x525862, 0.9);
+  const lotMat = flatMat(isAlpine ? 0x3e4b59 : isBayside ? 0x4e5863 : 0x525862, 0.9);
   const parkingLot = new THREE.Mesh(new THREE.BoxGeometry(42, 0.045, 20), lotMat);
   parkingLot.position.set(-38, 0.022, 34.5);
   parkingLot.receiveShadow = true;
@@ -2393,7 +2739,41 @@ function createCornerShopPlazaBlock(
     name: string;
     signBg: string;
     signFg: string;
-  }[] = isBayside
+  }[] = isAlpine
+    ? [
+        {
+          x: -50,
+          w: 11.2,
+          h: 5.2,
+          wall: 0x6b4423,
+          awning: 0x9b2226,
+          name: 'ALPINE SKI HIRE',
+          signBg: '#1e293b',
+          signFg: '#f8fafc',
+        },
+        {
+          x: -38,
+          w: 12.2,
+          h: 5.8,
+          wall: 0x7c5130,
+          awning: 0x1b4332,
+          name: 'SNOWY BAKERY',
+          signBg: '#1e293b',
+          signFg: '#fde68a',
+        },
+        {
+          x: -26,
+          w: 11.2,
+          h: 5.0,
+          wall: 0x5c3d2e,
+          awning: 0xd97706,
+          awningAccent: 0xf8fafc,
+          name: 'SNOWY PEAK FUEL & HOT CHOC',
+          signBg: '#2b1b12',
+          signFg: '#fde68a',
+        },
+      ]
+    : isBayside
     ? [
         {
           x: -50,
@@ -2499,8 +2879,11 @@ function createCornerShopPlazaBlock(
       shop.add(coralTrim);
     }
 
-    const roofFlat = new THREE.Mesh(new THREE.BoxGeometry(s.w - 0.4, 0.16, 9.4), roofCapMat);
-    roofFlat.position.y = s.h + 0.1;
+    const roofFlat = new THREE.Mesh(
+      new THREE.BoxGeometry(s.w - 0.4, isAlpine ? 0.36 : 0.16, 9.4),
+      isAlpine ? flatMat(0xf8fafc, 0.8) : roofCapMat
+    );
+    roofFlat.position.y = s.h + (isAlpine ? 0.42 : 0.1);
     shop.add(roofFlat);
 
     // Striped angled awning overhang on South front (+Z)
@@ -2662,7 +3045,7 @@ function createCornerShopPlazaBlock(
     counterGroup.add(post);
   }
 
-  const servoBoardTex = createServoCounterBoardTexture(isBayside);
+  const servoBoardTex = createServoCounterBoardTexture(isBayside, isAlpine);
   const servoBoardFace = new THREE.MeshStandardMaterial({
     map: servoBoardTex,
     roughness: 0.42,
@@ -2766,7 +3149,7 @@ function createCornerShopPlazaBlock(
   }
 
   // Planter strip & ornamental destructible trees around shop corners
-  const planterGrass = flatMat(isBayside ? 0xdcc59b : 0x69c752, 0.92);
+  const planterGrass = flatMat(isAlpine ? 0xf1f5f9 : isBayside ? 0xdcc59b : 0x69c752, 0.92);
   const planterMulch = flatMat(0xf4d58d, 0.94);
   const planterSpots: [number, number][] = [
     [-63, 14],
@@ -2792,7 +3175,7 @@ function createCornerShopPlazaBlock(
       x: px,
       z: pz,
       yaw: i * 1.1,
-      treeVariant: isBayside ? 'palm' : i % 2 === 0 ? 'jacaranda' : 'deciduous',
+      treeVariant: isAlpine ? 'pine' : isBayside ? 'palm' : i % 2 === 0 ? 'jacaranda' : 'deciduous',
     });
   }
 
@@ -3693,7 +4076,8 @@ function createHospitalCampusBlock(
 function createTipZone(
   staticGroundGroup: THREE.Group,
   staticCastersGroup: THREE.Group,
-  world: CANNON.World
+  world: CANNON.World,
+  isAlpine = false
 ): TipZoneInfo {
   // Big Industrial Tip / Recycling Depot off South-East Avenue
   const center = new THREE.Vector3(38, 0, 92);
@@ -3850,6 +4234,18 @@ function createTipZone(
     addStaticBox(world, sx, 1.0, sz, 1.55, 1.0, 2.45);
   }
 
+  if (isAlpine) {
+    // Crisp winter snow caps resting on Tip sign arch & bumper walls
+    const snowMat = flatMat(0xf8fafc, 0.8);
+    const archSnow = new THREE.Mesh(new THREE.BoxGeometry(19.2, 0.34, 0.82), snowMat);
+    archSnow.position.set(38, 8.22, 85.2);
+    tipCastersGroup.add(archSnow);
+
+    const backWallSnow = new THREE.Mesh(new THREE.BoxGeometry(20.6, 0.24, 0.96), snowMat);
+    backWallSnow.position.set(38, 1.6, 101.6);
+    tipCastersGroup.add(backWallSnow);
+  }
+
   staticGroundGroup.add(tipGroundGroup);
   staticCastersGroup.add(tipCastersGroup);
 
@@ -3864,7 +4260,8 @@ function createTipZone(
 function createCouncilDepot(
   staticGroundGroup: THREE.Group,
   staticCastersGroup: THREE.Group,
-  world: CANNON.World
+  world: CANNON.World,
+  isAlpine = false
 ): TipZoneInfo {
   const depotX = 60;
   const depotZ = 92;
@@ -4144,8 +4541,8 @@ function createCouncilDepot(
     depotCastersGroup.add(lampStrip);
   }
 
-  // Overhead "COUNCIL DEPOT — UPGRADES & REPAIRS" Canvas Sign
-  const depotSignTex = createCouncilDepotSignTexture();
+  // Overhead "COUNCIL DEPOT — UPGRADES & REPAIRS" / "ALPINE COUNCIL DEPOT" Canvas Sign
+  const depotSignTex = createCouncilDepotSignTexture(isAlpine);
   const depotSignFaceMat = new THREE.MeshStandardMaterial({
     map: depotSignTex,
     roughness: 0.42,
@@ -4264,6 +4661,28 @@ function createCouncilDepot(
   // Single clean physics box collider for the Depot Garage & Workshop building (z = 101.2..110.8)
   addStaticBox(world, depotX, 3.2, bldgZ, bldgW / 2 + 0.1, 3.2, bldgD / 2 + 0.1);
 
+  if (isAlpine) {
+    // Thick bright winter snow blanket over the Alpine Council Depot gable roof & front awning!
+    const snowMat = flatMat(0xf8fafc, 0.8);
+    const roofHalfW = bldgW / 2 + 0.65;
+    const roofH = 2.0;
+    const slopeL = Math.hypot(roofHalfW, roofH);
+    const slopeA = Math.atan2(roofH, roofHalfW);
+    for (const side of [-1, 1]) {
+      const snowSlope = new THREE.Mesh(
+        new THREE.BoxGeometry(slopeL + 0.25, 0.28, bldgD + 1.15),
+        snowMat
+      );
+      snowSlope.position.set(depotX + side * (roofHalfW / 2), bldgH + 0.36 + roofH / 2, bldgZ);
+      snowSlope.rotation.z = -side * slopeA;
+      snowSlope.castShadow = true;
+      depotCastersGroup.add(snowSlope);
+    }
+    const awningSnow = new THREE.Mesh(new THREE.BoxGeometry(15.3, 0.22, 2.75), snowMat);
+    awningSnow.position.set(depotX, 5.54, frontZ - 1.35);
+    depotCastersGroup.add(awningSnow);
+  }
+
   staticGroundGroup.add(depotGroundGroup);
   staticCastersGroup.add(depotCastersGroup);
 
@@ -4280,7 +4699,8 @@ function createPoliceStation(
   staticGroundGroup: THREE.Group,
   staticCastersGroup: THREE.Group,
   world: CANNON.World,
-  isBayside = false
+  isBayside = false,
+  isAlpine = false
 ): PoliceStationInfo {
   const center = new THREE.Vector3(-38, 0, 96);
   const cellBounds = { minX: -52, maxX: -44, minZ: 92, maxZ: 100 };
@@ -4450,8 +4870,8 @@ function createPoliceStation(
     building.add(sWin);
   }
 
-  // Prominent "SUBURB POLICE STATION" / "BAYSIDE BEACH PATROL" Canvas Sign on North Facade (facing South St!)
-  const policeSignTex = createPoliceSignTexture(isBayside);
+  // Prominent "SUBURB POLICE STATION" / "BAYSIDE BEACH PATROL" / "ALPINE SKI PATROL HQ" Canvas Sign on North Facade (facing South St!)
+  const policeSignTex = createPoliceSignTexture(isBayside, isAlpine);
   const policeSignFace = new THREE.MeshStandardMaterial({
     map: policeSignTex,
     roughness: 0.42,
@@ -4522,6 +4942,17 @@ function createPoliceStation(
   beaconHalo.position.set(0, 8.85, 0);
   beaconHalo.userData.noMerge = true;
   building.add(beaconHalo);
+
+  if (isAlpine) {
+    // Crisp Alpine snow blanket on Police HQ roof & portico awning (jail cell stays 100% open-top!)
+    const snowMat = flatMat(0xf8fafc, 0.8);
+    const hqSnow = new THREE.Mesh(new THREE.BoxGeometry(16.2, 0.3, 12.2), snowMat);
+    hqSnow.position.set(0, 7.62, 0);
+    building.add(hqSnow);
+    const portSnow = new THREE.Mesh(new THREE.BoxGeometry(6.7, 0.22, 2.5), snowMat);
+    portSnow.position.set(0, 4.35, -7.1);
+    building.add(portSnow);
+  }
 
   polCastersGroup.add(building);
   // Single clean static physics collider for the main Police Station building (x=-44..-28, z=98..110)
@@ -6575,6 +7006,1100 @@ function createBaysideInlandStreetscape(
   staticCastersGroup.add(streetCasters);
 }
 
+/**
+ * Builds the Alpine Village Hot Choc & Fondue Chalet in the NW Civic Block (x in [-70..-6], z in [-142..-82]),
+ * complete with a glowing amber shuttle drop-off bay (`chaletShuttleZone` at (-36, 0, -84), radius = 9.0),
+ * cozy timber A-frame chalet, steaming 3D hot chocolate mug sign, snow-dusted pines & outdoor firepit!
+ */
+function createAlpineHotChocChaletBlock(
+  staticGroundGroup: THREE.Group,
+  staticCastersGroup: THREE.Group,
+  world: CANNON.World,
+  destructibleSpawns: DestructibleSpawn[]
+): TipZoneInfo {
+  const center = new THREE.Vector3(-36, 0, -84);
+  const radius = 9.0;
+
+  const ground = new THREE.Group();
+  const casters = new THREE.Group();
+
+  const snowMat = flatMat(0xf8fafc, 0.78);
+  const snowGroundMat = flatMat(0xeef6ff, 0.88);
+  const plazaSlateMat = flatMat(0xdbe6f0, 0.9);
+  const timberMat = flatMat(0x6b4423, 0.88);
+  const darkTimberMat = flatMat(0x452b1a, 0.9);
+  const stoneMat = flatMat(0x64748b, 0.92);
+  const roofCrimsonMat = flatMat(0x9b2226, 0.78);
+  const warmWinMat = new THREE.MeshStandardMaterial({
+    color: 0xffe19c,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 0.9,
+    roughness: 0.25,
+    flatShading: true,
+  });
+
+  // Snowy NW Civic block base + paved pull-in apron at (-36, 0, -84) joining North St (z = -76)
+  const blockBase = new THREE.Mesh(new THREE.BoxGeometry(61.2, 0.04, 57.2), snowGroundMat);
+  blockBase.position.set(-38, 0.015, -112);
+  blockBase.receiveShadow = true;
+  ground.add(blockBase);
+
+  const bayApron = new THREE.Mesh(new THREE.BoxGeometry(24.0, 0.055, 16.0), plazaSlateMat);
+  bayApron.position.set(-36, 0.024, -85.5);
+  bayApron.receiveShadow = true;
+  ground.add(bayApron);
+
+  // Pulsing warm amber shuttle bay ring centered at (-36, 0, -84)
+  const outerRingMat = new THREE.MeshBasicMaterial({
+    color: 0xf59e0b,
+    transparent: true,
+    opacity: 0.85,
+    side: THREE.DoubleSide,
+  });
+  const outerRing = new THREE.Mesh(new THREE.RingGeometry(4.9, 5.8, 36), outerRingMat);
+  outerRing.rotation.x = -Math.PI / 2;
+  outerRing.position.set(center.x, 0.078, center.z);
+  outerRing.userData.noMerge = true;
+
+  const innerRingMat = new THREE.MeshBasicMaterial({
+    color: 0xfef08a,
+    transparent: true,
+    opacity: 0.82,
+    side: THREE.DoubleSide,
+  });
+  const innerRing = new THREE.Mesh(new THREE.RingGeometry(4.1, 4.82, 36), innerRingMat);
+  innerRing.rotation.x = -Math.PI / 2;
+  innerRing.position.set(center.x, 0.074, center.z);
+  innerRing.userData.noMerge = true;
+
+  outerRing.onBeforeRender = () => {
+    const t = performance.now() * 0.0042;
+    const pulse = 0.94 + Math.sin(t) * 0.065;
+    outerRing.scale.set(pulse, pulse, 1);
+    innerRing.scale.set(pulse, pulse, 1);
+    const wave = Math.sin(t) * 0.5 + 0.5;
+    outerRingMat.opacity = 0.48 + wave * 0.44;
+    innerRingMat.opacity = 0.48 + (1 - wave) * 0.44;
+  };
+  ground.add(outerRing, innerRing);
+
+  const bayFill = new THREE.Mesh(
+    new THREE.CircleGeometry(4.05, 32),
+    new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.16,
+      side: THREE.DoubleSide,
+    })
+  );
+  bayFill.rotation.x = -Math.PI / 2;
+  bayFill.position.set(center.x, 0.064, center.z);
+  ground.add(bayFill);
+
+  // Grand Timber Village Hot Choc & Fondue Chalet centered at (-36, 0, -104), facing South (+Z)
+  const chalet = new THREE.Group();
+  chalet.position.set(-36, 0, -104);
+  const w = 18.0;
+  const d = 12.0;
+  const h = 6.2;
+
+  const plinth = new THREE.Mesh(new THREE.BoxGeometry(w + 0.6, 0.9, d + 0.6), stoneMat);
+  plinth.position.y = 0.45;
+  plinth.castShadow = true;
+  plinth.receiveShadow = true;
+  chalet.add(plinth);
+
+  const walls = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), timberMat);
+  walls.position.y = h / 2 + 0.4;
+  walls.castShadow = true;
+  walls.receiveShadow = true;
+  chalet.add(walls);
+
+  // Horizontal log beams & glowing amber dining windows on South facade (+Z)
+  for (const ly of [1.8, 3.4, 5.0]) {
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(w + 0.36, 0.24, d + 0.36), darkTimberMat);
+    beam.position.y = ly;
+    chalet.add(beam);
+  }
+  for (const wx of [-5.8, -2.6, 2.6, 5.8]) {
+    const winFrame = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.9, 0.24), darkTimberMat);
+    winFrame.position.set(wx, 3.0, d / 2 + 0.05);
+    const winPane = new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.55, 0.28), warmWinMat);
+    winPane.position.set(wx, 3.0, d / 2 + 0.08);
+    chalet.add(winFrame, winPane);
+  }
+
+  // Front double timber door + welcoming veranda deck
+  const door = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.8, 0.28), roofCrimsonMat);
+  door.position.set(0, 2.0, d / 2 + 0.08);
+  chalet.add(door);
+
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(w + 1.4, 0.45, 3.4), darkTimberMat);
+  deck.position.set(0, 0.22, d / 2 + 1.7);
+  deck.receiveShadow = true;
+  chalet.add(deck);
+
+  // Steep snow-capped chalet A-frame gable roof
+  const roofH = 4.6;
+  const halfSpanX = w / 2 + 1.4;
+  const slopeL = Math.hypot(halfSpanX, roofH);
+  const slopeA = Math.atan2(roofH, halfSpanX);
+  for (const side of [-1, 1]) {
+    const rGrp = new THREE.Group();
+    rGrp.position.set(side * (halfSpanX / 2), h + 0.4 + roofH / 2, 0);
+    rGrp.rotation.z = -side * slopeA;
+    rGrp.add(new THREE.Mesh(new THREE.BoxGeometry(slopeL + 0.4, 0.32, d + 2.8), roofCrimsonMat));
+    const snowRoof = new THREE.Mesh(new THREE.BoxGeometry(slopeL + 0.48, 0.38, d + 2.9), snowMat);
+    snowRoof.position.y = 0.28;
+    rGrp.add(snowRoof);
+    chalet.add(rGrp);
+  }
+  const gableShape = new THREE.Shape();
+  gableShape.moveTo(-w / 2, 0);
+  gableShape.lineTo(w / 2, 0);
+  gableShape.lineTo(0, roofH - 0.2);
+  gableShape.closePath();
+  const gableGeo = new THREE.ExtrudeGeometry(gableShape, { depth: d, bevelEnabled: false });
+  gableGeo.translate(0, h + 0.4, -d / 2);
+  chalet.add(new THREE.Mesh(gableGeo, darkTimberMat));
+
+  // Giant 3D Steaming Hot Chocolate Mug Sculpture atop the front gable!
+  const mugGroup = new THREE.Group();
+  mugGroup.position.set(0, h + 2.1, d / 2 + 0.85);
+  const mugBody = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.15, 0.98, 1.85, 10),
+    flatMat(0xdc2626, 0.55)
+  );
+  mugBody.castShadow = true;
+  const mugHandle = new THREE.Mesh(
+    new THREE.TorusGeometry(0.55, 0.14, 6, 10),
+    flatMat(0xf8fafc, 0.5)
+  );
+  mugHandle.position.set(1.1, 0, 0);
+  const cocoaTop = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.02, 1.02, 0.14, 10),
+    flatMat(0x5c3317, 0.6)
+  );
+  cocoaTop.position.y = 0.88;
+  const creamCap = new THREE.Mesh(new THREE.DodecahedronGeometry(0.65, 0), snowMat);
+  creamCap.position.y = 1.25;
+  creamCap.scale.set(1.3, 0.72, 1.3);
+  const steam1 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.32, 0), snowMat);
+  steam1.position.set(-0.22, 1.95, 0);
+  const steam2 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.38, 0), snowMat);
+  steam2.position.set(0.24, 2.48, 0);
+  mugGroup.add(mugBody, mugHandle, cocoaTop, creamCap, steam1, steam2);
+  chalet.add(mugGroup);
+
+  // Crisp "VILLAGE HOT CHOC & FONDUE" overhead chalet sign facing South (+Z)
+  const signTex = createAlpineSignTexture(
+    'VILLAGE HOT CHOC & FONDUE',
+    'VIP SHUTTLE DROP-OFF BAY',
+    '#451a03',
+    '#f59e0b',
+    '#fef3c7'
+  );
+  const signFace = new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.45, flatShading: true });
+  const signBoard = new THREE.Mesh(new THREE.BoxGeometry(13.6, 2.15, 0.36), [
+    darkTimberMat,
+    darkTimberMat,
+    darkTimberMat,
+    darkTimberMat,
+    signFace,
+    signFace,
+  ]);
+  signBoard.position.set(0, 5.55, d / 2 + 0.5);
+  signBoard.castShadow = true;
+  chalet.add(signBoard);
+
+  casters.add(chalet);
+  addStaticBox(world, -36, 3.8, -104, w / 2 + 0.2, 3.8, d / 2 + 0.2);
+
+  // Outdoor stone firepit & snow-dusted Alpine pines flanking the chalet
+  const pitBase = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 1.55, 0.55, 8), stoneMat);
+  pitBase.position.set(-51, 0.28, -94);
+  const pitFire = new THREE.Mesh(
+    new THREE.DodecahedronGeometry(0.65, 0),
+    new THREE.MeshStandardMaterial({
+      color: 0xff922b,
+      emissive: 0xf97316,
+      emissiveIntensity: 1.5,
+      roughness: 0.4,
+      flatShading: true,
+    })
+  );
+  pitFire.position.set(-51, 0.72, -94);
+  casters.add(pitBase, pitFire);
+
+  const chaletPines: [number, number][] = [
+    [-62, -90],
+    [-62, -112],
+    [-60, -132],
+    [-42, -133],
+    [-22, -132],
+    [-14, -114],
+    [-14, -92],
+  ];
+  for (let i = 0; i < chaletPines.length; i++) {
+    destructibleSpawns.push({
+      kind: 'tree',
+      x: chaletPines[i][0],
+      z: chaletPines[i][1],
+      yaw: i * 1.1,
+      treeVariant: 'pine',
+    });
+  }
+
+  staticGroundGroup.add(ground);
+  staticCastersGroup.add(casters);
+  return { center, radius };
+}
+
+/**
+ * Builds the Mt. Snowy Winter Village Square in the NE Civic Block (x in [6..70], z in [-142..-82])
+ * with an Alpine timber clock chalet, giant festive snowman sculpture, glowing firepit & snowy pines!
+ */
+function createAlpineVillageSquareBlock(
+  staticGroundGroup: THREE.Group,
+  staticCastersGroup: THREE.Group,
+  world: CANNON.World,
+  destructibleSpawns: DestructibleSpawn[]
+): void {
+  const ground = new THREE.Group();
+  const casters = new THREE.Group();
+
+  const snowGroundMat = flatMat(0xeef6ff, 0.88);
+  const plazaSlateMat = flatMat(0xdbe6f0, 0.9);
+  const snowMat = flatMat(0xf8fafc, 0.78);
+  const timberMat = flatMat(0x5c3d2e, 0.88);
+  const darkTimberMat = flatMat(0x3e2723, 0.9);
+  const roofForestMat = flatMat(0x1b4332, 0.8);
+  const stoneMat = flatMat(0x64748b, 0.92);
+  const warmWinMat = new THREE.MeshStandardMaterial({
+    color: 0xffe19c,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 0.85,
+    roughness: 0.28,
+    flatShading: true,
+  });
+
+  const base = new THREE.Mesh(new THREE.BoxGeometry(61.2, 0.04, 57.2), snowGroundMat);
+  base.position.set(38, 0.015, -112);
+  base.receiveShadow = true;
+  ground.add(base);
+
+  const squarePad = new THREE.Mesh(new THREE.CylinderGeometry(16.5, 17.0, 0.05, 16), plazaSlateMat);
+  squarePad.position.set(38, 0.025, -104);
+  squarePad.receiveShadow = true;
+  ground.add(squarePad);
+
+  // Alpine Village Clock Tower Chalet along north side at (38, 0, -128)
+  const hall = new THREE.Group();
+  hall.position.set(38, 0, -128);
+  const body = new THREE.Mesh(new THREE.BoxGeometry(20.0, 6.2, 10.5), timberMat);
+  body.position.y = 3.1;
+  body.castShadow = true;
+  body.receiveShadow = true;
+  hall.add(body);
+
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(12.8, 3.8, 4), roofForestMat);
+  roof.rotation.y = Math.PI / 4;
+  roof.scale.set(1.22, 1, 0.72);
+  roof.position.y = 8.0;
+  roof.castShadow = true;
+  hall.add(roof);
+
+  const roofSnow = new THREE.Mesh(new THREE.ConeGeometry(12.2, 3.1, 4), snowMat);
+  roofSnow.rotation.y = Math.PI / 4;
+  roofSnow.scale.set(1.18, 1, 0.68);
+  roofSnow.position.y = 8.45;
+  hall.add(roofSnow);
+
+  // Central Alpine Clock Tower spire
+  const spire = new THREE.Mesh(new THREE.BoxGeometry(3.8, 11.2, 3.8), darkTimberMat);
+  spire.position.set(0, 5.6, 1.2);
+  spire.castShadow = true;
+  const spireCap = new THREE.Mesh(new THREE.ConeGeometry(2.9, 3.4, 4), snowMat);
+  spireCap.rotation.y = Math.PI / 4;
+  spireCap.position.set(0, 12.8, 1.2);
+  const clockFace = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, 0.16, 14), snowMat);
+  clockFace.rotation.x = Math.PI / 2;
+  clockFace.position.set(0, 9.2, 3.15);
+  hall.add(spire, spireCap, clockFace);
+
+  for (const wx of [-6.5, -3.2, 3.2, 6.5]) {
+    const win = new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.6, 0.24), warmWinMat);
+    win.position.set(wx, 3.1, 5.26);
+    hall.add(win);
+  }
+
+  const signTex = createAlpineSignTexture(
+    'MT. SNOWY ALPINE VILLAGE',
+    'SKI RENTALS • APRES-SKI • LIFT PASSES',
+    '#1b4332',
+    '#f8fafc',
+    '#ffffff'
+  );
+  const signFace = new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.45, flatShading: true });
+  const signBoard = new THREE.Mesh(new THREE.BoxGeometry(14.5, 2.0, 0.35), [
+    darkTimberMat,
+    darkTimberMat,
+    darkTimberMat,
+    darkTimberMat,
+    signFace,
+    signFace,
+  ]);
+  signBoard.position.set(0, 5.4, 5.42);
+  hall.add(signBoard);
+
+  casters.add(hall);
+  addStaticBox(world, 38, 3.8, -128, 10.2, 3.8, 5.4);
+
+  // Giant Festive Snowman Monument right in the center of the Winter Square (38, 0, -104)!
+  const monument = new THREE.Group();
+  monument.position.set(38, 0, -104);
+  const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.5, 0.65, 10), stoneMat);
+  pedestal.position.y = 0.32;
+  const ball1 = new THREE.Mesh(new THREE.IcosahedronGeometry(1.85, 1), snowMat);
+  ball1.position.y = 2.05;
+  ball1.castShadow = true;
+  const ball2 = new THREE.Mesh(new THREE.IcosahedronGeometry(1.32, 1), snowMat);
+  ball2.position.y = 4.25;
+  ball2.castShadow = true;
+  const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.88, 1), snowMat);
+  head.position.y = 5.88;
+  head.castShadow = true;
+  const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.86, 0.22, 6, 12), flatMat(0xdc2626, 0.7));
+  scarf.rotation.x = Math.PI / 2;
+  scarf.position.y = 5.18;
+  const carrot = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.85, 6), flatMat(0xf97316, 0.7));
+  carrot.rotation.x = Math.PI / 2;
+  carrot.position.set(0, 5.85, 1.05);
+  const hatBrim = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, 0.14, 10), flatMat(0x1e293b, 0.7));
+  hatBrim.position.y = 6.68;
+  const hatTop = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.78, 1.15, 10), flatMat(0x1e293b, 0.7));
+  hatTop.position.y = 7.28;
+  monument.add(pedestal, ball1, ball2, head, scarf, carrot, hatBrim, hatTop);
+  casters.add(monument);
+  addStaticBox(world, 38, 2.5, -104, 2.4, 2.5, 2.4);
+
+  // Evergreen snow-dusted pines framing the Winter Village Square
+  const sqPines: [number, number][] = [
+    [14, -92],
+    [14, -112],
+    [14, -132],
+    [62, -92],
+    [62, -112],
+    [62, -132],
+    [26, -88],
+    [50, -88],
+  ];
+  for (let i = 0; i < sqPines.length; i++) {
+    destructibleSpawns.push({
+      kind: 'tree',
+      x: sqPines[i][0],
+      z: sqPines[i][1],
+      yaw: i * 0.85,
+      treeVariant: 'pine',
+    });
+  }
+
+  staticGroundGroup.add(ground);
+  staticCastersGroup.add(casters);
+}
+
+/**
+ * Builds the entire East Alpine Ski Mountain Slope (x = 96..216, rising to +22m Summit Plateau),
+ * groomed pistes, slalom race gates, rocky alpine cliff flanks, Ski Lift Base & Summit Terminals,
+ * Ski Patrol First Aid Lodge (`skiPatrolZone`), Summit Après-Ski Lodge (`summitLodgeZone`),
+ * 4 destructible `'ski_hut'` towers, 8 Black Ice Patches + NW Frozen Skating Rink (`iceZones`),
+ * and 8 Sculpted Roadside Snowbanks (`snowbankZones`)!
+ */
+function createAlpineSkiMountainAndHazards(
+  staticGroundGroup: THREE.Group,
+  staticCastersGroup: THREE.Group,
+  world: CANNON.World,
+  destructibleSpawns: DestructibleSpawn[],
+  getTerrainHeightAt: (x: number, z: number) => number
+): {
+  alpine: AlpineInfo;
+  skiPatrolZone: TipZoneInfo;
+  summitLodgeZone: TipZoneInfo;
+} {
+  const mtnGround = new THREE.Group();
+  const mtnCasters = new THREE.Group();
+
+  const slopeStartX = 96;
+  const summitStartX = 178;
+  const summitY = 22.0;
+  const liftBasePos = new THREE.Vector3(95, 0, -10);
+  const liftSummitPos = new THREE.Vector3(181, 22, -10);
+
+  const snowSlopeMat = flatMat(0xf1f5f9, 0.84);
+  const pisteBlueMat = flatMat(0xdbeafe, 0.72);
+  const pisteEdgeMat = flatMat(0x93c5fd, 0.65);
+  const snowCapMat = flatMat(0xf8fafc, 0.78);
+  const rockMatA = flatMat(0x64748b, 0.92);
+  const rockMatB = flatMat(0x475569, 0.94);
+  const timberMat = flatMat(0x6b4423, 0.88);
+  const darkTimberMat = flatMat(0x452b1a, 0.9);
+  const steelMat = flatMat(0x334155, 0.5, 0.45);
+  const redPatrolMat = flatMat(0xdc2626, 0.6);
+  const blueGateMat = flatMat(0x2563eb, 0.6);
+  const warmWinMat = new THREE.MeshStandardMaterial({
+    color: 0xffe19c,
+    emissive: 0xfbbf24,
+    emissiveIntensity: 1.05,
+    roughness: 0.25,
+    flatShading: true,
+  });
+
+  // --- 1. Visual Snowy Ski Mountain Slope (x = 96..178, y = 0..+22.0) + Summit Plateau (y = +22.0) ---
+  const slopeDx = summitStartX - slopeStartX; // 82
+  const slopeDy = summitY; // +22.0
+  const slopeLen = Math.hypot(slopeDx, slopeDy);
+  const slopeTheta = Math.atan2(slopeDy, slopeDx); // +15.02 deg around +Z!
+
+  const slopedGroup = new THREE.Group();
+  slopedGroup.position.set((slopeStartX + summitStartX) / 2, slopeDy / 2, 0);
+  slopedGroup.rotation.z = slopeTheta;
+
+  const slopeMesh = new THREE.Mesh(new THREE.PlaneGeometry(slopeLen + 0.16, 720), snowSlopeMat);
+  slopeMesh.rotation.x = -Math.PI / 2;
+  slopeMesh.receiveShadow = true;
+  slopedGroup.add(slopeMesh);
+
+  // 3 Groomed Blue-White Ski Piste Strips running cleanly down the mountain slope!
+  const pisteRuns: Array<{ z: number; width: number }> = [
+    { z: -76, width: 24 },
+    { z: -30, width: 22 },
+    { z: 26, width: 26 },
+  ];
+  for (const run of pisteRuns) {
+    const piste = new THREE.Mesh(new THREE.PlaneGeometry(slopeLen - 0.6, run.width), pisteBlueMat);
+    piste.rotation.x = -Math.PI / 2;
+    piste.position.set(0, 0.035, run.z);
+    piste.receiveShadow = true;
+    slopedGroup.add(piste);
+
+    for (const side of [-1, 1]) {
+      const edgeStripe = new THREE.Mesh(new THREE.PlaneGeometry(slopeLen - 0.6, 0.85), pisteEdgeMat);
+      edgeStripe.rotation.x = -Math.PI / 2;
+      edgeStripe.position.set(0, 0.042, run.z + side * (run.width / 2 - 0.45));
+      slopedGroup.add(edgeStripe);
+    }
+  }
+  mtnGround.add(slopedGroup);
+
+  // Snow-Covered Summit Plateau Visual Mesh (x in [177.5..288], y = +22.0)
+  const summitMesh = new THREE.Mesh(new THREE.PlaneGeometry(112, 720), snowSlopeMat);
+  summitMesh.rotation.x = -Math.PI / 2;
+  summitMesh.position.set(233.5, summitY, 0);
+  summitMesh.receiveShadow = true;
+  mtnGround.add(summitMesh);
+
+  // --- 2. Red / Blue Slalom Race Gates zigzagging down the pistes (merged cleanly!) ---
+  const gateGroup = new THREE.Group();
+  const slalomCourses: Array<{ baseZ: number; swing: number }> = [
+    { baseZ: 26, swing: 6.2 },
+    { baseZ: -76, swing: 5.5 },
+  ];
+  for (const course of slalomCourses) {
+    for (let g = 0; g < 6; g++) {
+      const gx = 108 + g * 11.8;
+      const gz = course.baseZ + (g % 2 === 0 ? -course.swing : course.swing);
+      const gy = getTerrainHeightAt(gx, gz);
+      const isRed = g % 2 === 0;
+      const gateMat = isRed ? redPatrolMat : blueGateMat;
+      for (const pz of [-1.4, 1.4]) {
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 2.2, 6), gateMat);
+        pole.position.set(gx, gy + 1.1, gz + pz);
+        gateGroup.add(pole);
+      }
+      const flag = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.52, 2.7), gateMat);
+      flag.position.set(gx, gy + 1.85, gz);
+      gateGroup.add(flag);
+    }
+  }
+  mergeStaticChildren(gateGroup, { castShadow: true, receiveShadow: true });
+  mtnCasters.add(gateGroup);
+
+  // --- 3. Rocky Alpine Cliff Edges along North & South Mountain Flanks + Towering Summit Peaks ---
+  const cliffSpecs: Array<[number, number, number, number]> = [
+    // North mountain cliff flank (z in -165..-142)
+    [110, -158, 12, 16],
+    [134, -160, 15, 22],
+    [160, -158, 16, 26],
+    [188, -156, 18, 24],
+    [206, -142, 16, 26],
+    // South mountain cliff flank (z in +112..+132)
+    [112, 122, 12, 16],
+    [138, 124, 15, 22],
+    [164, 122, 16, 26],
+    [190, 120, 18, 25],
+    [206, 108, 16, 24],
+    // Majestic towering jagged alpine mountain peaks rising behind Summit Plateau (x > 214)
+    [226, -120, 26, 42],
+    [232, -62, 28, 48],
+    [234, 0, 30, 52],
+    [230, 58, 27, 46],
+    [226, 112, 24, 38],
+  ];
+  for (let i = 0; i < cliffSpecs.length; i++) {
+    const [cx, cz, rad, h] = cliffSpecs[i];
+    const baseY = getTerrainHeightAt(Math.min(cx, 200), cz);
+    const cliff = new THREE.Mesh(
+      new THREE.ConeGeometry(rad, h, 6),
+      i % 2 === 0 ? rockMatA : rockMatB
+    );
+    cliff.position.set(cx, baseY + h * 0.42, cz);
+    cliff.rotation.y = i * 0.7;
+    cliff.castShadow = true;
+    cliff.receiveShadow = true;
+    mtnCasters.add(cliff);
+
+    const peakSnow = new THREE.Mesh(new THREE.ConeGeometry(rad * 0.58, h * 0.52, 6), snowCapMat);
+    peakSnow.position.set(cx, baseY + h * 0.68, cz);
+    peakSnow.rotation.y = i * 0.7;
+    mtnCasters.add(peakSnow);
+  }
+
+  // --- 4. Ski Lift Base Terminal at (95, 0, -10) & Summit Terminal at (181, 22, -10) + Cables ---
+  const buildLiftTerminal = (pos: THREE.Vector3, isSummit: boolean) => {
+    const term = new THREE.Group();
+    term.position.copy(pos);
+
+    // Timber boarding / unloading deck
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.2, 7.6), darkTimberMat);
+    deck.position.y = 0.08;
+    deck.receiveShadow = true;
+    term.add(deck);
+
+    // Twin side arch support columns flanking z = ±3.2 (leaves z = 0 chairlift lane 100% open!)
+    for (const sz of [-3.2, 3.2]) {
+      const col = new THREE.Mesh(new THREE.BoxGeometry(0.65, 6.2, 0.65), steelMat);
+      col.position.set(0, 3.1, sz);
+      col.castShadow = true;
+      term.add(col);
+      addStaticBox(world, pos.x, pos.y + 3.1, pos.z + sz, 0.36, 3.1, 0.36);
+    }
+
+    // Overhead bullwheel housing & snow-capped gable canopy
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.75, 7.8), redPatrolMat);
+    canopy.position.set(0, 6.35, 0);
+    canopy.castShadow = true;
+    term.add(canopy);
+
+    const canopySnow = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.32, 8.0), snowCapMat);
+    canopySnow.position.set(0, 6.86, 0);
+    term.add(canopySnow);
+
+    const bullwheel = new THREE.Mesh(new THREE.TorusGeometry(1.5, 0.16, 6, 16), flatMat(0xfacc15, 0.4, 0.4));
+    bullwheel.rotation.x = Math.PI / 2;
+    bullwheel.position.set(0, 5.85, 0);
+    term.add(bullwheel);
+
+    // Glowing overhead terminal sign
+    const liftSignTex = createAlpineSignTexture(
+      isSummit ? 'MT. SNOWY SUMMIT — 2200M' : '🚡 SKI LIFT — GRAB CHAIR TO SUMMIT!',
+      isSummit ? 'UNLOAD FOR APRÈS-SKI LODGE' : 'DRIVE UP SLOPE OR RIDE CHAIRLIFT',
+      '#0f172a',
+      '#38bdf8',
+      '#ffffff',
+      1024,
+      160
+    );
+    const liftSignFace = new THREE.MeshStandardMaterial({
+      map: liftSignTex,
+      roughness: 0.4,
+      emissive: 0x0c4a6e,
+      emissiveIntensity: 0.38,
+      flatShading: true,
+    });
+    const signBoard = new THREE.Mesh(new THREE.BoxGeometry(0.36, 1.55, 7.6), [
+      liftSignFace,
+      liftSignFace,
+      steelMat,
+      steelMat,
+      steelMat,
+      steelMat,
+    ]);
+    signBoard.position.set(isSummit ? -2.75 : -2.75, 6.65, 0);
+    term.add(signBoard);
+
+    mtnCasters.add(term);
+  };
+
+  buildLiftTerminal(liftBasePos, false);
+  buildLiftTerminal(liftSummitPos, true);
+
+  // 2 Intermediate Steel Ski-Lift T-Pylons climbing the slope at x = 123 and x = 151 (z = -10)
+  for (const px of [123, 151]) {
+    const py = getTerrainHeightAt(px, -10);
+    const pylonH = 7.4;
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.36, pylonH, 8), steelMat);
+    pole.position.set(px, py + pylonH / 2, -10);
+    pole.castShadow = true;
+    const crossArm = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.36, 4.2), steelMat);
+    crossArm.position.set(px, py + pylonH - 0.3, -10);
+    mtnCasters.add(pole, crossArm);
+    addStaticBox(world, px, py + 2.2, -10, 0.35, 2.2, 0.35);
+  }
+
+  // Twin overhead steel haul cables linking Base Terminal (95, 5.85, -10±1.5) -> Summit Terminal (181, 27.85, -10±1.5)
+  const cableStart = new THREE.Vector3(liftBasePos.x, liftBasePos.y + 5.85, liftBasePos.z);
+  const cableEnd = new THREE.Vector3(liftSummitPos.x, liftSummitPos.y + 5.85, liftSummitPos.z);
+  const cableDir = new THREE.Vector3().subVectors(cableEnd, cableStart);
+  const cableLen = cableDir.length();
+  const cableMid = new THREE.Vector3().addVectors(cableStart, cableEnd).multiplyScalar(0.5);
+  const cableAngle = Math.atan2(cableDir.y, cableDir.x);
+  for (const czOff of [-1.5, 1.5]) {
+    const cable = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.055, 0.055, cableLen, 6),
+      flatMat(0x1e293b, 0.4, 0.6)
+    );
+    cable.position.set(cableMid.x, cableMid.y, cableMid.z + czOff);
+    cable.rotation.z = cableAngle - Math.PI / 2;
+    mtnCasters.add(cable);
+  }
+
+  // --- 5. Ski Patrol First Aid Lodge (`skiPatrolZone`: center (82, 0, -34), radius 8.5) ---
+  const skiPatrolZone: TipZoneInfo = {
+    center: new THREE.Vector3(82, 0, -34),
+    radius: 8.5,
+  };
+
+  // Pulsing Red-and-White First Aid Bay Ring centered at (82, 0, -34)
+  const patrolOuterMat = new THREE.MeshBasicMaterial({
+    color: 0xef4444,
+    transparent: true,
+    opacity: 0.85,
+    side: THREE.DoubleSide,
+  });
+  const patrolOuter = new THREE.Mesh(new THREE.RingGeometry(4.4, 5.25, 36), patrolOuterMat);
+  patrolOuter.rotation.x = -Math.PI / 2;
+  patrolOuter.position.set(skiPatrolZone.center.x, 0.078, skiPatrolZone.center.z);
+  patrolOuter.userData.noMerge = true;
+
+  const patrolInnerMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.85,
+    side: THREE.DoubleSide,
+  });
+  const patrolInner = new THREE.Mesh(new THREE.RingGeometry(3.65, 4.32, 36), patrolInnerMat);
+  patrolInner.rotation.x = -Math.PI / 2;
+  patrolInner.position.set(skiPatrolZone.center.x, 0.074, skiPatrolZone.center.z);
+  patrolInner.userData.noMerge = true;
+
+  patrolOuter.onBeforeRender = () => {
+    const t = performance.now() * 0.0052;
+    const pulse = 0.94 + Math.sin(t) * 0.065;
+    patrolOuter.scale.set(pulse, pulse, 1);
+    patrolInner.scale.set(pulse, pulse, 1);
+    const wave = Math.sin(t) * 0.5 + 0.5;
+    patrolOuterMat.opacity = 0.48 + wave * 0.45;
+    patrolInnerMat.opacity = 0.48 + (1 - wave) * 0.45;
+  };
+  mtnGround.add(patrolOuter, patrolInner);
+
+  const patrolPad = new THREE.Mesh(
+    new THREE.CircleGeometry(3.6, 32),
+    new THREE.MeshBasicMaterial({
+      color: 0xef4444,
+      transparent: true,
+      opacity: 0.16,
+      side: THREE.DoubleSide,
+    })
+  );
+  patrolPad.rotation.x = -Math.PI / 2;
+  patrolPad.position.set(skiPatrolZone.center.x, 0.064, skiPatrolZone.center.z);
+  mtnGround.add(patrolPad);
+
+  // Cozy Red-and-White Timber First-Aid Cabin right behind the bay at (90.5, 0, -34), facing West (-X)
+  const patrolLodge = new THREE.Group();
+  patrolLodge.position.set(90.5, 0, -34);
+  const pBody = new THREE.Mesh(new THREE.BoxGeometry(7.2, 4.6, 10.4), flatMat(0xf8fafc, 0.82));
+  pBody.position.y = 2.3;
+  pBody.castShadow = true;
+  pBody.receiveShadow = true;
+  patrolLodge.add(pBody);
+
+  const pTimberLower = new THREE.Mesh(new THREE.BoxGeometry(7.4, 1.85, 10.6), redPatrolMat);
+  pTimberLower.position.y = 0.92;
+  patrolLodge.add(pTimberLower);
+
+  // Snow-capped steep red-and-white gable roof
+  for (const side of [-1, 1]) {
+    const rSlab = new THREE.Mesh(new THREE.BoxGeometry(8.6, 0.26, 6.6), redPatrolMat);
+    rSlab.position.set(0, 5.75, side * 2.65);
+    rSlab.rotation.x = side * 0.52;
+    rSlab.castShadow = true;
+    const rSnow = new THREE.Mesh(new THREE.BoxGeometry(8.7, 0.3, 6.7), snowCapMat);
+    rSnow.position.set(0, 6.02, side * 2.65);
+    rSnow.rotation.x = side * 0.52;
+    patrolLodge.add(rSlab, rSnow);
+  }
+
+  // Glowing 3D Red Cross Beacon mounted high on roof & West facade!
+  const crossGlowMat = new THREE.MeshStandardMaterial({
+    color: 0xef4444,
+    emissive: 0xdc2626,
+    emissiveIntensity: 1.45,
+    roughness: 0.3,
+    flatShading: true,
+  });
+  const crossBack = new THREE.Mesh(new THREE.BoxGeometry(0.28, 2.2, 2.2), snowCapMat);
+  crossBack.position.set(-3.75, 5.2, 0);
+  const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.58, 1.75), crossGlowMat);
+  crossH.position.set(-3.82, 5.2, 0);
+  const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.36, 1.75, 0.58), crossGlowMat);
+  crossV.position.set(-3.82, 5.2, 0);
+  patrolLodge.add(crossBack, crossH, crossV);
+
+  const patrolSignTex = createAlpineSignTexture(
+    'SKI PATROL FIRST AID',
+    'STRANDED SKIER RESCUE BAY',
+    '#991b1b',
+    '#ffffff',
+    '#ffffff',
+    768,
+    144
+  );
+  const patrolSignFace = new THREE.MeshStandardMaterial({
+    map: patrolSignTex,
+    roughness: 0.42,
+    flatShading: true,
+  });
+  const patrolSign = new THREE.Mesh(new THREE.BoxGeometry(0.3, 1.45, 8.6), [
+    patrolSignFace,
+    patrolSignFace,
+    redPatrolMat,
+    redPatrolMat,
+    redPatrolMat,
+    redPatrolMat,
+  ]);
+  patrolSign.position.set(-3.75, 3.35, 0);
+  patrolLodge.add(patrolSign);
+
+  mtnCasters.add(patrolLodge);
+  addStaticBox(world, 90.5, 2.6, -34, 3.7, 2.6, 5.3);
+
+  // --- 6. Summit Après-Ski Lodge (`summitLodgeZone`: center (190, 22, -8), radius 9.5) ---
+  const summitLodgeZone: TipZoneInfo = {
+    center: new THREE.Vector3(190, summitY, -8),
+    radius: 9.5,
+  };
+
+  // Pulsing Golden VIP Après-Ski Bay Ring on Summit Plateau at (190, 22.075, -8)
+  const summitOuterMat = new THREE.MeshBasicMaterial({
+    color: 0xfacc15,
+    transparent: true,
+    opacity: 0.88,
+    side: THREE.DoubleSide,
+  });
+  const summitOuter = new THREE.Mesh(new THREE.RingGeometry(5.1, 6.0, 36), summitOuterMat);
+  summitOuter.rotation.x = -Math.PI / 2;
+  summitOuter.position.set(summitLodgeZone.center.x, summitY + 0.078, summitLodgeZone.center.z);
+  summitOuter.userData.noMerge = true;
+
+  const summitInnerMat = new THREE.MeshBasicMaterial({
+    color: 0xf97316,
+    transparent: true,
+    opacity: 0.82,
+    side: THREE.DoubleSide,
+  });
+  const summitInner = new THREE.Mesh(new THREE.RingGeometry(4.25, 4.98, 36), summitInnerMat);
+  summitInner.rotation.x = -Math.PI / 2;
+  summitInner.position.set(summitLodgeZone.center.x, summitY + 0.074, summitLodgeZone.center.z);
+  summitInner.userData.noMerge = true;
+
+  summitOuter.onBeforeRender = () => {
+    const t = performance.now() * 0.0044;
+    const pulse = 0.94 + Math.sin(t) * 0.065;
+    summitOuter.scale.set(pulse, pulse, 1);
+    summitInner.scale.set(pulse, pulse, 1);
+    const wave = Math.sin(t) * 0.5 + 0.5;
+    summitOuterMat.opacity = 0.5 + wave * 0.42;
+    summitInnerMat.opacity = 0.5 + (1 - wave) * 0.42;
+  };
+  mtnGround.add(summitOuter, summitInner);
+
+  const summitPad = new THREE.Mesh(
+    new THREE.CircleGeometry(4.2, 32),
+    new THREE.MeshBasicMaterial({
+      color: 0xfacc15,
+      transparent: true,
+      opacity: 0.16,
+      side: THREE.DoubleSide,
+    })
+  );
+  summitPad.rotation.x = -Math.PI / 2;
+  summitPad.position.set(summitLodgeZone.center.x, summitY + 0.064, summitLodgeZone.center.z);
+  mtnGround.add(summitPad);
+
+  // Grand Wooden Summit Après-Ski Lodge perched at (201, 22, -8), facing West (-X)!
+  const summitLodge = new THREE.Group();
+  summitLodge.position.set(201, summitY, -8);
+  const sD = 10.0;
+  const sW = 19.0;
+  const sH = 6.8;
+
+  const sPlinth = new THREE.Mesh(new THREE.BoxGeometry(sD + 0.6, 1.0, sW + 0.6), rockMatB);
+  sPlinth.position.y = 0.5;
+  sPlinth.castShadow = true;
+  sPlinth.receiveShadow = true;
+  summitLodge.add(sPlinth);
+
+  const sWalls = new THREE.Mesh(new THREE.BoxGeometry(sD, sH, sW), timberMat);
+  sWalls.position.y = sH / 2 + 0.5;
+  sWalls.castShadow = true;
+  sWalls.receiveShadow = true;
+  summitLodge.add(sWalls);
+
+  // Warm glowing panoramic alpine lodge windows facing West (-X) across the valley!
+  for (const wz of [-6.4, -2.4, 2.4, 6.4]) {
+    for (const wy of [2.6, 5.1]) {
+      const wf = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.75, 2.8), darkTimberMat);
+      wf.position.set(-sD / 2 - 0.05, wy, wz);
+      const wp = new THREE.Mesh(new THREE.BoxGeometry(0.28, 1.4, 2.4), warmWinMat);
+      wp.position.set(-sD / 2 - 0.08, wy, wz);
+      summitLodge.add(wf, wp);
+    }
+  }
+
+  // Steep snow-capped grand A-frame roof over the Summit Lodge
+  for (const side of [-1, 1]) {
+    const rSlab = new THREE.Mesh(new THREE.BoxGeometry(13.2, 0.34, 13.0), flatMat(0x2f3e46, 0.8));
+    rSlab.position.set(0, sH + 2.6, side * 5.2);
+    rSlab.rotation.x = side * 0.52;
+    rSlab.castShadow = true;
+    const rSnow = new THREE.Mesh(new THREE.BoxGeometry(13.35, 0.42, 13.15), snowCapMat);
+    rSnow.position.set(0, sH + 2.95, side * 5.2);
+    rSnow.rotation.x = side * 0.52;
+    summitLodge.add(rSlab, rSnow);
+  }
+
+  // Tall Glowing Stone Fireplace Chimney with warm roaring fire hearth!
+  const chimney = new THREE.Mesh(new THREE.BoxGeometry(2.6, 12.2, 2.8), rockMatA);
+  chimney.position.set(0.8, 6.1, -sW / 2 - 0.9);
+  chimney.castShadow = true;
+  summitLodge.add(chimney);
+
+  const chimneySnow = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.4, 3.1), snowCapMat);
+  chimneySnow.position.set(0.8, 12.35, -sW / 2 - 0.9);
+  summitLodge.add(chimneySnow);
+
+  const fireGlow = new THREE.Mesh(
+    new THREE.BoxGeometry(1.4, 1.6, 1.4),
+    new THREE.MeshStandardMaterial({
+      color: 0xff922b,
+      emissive: 0xf97316,
+      emissiveIntensity: 1.85,
+      roughness: 0.3,
+      flatShading: true,
+    })
+  );
+  fireGlow.position.set(-0.55, 1.65, -sW / 2 - 0.9);
+  summitLodge.add(fireGlow);
+
+  // Wooden Outdoor Après-Ski Deck & Ski Racks with colorful skis!
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.4, sW + 1.2), darkTimberMat);
+  deck.position.set(-sD / 2 - 1.7, 0.2, 0);
+  deck.receiveShadow = true;
+  summitLodge.add(deck);
+
+  const skiColors = [0xdc2626, 0x2563eb, 0xfacc15, 0x10b981, 0xf97316];
+  for (let r = 0; r < 5; r++) {
+    const ski = new THREE.Mesh(
+      new THREE.BoxGeometry(0.14, 1.9, 0.08),
+      flatMat(skiColors[r % skiColors.length], 0.45)
+    );
+    ski.position.set(-sD / 2 - 2.9, 1.32, -6.5 + r * 0.72);
+    ski.rotation.z = 0.16;
+    summitLodge.add(ski);
+  }
+
+  // Prominent "SUMMIT APRÈS-SKI LODGE" Sign facing West (-X)
+  const summitSignTex = createAlpineSignTexture(
+    'SUMMIT APRÈS-SKI LODGE',
+    'VIP SHUTTLE DROP-OFF • HOT FONDUE & FIREPLACE',
+    '#451a03',
+    '#facc15',
+    '#fef9c3'
+  );
+  const summitSignFace = new THREE.MeshStandardMaterial({
+    map: summitSignTex,
+    roughness: 0.42,
+    flatShading: true,
+  });
+  const summitSign = new THREE.Mesh(new THREE.BoxGeometry(0.38, 2.1, 14.8), [
+    summitSignFace,
+    summitSignFace,
+    darkTimberMat,
+    darkTimberMat,
+    darkTimberMat,
+    darkTimberMat,
+  ]);
+  summitSign.position.set(-sD / 2 - 0.35, 7.6, 0);
+  summitLodge.add(summitSign);
+
+  mtnCasters.add(summitLodge);
+  addStaticBox(world, 201, summitY + 3.8, -8, sD / 2 + 0.2, 3.8, sW / 2 + 0.2);
+
+  // --- 7. 4 Destructible & Doc-Ock Grabbable Alpine Ski Patrol Huts ('ski_hut') ---
+  const skiHutSpawns: Array<[number, number, number, number]> = [
+    [92, 24, Math.PI / 2, 0xdc2626],
+    [132, -48, Math.PI / 2, 0x2563eb],
+    [144, 36, Math.PI / 2, 0xdc2626],
+    [192, 32, Math.PI / 2, 0x059669],
+  ];
+  for (const [hx, hz, yaw, color] of skiHutSpawns) {
+    destructibleSpawns.push({
+      kind: 'tower',
+      towerStyle: 'ski_hut',
+      x: hx,
+      z: hz,
+      yaw,
+      color,
+    });
+  }
+
+  // --- 8. Evergreen Snow-Dusted Pine Trees lining the Mountain Slope Flanks & Summit ---
+  const mountainPines: Array<[number, number]> = [
+    [104, -120],
+    [122, -124],
+    [144, -122],
+    [166, -118],
+    [188, -112],
+    [108, -54],
+    [126, -56],
+    [154, -52],
+    [172, -46],
+    [194, -54],
+    [106, 2],
+    [130, 4],
+    [156, 2],
+    [108, 60],
+    [128, 66],
+    [150, 62],
+    [170, 58],
+    [192, 62],
+    [114, 92],
+    [142, 94],
+    [168, 88],
+    [190, 86],
+    [90, -88],
+    [90, -114],
+    [90, 52],
+  ];
+  for (let i = 0; i < mountainPines.length; i++) {
+    destructibleSpawns.push({
+      kind: 'tree',
+      x: mountainPines[i][0],
+      z: mountainPines[i][1],
+      yaw: i * 1.15,
+      treeVariant: 'pine',
+    });
+  }
+
+  // --- 9. 8 Black Ice Patches across Key Village Avenues & Intersections + NW Frozen Skating Rink ---
+  const roadIcePatches: SandTrapZone[] = [
+    { x: 76, z: 0, radiusX: 6.2, radiusZ: 7.5 },
+    { x: 76, z: 38, radiusX: 5.5, radiusZ: 8.5 },
+    { x: 76, z: -56, radiusX: 5.5, radiusZ: 8.0 },
+    { x: 0, z: 0, radiusX: 6.8, radiusZ: 6.8 },
+    { x: 0, z: -42, radiusX: 5.5, radiusZ: 8.5 },
+    { x: 38, z: -76, radiusX: 8.5, radiusZ: 5.4 },
+    { x: -6, z: 76, radiusX: 8.2, radiusZ: 5.4 },
+    { x: -76, z: -76, radiusX: 6.5, radiusZ: 6.5 },
+  ];
+
+  const blackIceMat = new THREE.MeshStandardMaterial({
+    color: 0xa5f3fc,
+    roughness: 0.08,
+    metalness: 0.25,
+    transparent: true,
+    opacity: 0.68,
+    flatShading: false,
+  });
+  for (let i = 0; i < roadIcePatches.length; i++) {
+    const ice = roadIcePatches[i];
+    const sheet = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.0, 0.02, 20), blackIceMat);
+    sheet.position.set(ice.x, 0.025, ice.z);
+    sheet.scale.set(ice.radiusX, 1, ice.radiusZ);
+    sheet.receiveShadow = true;
+    sheet.userData.noMerge = true;
+    mtnGround.add(sheet);
+  }
+
+  // Include the NW Frozen Skating Rink (-22, 0, -21) in iceZones so isOnIce returns true on the rink too!
+  const iceZones: SandTrapZone[] = [
+    ...roadIcePatches,
+    { x: -22, z: -21, radiusX: 7.8, radiusZ: 6.0 },
+  ];
+
+  // --- 10. 8 Sculpted Roadside Snowbanks piled along Road Shoulders & Curves ---
+  const snowbankZones: SandTrapZone[] = [
+    { x: 85.5, z: 68, radiusX: 3.4, radiusZ: 5.2 },
+    { x: 85.5, z: -70, radiusX: 3.4, radiusZ: 5.0 },
+    { x: 85.5, z: -136, radiusX: 3.5, radiusZ: 5.4 },
+    { x: -9.8, z: 66, radiusX: 3.2, radiusZ: 4.8 },
+    { x: 9.8, z: -86, radiusX: 3.2, radiusZ: 4.8 },
+    { x: -66.5, z: 9.5, radiusX: 3.6, radiusZ: 4.4 },
+    { x: -66.5, z: 66, radiusX: 3.6, radiusZ: 4.6 },
+    { x: -16, z: -157.5, radiusX: 5.6, radiusZ: 3.2 },
+  ];
+
+  const snowbankGroup = new THREE.Group();
+  const snowbankShadeMat = flatMat(0xdbeafe, 0.88);
+  for (let i = 0; i < snowbankZones.length; i++) {
+    const sb = snowbankZones[i];
+    const moundBase = new THREE.Mesh(new THREE.DodecahedronGeometry(1.0, 0), snowbankShadeMat);
+    moundBase.position.set(sb.x, 0.16, sb.z);
+    moundBase.scale.set(sb.radiusX * 0.95, 0.55, sb.radiusZ * 0.92);
+    moundBase.rotation.y = i * 0.6;
+    moundBase.castShadow = false;
+    moundBase.receiveShadow = true;
+    snowbankGroup.add(moundBase);
+
+    const moundTop = new THREE.Mesh(new THREE.DodecahedronGeometry(1.0, 0), snowCapMat);
+    moundTop.position.set(sb.x + (i % 2 === 0 ? 0.35 : -0.35), 0.42, sb.z);
+    moundTop.scale.set(sb.radiusX * 0.72, 0.58, sb.radiusZ * 0.7);
+    moundTop.rotation.y = i * 1.1;
+    moundTop.castShadow = false;
+    moundTop.receiveShadow = true;
+    snowbankGroup.add(moundTop);
+
+    const driftPuff = new THREE.Mesh(new THREE.DodecahedronGeometry(1.0, 0), snowCapMat);
+    driftPuff.position.set(sb.x - (i % 2 === 0 ? 0.4 : -0.4), 0.32, sb.z + (sb.radiusZ > sb.radiusX ? 1.2 : 0));
+    driftPuff.scale.set(sb.radiusX * 0.55, 0.45, sb.radiusZ * 0.48);
+    driftPuff.castShadow = false;
+    driftPuff.receiveShadow = true;
+    snowbankGroup.add(driftPuff);
+  }
+  mergeStaticChildren(snowbankGroup, { castShadow: false, receiveShadow: true });
+  mtnGround.add(snowbankGroup);
+
+  staticGroundGroup.add(mtnGround);
+  staticCastersGroup.add(mtnCasters);
+
+  return {
+    alpine: {
+      enabled: true,
+      slopeStartX,
+      summitStartX,
+      summitY,
+      liftBasePos,
+      liftSummitPos,
+      iceZones,
+      snowbankZones,
+    },
+    skiPatrolZone,
+    summitLodgeZone,
+  };
+}
+
 function createClouds(scene: THREE.Scene): void {
   const cloudMat = flatMat(0xffffff, 0.95, 0.0);
   const cloudSpecs: [number, number, number, number][] = [
@@ -6629,34 +8154,51 @@ function createPerimeterWorld(
   staticCastersGroup: THREE.Group,
   world: CANNON.World,
   destructibleSpawns: DestructibleSpawn[],
-  isBayside: boolean
+  isBayside: boolean,
+  isAlpine = false
 ): void {
   // Rolling low-poly hills around the far horizon (outside worldHalfExtent = 172)
-  // In Bayside Heights, keep the East ocean horizon open (skip hills where cos(angle) > 0.25)!
-  const hillColors = isBayside
-    ? [0x9ad177, 0x8fc96e, 0xb2df8a]
-    : [0x82c96e, 0x70ba5f, 0x93d47b];
+  // In Bayside Heights, keep the East ocean horizon open; in Alpine, build towering snow-capped peaks!
+  const hillColors = isAlpine
+    ? [0x64748b, 0x475569, 0x526071]
+    : isBayside
+      ? [0x9ad177, 0x8fc96e, 0xb2df8a]
+      : [0x82c96e, 0x70ba5f, 0x93d47b];
+  const alpineSnowCapMat = isAlpine ? flatMat(0xf8fafc, 0.8) : null;
   const hillCount = 38;
   for (let i = 0; i < hillCount; i++) {
     const angle = (i / hillCount) * Math.PI * 2;
-    if (isBayside && Math.cos(angle) > 0.22) continue;
+    if ((isBayside || isAlpine) && Math.cos(angle) > 0.22) continue;
     const dist = 212 + (i % 3) * 22;
-    const hRadius = 24 + (i % 4) * 7;
-    const hHeight = 14 + (i % 5) * 4.5;
+    const hRadius = (isAlpine ? 30 : 24) + (i % 4) * 7;
+    const hHeight = (isAlpine ? 28 : 14) + (i % 5) * (isAlpine ? 7.5 : 4.5);
+    const hx = Math.cos(angle) * dist;
+    const hz = -18 + Math.sin(angle) * dist;
     const hill = new THREE.Mesh(
-      new THREE.ConeGeometry(hRadius, hHeight, 7),
+      new THREE.ConeGeometry(hRadius, hHeight, isAlpine ? 6 : 7),
       flatMat(hillColors[i % hillColors.length], 0.95)
     );
-    hill.position.set(Math.cos(angle) * dist, hHeight * 0.42, -18 + Math.sin(angle) * dist);
+    hill.position.set(hx, hHeight * 0.42, hz);
     hill.rotation.y = angle;
     hill.receiveShadow = true;
     staticGroundGroup.add(hill);
+
+    if (alpineSnowCapMat) {
+      const snowTip = new THREE.Mesh(
+        new THREE.ConeGeometry(hRadius * 0.56, hHeight * 0.52, 6),
+        alpineSnowCapMat
+      );
+      snowTip.position.set(hx, hHeight * 0.68, hz);
+      snowTip.rotation.y = angle;
+      staticGroundGroup.add(snowTip);
+    }
   }
 
   // Outer perimeter hedge & wooden rail boundary walls enclosing all houses, Tip Depot, Police Station & Civic District
   // In Bayside, visual hedges stop cleanly at the shoreline (x = 111) while invisible physics walls continue over the sea to x = 200!
+  // In Alpine, visual snowy fences stop at the mountain base (x = 96), and tall 45m invisible perimeter walls enclose the Slope & Summit Plateau!
   const minX = -130;
-  const maxX = isBayside ? 111 : 130;
+  const maxX = isAlpine ? 96 : isBayside ? 111 : 130;
   const minZ = -168;
   const maxZ = 128;
   const spanX = maxX - minX;
@@ -6664,8 +8206,9 @@ function createPerimeterWorld(
   const spanZ = maxZ - minZ;
   const centerZ = (minZ + maxZ) / 2;
 
-  const hedgeMat = flatMat(isBayside ? 0x46894c : 0x3a7d44, 0.92);
-  const postMat = flatMat(0x8d6748, 0.9);
+  const hedgeMat = flatMat(isAlpine ? 0x1e5e3b : isBayside ? 0x46894c : 0x3a7d44, 0.92);
+  const postMat = flatMat(isAlpine ? 0x5c3d2e : 0x8d6748, 0.9);
+  const snowTrimMat = isAlpine ? flatMat(0xf8fafc, 0.8) : null;
 
   const addPerimeterEdge = (x: number, z: number, lenX: number, lenZ: number) => {
     const hedge = new THREE.Mesh(new THREE.BoxGeometry(lenX, 2.4, lenZ), hedgeMat);
@@ -6674,6 +8217,12 @@ function createPerimeterWorld(
     hedge.receiveShadow = true;
     staticCastersGroup.add(hedge);
 
+    if (snowTrimMat) {
+      const snowTop = new THREE.Mesh(new THREE.BoxGeometry(lenX + 0.14, 0.36, lenZ + 0.14), snowTrimMat);
+      snowTop.position.set(x, 2.52, z);
+      staticCastersGroup.add(snowTop);
+    }
+
     const rail = new THREE.Mesh(
       new THREE.BoxGeometry(lenX + 0.12, 0.38, lenZ + 0.12),
       postMat
@@ -6681,13 +8230,18 @@ function createPerimeterWorld(
     rail.position.set(x, 0.32, z);
     staticCastersGroup.add(rail);
 
-    addStaticBox(world, x, 3.2, z, lenX / 2, 3.2, lenZ / 2);
+    addStaticBox(world, x, isAlpine ? 22.5 : 3.2, z, lenX / 2, isAlpine ? 22.5 : 3.2, lenZ / 2);
   };
 
   addPerimeterEdge(centerX, minZ, spanX + 2.4, 2.4);
   addPerimeterEdge(centerX, maxZ, spanX + 2.4, 2.4);
   addPerimeterEdge(minX, centerZ, 2.4, spanZ + 2.4);
-  if (isBayside) {
+  if (isAlpine) {
+    // Tall 45m invisible mountain perimeter walls along North (z = -168), South (z = 128) & East Summit edge (x = 208)!
+    addStaticBox(world, 152, 22.5, minZ, 58, 22.5, 1.5);
+    addStaticBox(world, 152, 22.5, maxZ, 58, 22.5, 1.5);
+    addStaticBox(world, 208, 22.5, centerZ, 1.5, 22.5, spanZ / 2 + 2.4);
+  } else if (isBayside) {
     // Invisible deep-water North & South perimeter walls spanning shoreline (x = 111) to deep-sea wall (x = 200)
     addStaticBox(world, 155.5, 2.0, minZ, 44.5, 14.0, 1.2);
     addStaticBox(world, 155.5, 2.0, maxZ, 44.5, 14.0, 1.2);
@@ -6715,14 +8269,14 @@ function createPerimeterWorld(
   ];
   for (let i = 0; i < outerTrees.length; i++) {
     const [tx, tz, variant] = outerTrees[i];
-    // Keep Bayside's golden sandy beach & boardwalk clear of inland forest trees
-    if (isBayside && tx > 84) continue;
+    // Keep Bayside's golden sandy beach & Alpine's ski mountain base clear of inland forest trees
+    if ((isBayside || isAlpine) && tx > 84) continue;
     destructibleSpawns.push({
       kind: 'tree',
       x: tx,
       z: tz,
       yaw: i * 0.9,
-      treeVariant: isBayside ? (i === 5 ? 'jacaranda' : 'palm') : variant,
+      treeVariant: isAlpine ? 'pine' : isBayside ? (i === 5 ? 'jacaranda' : 'palm') : variant,
     });
   }
 }
@@ -6734,10 +8288,11 @@ function createPerimeterWorld(
 function createInstancedFoliage(
   scene: THREE.Scene,
   houses: HousePlot[],
-  isBayside: boolean
+  isBayside: boolean,
+  isAlpine = false
 ): void {
   // Deterministic PRNG for tidy, repeatable landscaping
-  let seed = isBayside ? 20261225 : 20261224;
+  let seed = isAlpine ? 20261226 : isBayside ? 20261225 : 20261224;
   const rand = (): number => {
     seed = (seed + 0x6d2b79f5) >>> 0;
     let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
@@ -6746,8 +8301,8 @@ function createInstancedFoliage(
   };
 
   const isClearFoliageSpot = (x: number, z: number): boolean => {
-    // Clear of Bayside boardwalk, sandy beach & ocean
-    if (isBayside && x > 85.0) return false;
+    // Clear of Bayside boardwalk/beach/ocean & Alpine ski base/mountain
+    if ((isBayside || isAlpine) && x > 85.0) return false;
     // Clear of Bayside narrow single-lane laneways (z = ±38, x in 6..70)
     if (isBayside && x > 4 && x < 72 && (Math.abs(z - 38) < 5.6 || Math.abs(z + 38) < 5.6)) {
       return false;
@@ -6759,13 +8314,13 @@ function createInstancedFoliage(
     for (const rz of ROAD_Z_COORDS) {
       if (Math.abs(z - rz) < 8.4) return false;
     }
-    // Clear of Tip, Council Depot, Police Station, School/Gym & Hospital/Hotel pull-in bays and main campus pads
+    // Clear of Tip, Council Depot, Police Station, School/Gym/Chalet & Hospital/Hotel/Square pull-in bays
     if (x > 25 && x < 71 && z > 80 && z < 114) return false;
     if (x > -56 && x < -24 && z > 80 && z < 114) return false;
     if (x > -54 && x < -22 && z > -100 && z < -78) return false;
     if (x > 22 && x < 54 && z > -100 && z < -78) return false;
-    // Clear of Bayside NW & NE Civic resort/gym/high-rise plaza slabs
-    if (isBayside && z > -142 && z < -82 && ((x > -70 && x < -6) || (x > 6 && x < 70))) {
+    // Clear of Bayside & Alpine NW/NE Civic plaza slabs
+    if ((isBayside || isAlpine) && z > -142 && z < -82 && ((x > -70 && x < -6) || (x > 6 && x < 70))) {
       return false;
     }
     // Clear of NW Park duck pond / Bayside lagoon boardwalk, picnic decks & central plaza
@@ -6838,9 +8393,11 @@ function createInstancedFoliage(
   const grassInst = new THREE.InstancedMesh(tuftGeo, tuftMat, grassPositions.length);
   grassInst.castShadow = false;
   grassInst.receiveShadow = true;
-  const grassPalette = isBayside
-    ? [0x74bf56, 0x8fc96e, 0x9ad177, 0x80c462, 0xa8db82]
-    : [0x4ea83b, 0x5ec248, 0x76d156, 0x459436, 0x86d964];
+  const grassPalette = isAlpine
+    ? [0xf8fafc, 0xeef6ff, 0xe0f2fe, 0xdbeafe, 0xf1f5f9]
+    : isBayside
+      ? [0x74bf56, 0x8fc96e, 0x9ad177, 0x80c462, 0xa8db82]
+      : [0x4ea83b, 0x5ec248, 0x76d156, 0x459436, 0x86d964];
   for (let i = 0; i < grassPositions.length; i++) {
     const [x, z, sc] = grassPositions[i];
     dummy.position.set(x, 0.01, z);
@@ -6890,9 +8447,11 @@ function createInstancedFoliage(
   const flowerInst = new THREE.InstancedMesh(flowerGeo, flowerMat, flowerPositions.length);
   flowerInst.castShadow = false;
   flowerInst.receiveShadow = true;
-  const flowerPalette = isBayside
-    ? [0xfff8dc, 0xffd166, 0xff8570, 0x72efdd, 0xffb703, 0xffffff]
-    : [0xfff8dc, 0xffd93d, 0xff8fab, 0xc77dff, 0xffb703, 0xffffff];
+  const flowerPalette = isAlpine
+    ? [0xe0f2fe, 0xbae6fd, 0xffffff, 0xf8fafc, 0xcffafe]
+    : isBayside
+      ? [0xfff8dc, 0xffd166, 0xff8570, 0x72efdd, 0xffb703, 0xffffff]
+      : [0xfff8dc, 0xffd93d, 0xff8fab, 0xc77dff, 0xffb703, 0xffffff];
   for (let i = 0; i < flowerPositions.length; i++) {
     const [x, z, sc] = flowerPositions[i];
     dummy.position.set(x, 0.02, z);
@@ -6940,7 +8499,9 @@ function createInstancedFoliage(
   const shrubInst = new THREE.InstancedMesh(shrubGeo, shrubMat, shrubPositions.length);
   shrubInst.castShadow = false;
   shrubInst.receiveShadow = true;
-  const shrubPalette = [0x3c8f40, 0x4ca64c, 0x2f7a38, 0x5eb852, 0x439649];
+  const shrubPalette = isAlpine
+    ? [0x1e5e3b, 0x246b42, 0x2d6a4f, 0x3b7a57, 0xdbeafe]
+    : [0x3c8f40, 0x4ca64c, 0x2f7a38, 0x5eb852, 0x439649];
   for (let i = 0; i < shrubPositions.length; i++) {
     const [x, z, sc] = shrubPositions[i];
     dummy.position.set(x, 0.02, z);
@@ -6964,14 +8525,29 @@ export function createSuburb(
   neighborhoodId: NeighborhoodId = 'sunnyvale'
 ): SuburbLayout {
   const isBayside = neighborhoodId === 'bayside';
-  const neighborhoodName = isBayside ? 'Bayside Heights' : 'Sunnyvale Suburbs';
+  const isAlpine = neighborhoodId === 'alpine';
+  const neighborhoodName = isBayside
+    ? 'Bayside Heights'
+    : isAlpine
+      ? 'Mt. Snowy Alpine Resort'
+      : 'Sunnyvale Suburbs';
   const staticGroundGroup = new THREE.Group();
   const staticCastersGroup = new THREE.Group();
+
+  // Exact terrain elevation lookup (0 everywhere in Sunnyvale/Bayside; drivable +22m ski mountain in Alpine!)
+  const getTerrainHeightAt = (x: number, _z: number): number => {
+    if (!isAlpine) return 0;
+    if (x <= 96) return 0;
+    if (x >= 178) return 22.0;
+    return ((x - 96) / 82) * 22.0;
+  };
 
   // 1. Physics ground:
   // - Sunnyvale: infinite flat plane at y = 0
   // - Bayside: flat land box (x in [-220, 112], top at y=0) + sloped ocean floor ramp (x=112..164, y=0..-5.4)
   //   + deep ocean seabed flat box (x=163.5..225, top at y=-5.4) so vehicles genuinely drive into the sea!
+  // - Alpine: flat village snow ground box (x in [-220, 96], top at y=0) + sloped ski mountain ramp
+  //   (x=96..178, y=0..+22.0, tilted +atan2(22, 82) around +Z) + flat Summit Plateau box (x in [177.5, 224], top at y=+22.0)!
   if (isBayside) {
     // Flat Land Box: x in [-220, 112], z in [-260, 260], top surface exactly at y = 0
     const landBoxBody = new CANNON.Body({
@@ -7017,6 +8593,52 @@ export function createSuburb(
       collisionFilterMask: -1,
     });
     world.addBody(deepSeabedBody);
+  } else if (isAlpine) {
+    // 1a. Flat Village Snow Ground Box: x in [-220, 96], z in [-260, 260], top surface exactly at y = 0
+    const villageBoxBody = new CANNON.Body({
+      mass: 0,
+      material: groundMaterial,
+      shape: new CANNON.Box(new CANNON.Vec3(158, 5, 260)),
+      position: new CANNON.Vec3(-62, -5, 0),
+      collisionFilterGroup: COLLISION_GROUPS.GROUND,
+      collisionFilterMask: -1,
+    });
+    world.addBody(villageBoxBody);
+
+    // 1b. Sloped Ski Mountain Ramp Box: rises cleanly from (x = 96, y = 0) to (x = 178, y = +22.0)
+    // Right-handed +theta rotation around +Z tilts +X end UPWARD (+Y): (dx, 0) -> (dx*cos(a), +dx*sin(a))!
+    const slopeDx = 178 - 96; // 82
+    const slopeDy = 22.0;
+    const slopeLen = Math.hypot(slopeDx, slopeDy);
+    const slopeTheta = Math.atan2(slopeDy, slopeDx); // +15.02°
+    const rampHalfY = 3.0;
+    const normalX = -Math.sin(slopeTheta);
+    const normalY = Math.cos(slopeTheta);
+    const mountainRampBody = new CANNON.Body({
+      mass: 0,
+      material: groundMaterial,
+      shape: new CANNON.Box(new CANNON.Vec3(slopeLen / 2, rampHalfY, 260)),
+      position: new CANNON.Vec3(
+        137 - normalX * rampHalfY,
+        11.0 - normalY * rampHalfY,
+        0
+      ),
+      collisionFilterGroup: COLLISION_GROUPS.GROUND,
+      collisionFilterMask: -1,
+    });
+    mountainRampBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 0, 1), slopeTheta);
+    world.addBody(mountainRampBody);
+
+    // 1c. Flat Summit Plateau Box: x in [177.5, 224], z in [-260, 260], top surface at y = +22.0
+    const summitPlateauBody = new CANNON.Body({
+      mass: 0,
+      material: groundMaterial,
+      shape: new CANNON.Box(new CANNON.Vec3(23.25, 5, 260)),
+      position: new CANNON.Vec3(200.75, 17.0, 0),
+      collisionFilterGroup: COLLISION_GROUPS.GROUND,
+      collisionFilterMask: -1,
+    });
+    world.addBody(summitPlateauBody);
   } else {
     const groundBody = new CANNON.Body({
       mass: 0,
@@ -7029,50 +8651,67 @@ export function createSuburb(
     world.addBody(groundBody);
   }
 
-  // 2. Vast sunny grass ground mesh with seamless mowed lawn texture
-  // (In Bayside, uses bright sun-bleached coastal resort turf & terminates cleanly at x = 94 where the sandy beach begins!)
-  const worldGrassTex = getLawnGrassTexture(isBayside ? 28 : 44, 44);
+  // 2. Vast ground mesh:
+  // - Sunnyvale: mowed grass lawn
+  // - Bayside: coastal resort turf terminating cleanly at x = 94 (sandy beach)
+  // - Alpine: crisp snow-blanketed village ground (0xeef6ff) terminating cleanly at x = 96 (ski mountain slope!)
+  const worldGrassTex = isAlpine ? null : getLawnGrassTexture(isBayside ? 28 : 44, 44);
   const grassMesh = new THREE.Mesh(
-    isBayside ? new THREE.PlaneGeometry(454, 720) : new THREE.PlaneGeometry(720, 720),
-    worldGrassTex
-      ? new THREE.MeshStandardMaterial({
-          color: isBayside ? 0xfff2c6 : 0xffffff,
-          map: worldGrassTex,
-          emissive: isBayside ? 0x2d4116 : 0x000000,
-          emissiveIntensity: isBayside ? 0.34 : 0,
-          roughness: 0.93,
-          metalness: 0.02,
-        })
-      : flatMat(isBayside ? 0x8fc96e : 0x7ed363, 0.94)
+    isAlpine
+      ? new THREE.PlaneGeometry(456, 720)
+      : isBayside
+        ? new THREE.PlaneGeometry(454, 720)
+        : new THREE.PlaneGeometry(720, 720),
+    isAlpine
+      ? flatMat(0xeef6ff, 0.88)
+      : worldGrassTex
+        ? new THREE.MeshStandardMaterial({
+            color: isBayside ? 0xfff2c6 : 0xffffff,
+            map: worldGrassTex,
+            emissive: isBayside ? 0x2d4116 : 0x000000,
+            emissiveIntensity: isBayside ? 0.34 : 0,
+            roughness: 0.93,
+            metalness: 0.02,
+          })
+        : flatMat(isBayside ? 0x8fc96e : 0x7ed363, 0.94)
   );
   grassMesh.rotation.x = -Math.PI / 2;
-  grassMesh.position.set(isBayside ? -133 : 0, -0.02, 0);
+  grassMesh.position.set(isAlpine ? -132 : isBayside ? -133 : 0, -0.02, 0);
   grassMesh.receiveShadow = true;
   grassMesh.userData.noMerge = true;
   staticGroundGroup.add(grassMesh);
 
-  // 3. 2x3 Road Grid + Civic Blvd (+ Bayside narrow single-lane laneways), Footpaths, Centerlines, Crosswalks & Navigation Graph
+  // 3. 2x3 Road Grid + Civic Blvd (+ Bayside narrow single-lane laneways / Alpine frosted winter roads)
   const { roadNodes, roadSegments } = createRoadGrid(
     staticGroundGroup,
     staticCastersGroup,
-    isBayside
+    isBayside,
+    isAlpine
   );
 
   const destructibleSpawns: DestructibleSpawn[] = [];
   const parkedCarSpawns: ParkedCarSpawn[] = [];
 
   // 4. Distinct Inner Neighborhood Blocks & North Civic Facilities
-  // NW Block: Sunny Suburban Park
-  createSunnyParkBlock(staticGroundGroup, staticCastersGroup, world, destructibleSpawns, isBayside);
-  // SW Block: Corner Shops / Servo (Bayside Surf & Fuel) / Basketball & Skate Plaza
+  // NW Block: Sunny Suburban Park / Bayside Palm Lagoon / Alpine Winter Park & Frozen Skating Rink
+  createSunnyParkBlock(
+    staticGroundGroup,
+    staticCastersGroup,
+    world,
+    destructibleSpawns,
+    isBayside,
+    isAlpine
+  );
+  // SW Block: Corner Shops / Servo (Bayside Surf & Fuel / Snowy Peak Fuel & Hot Choc) / Plaza
   const servoZone = createCornerShopPlazaBlock(
     staticGroundGroup,
     staticCastersGroup,
     world,
     destructibleSpawns,
-    isBayside
+    isBayside,
+    isAlpine
   );
-  // NW Park Duck Pond water ellipse zone
+  // NW Park Duck Pond water ellipse zone (frozen solid ice rink in Alpine!)
   const pondZone: PondZoneInfo = {
     center: new THREE.Vector3(-22, 0, -21),
     radiusX: 7.8,
@@ -7081,12 +8720,14 @@ export function createSuburb(
   };
   // North Civic District:
   // - Sunnyvale: Primary School (NW) + General Hospital (NE)
-  // - Bayside:   Bayside Muscle Gym + Apartments (NW) + Bayside Grand Hotel + Apartment (NE) (NO School/Hospital!)
-  const hasSchool = !isBayside;
-  const hasHospital = !isBayside;
+  // - Bayside:   Bayside Muscle Gym + Apartments (NW) + Bayside Grand Hotel + Apartment (NE)
+  // - Alpine:    Village Hot Choc Chalet (NW) + Mt. Snowy Winter Village Square (NE) (NO School/Hospital!)
+  const hasSchool = !isBayside && !isAlpine;
+  const hasHospital = !isBayside && !isAlpine;
   let schoolZone: TipZoneInfo;
   let hospitalZone: TipZoneInfo;
   const baysideTaxiZones: TaxiZoneInfo[] = [];
+  let chaletShuttleZone: TipZoneInfo | undefined;
 
   if (isBayside) {
     schoolZone = { center: new THREE.Vector3(0, 0, -999), radius: 0 };
@@ -7094,6 +8735,21 @@ export function createSuburb(
     const gymZone = createBaysideGymBlock(staticGroundGroup, staticCastersGroup, world);
     const hotelZone = createBaysideHotelBlock(staticGroundGroup, staticCastersGroup, world);
     baysideTaxiZones.push(hotelZone, gymZone);
+  } else if (isAlpine) {
+    schoolZone = { center: new THREE.Vector3(0, 0, -999), radius: 0 };
+    hospitalZone = { center: new THREE.Vector3(0, 0, -999), radius: 0 };
+    chaletShuttleZone = createAlpineHotChocChaletBlock(
+      staticGroundGroup,
+      staticCastersGroup,
+      world,
+      destructibleSpawns
+    );
+    createAlpineVillageSquareBlock(
+      staticGroundGroup,
+      staticCastersGroup,
+      world,
+      destructibleSpawns
+    );
   } else {
     schoolZone = createSchoolCampusBlock(
       staticGroundGroup,
@@ -7111,19 +8767,20 @@ export function createSuburb(
     );
   }
 
-  // Lush shared backyard greenbelts for NE & SE Residential Blocks
-  // (Split cleanly around Bayside's two 7.2m narrow laneways so grass never covers the asphalt!)
-  const blockGrassTex = getLawnGrassTexture(4.5, 4.5);
-  const residentialGrassMat = blockGrassTex
-    ? new THREE.MeshStandardMaterial({
-        color: isBayside ? 0xfff5cc : 0xf4fff0,
-        map: blockGrassTex,
-        emissive: isBayside ? 0x2b3f15 : 0x000000,
-        emissiveIntensity: isBayside ? 0.3 : 0,
-        roughness: 0.92,
-        metalness: 0.02,
-      })
-    : flatMat(isBayside ? 0x9ad177 : 0x72cc58, 0.93);
+  // Lush shared backyard greenbelts (or crisp snowfields in Alpine!) for NE & SE Residential Blocks
+  const blockGrassTex = isAlpine ? null : getLawnGrassTexture(4.5, 4.5);
+  const residentialGrassMat = isAlpine
+    ? flatMat(0xf1f5f9, 0.88)
+    : blockGrassTex
+      ? new THREE.MeshStandardMaterial({
+          color: isBayside ? 0xfff5cc : 0xf4fff0,
+          map: blockGrassTex,
+          emissive: isBayside ? 0x2b3f15 : 0x000000,
+          emissiveIntensity: isBayside ? 0.3 : 0,
+          roughness: 0.92,
+          metalness: 0.02,
+        })
+      : flatMat(isBayside ? 0x9ad177 : 0x72cc58, 0.93);
   for (const [bx, bz] of [
     [38, -38],
     [38, 38],
@@ -7150,7 +8807,7 @@ export function createSuburb(
       blockLawn.userData.noMerge = true;
       staticGroundGroup.add(blockLawn);
 
-      // Decorative central courtyard trees inside Sunnyvale residential blocks
+      // Decorative central courtyard trees inside Sunnyvale / Alpine residential blocks
       const variants: ('deciduous' | 'pine' | 'jacaranda')[] = ['jacaranda', 'deciduous', 'pine'];
       const offsets: [number, number][] = [
         [0, -14],
@@ -7163,35 +8820,45 @@ export function createSuburb(
           x: bx + offsets[k][0],
           z: bz + offsets[k][1],
           yaw: k * 1.4,
-          treeVariant: variants[(k + (bz > 0 ? 1 : 0)) % variants.length],
+          treeVariant: isAlpine
+            ? 'pine'
+            : variants[(k + (bz > 0 ? 1 : 0)) % variants.length],
         });
       }
     }
   }
 
-  // 5. Build the 22 House Plots (Sunnyvale vs Coastal Pastel Bayside Heights)
-  const activeHouseSpecs = isBayside ? BAYSIDE_HOUSE_SPECS : HOUSE_SPECS;
+  // 5. Build the 22 House Plots (Sunnyvale vs Bayside Coastal Villas vs Alpine Timber Chalets)
+  const activeHouseSpecs = isAlpine
+    ? ALPINE_HOUSE_SPECS
+    : isBayside
+      ? BAYSIDE_HOUSE_SPECS
+      : HOUSE_SPECS;
   const houses: HousePlot[] = [];
-  const footpathTex = getFootpathTexture(1.0, 3.0);
-  const drivewayMat = footpathTex
-    ? new THREE.MeshStandardMaterial({
-        color: isBayside ? 0xf8ebd0 : 0xffffff,
-        map: footpathTex,
-        roughness: 0.9,
-        metalness: 0.02,
-      })
-    : flatMat(isBayside ? 0xe9d8b4 : 0xbac0c8, 0.9);
-  const frontLawnTex = getLawnGrassTexture(1.6, 1.1);
-  const lawnPatchMat = frontLawnTex
-    ? new THREE.MeshStandardMaterial({
-        color: isBayside ? 0xfff5cc : 0xf6fff2,
-        map: frontLawnTex,
-        emissive: isBayside ? 0x2b3f15 : 0x000000,
-        emissiveIntensity: isBayside ? 0.28 : 0,
-        roughness: 0.92,
-        metalness: 0.02,
-      })
-    : flatMat(isBayside ? 0x9ad177 : 0x69c552, 0.93);
+  const footpathTex = isAlpine ? null : getFootpathTexture(1.0, 3.0);
+  const drivewayMat = isAlpine
+    ? flatMat(0x94a3b8, 0.88)
+    : footpathTex
+      ? new THREE.MeshStandardMaterial({
+          color: isBayside ? 0xf8ebd0 : 0xffffff,
+          map: footpathTex,
+          roughness: 0.9,
+          metalness: 0.02,
+        })
+      : flatMat(isBayside ? 0xe9d8b4 : 0xbac0c8, 0.9);
+  const frontLawnTex = isAlpine ? null : getLawnGrassTexture(1.6, 1.1);
+  const lawnPatchMat = isAlpine
+    ? flatMat(0xf8fafc, 0.86)
+    : frontLawnTex
+      ? new THREE.MeshStandardMaterial({
+          color: isBayside ? 0xfff5cc : 0xf6fff2,
+          map: frontLawnTex,
+          emissive: isBayside ? 0x2b3f15 : 0x000000,
+          emissiveIntensity: isBayside ? 0.28 : 0,
+          roughness: 0.92,
+          metalness: 0.02,
+        })
+      : flatMat(isBayside ? 0x9ad177 : 0x69c552, 0.93);
 
   for (let i = 0; i < activeHouseSpecs.length; i++) {
     const spec = activeHouseSpecs[i];
@@ -7285,8 +8952,8 @@ export function createSuburb(
       });
     }
 
-    // Front-yard ornamental destructible tree on half the lots (85%+ palms in Bayside!)
-    if (i % 2 === 0) {
+    // Front-yard ornamental destructible tree on half the lots (85%+ palms in Bayside, evergreen pines in Alpine!)
+    if (i % 2 === 0 || isAlpine) {
       const treePos = kerbBase
         .clone()
         .addScaledVector(lotNormal, 9.2)
@@ -7297,13 +8964,15 @@ export function createSuburb(
         z: treePos.z,
         yaw: i * 0.7,
         houseIndex: i,
-        treeVariant: isBayside
-          ? i === 6 || i === 16
-            ? 'jacaranda'
-            : 'palm'
-          : i % 4 === 0
-            ? 'jacaranda'
-            : 'deciduous',
+        treeVariant: isAlpine
+          ? 'pine'
+          : isBayside
+            ? i === 6 || i === 16
+              ? 'jacaranda'
+              : 'palm'
+            : i % 4 === 0
+              ? 'jacaranda'
+              : 'deciduous',
       });
     }
 
@@ -7326,18 +8995,28 @@ export function createSuburb(
   }
 
   // 6. Tip / Recycling Depot on South-East Avenue (center = (38, 0, 92), radius = 9.5)
-  const tipZone = createTipZone(staticGroundGroup, staticCastersGroup, world);
+  const tipZone = createTipZone(staticGroundGroup, staticCastersGroup, world, isAlpine);
 
   // 6a. Council Depot — Upgrades & Repairs immediately East of the Tip (center = (60, 0, 92), radius = 8.5)
-  const depotZone = createCouncilDepot(staticGroundGroup, staticCastersGroup, world);
+  const depotZone = createCouncilDepot(staticGroundGroup, staticCastersGroup, world, isAlpine);
 
-  // 6b. Suburb Police Station / Bayside Beach Patrol & Open-Top Jail Cell Wing on South-West Avenue (center = (-38, 0, 96))
-  const policeStation = createPoliceStation(staticGroundGroup, staticCastersGroup, world, isBayside);
+  // 6b. Suburb Police Station / Bayside Beach Patrol / Alpine Ski Patrol HQ & Open-Top Jail Cell Wing on South-West Avenue (center = (-38, 0, 96))
+  const policeStation = createPoliceStation(
+    staticGroundGroup,
+    staticCastersGroup,
+    world,
+    isBayside,
+    isAlpine
+  );
 
-  // 6c. Bayside Heights Signature Coastal Oceanfront & Inland Resort Streetscape!
+  // 6c. Bayside Heights Signature Coastal Oceanfront OR Alpine Ski Resort Mountain & Hazards!
   let lifeguardZone: TipZoneInfo | undefined;
   let ocean: OceanInfo | undefined;
   let sandTraps: SandTrapZone[] | undefined;
+  let alpine: AlpineInfo | undefined;
+  let skiPatrolZone: TipZoneInfo | undefined;
+  let summitLodgeZone: TipZoneInfo | undefined;
+
   if (isBayside) {
     const coastal = createBaysideOceanfront(
       staticGroundGroup,
@@ -7350,6 +9029,39 @@ export function createSuburb(
     sandTraps = coastal.sandTraps;
     baysideTaxiZones.push(coastal.cafeZone, coastal.barZone);
     createBaysideInlandStreetscape(staticGroundGroup, staticCastersGroup, destructibleSpawns);
+  } else if (isAlpine) {
+    const mountain = createAlpineSkiMountainAndHazards(
+      staticGroundGroup,
+      staticCastersGroup,
+      world,
+      destructibleSpawns,
+      getTerrainHeightAt
+    );
+    alpine = mountain.alpine;
+    skiPatrolZone = mountain.skiPatrolZone;
+    summitLodgeZone = mountain.summitLodgeZone;
+
+    // Snow-dusted pine trees lining key Alpine village boulevards!
+    const boulevardPines: Array<[number, number]> = [
+      [8.5, -66],
+      [8.5, -10],
+      [8.5, 10],
+      [8.5, 66],
+      [67.5, -66],
+      [67.5, 66],
+      [-68, -140],
+      [-68, -84],
+      [-12, -140],
+    ];
+    for (let i = 0; i < boulevardPines.length; i++) {
+      destructibleSpawns.push({
+        kind: 'tree',
+        x: boulevardPines[i][0],
+        z: boulevardPines[i][1],
+        yaw: i * 0.9,
+        treeVariant: 'pine',
+      });
+    }
   }
 
   // 7. Destructible Street Lamp Posts lining avenues, intersections & North Civic District (arm points out over road)
@@ -7475,8 +9187,15 @@ export function createSuburb(
 
   // 9. Floating clouds, instanced lawn dressing (3 draw calls total) & outer perimeter hills/hedges
   createClouds(scene);
-  createInstancedFoliage(scene, houses, isBayside);
-  createPerimeterWorld(staticGroundGroup, staticCastersGroup, world, destructibleSpawns, isBayside);
+  createInstancedFoliage(scene, houses, isBayside, isAlpine);
+  createPerimeterWorld(
+    staticGroundGroup,
+    staticCastersGroup,
+    world,
+    destructibleSpawns,
+    isBayside,
+    isAlpine
+  );
 
   // Batch static ground & tall shadow-casting suburb geometry into minimal vertex-colored draw calls
   mergeStaticChildren(staticGroundGroup, {
@@ -7542,6 +9261,7 @@ export function createSuburb(
   };
 
   const isInPond = (x: number, z: number): boolean => {
+    if (isAlpine) return false; // Pond is frozen solid into the NW Skating Rink in Alpine!
     const nx = (x - pondZone.center.x) / pondZone.radiusX;
     const nz = (z - pondZone.center.z) / pondZone.radiusZ;
     return nx * nx + nz * nz <= 1;
@@ -7551,6 +9271,15 @@ export function createSuburb(
     x: number,
     z: number
   ): { inWater: boolean; depth: number; surfaceY: number; floorY: number; isOcean: boolean } => {
+    if (isAlpine) {
+      return {
+        inWater: false,
+        depth: 0,
+        surfaceY: 0,
+        floorY: getTerrainHeightAt(x, z),
+        isOcean: false,
+      };
+    }
     if (isBayside && ocean && ocean.enabled && x > ocean.shoreX) {
       const floorY =
         -Math.min(
@@ -7595,6 +9324,30 @@ export function createSuburb(
     return false;
   };
 
+  const isOnIce = (x: number, z: number): boolean => {
+    if (!alpine || !alpine.enabled) return false;
+    const zones = alpine.iceZones;
+    for (let i = 0; i < zones.length; i++) {
+      const iz = zones[i];
+      const nx = (x - iz.x) / iz.radiusX;
+      const nz = (z - iz.z) / iz.radiusZ;
+      if (nx * nx + nz * nz <= 1) return true;
+    }
+    return false;
+  };
+
+  const isInSnowbank = (x: number, z: number): boolean => {
+    if (!alpine || !alpine.enabled) return false;
+    const zones = alpine.snowbankZones;
+    for (let i = 0; i < zones.length; i++) {
+      const sb = zones[i];
+      const nx = (x - sb.x) / sb.radiusX;
+      const nz = (z - sb.z) / sb.radiusZ;
+      if (nx * nx + nz * nz <= 1) return true;
+    }
+    return false;
+  };
+
   return {
     neighborhoodId,
     neighborhoodName,
@@ -7616,6 +9369,14 @@ export function createSuburb(
           sandTraps,
         }
       : {}),
+    ...(isAlpine
+      ? {
+          alpine,
+          skiPatrolZone,
+          summitLodgeZone,
+          chaletShuttleZone,
+        }
+      : {}),
     truckSpawnPos,
     truckSpawnYaw,
     worldHalfExtent: WORLD_HALF_EXTENT,
@@ -7631,5 +9392,8 @@ export function createSuburb(
     isInPond,
     getWaterDepthAt,
     isInSandTrap,
+    getTerrainHeightAt,
+    isOnIce,
+    isInSnowbank,
   };
 }

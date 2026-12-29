@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import {
   COLLISION_GROUPS,
+  type AlpineShuttleDestId,
   type GrabbableEntity,
   type GrabbableKind,
   type HopperManifest,
@@ -32,8 +33,16 @@ export interface HopperCallbacks {
   ) => void;
 }
 
+export type HopperDropOffJobKind =
+  | 'school'
+  | 'hospital'
+  | 'lifeguard'
+  | 'taxi'
+  | 'ski_patrol'
+  | 'alpine_shuttle';
+
 export interface DropOffResult {
-  jobKind: 'school' | 'hospital' | 'lifeguard' | 'taxi';
+  jobKind: HopperDropOffJobKind;
   relevantCount: number;
   escapedCount: number;
   stuckCount: number;
@@ -78,6 +87,7 @@ interface HopperOccupant {
   isPerson: boolean;
   health: HopperPassengerHealth;
   taxiDestination?: TaxiDestinationId;
+  vipDestination?: AlpineShuttleDestId;
   underwaterTimer: number;
   underwaterSpeechCooldown: number;
   isSubmerged: boolean;
@@ -269,6 +279,38 @@ const QUOTES_ESCAPE_TAXI = [
   'MADE IT IN ONE PIECE!',
 ];
 
+const QUOTES_RIDE_STRANDED_SKIER = [
+  'MY SKI BINDING SNAPPED! GET ME TO SKI PATROL!',
+  "I CAN'T FEEL MY TOES IN THIS BIN TRUCK!",
+  "PIZZA'D WHEN I SHOULD'VE FRENCH-FRIED!",
+  'THIS SNOW AMBULANCE SMELLS LIKE OLD CHIPS!',
+];
+
+const QUOTES_RIDE_VIP_SKIER = [
+  'CHAUFFEUR! TO THE APRÈS-SKI LODGE, PRONTO!',
+  'MY DESIGNER PUFFER JACKET IS TOUCHING RUBBISH!',
+  'IS THERE HOT CHOCOLATE IN THIS HOPPER?!',
+  'THIS IS NOT THE HELI-SKI SHUTTLE I BOOKED!',
+];
+
+const QUOTES_RIDE_SKIER = [
+  'HEY! I WAS JUST SHREDDING THE POW!',
+  'WATCH THE CARBON-FIBRE SKIS!',
+  'DROP ME BACK AT THE CHAIRLIFT!',
+];
+
+const QUOTES_ESCAPE_STRANDED_SKIER = [
+  'SKI PATROL! FINALLY SOME HOT COCOA!',
+  'THANKS FOR THE MOUNTAIN RESCUE, MATE!',
+  'MY ANKLE SURVIVED THE BIN TRUCK!',
+];
+
+const QUOTES_ESCAPE_VIP_SKIER = [
+  'APRÈS-SKI TIME! FIVE-STAR RUBBISH LIMO!',
+  'KEEP THE SKI PASS! CHAMPAGNE AWAITS!',
+  'BEST VIP SHUTTLE ON THE MOUNTAIN!',
+];
+
 const MAX_FLOATING_LITTER = 36;
 const WATER_POLLUTION_INTERVAL = 0.55;
 const DROWN_DURATION_SECONDS = 9.0;
@@ -290,7 +332,10 @@ function isPersonKind(kind: GrabbableKind): boolean {
     kind === 'swimmer' ||
     kind === 'taxi_passenger' ||
     kind === 'sunbather' ||
-    kind === 'cyclist'
+    kind === 'cyclist' ||
+    kind === 'skier' ||
+    kind === 'stranded_skier' ||
+    kind === 'vip_skier'
   );
 }
 
@@ -299,7 +344,8 @@ function isNonJobPersonKind(kind: GrabbableKind): boolean {
     kind === 'local' ||
     kind === 'police_officer' ||
     kind === 'sunbather' ||
-    kind === 'cyclist'
+    kind === 'cyclist' ||
+    kind === 'skier'
   );
 }
 
@@ -516,6 +562,12 @@ export class HopperContentsManager {
         return { shirt: 0x8b5cf6, pants: 0x334155, skin: 0xefbe96 };
       case 'cyclist':
         return { shirt: 0x22c55e, pants: 0x1e293b, skin: 0xf2c29b };
+      case 'skier':
+        return { shirt: 0x38bdf8, pants: 0x1e293b, skin: 0xf4c7a1 };
+      case 'stranded_skier':
+        return { shirt: 0xf97316, pants: 0x334155, skin: 0xf1c29b };
+      case 'vip_skier':
+        return { shirt: 0xd946ef, pants: 0xf8fafc, skin: 0xf3c6a0 };
       default:
         return { shirt: 0xe63946, pants: 0x2b59c3, skin: 0xf2c29b };
     }
@@ -946,7 +998,8 @@ export class HopperContentsManager {
   public addEntity(
     entity: GrabbableEntity,
     initialHealth?: HopperPassengerHealth,
-    taxiDestination?: TaxiDestinationId
+    taxiDestination?: TaxiDestinationId,
+    vipDestination?: AlpineShuttleDestId
   ): void {
     // Avoid double-adding same entity
     if (this.occupants.some((o) => o.entity.id === entity.id)) {
@@ -967,10 +1020,16 @@ export class HopperContentsManager {
 
     const isPerson = isPersonKind(entity.kind);
     const health: HopperPassengerHealth =
-      initialHealth ?? (entity.kind === 'patient' ? 'injured' : 'healthy');
+      initialHealth ??
+      (entity.kind === 'patient' || entity.kind === 'stranded_skier'
+        ? 'injured'
+        : 'healthy');
     const resolvedTaxiDest: TaxiDestinationId | undefined =
       taxiDestination ??
       (entity.mesh.userData?.taxiDestination as TaxiDestinationId | undefined);
+    const resolvedVipDest: AlpineShuttleDestId | undefined =
+      vipDestination ??
+      (entity.mesh.userData?.vipDestination as AlpineShuttleDestId | undefined);
 
     // Re-parent mesh into truckRig.bodyGroup while keeping it clearly visible!
     this.truckRig.bodyGroup.add(entity.mesh);
@@ -997,6 +1056,7 @@ export class HopperContentsManager {
       isPerson,
       health,
       taxiDestination: resolvedTaxiDest,
+      vipDestination: resolvedVipDest,
       underwaterTimer: 0,
       underwaterSpeechCooldown: 0,
       isSubmerged: false,
@@ -1158,25 +1218,34 @@ export class HopperContentsManager {
 
   private isMatchingJobPassenger(
     occ: HopperOccupant,
-    jobKind: 'school' | 'hospital' | 'lifeguard' | 'taxi',
-    taxiDestination?: TaxiDestinationId
+    jobKind: HopperDropOffJobKind,
+    destId?: TaxiDestinationId | AlpineShuttleDestId
   ): boolean {
     if (jobKind === 'school') return occ.entity.kind === 'school_child';
     if (jobKind === 'hospital') return occ.entity.kind === 'patient';
     if (jobKind === 'lifeguard') return occ.entity.kind === 'swimmer';
+    if (jobKind === 'ski_patrol') return occ.entity.kind === 'stranded_skier';
+    if (jobKind === 'alpine_shuttle') {
+      return (
+        occ.entity.kind === 'vip_skier' &&
+        (destId === undefined ||
+          occ.vipDestination === undefined ||
+          occ.vipDestination === destId)
+      );
+    }
     return (
       occ.entity.kind === 'taxi_passenger' &&
-      (taxiDestination === undefined ||
+      (destId === undefined ||
         occ.taxiDestination === undefined ||
-        occ.taxiDestination === taxiDestination)
+        occ.taxiDestination === destId)
     );
   }
 
   public attemptDropOff(
-    jobKind: 'school' | 'hospital' | 'lifeguard' | 'taxi',
+    jobKind: HopperDropOffJobKind,
     truckWorldPos: THREE.Vector3,
     truckQuat: THREE.Quaternion,
-    taxiDestination?: TaxiDestinationId
+    destId?: TaxiDestinationId | AlpineShuttleDestId
   ): DropOffResult {
     let relevantCount = 0;
     let escapedCount = 0;
@@ -1190,7 +1259,7 @@ export class HopperContentsManager {
       const occ = this.occupants[i];
       if (!occ.isPerson || occ.state !== 'riding') continue;
 
-      const isRelevant = this.isMatchingJobPassenger(occ, jobKind, taxiDestination);
+      const isRelevant = this.isMatchingJobPassenger(occ, jobKind, destId);
       // Non-relevant locals & cops also try to escape when stopped & honking;
       // keep non-matching job passengers (e.g., kids at hospital or wrong taxi stop) aboard!
       const isOpportunisticEscaper = isNonJobPersonKind(occ.entity.kind);
@@ -1473,6 +1542,9 @@ export class HopperContentsManager {
     let swimmers = 0;
     let taxiPassengers = 0;
     const taxiDestinations: string[] = [];
+    let strandedSkiers = 0;
+    let vipSkiers = 0;
+    const vipDestinations: string[] = [];
     let locals = 0;
     let cops = 0;
     let injuredCount = 0;
@@ -1496,6 +1568,13 @@ export class HopperContentsManager {
         if (occ.taxiDestination && !taxiDestinations.includes(occ.taxiDestination)) {
           taxiDestinations.push(occ.taxiDestination);
         }
+      } else if (occ.entity.kind === 'stranded_skier') {
+        strandedSkiers++;
+      } else if (occ.entity.kind === 'vip_skier') {
+        vipSkiers++;
+        if (occ.vipDestination && !vipDestinations.includes(occ.vipDestination)) {
+          vipDestinations.push(occ.vipDestination);
+        }
       } else if (occ.entity.kind === 'police_officer') cops++;
       else if (isNonJobPersonKind(occ.entity.kind)) locals++;
 
@@ -1509,6 +1588,9 @@ export class HopperContentsManager {
       swimmers,
       taxiPassengers,
       taxiDestinations,
+      strandedSkiers,
+      vipSkiers,
+      vipDestinations,
       locals,
       cops,
       injuredCount,
@@ -1517,14 +1599,14 @@ export class HopperContentsManager {
   }
 
   public hasRelevantPassengers(
-    jobKind: 'school' | 'hospital' | 'lifeguard' | 'taxi',
-    taxiDestination?: TaxiDestinationId
+    jobKind: HopperDropOffJobKind,
+    destId?: TaxiDestinationId | AlpineShuttleDestId
   ): boolean {
     for (let i = 0; i < this.occupants.length; i++) {
       const occ = this.occupants[i];
       if (
         occ.state === 'riding' &&
-        this.isMatchingJobPassenger(occ, jobKind, taxiDestination)
+        this.isMatchingJobPassenger(occ, jobKind, destId)
       ) {
         return true;
       }
@@ -2237,6 +2319,15 @@ export class HopperContentsManager {
     if (kind === 'taxi_passenger') {
       return { text: pickRandom(QUOTES_RIDE_TAXI), mood: 'annoyed', isPanic: false };
     }
+    if (kind === 'stranded_skier') {
+      return { text: pickRandom(QUOTES_RIDE_STRANDED_SKIER), mood: 'panic', isPanic: true };
+    }
+    if (kind === 'vip_skier') {
+      return { text: pickRandom(QUOTES_RIDE_VIP_SKIER), mood: 'annoyed', isPanic: false };
+    }
+    if (kind === 'skier') {
+      return { text: pickRandom(QUOTES_RIDE_SKIER), mood: 'furious', isPanic: false };
+    }
     if (kind === 'police_officer') {
       return { text: pickRandom(QUOTES_RIDE_COP), mood: 'police', isPanic: false };
     }
@@ -2407,6 +2498,22 @@ export class HopperContentsManager {
         this.triggerOccupantBubble(
           occ,
           pickRandom(QUOTES_ESCAPE_TAXI),
+          'cheer',
+          false,
+          2.6
+        );
+      } else if (occ.entity.kind === 'stranded_skier') {
+        this.triggerOccupantBubble(
+          occ,
+          pickRandom(QUOTES_ESCAPE_STRANDED_SKIER),
+          'cheer',
+          false,
+          2.6
+        );
+      } else if (occ.entity.kind === 'vip_skier') {
+        this.triggerOccupantBubble(
+          occ,
+          pickRandom(QUOTES_ESCAPE_VIP_SKIER),
           'cheer',
           false,
           2.6

@@ -242,7 +242,7 @@ export class TruckController {
   private shakeDuration = 0.32;
 
   // Surface & rear wheel dust / lawn clod / drift smoke emitter
-  private surface: 'road' | 'lawn' = 'road';
+  private surface: 'road' | 'lawn' | 'ice' = 'road';
   private readonly wheelParticleGroup = new THREE.Group();
   private readonly wheelParticles: WheelParticle[] = [];
   private readonly wheelParticleGeo: THREE.DodecahedronGeometry;
@@ -993,7 +993,7 @@ export class TruckController {
     }
   }
 
-  public setSurface(surface: 'road' | 'lawn'): void {
+  public setSurface(surface: 'road' | 'lawn' | 'ice'): void {
     this.surface = surface;
   }
 
@@ -1468,6 +1468,135 @@ export class TruckController {
     this.snorkelGroup.add(diveLightRing);
   }
 
+  public updateOnSkiLift(dt: number, camera: THREE.PerspectiveCamera): TruckTelemetry {
+    const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
+    this.elapsedTime += safeDt;
+
+    if (this.damageCooldown > 0) {
+      this.damageCooldown = Math.max(0, this.damageCooldown - safeDt);
+    }
+
+    // Read body orientation vectors driven by AlpineResortManager along the cable
+    this.tmpQuat.set(
+      this.body.quaternion.x,
+      this.body.quaternion.y,
+      this.body.quaternion.z,
+      this.body.quaternion.w,
+    );
+    this.tmpForward.copy(LOCAL_FORWARD).applyQuaternion(this.tmpQuat).normalize();
+    this.tmpRight.copy(LOCAL_RIGHT).applyQuaternion(this.tmpQuat).normalize();
+    this.tmpUp.copy(WORLD_UP).applyQuaternion(this.tmpQuat).normalize();
+
+    this.tmpForwardXZ.set(this.tmpForward.x, 0, this.tmpForward.z);
+    if (this.tmpForwardXZ.lengthSq() < 1e-4) {
+      this.tmpForwardXZ.set(0, 0, -1);
+    } else {
+      this.tmpForwardXZ.normalize();
+    }
+    this.tmpRightXZ.set(-this.tmpForwardXZ.z, 0, this.tmpForwardXZ.x).normalize();
+
+    const vx = this.body.velocity.x;
+    const vz = this.body.velocity.z;
+    const horizontalSpeed = Math.hypot(vx, vz);
+    const forwardSpeed = vx * this.tmpForwardXZ.x + vz * this.tmpForwardXZ.z;
+
+    this.isAirborne = false;
+    this.airTimeSeconds = 0;
+    this.isBoosting = false;
+    this.boostLevel = Math.min(100, this.boostLevel + this.boostRechargeRate * safeDt);
+
+    // Sync visual rig root to body driven along cable
+    this.syncVisualRigRoot();
+
+    // Gently settle bouncy suspension springs with subtle idle diesel rumble while dangling
+    const springDamp = Math.exp(-6.0 * safeDt);
+    this.springBounceY *= springDamp;
+    this.springBounceVel *= springDamp;
+    this.springRoll *= springDamp;
+    this.springRollVel *= springDamp;
+    this.springPitch *= springDamp;
+    this.springPitchVel *= springDamp;
+
+    this.rpmNormalized += (0.16 - this.rpmNormalized) * (1 - Math.exp(-5.0 * safeDt));
+    const idleChug = Math.sin(this.elapsedTime * 18.0) * 0.011;
+    this.rig.bodyGroup.rotation.set(this.springPitch, 0, this.springRoll);
+    this.rig.bodyGroup.position.set(
+      Math.sin(this.springRoll) * SUSPENSION_PIVOT_Y,
+      this.springBounceY + idleChug,
+      -Math.sin(this.springPitch) * SUSPENSION_PIVOT_Y,
+    );
+
+    // Hide turbo boost flames while hanging on lift
+    if (this.rig.boostFlameMeshes) {
+      for (let i = 0; i < this.rig.boostFlameMeshes.length; i++) {
+        this.rig.boostFlameMeshes[i].visible = false;
+      }
+    }
+
+    // Gently idle-spin dangling wheels & straighten front steer pivots
+    this.wheelSpinAngle -= 0.45 * safeDt;
+    for (let i = 0; i < this.rig.wheelMeshes.length; i++) {
+      this.rig.wheelMeshes[i].rotation.x = this.wheelSpinAngle;
+    }
+    this.currentSteer *= Math.exp(-6.0 * safeDt);
+    const visualSteerAngle = -this.currentSteer * MAX_VISUAL_STEER;
+    for (let i = 0; i < this.rig.frontSteerPivots.length; i++) {
+      this.rig.frontSteerPivots[i].rotation.y = visualSteerAngle;
+    }
+
+    // Keep roof warning beacon rotating & dim brake/reverse lights
+    this.rig.beaconPivot.rotation.y += safeDt * 7.5;
+    for (let i = 0; i < this.rig.brakeLightMats.length; i++) {
+      this.rig.brakeLightMats[i].emissiveIntensity = 0.25;
+    }
+    for (let i = 0; i < this.rig.reverseLightMats.length; i++) {
+      this.rig.reverseLightMats[i].emissiveIntensity = 0.05;
+    }
+
+    // Advance active hood smoke & existing wheel particles cleanly
+    const liftFloorY = Math.max(0, this.body.position.y - 4.0);
+    this.updateWheelParticles(safeDt, false, 0, 0, false, liftFloorY);
+    this.updateDamageSmoke(safeDt);
+
+    // Poll optional gamepad right-stick orbit so player can look around while dangling
+    let camOrbitX = 0;
+    let camOrbitY = 0;
+    const pad = this.getActiveGamepad();
+    if (pad) {
+      const rx = pad.axes[2] ?? 0;
+      const ry = pad.axes[3] ?? 0;
+      if (Math.abs(rx) > RIGHT_STICK_DEADZONE) {
+        camOrbitX = Math.sign(rx) * ((Math.abs(rx) - RIGHT_STICK_DEADZONE) / (1 - RIGHT_STICK_DEADZONE));
+      }
+      if (Math.abs(ry) > RIGHT_STICK_DEADZONE) {
+        camOrbitY = Math.sign(ry) * ((Math.abs(ry) - RIGHT_STICK_DEADZONE) / (1 - RIGHT_STICK_DEADZONE));
+      }
+    }
+    const liftCamInput: TruckInputState =
+      camOrbitX !== 0 || camOrbitY !== 0
+        ? { ...NEUTRAL_TRUCK_INPUT, camOrbitX, camOrbitY }
+        : NEUTRAL_TRUCK_INPUT;
+
+    this.updateCamera(safeDt, camera, forwardSpeed, liftCamInput, liftFloorY);
+
+    return {
+      speedKmh: horizontalSpeed * 3.6,
+      forwardSpeed,
+      rpmNormalized: this.rpmNormalized,
+      isReversing: false,
+      isHonking: false,
+      isBoosting: false,
+      boostLevel: this.boostLevel,
+      isAirborne: false,
+      airTimeSeconds: 0,
+      cameraMode: this.cameraMode,
+      worldPosition: this.rig.root.position.clone(),
+      worldQuaternion: this.rig.root.quaternion.clone(),
+      forwardDir: this.tmpForward.clone(),
+      rightDir: this.tmpRight.clone(),
+    };
+  }
+
   public updateIdle(dt: number, groundFloorY = 0): TruckTelemetry {
     return this.update(dt, NEUTRAL_TRUCK_INPUT, undefined, true, groundFloorY);
   }
@@ -1546,11 +1675,13 @@ export class TruckController {
     this.currentSteer += (input.steer - this.currentSteer) * (1 - Math.exp(-steerSmoothRate * safeDt));
 
     // --- Arcade-Sim Driving Forces / Velocity Control ---
+    const isIce = this.surface === 'ice';
+    const brakeMult = isIce ? 0.25 : 1.0;
     let isBraking = false;
     if (isGrounded) {
       if (input.brake) {
         isBraking = true;
-        const brakeDecel = 19.0 * safeDt;
+        const brakeDecel = 19.0 * brakeMult * safeDt;
         if (Math.abs(forwardSpeed) <= brakeDecel) {
           forwardSpeed = 0;
         } else {
@@ -1560,7 +1691,7 @@ export class TruckController {
         if (forwardSpeed < -0.5) {
           // Braking from reverse before going forward
           isBraking = true;
-          const reverseBrakeRate = this.isBoosting ? 24.0 : 17.0;
+          const reverseBrakeRate = (this.isBoosting ? 24.0 : 17.0) * brakeMult;
           forwardSpeed = Math.min(0, forwardSpeed + reverseBrakeRate * safeDt);
         } else {
           const maxForward =
@@ -1572,8 +1703,12 @@ export class TruckController {
           const accelRate = this.isBoosting
             ? BOOST_ACCEL
             : forwardSpeed < target
-              ? 11.5
-              : 5.5;
+              ? isIce
+                ? 7.2
+                : 11.5
+              : isIce
+                ? 2.2
+                : 5.5;
           const delta = target - forwardSpeed;
           const step = THREE.MathUtils.clamp(delta, -accelRate * safeDt, accelRate * safeDt);
           forwardSpeed += step;
@@ -1582,17 +1717,17 @@ export class TruckController {
         if (forwardSpeed > 0.5) {
           // Braking from forward before entering reverse
           isBraking = true;
-          forwardSpeed = Math.max(0, forwardSpeed - 17.0 * safeDt);
+          forwardSpeed = Math.max(0, forwardSpeed - 17.0 * brakeMult * safeDt);
         } else {
           const target = effectiveInputThrottle * MAX_REVERSE_SPEED * limpSpeedMult;
-          const accelRate = forwardSpeed > target ? 8.5 : 5.0;
+          const accelRate = forwardSpeed > target ? (isIce ? 5.2 : 8.5) : 5.0;
           const delta = target - forwardSpeed;
           const step = THREE.MathUtils.clamp(delta, -accelRate * safeDt, accelRate * safeDt);
           forwardSpeed += step;
         }
       } else {
-        // Gentle rolling resistance / diesel engine braking (stronger roll-stop if totalled)
-        const coastDecel = (this.isTotalled ? 8.5 : 3.8) * safeDt;
+        // Gentle rolling resistance / diesel engine braking (extra glide on black ice!)
+        const coastDecel = (this.isTotalled ? 8.5 : isIce ? 1.35 : 3.8) * safeDt;
         if (Math.abs(forwardSpeed) <= coastDecel) {
           forwardSpeed = 0;
         } else {
@@ -1600,8 +1735,9 @@ export class TruckController {
         }
       }
 
-      // Strong lateral traction with slight playful drift on tight/handbrake turns
-      const lateralGrip = input.brake ? 3.2 : 8.8;
+      // Strong lateral traction on dry surfaces; dramatically slippery 0.13x grip on black ice!
+      const baseLateralGrip = input.brake ? 3.2 : 8.8;
+      const lateralGrip = isIce ? baseLateralGrip * 0.13 : baseLateralGrip;
       lateralSpeed *= Math.exp(-lateralGrip * safeDt);
 
       // Reconstruct horizontal velocity
@@ -1610,19 +1746,30 @@ export class TruckController {
       this.body.velocity.z =
         this.tmpForwardXZ.z * forwardSpeed + this.tmpRightXZ.z * lateralSpeed;
 
-      // Speed-sensitive steering (inverts naturally in reverse)
+      // Speed-sensitive steering (inverts naturally in reverse; reduced 0.42x turn-in bite on black ice!)
       const absSpeed = Math.abs(forwardSpeed);
       let targetYawRate = 0;
       if (absSpeed > 0.12) {
         const dirSign = Math.sign(forwardSpeed);
         const lowSpeedRamp = THREE.MathUtils.smoothstep(absSpeed, 0.12, 3.2);
         const highSpeedTaper = THREE.MathUtils.lerp(1.0, 0.62, Math.min(absSpeed / MAX_FORWARD_SPEED, 1));
-        const maxTurnRate = 2.05; // rad/s for snappy suburban cornering
+        const maxTurnRate = isIce ? 2.05 * 0.42 : 2.05; // rad/s
         // Forward is -Z, Right is +X => turning right (steer > 0) requires negative yaw velocity
         targetYawRate = -this.currentSteer * maxTurnRate * lowSpeedRamp * highSpeedTaper * dirSign;
+
+        // Tapping Turbo Boost on black ice induces hilarious fishtail spin-outs!
+        if (isIce && this.isBoosting && absSpeed > 2.8) {
+          const spinDir =
+            Math.abs(this.currentSteer) > 0.08
+              ? -Math.sign(this.currentSteer)
+              : Math.sin(this.elapsedTime * 5.2) >= 0
+                ? 1
+                : -1;
+          targetYawRate += spinDir * (1.85 + Math.abs(this.currentSteer) * 1.45) * dirSign;
+        }
       }
 
-      const yawBlend = 1 - Math.exp(-10.5 * safeDt);
+      const yawBlend = 1 - Math.exp(-(isIce ? 4.8 : 10.5) * safeDt);
       this.body.angularVelocity.y += (targetYawRate - this.body.angularVelocity.y) * yawBlend;
     }
 

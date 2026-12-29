@@ -26,6 +26,12 @@ export const NEIGHBORHOOD_CATALOG: readonly NeighborhoodDefinition[] = [
     subtitle: 'Coastal challenge • Narrow lanes, blocked bins & cyclist packs!',
     badge: '🏖️',
   },
+  {
+    id: 'alpine',
+    name: 'Mt. Snowy Alpine Resort',
+    subtitle: 'Icy chalet roads • Skiers, snowbanks, ski-lift rides & alpine rescue!',
+    badge: '🏔️',
+  },
 ] as const;
 
 export interface UpgradeDefinition {

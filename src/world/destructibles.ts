@@ -125,7 +125,7 @@ interface HouseRecord {
 
 interface TowerRecord {
   kind: 'tower';
-  towerStyle: 'lifeguard' | 'pergola';
+  towerStyle: 'lifeguard' | 'pergola' | 'ski_hut';
   spawn: DestructibleSpawn;
   accentColor: number;
   root: THREE.Group;
@@ -284,6 +284,8 @@ export class DestructiblesManager {
   private readonly propMaterial: CANNON.Material;
   private readonly callbacks: DestructiblesCallbacks;
   private readonly isBayside: boolean;
+  private readonly isAlpine: boolean;
+  private readonly getTerrainHeightAt: (x: number, z: number) => number;
 
   private readonly fences: FenceRecord[] = [];
   private readonly lamps: LampRecord[] = [];
@@ -361,6 +363,8 @@ export class DestructiblesManager {
     this.propMaterial = propMaterial;
     this.callbacks = callbacks ?? {};
     this.isBayside = layout.neighborhoodId === 'bayside';
+    this.isAlpine = layout.neighborhoodId === 'alpine';
+    this.getTerrainHeightAt = (x, z) => layout.getTerrainHeightAt?.(x, z) ?? 0;
 
     this.initDebrisPool();
     this.initParticlePool();
@@ -482,7 +486,8 @@ export class DestructiblesManager {
 
     chunk.body.collisionResponse = true;
     chunk.body.wakeUp();
-    chunk.body.position.set(pos.x, Math.max(0.3, pos.y), pos.z);
+    const groundY = this.getTerrainHeightAt(pos.x, pos.z);
+    chunk.body.position.set(pos.x, Math.max(groundY + 0.3, pos.y), pos.z);
     chunk.body.velocity.set(vel.x, vel.y, vel.z);
     chunk.body.angularVelocity.set(
       (Math.random() - 0.5) * 11,
@@ -523,9 +528,10 @@ export class DestructiblesManager {
       p.mat.emissive.setHex(emissive);
       p.mat.emissiveIntensity = emissive !== 0 ? 1.4 : 0;
 
+      const groundY = this.getTerrainHeightAt(origin.x, origin.z);
       p.pos.set(
         origin.x + (Math.random() - 0.5) * 1.1,
-        Math.max(0.2, origin.y + (Math.random() - 0.3) * 0.9),
+        Math.max(groundY + 0.2, origin.y + (Math.random() - 0.3) * 0.9),
         origin.z + (Math.random() - 0.5) * 1.1
       );
       const angle = Math.random() * Math.PI * 2;
@@ -550,6 +556,7 @@ export class DestructiblesManager {
   // --- 1. Picket Fences ---
   private spawnFence(spawn: DestructibleSpawn): void {
     const length = spawn.width ?? 6.8;
+    const groundY = this.getTerrainHeightAt(spawn.x, spawn.z);
     const g = new THREE.Group();
 
     if (this.isBayside) {
@@ -585,6 +592,36 @@ export class DestructiblesManager {
         cap.position.set(px, 1.09, 0);
         g.add(cap);
       }
+    } else if (this.isAlpine) {
+      // Rustic Alpine timber split-rail fence topped with crisp snow caps!
+      const timberMat = flatMat(0x6b4423, 0.92);
+      const darkTimberMat = flatMat(0x4e321a, 0.92);
+      const snowCapMat = flatMat(0xf8fafc, 0.82);
+
+      // Twin chunky split horizontal rails
+      const railLow = new THREE.Mesh(new THREE.BoxGeometry(length, 0.14, 0.12), timberMat);
+      railLow.position.y = 0.38;
+      const railHigh = new THREE.Mesh(new THREE.BoxGeometry(length, 0.15, 0.13), timberMat);
+      railHigh.position.y = 0.82;
+      g.add(railLow, railHigh);
+
+      // Snow ridge perched neatly along top rail
+      const railSnow = new THREE.Mesh(new THREE.BoxGeometry(length - 0.12, 0.08, 0.15), snowCapMat);
+      railSnow.position.y = 0.93;
+      g.add(railSnow);
+
+      // Sturdy split timber posts with sculpted snow caps
+      const postCount = Math.max(2, Math.round(length / 2.2));
+      for (let i = 0; i <= postCount; i++) {
+        const px = -length / 2 + (i / postCount) * length;
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.08, 0.22), darkTimberMat);
+        post.position.set(px, 0.54, 0);
+        g.add(post);
+
+        const postSnow = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.11, 0.28), snowCapMat);
+        postSnow.position.set(px, 1.12, 0);
+        g.add(postSnow);
+      }
     } else {
       const mat = flatMat(0xfaf8f5, 0.85);
 
@@ -606,7 +643,7 @@ export class DestructiblesManager {
     }
 
     mergeStaticChildren(g, { castShadow: false, receiveShadow: true });
-    g.position.set(spawn.x, 0.02, spawn.z);
+    g.position.set(spawn.x, groundY + 0.02, spawn.z);
     g.rotation.y = spawn.yaw;
     this.scene.add(g);
 
@@ -614,7 +651,7 @@ export class DestructiblesManager {
     const body = new CANNON.Body({
       mass: 0,
       shape: new CANNON.Box(new CANNON.Vec3(length / 2, 0.55, 0.22)),
-      position: new CANNON.Vec3(spawn.x, 0.55, spawn.z),
+      position: new CANNON.Vec3(spawn.x, groundY + 0.55, spawn.z),
       collisionFilterGroup: COLLISION_GROUPS.STATIC,
       collisionFilterMask: COLLISION_GROUPS.TRUCK | COLLISION_GROUPS.VEHICLE | COLLISION_GROUPS.PROP,
       collisionResponse: false,
@@ -649,8 +686,9 @@ export class DestructiblesManager {
 
   // --- 2. Street Lamp Posts ---
   private spawnLamp(spawn: DestructibleSpawn): void {
+    const groundY = this.getTerrainHeightAt(spawn.x, spawn.z);
     const root = new THREE.Group();
-    root.position.set(spawn.x, 0.02, spawn.z);
+    root.position.set(spawn.x, groundY + 0.02, spawn.z);
     root.rotation.y = spawn.yaw;
 
     let stumpMesh: THREE.Mesh;
@@ -712,6 +750,75 @@ export class DestructiblesManager {
       coneMesh.receiveShadow = false;
       coneMesh.visible = false;
       poleGroup.add(coneMesh);
+    } else if (this.isAlpine) {
+      // Alpine Timber Streetlamp Post with Wrought-Iron Chalet Lantern Housing & Snow Cap
+      const stonePlinthMat = flatMat(0x64748b, 0.9);
+      const timberPostMat = flatMat(0x5c3d2e, 0.88);
+      const ironMat = flatMat(0x262b33, 0.55, 0.45);
+      const snowCapMat = flatMat(0xf8fafc, 0.8);
+
+      stumpMesh = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.64, 0.46), stonePlinthMat);
+      stumpMesh.position.y = 0.32;
+      stumpMesh.castShadow = false;
+      stumpMesh.receiveShadow = true;
+      root.add(stumpMesh);
+
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.22, 4.9, 0.22), timberPostMat);
+      post.position.y = -0.05;
+      poleGroup.add(post);
+
+      // Timber cross-arm + diagonal knee brace
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.16, 0.16), timberPostMat);
+      arm.position.set(0.48, 2.32, 0);
+      poleGroup.add(arm);
+
+      const brace = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.12, 0.12), timberPostMat);
+      brace.position.set(0.32, 1.98, 0);
+      brace.rotation.z = 0.72;
+      poleGroup.add(brace);
+
+      // Snow ridge perched on top of the wooden cross-arm
+      const armSnow = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.08, 0.18), snowCapMat);
+      armSnow.position.set(0.48, 2.43, 0);
+      poleGroup.add(armSnow);
+
+      // Wrought-iron chalet lantern cage hanging at tip (x = 0.96)
+      const ironCap = new THREE.Mesh(new THREE.ConeGeometry(0.34, 0.26, 4), ironMat);
+      ironCap.rotation.y = Math.PI / 4;
+      ironCap.position.set(0.96, 2.12, 0);
+      poleGroup.add(ironCap);
+
+      const capSnow = new THREE.Mesh(new THREE.ConeGeometry(0.31, 0.18, 4), snowCapMat);
+      capSnow.rotation.y = Math.PI / 4;
+      capSnow.position.set(0.96, 2.21, 0);
+      poleGroup.add(capSnow);
+
+      const ironBase = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.08, 0.34), ironMat);
+      ironBase.position.set(0.96, 1.62, 0);
+      poleGroup.add(ironBase);
+
+      for (const [cx, cz] of [
+        [-0.14, -0.14],
+        [0.14, -0.14],
+        [-0.14, 0.14],
+        [0.14, 0.14],
+      ]) {
+        const bar = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.38, 0.04), ironMat);
+        bar.position.set(0.96 + cx, 1.83, cz);
+        poleGroup.add(bar);
+      }
+
+      // Warm glowing chalet lantern glass core
+      bulbMesh = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.34, 0.24), this.lampBulbMat);
+      bulbMesh.position.set(0.96, 1.83, 0);
+      poleGroup.add(bulbMesh);
+
+      coneMesh = new THREE.Mesh(this.lampConeGeo, this.lampConeMat);
+      coneMesh.position.set(0.96, 1.82 - 2.6, 0);
+      coneMesh.castShadow = false;
+      coneMesh.receiveShadow = false;
+      coneMesh.visible = false;
+      poleGroup.add(coneMesh);
     } else {
       const poleMat = flatMat(0x455a64, 0.6, 0.35);
 
@@ -760,7 +867,7 @@ export class DestructiblesManager {
     const staticBody = new CANNON.Body({
       mass: 0,
       shape: new CANNON.Box(new CANNON.Vec3(0.24, 2.6, 0.24)),
-      position: new CANNON.Vec3(spawn.x, 2.6, spawn.z),
+      position: new CANNON.Vec3(spawn.x, groundY + 2.6, spawn.z),
       collisionFilterGroup: COLLISION_GROUPS.STATIC,
       collisionFilterMask: -1,
     });
@@ -800,6 +907,7 @@ export class DestructiblesManager {
   private spawnTree(spawn: DestructibleSpawn, seedIndex: number): void {
     const variant = spawn.treeVariant ?? 'deciduous';
     const scale = 0.92 + ((seedIndex * 37) % 10) * 0.036;
+    const groundY = this.getTerrainHeightAt(spawn.x, spawn.z);
 
     const isPalm = variant === 'palm';
     const trunkMat = flatMat(isPalm ? 0xb08968 : 0x7c5338, 0.92);
@@ -839,14 +947,14 @@ export class DestructiblesManager {
     stumpMesh.add(stumpTop);
 
     mergeStaticChildren(stumpMesh, { castShadow: false, receiveShadow: true });
-    stumpMesh.position.set(spawn.x, 0.01, spawn.z);
+    stumpMesh.position.set(spawn.x, groundY + 0.01, spawn.z);
     stumpMesh.rotation.y = spawn.yaw;
     this.scene.add(stumpMesh);
 
     // Upper trunk + canopy group (origin at center of mass so tumbling looks natural!)
     const upperCenterY = (isPalm ? 2.9 : 2.6) * scale;
     const upperGroup = new THREE.Group();
-    upperGroup.position.set(spawn.x, upperCenterY, spawn.z);
+    upperGroup.position.set(spawn.x, groundY + upperCenterY, spawn.z);
     upperGroup.rotation.y = spawn.yaw;
 
     let canopyColor = 0x58a547;
@@ -958,8 +1066,9 @@ export class DestructiblesManager {
       upperGroup.add(trunk);
 
       if (variant === 'pine') {
-        canopyColor = 0x2d7d46;
+        canopyColor = this.isAlpine ? (seedIndex % 2 === 0 ? 0x1e5e3b : 0x246b42) : 0x2d7d46;
         const foliageMat = flatMat(canopyColor, 0.88);
+        const snowCapMat = this.isAlpine ? flatMat(0xf8fafc, 0.78) : null;
         const layers = [
           { y: 2.4, r: 1.8, h: 2.3 },
           { y: 3.7, r: 1.4, h: 2.0 },
@@ -974,6 +1083,18 @@ export class DestructiblesManager {
           cone.castShadow = true;
           cone.receiveShadow = true;
           upperGroup.add(cone);
+
+          if (snowCapMat) {
+            // Crisp bright-white snow cap draped onto the upper crown of each pine foliage tier!
+            const snowCone = new THREE.Mesh(
+              new THREE.ConeGeometry(l.r * 0.78 * scale, l.h * 0.62 * scale, 7),
+              snowCapMat
+            );
+            snowCone.position.y = (l.y + l.h * 0.24) * scale - upperCenterY;
+            snowCone.castShadow = true;
+            snowCone.receiveShadow = true;
+            upperGroup.add(snowCone);
+          }
         }
       } else {
         canopyColor =
@@ -1016,7 +1137,7 @@ export class DestructiblesManager {
     const staticBody = new CANNON.Body({
       mass: 0,
       shape: new CANNON.Box(new CANNON.Vec3(0.45 * scale, 1.8, 0.45 * scale)),
-      position: new CANNON.Vec3(spawn.x, 1.8, spawn.z),
+      position: new CANNON.Vec3(spawn.x, groundY + 1.8, spawn.z),
       collisionFilterGroup: COLLISION_GROUPS.STATIC,
       collisionFilterMask: -1,
     });
@@ -1063,11 +1184,12 @@ export class DestructiblesManager {
 
     const accentPalette = [0x3b8ea5, 0xf4a261, 0x2a9d8f, 0xe76f51, 0x4a7c59, 0x6a4c93];
     const accentColor = accentPalette[houseIndex % accentPalette.length];
-    const hasGable = houseIndex % 2 === 0;
-    const hasSolar = houseIndex % 3 === 0;
+    const hasGable = this.isAlpine ? true : houseIndex % 2 === 0;
+    const hasSolar = this.isAlpine ? false : houseIndex % 3 === 0;
+    const groundY = this.getTerrainHeightAt(spawn.x, spawn.z);
 
     const root = new THREE.Group();
-    root.position.set(spawn.x, 0, spawn.z);
+    root.position.set(spawn.x, groundY, spawn.z);
     root.rotation.y = spawn.yaw;
 
     const wallMat = flatMat(wallColor, 0.86);
@@ -1349,6 +1471,293 @@ export class DestructiblesManager {
         skip: (o) => !o.visible,
       });
       root.add(porchGroup);
+    } else if (this.isAlpine) {
+      // --- Alpine Swiss / Australian Timber A-Frame Chalet with Snow-Capped Roof ---
+      const stoneMat = flatMat(0x64748b, 0.92);
+      const darkStoneMat = flatMat(0x475569, 0.92);
+      const darkTimberMat = flatMat(0x452b1a, 0.88);
+      const warmTimberMat = flatMat(0x8d5b34, 0.86);
+      const snowMat = flatMat(0xf8fafc, 0.78);
+      const shutterColors = [0x9b2226, 0x1b4332, 0x1d3557, 0xb45309];
+      const shutterMat = flatMat(shutterColors[houseIndex % shutterColors.length], 0.76);
+
+      // Rugged alpine stone foundation skirt
+      const stoneBase = new THREE.Mesh(
+        new THREE.BoxGeometry(width + 0.36, 0.68, depth + 0.36),
+        stoneMat
+      );
+      stoneBase.position.y = 0.34;
+      stoneBase.castShadow = true;
+      stoneBase.receiveShadow = true;
+      wallsGroup.add(stoneBase);
+
+      // Main timber chalet walls
+      const mainBox = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), wallMat);
+      mainBox.position.y = height / 2;
+      mainBox.castShadow = true;
+      mainBox.receiveShadow = true;
+      wallsGroup.add(mainBox);
+
+      // Horizontal log trim bands & corner notched timber beams
+      for (const ly of [1.25, 2.35, 3.45, height - 0.16]) {
+        const logBand = new THREE.Mesh(
+          new THREE.BoxGeometry(width + 0.24, 0.18, depth + 0.24),
+          darkTimberMat
+        );
+        logBand.position.y = ly;
+        wallsGroup.add(logBand);
+      }
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const cornerPost = new THREE.Mesh(
+            new THREE.BoxGeometry(0.38, height, 0.38),
+            darkTimberMat
+          );
+          cornerPost.position.set(sx * (width / 2 + 0.04), height / 2, sz * (depth / 2 + 0.04));
+          wallsGroup.add(cornerPost);
+        }
+      }
+
+      // Cozy planked chalet timber front door + arched lintel
+      const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(1.48, 2.48, 0.2), darkTimberMat);
+      doorFrame.position.set(-0.55, 1.56, frontZ - 0.05);
+      wallsGroup.add(doorFrame);
+
+      const door = new THREE.Mesh(new THREE.BoxGeometry(1.18, 2.24, 0.22), shutterMat);
+      door.position.set(-0.55, 1.5, frontZ - 0.09);
+      wallsGroup.add(door);
+
+      // Warm glowing Alpine windows with painted chalet shutters & snowy window sills
+      const windowPaneDefs: Array<{ x: number; y: number; z: number; rotY: number; w?: number; h?: number }> = [];
+      const addAlpineWindow = (wx: number, wy: number, wz: number, pw: number, ph: number, rotY = 0) => {
+        const frame = new THREE.Mesh(new THREE.BoxGeometry(pw + 0.26, ph + 0.26, 0.18), trimMat);
+        frame.position.set(wx, wy, wz);
+        frame.rotation.y = rotY;
+        wallsGroup.add(frame);
+
+        // Paired timber shutters flanking the window
+        for (const side of [-1, 1]) {
+          const shutter = new THREE.Mesh(new THREE.BoxGeometry(0.32, ph + 0.14, 0.14), shutterMat);
+          const off = side * (pw / 2 + 0.24);
+          shutter.position.set(
+            wx + Math.cos(rotY) * off,
+            wy,
+            wz - Math.sin(rotY) * off
+          );
+          shutter.rotation.y = rotY;
+          wallsGroup.add(shutter);
+        }
+
+        // Tiny snowy window sill
+        const sillSnow = new THREE.Mesh(new THREE.BoxGeometry(pw + 0.36, 0.1, 0.28), snowMat);
+        sillSnow.position.set(wx, wy - ph / 2 - 0.12, wz);
+        sillSnow.rotation.y = rotY;
+        wallsGroup.add(sillSnow);
+
+        windowPaneDefs.push({ x: wx, y: wy, z: wz, rotY, w: pw, h: ph });
+      };
+
+      // Front chalet windows (left & right of front door) + cozy side windows
+      addAlpineWindow(-width / 2 + 1.9, 2.35, frontZ - 0.06, 1.5, 1.25, 0);
+      addAlpineWindow(width / 2 - 2.1, 2.35, frontZ - 0.06, 1.75, 1.25, 0);
+      addAlpineWindow(-width / 2 - 0.06, 2.35, -1.1, 1.45, 1.15, Math.PI / 2);
+      addAlpineWindow(-width / 2 - 0.06, 2.35, 1.9, 1.45, 1.15, Math.PI / 2);
+      addAlpineWindow(width / 2 + 0.06, 2.35, 1.2, 1.55, 1.15, Math.PI / 2);
+
+      windowMesh = new THREE.Mesh(
+        buildMergedWindowPanesGeometry(windowPaneDefs),
+        this.houseWindowMat
+      );
+      windowMesh.userData.isHouseWindow = true;
+      windowMesh.castShadow = false;
+      windowMesh.receiveShadow = false;
+      wallsGroup.add(windowMesh);
+
+      // Damage crack panels (hidden until Hit 1 / Hit 2)
+      const crackMat = flatMat(0x2a2726, 0.95);
+      const crackDefs: [number, number, number, number, number, number][] = [
+        [-width * 0.22, height * 0.56, frontZ - 0.12, 0, 0, 0.42],
+        [width * 0.14, height * 0.62, frontZ - 0.12, 0, 0, -0.55],
+        [-width / 2 - 0.12, height * 0.52, 0.2, 0, Math.PI / 2, 0.35],
+        [width / 2 + 0.12, height * 0.52, -0.5, 0, Math.PI / 2, -0.4],
+      ];
+      for (const [cx, cy, cz, rx, ry, rz] of crackDefs) {
+        const crack = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.1, 0.06), crackMat);
+        crack.position.set(cx, cy, cz);
+        crack.rotation.set(rx, ry, rz);
+        crack.visible = false;
+        wallsGroup.add(crack);
+        crackMeshes.push(crack);
+      }
+
+      mergeStaticChildren(wallsGroup, {
+        receiveShadow: true,
+        skip: (o) => !o.visible || Boolean(o.userData.isHouseWindow),
+      });
+      root.add(wallsGroup);
+
+      // Steep Overhanging A-Frame Gable Roof + Thick Snow Blanket!
+      const roofH = 3.55;
+      const eaveOverhangX = 1.05;
+      const eaveOverhangZ = 1.45;
+      const halfSpanX = width / 2 + eaveOverhangX;
+      const totalRoofD = depth + eaveOverhangZ * 2;
+
+      // Timber gable infill triangles under the steep roof
+      const gableShape = new THREE.Shape();
+      gableShape.moveTo(-width / 2, 0);
+      gableShape.lineTo(width / 2, 0);
+      gableShape.lineTo(0, roofH - 0.35);
+      gableShape.closePath();
+      const gableGeo = new THREE.ExtrudeGeometry(gableShape, {
+        depth: depth,
+        bevelEnabled: false,
+      });
+      gableGeo.translate(0, 0, -depth / 2);
+      const gableFill = new THREE.Mesh(gableGeo, warmTimberMat);
+      gableFill.castShadow = true;
+      gableFill.receiveShadow = true;
+      roofGroup.add(gableFill);
+
+      // Steep overhanging chalet roof panels (dark roof slab + thick bright white snow blanket!)
+      const slopeLen = Math.hypot(halfSpanX, roofH);
+      const slopeAngle = Math.atan2(roofH, halfSpanX);
+      for (const side of [-1, 1]) {
+        const slopeGroup = new THREE.Group();
+        slopeGroup.position.set(side * (halfSpanX / 2), roofH / 2 - 0.12, 0);
+        slopeGroup.rotation.z = -side * slopeAngle;
+
+        const roofSlab = new THREE.Mesh(
+          new THREE.BoxGeometry(slopeLen + 0.35, 0.28, totalRoofD),
+          roofMat
+        );
+        roofSlab.castShadow = true;
+        roofSlab.receiveShadow = true;
+        slopeGroup.add(roofSlab);
+
+        const darkEave = new THREE.Mesh(
+          new THREE.BoxGeometry(slopeLen + 0.38, 0.16, totalRoofD + 0.08),
+          darkTimberMat
+        );
+        darkEave.position.y = -0.14;
+        slopeGroup.add(darkEave);
+
+        // Thick bright white Alpine snow blanket perched over the steep roof eaves!
+        const snowBlanket = new THREE.Mesh(
+          new THREE.BoxGeometry(slopeLen + 0.42, 0.32, totalRoofD + 0.12),
+          snowMat
+        );
+        snowBlanket.position.y = 0.25;
+        snowBlanket.castShadow = true;
+        snowBlanket.receiveShadow = true;
+        slopeGroup.add(snowBlanket);
+
+        roofGroup.add(slopeGroup);
+      }
+
+      // Rounded snowy ridge cap crowning the A-frame peak
+      const ridgeSnow = new THREE.Mesh(
+        new THREE.BoxGeometry(0.65, 0.36, totalRoofD + 0.18),
+        snowMat
+      );
+      ridgeSnow.position.set(0, roofH + 0.18, 0);
+      roofGroup.add(ridgeSnow);
+
+      // Cozy timber attic gable balcony perched under the front overhanging eaves!
+      const balcFloor = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.18, 1.3), darkTimberMat);
+      balcFloor.position.set(0, 0.05, -depth / 2 - 0.58);
+      balcFloor.castShadow = true;
+      roofGroup.add(balcFloor);
+
+      const balcRail = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.12, 0.12), warmTimberMat);
+      balcRail.position.set(0, 0.92, -depth / 2 - 1.15);
+      roofGroup.add(balcRail);
+
+      const balcSnow = new THREE.Mesh(new THREE.BoxGeometry(4.25, 0.1, 0.18), snowMat);
+      balcSnow.position.set(0, 1.01, -depth / 2 - 1.15);
+      roofGroup.add(balcSnow);
+
+      for (let bx = -1.9; bx <= 1.91; bx += 0.76) {
+        const picket = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.85, 0.1), warmTimberMat);
+        picket.position.set(bx, 0.48, -depth / 2 - 1.15);
+        roofGroup.add(picket);
+      }
+
+      // Cozy attic dormer round/diamond window on front gable
+      const atticWindow = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.95, 0.22), trimMat);
+      atticWindow.position.set(0, 1.45, -depth / 2 - 0.02);
+      roofGroup.add(atticWindow);
+
+      mergeStaticChildren(roofGroup, {
+        receiveShadow: true,
+        skip: (o) => !o.visible,
+      });
+      root.add(roofGroup);
+
+      // Tall Rugged Stone Fireplace Chimney
+      chimneyMesh = new THREE.Mesh(new THREE.BoxGeometry(1.18, 3.1, 1.18), darkStoneMat);
+      chimneyMesh.position.set(width * 0.28, height + 2.1, depth * 0.14);
+      chimneyMesh.castShadow = true;
+      root.add(chimneyMesh);
+
+      // Front Chalet Timber Porch Deck, Snow-Capped Steps & Stacked Firewood Pile!
+      const porchDeck = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.34, 2.0), darkTimberMat);
+      porchDeck.position.set(-0.55, 0.17, frontZ - 1.0);
+      porchDeck.receiveShadow = true;
+      porchGroup.add(porchDeck);
+
+      const porchStep = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.18, 0.65), stoneMat);
+      porchStep.position.set(-0.55, 0.09, frontZ - 2.25);
+      porchStep.receiveShadow = true;
+      porchGroup.add(porchStep);
+
+      // Timber porch corner posts & snowy side rails
+      for (const px of [-2.75, 1.65]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.22, 2.75, 0.22), darkTimberMat);
+        post.position.set(px, 1.68, frontZ - 1.85);
+        post.castShadow = true;
+        porchGroup.add(post);
+      }
+
+      // Sloped snow-capped wooden porch overhang
+      const porchAwning = new THREE.Mesh(new THREE.BoxGeometry(5.0, 0.2, 2.2), roofMat);
+      porchAwning.position.set(-0.55, 3.1, frontZ - 1.05);
+      porchAwning.rotation.x = -0.22;
+      porchAwning.castShadow = true;
+      porchGroup.add(porchAwning);
+
+      const porchSnow = new THREE.Mesh(new THREE.BoxGeometry(5.08, 0.22, 2.26), snowMat);
+      porchSnow.position.set(-0.55, 3.28, frontZ - 1.05);
+      porchSnow.rotation.x = -0.22;
+      porchGroup.add(porchSnow);
+
+      // Cozy Stacked Firewood Pile tucked beside the chalet front wall!
+      const logMat = flatMat(0x7c4d2b, 0.92);
+      const logEndMat = flatMat(0xd4a373, 0.88);
+      for (let row = 0; row < 3; row++) {
+        const count = 4 - row;
+        for (let col = 0; col < count; col++) {
+          const lx = width * 0.28 + (col - (count - 1) / 2) * 0.28;
+          const ly = 0.22 + row * 0.22;
+          const log = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.82, 6), logMat);
+          log.rotation.x = Math.PI / 2;
+          log.position.set(lx, ly, frontZ - 0.52);
+          porchGroup.add(log);
+        }
+      }
+      const woodCap = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.08, 0.88), snowMat);
+      woodCap.position.set(width * 0.28, 0.84, frontZ - 0.52);
+      porchGroup.add(woodCap);
+      const woodRack = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.1, 0.85), logEndMat);
+      woodRack.position.set(width * 0.28, 0.07, frontZ - 0.52);
+      porchGroup.add(woodRack);
+
+      mergeStaticChildren(porchGroup, {
+        castShadow: true,
+        receiveShadow: true,
+        skip: (o) => !o.visible,
+      });
+      root.add(porchGroup);
     } else {
       // --- Classic Sunnyvale Pitched-Roof Suburban Bungalow ---
       const mainBox = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), wallMat);
@@ -1506,7 +1915,7 @@ export class DestructiblesManager {
     const body = new CANNON.Body({
       mass: 0,
       shape: new CANNON.Box(new CANNON.Vec3(width / 2, height / 2 + 0.5, depth / 2)),
-      position: new CANNON.Vec3(spawn.x, height / 2, spawn.z),
+      position: new CANNON.Vec3(spawn.x, groundY + height / 2, spawn.z),
       collisionFilterGroup: COLLISION_GROUPS.STATIC,
       collisionFilterMask: -1,
     });
@@ -1529,7 +1938,7 @@ export class DestructiblesManager {
       mass: 180,
       material: this.propMaterial,
       shape: new CANNON.Box(new CANNON.Vec3(width * 0.28, height * 0.26, depth * 0.28)),
-      position: new CANNON.Vec3(spawn.x, 1.5, spawn.z),
+      position: new CANNON.Vec3(spawn.x, groundY + 1.5, spawn.z),
       linearDamping: 0.14,
       angularDamping: 0.2,
       allowSleep: true,
@@ -1545,7 +1954,7 @@ export class DestructiblesManager {
     const grabbableEntity: GrabbableEntity = {
       id: `house_chunk_${houseIndex}`,
       kind: 'house_chunk',
-      label: this.isBayside ? 'Coastal Villa' : 'Suburban House',
+      label: this.isBayside ? 'Coastal Villa' : this.isAlpine ? 'Alpine Chalet' : 'Suburban House',
       body: proxyBody,
       mesh: chunkMesh,
       mass: 850,
@@ -1596,7 +2005,7 @@ export class DestructiblesManager {
       proxyBody,
       chunkMesh,
       grabbableEntity,
-      basePos: new THREE.Vector3(spawn.x, 0, spawn.z),
+      basePos: new THREE.Vector3(spawn.x, groundY, spawn.z),
     };
 
     grabbableEntity.onGrabStart = () => {
@@ -1661,9 +2070,9 @@ export class DestructiblesManager {
     this.houses.push(record);
   }
 
-  // --- 5. Destructible & Doc-Ock Grabbable Coastal Towers & Shade Pergolas ---
+  // --- 5. Destructible & Doc-Ock Grabbable Coastal Towers, Shade Pergolas & Alpine Ski Huts ---
   private buildTowerVisualGroup(
-    towerStyle: 'lifeguard' | 'pergola',
+    towerStyle: 'lifeguard' | 'pergola' | 'ski_hut',
     accentColor: number,
     yOffset = 0
   ): THREE.Group {
@@ -1766,6 +2175,136 @@ export class DestructiblesManager {
       buoy.rotation.y = Math.PI / 2;
       buoy.position.set(1.78, 3.32 + yOffset, 0);
       group.add(buoy);
+    } else if (towerStyle === 'ski_hut') {
+      // Cozy Elevated Alpine Ski Patrol / Warming Hut with Snow-Capped Roof, Patrol Stripe & Crossed Skis!
+      const timberMat = flatMat(0x6b4423, 0.88);
+      const darkTimberMat = flatMat(0x452b1a, 0.9);
+      const stoneMat = flatMat(0x64748b, 0.92);
+      const patrolRedMat = flatMat(accentColor, 0.62);
+      const snowMat = flatMat(0xf8fafc, 0.78);
+      const windowGlowMat = flatMat(0xffe19c, 0.25, 0.15, {
+        emissive: new THREE.Color(0xfbbf24),
+        emissiveIntensity: 0.55,
+      });
+      const skiBlueMat = flatMat(0x2563eb, 0.5, 0.2);
+      const skiRedMat = flatMat(0xdc2626, 0.5, 0.2);
+      const ironMat = flatMat(0x262b33, 0.55, 0.45);
+
+      // 4 sturdy timber stilts with stone footings (deep enough to sit flush on the ski slope!)
+      for (const lx of [-1.35, 1.35]) {
+        for (const lz of [-1.35, 1.35]) {
+          const stilt = new THREE.Mesh(new THREE.BoxGeometry(0.28, 2.2, 0.28), darkTimberMat);
+          stilt.position.set(lx, 0.55 + yOffset, lz);
+          stilt.castShadow = true;
+          group.add(stilt);
+
+          const footing = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.7, 0.46), stoneMat);
+          footing.position.set(lx, -0.1 + yOffset, lz);
+          group.add(footing);
+        }
+      }
+
+      // Elevated timber deck & snow-dusted deck railings
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.26, 3.8), darkTimberMat);
+      deck.position.y = 1.65 + yOffset;
+      deck.castShadow = true;
+      deck.receiveShadow = true;
+      group.add(deck);
+
+      for (const rx of [-1.8, 1.8]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 3.65), timberMat);
+        rail.position.set(rx, 2.48 + yOffset, 0);
+        group.add(rail);
+        const railSnow = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.08, 3.65), snowMat);
+        railSnow.position.set(rx, 2.57 + yOffset, 0);
+        group.add(railSnow);
+        for (const rz of [-1.8, 0, 1.8]) {
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.85, 0.12), darkTimberMat);
+          post.position.set(rx, 2.1 + yOffset, rz);
+          group.add(post);
+        }
+      }
+      for (const rz of [-1.8, 1.8]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(3.65, 0.12, 0.12), timberMat);
+        rail.position.set(0, 2.48 + yOffset, rz);
+        group.add(rail);
+      }
+
+      // Cozy timber patrol cabin with bright red & white ski-patrol wrap stripe!
+      const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.75, 2.25, 2.75), timberMat);
+      cabin.position.y = 2.88 + yOffset;
+      cabin.castShadow = true;
+      cabin.receiveShadow = true;
+      group.add(cabin);
+
+      const patrolBandRed = new THREE.Mesh(new THREE.BoxGeometry(2.84, 0.52, 2.84), patrolRedMat);
+      patrolBandRed.position.y = 2.38 + yOffset;
+      group.add(patrolBandRed);
+
+      const patrolBandWhite = new THREE.Mesh(new THREE.BoxGeometry(2.86, 0.18, 2.86), snowMat);
+      patrolBandWhite.position.y = 2.66 + yOffset;
+      group.add(patrolBandWhite);
+
+      // Warm glowing lookout windows on all sides
+      const winBand = new THREE.Mesh(new THREE.BoxGeometry(2.82, 0.68, 1.85), windowGlowMat);
+      winBand.position.y = 3.35 + yOffset;
+      group.add(winBand);
+
+      const winSide = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.68, 2.82), windowGlowMat);
+      winSide.position.y = 3.35 + yOffset;
+      group.add(winSide);
+
+      // Steep snow-capped A-frame gable roof!
+      const halfW = 1.95;
+      const rH = 1.85;
+      const slopeL = Math.hypot(halfW, rH);
+      const slopeA = Math.atan2(rH, halfW);
+      for (const side of [-1, 1]) {
+        const rGrp = new THREE.Group();
+        rGrp.position.set(side * (halfW / 2), 4.0 + rH / 2 + yOffset, 0);
+        rGrp.rotation.z = -side * slopeA;
+
+        const rPanel = new THREE.Mesh(new THREE.BoxGeometry(slopeL + 0.25, 0.2, 3.65), patrolRedMat);
+        rPanel.castShadow = true;
+        rGrp.add(rPanel);
+
+        const rSnow = new THREE.Mesh(new THREE.BoxGeometry(slopeL + 0.3, 0.24, 3.72), snowMat);
+        rSnow.position.y = 0.2;
+        rSnow.castShadow = true;
+        rGrp.add(rSnow);
+
+        group.add(rGrp);
+      }
+
+      // Gable infill triangles + snowy ridge cap
+      const gableShape = new THREE.Shape();
+      gableShape.moveTo(-1.4, 0);
+      gableShape.lineTo(1.4, 0);
+      gableShape.lineTo(0, rH - 0.15);
+      gableShape.closePath();
+      const gableGeo = new THREE.ExtrudeGeometry(gableShape, { depth: 2.75, bevelEnabled: false });
+      gableGeo.translate(0, 4.0 + yOffset, -1.375);
+      group.add(new THREE.Mesh(gableGeo, darkTimberMat));
+
+      const ridge = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.26, 3.76), snowMat);
+      ridge.position.set(0, 4.0 + rH + 0.14 + yOffset, 0);
+      group.add(ridge);
+
+      // Tiny cast-iron warming stove chimney pipe
+      const stovePipe = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 1.35, 7), ironMat);
+      stovePipe.position.set(0.75, 5.25 + yOffset, 0.72);
+      group.add(stovePipe);
+
+      // Iconic Crossed Skis mounted on front facade (-Z face)!
+      const skiA = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.05, 0.06), skiRedMat);
+      skiA.position.set(0, 3.1 + yOffset, -1.46);
+      skiA.rotation.z = 0.48;
+      const skiB = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.05, 0.06), skiBlueMat);
+      skiB.position.set(0, 3.1 + yOffset, -1.5);
+      skiB.rotation.z = -0.48;
+      const binding = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.28, 0.14), ironMat);
+      binding.position.set(0, 3.1 + yOffset, -1.48);
+      group.add(skiA, skiB, binding);
     } else {
       // White-and-cedar open-air Coastal Shade Pergola with slatted roof beams & sandstone corner planters
       const whitePostMat = flatMat(0xfaf8f2, 0.68);
@@ -1832,20 +2371,23 @@ export class DestructiblesManager {
   private spawnTower(spawn: DestructibleSpawn, seedIndex: number): void {
     const towerStyle = spawn.towerStyle ?? 'lifeguard';
     const isLifeguard = towerStyle === 'lifeguard';
-    const accentColor = spawn.color ?? (isLifeguard ? 0xef4444 : 0x22d3ee);
+    const isSkiHut = towerStyle === 'ski_hut';
+    const accentColor = spawn.color ?? (isLifeguard || isSkiHut ? 0xef4444 : 0x22d3ee);
+    const groundY = this.getTerrainHeightAt(spawn.x, spawn.z);
+    const baseOffsetY = towerStyle === 'pergola' ? 0.1 : 0;
 
     const root = this.buildTowerVisualGroup(towerStyle, accentColor, 0);
-    root.position.set(spawn.x, isLifeguard ? 0 : 0.1, spawn.z);
+    root.position.set(spawn.x, groundY + baseOffsetY, spawn.z);
     root.rotation.y = spawn.yaw;
     this.scene.add(root);
 
-    const hx = isLifeguard ? 1.5 : 1.85;
-    const hy = isLifeguard ? 2.5 : 1.65;
-    const hz = isLifeguard ? 1.5 : 1.85;
+    const hx = isSkiHut ? 1.65 : isLifeguard ? 1.5 : 1.85;
+    const hy = isSkiHut ? 2.45 : isLifeguard ? 2.5 : 1.65;
+    const hz = isSkiHut ? 1.65 : isLifeguard ? 1.5 : 1.85;
     const body = new CANNON.Body({
       mass: 0,
       shape: new CANNON.Box(new CANNON.Vec3(hx, hy, hz)),
-      position: new CANNON.Vec3(spawn.x, hy, spawn.z),
+      position: new CANNON.Vec3(spawn.x, groundY + hy, spawn.z),
       collisionFilterGroup: COLLISION_GROUPS.STATIC,
       collisionFilterMask: -1,
     });
@@ -1853,7 +2395,7 @@ export class DestructiblesManager {
     this.world.addBody(body);
 
     // Uprooted whole-structure chunk mesh & proxy physics body for Tier 3 & 4 Doc-Ock Arm grabbing!
-    const centerY = isLifeguard ? 2.6 : 1.65;
+    const centerY = isSkiHut ? 2.5 : isLifeguard ? 2.6 : 1.65;
     const chunkMesh = this.buildTowerVisualGroup(towerStyle, accentColor, -centerY);
     chunkMesh.scale.setScalar(0.84);
     chunkMesh.visible = false;
@@ -1862,7 +2404,7 @@ export class DestructiblesManager {
       mass: 135,
       material: this.propMaterial,
       shape: new CANNON.Box(new CANNON.Vec3(hx * 0.78, hy * 0.78, hz * 0.78)),
-      position: new CANNON.Vec3(spawn.x, 1.85, spawn.z),
+      position: new CANNON.Vec3(spawn.x, groundY + 1.85, spawn.z),
       linearDamping: 0.14,
       angularDamping: 0.2,
       allowSleep: true,
@@ -1878,7 +2420,7 @@ export class DestructiblesManager {
     const grabbableEntity: GrabbableEntity = {
       id: `tower_${towerStyle}_${seedIndex}`,
       kind: 'house_chunk',
-      label: isLifeguard ? 'Lifeguard Tower' : 'Coastal Pergola',
+      label: isSkiHut ? 'Alpine Ski Hut' : isLifeguard ? 'Lifeguard Tower' : 'Coastal Pergola',
       body: proxyBody,
       mesh: chunkMesh,
       mass: 1650,
@@ -1913,7 +2455,7 @@ export class DestructiblesManager {
       proxyBody,
       chunkMesh,
       grabbableEntity,
-      basePos: new THREE.Vector3(spawn.x, isLifeguard ? 0 : 0.1, spawn.z),
+      basePos: new THREE.Vector3(spawn.x, groundY + baseOffsetY, spawn.z),
     };
 
     grabbableEntity.onGrabStart = () => {
@@ -2219,6 +2761,33 @@ export class DestructiblesManager {
       );
       coastalVent.position.set(w * 0.28, roofBaseY + 0.75 * scale, d * 0.18);
       chunk.add(coastalVent);
+    } else if (this.isAlpine) {
+      const snowMat = flatMat(0xf8fafc, 0.78);
+      const stoneMat = flatMat(0x475569, 0.92);
+      const roofH = 3.2 * scale;
+      const halfSpanX = w / 2 + 0.55;
+      const slopeL = Math.hypot(halfSpanX, roofH);
+      const slopeA = Math.atan2(roofH, halfSpanX);
+      for (const side of [-1, 1]) {
+        const sGrp = new THREE.Group();
+        sGrp.position.set(side * (halfSpanX / 2), roofBaseY + roofH / 2, 0);
+        sGrp.rotation.z = -side * slopeA;
+        sGrp.add(new THREE.Mesh(new THREE.BoxGeometry(slopeL + 0.2, 0.18, d + 0.7), roofMat));
+        const snowSlab = new THREE.Mesh(
+          new THREE.BoxGeometry(slopeL + 0.25, 0.22, d + 0.76),
+          snowMat
+        );
+        snowSlab.position.y = 0.18;
+        sGrp.add(snowSlab);
+        chunk.add(sGrp);
+      }
+      const chimney = new THREE.Mesh(
+        new THREE.BoxGeometry(1.0 * scale, 2.3 * scale, 1.0 * scale),
+        stoneMat
+      );
+      chimney.position.set(w * 0.28, roofBaseY + 1.45 * scale, d * 0.14);
+      chimney.rotation.z = 0.14;
+      chunk.add(chimney);
     } else {
       if (hasGable) {
         const roofH = 2.5 * scale;
@@ -2294,12 +2863,13 @@ export class DestructiblesManager {
     this.revealHouseInterior(record);
     this.destroyedCount++;
 
+    const groundY = this.getTerrainHeightAt(record.spawn.x, record.spawn.z);
     // Replace tall house collider with a low floor slab so revealed living room & occupants are accessible
     this.world.removeBody(record.body);
     const rubbleBody = new CANNON.Body({
       mass: 0,
       shape: new CANNON.Box(new CANNON.Vec3(record.width * 0.46, 0.1, record.depth * 0.46)),
-      position: new CANNON.Vec3(record.spawn.x, 0.08, record.spawn.z),
+      position: new CANNON.Vec3(record.spawn.x, groundY + 0.08, record.spawn.z),
       collisionFilterGroup: COLLISION_GROUPS.STATIC,
       collisionFilterMask: -1,
     });
@@ -2310,7 +2880,7 @@ export class DestructiblesManager {
     // Burst 11 colorful wall/roof/brick physics chunks + 22 billowing dust clouds!
     this.spawnHouseDebris(record, impactDir, 11, 22);
 
-    const housePos = new THREE.Vector3(record.spawn.x, 2.2, record.spawn.z);
+    const housePos = new THREE.Vector3(record.spawn.x, groundY + 2.2, record.spawn.z);
     this.callbacks.onCrashImpact?.('house', 1.0);
     this.callbacks.onHouseDamaged?.(record.houseIndex, housePos, true, causedByPlayer);
     this.callbacks.onDestroyed?.('house', housePos, record.houseIndex, causedByPlayer);
@@ -2361,7 +2931,8 @@ export class DestructiblesManager {
     this.world.removeBody(record.body);
     record.mesh.visible = false;
 
-    const pos = new THREE.Vector3(record.spawn.x, 0.55, record.spawn.z);
+    const groundY = this.getTerrainHeightAt(record.spawn.x, record.spawn.z);
+    const pos = new THREE.Vector3(record.spawn.x, groundY + 0.55, record.spawn.z);
     const tangentX = Math.cos(record.spawn.yaw);
     const tangentZ = -Math.sin(record.spawn.yaw);
     const length = record.spawn.width ?? 6.8;
@@ -2371,7 +2942,7 @@ export class DestructiblesManager {
       const offset = ((i + 0.5) / 4 - 0.5) * length * 0.85;
       const cPos = new THREE.Vector3(
         pos.x + tangentX * offset,
-        0.55 + Math.random() * 0.35,
+        groundY + 0.55 + Math.random() * 0.35,
         pos.z + tangentZ * offset
       );
       const speedBoost = Math.min(11, Math.max(4.5, impactSpeed * 0.72));
@@ -2380,12 +2951,18 @@ export class DestructiblesManager {
         3.4 + Math.random() * 3.2,
         impactDir.z * speedBoost + (Math.random() - 0.5) * 4.2
       );
-      const plankColor = this.isBayside && i === 3 ? 0x4ecdc4 : 0xf7f4eb;
+      const plankColor = this.isAlpine
+        ? i === 3
+          ? 0xf8fafc
+          : 0x6b4423
+        : this.isBayside && i === 3
+          ? 0x4ecdc4
+          : 0xf7f4eb;
       this.spawnDebrisChunk(cPos, cVel, plankColor, 1.15, 0.6, 0.7);
     }
 
-    // Wood splinters
-    this.spawnParticles(pos, 7, 0xf3e8d2, 5.2, 4.2, 0.75, 1.1);
+    // Wood splinters (+ crisp snow puff in Alpine)
+    this.spawnParticles(pos, 7, this.isAlpine ? 0xeef6ff : 0xf3e8d2, 5.2, 4.2, 0.75, 1.1);
 
     const intensity = THREE.MathUtils.clamp(impactSpeed / 12, 0.35, 1.0);
     this.callbacks.onCrashImpact?.('wood', intensity);
@@ -2488,7 +3065,8 @@ export class DestructiblesManager {
     this.grabbableDebris.push(lampEntity);
 
     // Bright electric spark burst at the snap point!
-    const snapPos = new THREE.Vector3(record.spawn.x, 0.75, record.spawn.z);
+    const groundY = this.getTerrainHeightAt(record.spawn.x, record.spawn.z);
+    const snapPos = new THREE.Vector3(record.spawn.x, groundY + 0.75, record.spawn.z);
     this.spawnParticles(snapPos, 12, 0xffea70, 7.5, 5.2, 0.6, 0.85, -16, 0xffaa00);
 
     const intensity = THREE.MathUtils.clamp(impactSpeed / 12, 0.45, 1.0);
@@ -2550,7 +3128,12 @@ export class DestructiblesManager {
     const treeEntity: GrabbableEntity = {
       id: `fallen_tree_${this.nextTreeEntityId++}`,
       kind: 'debris',
-      label: record.spawn.treeVariant === 'palm' ? 'Fallen Palm Tree' : 'Fallen Tree',
+      label:
+        record.spawn.treeVariant === 'palm'
+          ? 'Fallen Palm Tree'
+          : this.isAlpine && record.spawn.treeVariant === 'pine'
+            ? 'Snowy Pine Tree'
+            : 'Fallen Tree',
       body: dynBody,
       mesh: record.upperGroup,
       mass: 52,
@@ -2587,10 +3170,14 @@ export class DestructiblesManager {
       }
     }
 
-    // Burst 8 colorful foliage leaf chunks + 5 wood splinter chunks
-    const canopyOrigin = new THREE.Vector3(record.spawn.x, 3.1, record.spawn.z);
+    // Burst 8 colorful foliage leaf chunks + 5 wood splinter chunks (+ snow puff in Alpine)
+    const groundY = this.getTerrainHeightAt(record.spawn.x, record.spawn.z);
+    const canopyOrigin = new THREE.Vector3(record.spawn.x, groundY + 3.1, record.spawn.z);
     this.spawnParticles(canopyOrigin, 8, record.canopyColor, 6.2, 5.4, 1.35, 1.8, -8.5);
-    const stumpPos = new THREE.Vector3(record.spawn.x, 0.7, record.spawn.z);
+    if (this.isAlpine) {
+      this.spawnParticles(canopyOrigin, 6, 0xf8fafc, 5.8, 4.8, 1.25, 1.5, -9.5);
+    }
+    const stumpPos = new THREE.Vector3(record.spawn.x, groundY + 0.7, record.spawn.z);
     this.spawnParticles(stumpPos, 5, 0x9c6644, 4.5, 3.8, 0.8, 1.0, -14);
 
     const intensity = THREE.MathUtils.clamp(impactSpeed / 13, 0.5, 1.0);
@@ -2705,9 +3292,10 @@ export class DestructiblesManager {
       uprootedByArm ? 12 : 18
     );
 
+    const groundY = this.getTerrainHeightAt(record.spawn.x, record.spawn.z);
     const pos = new THREE.Vector3(
       record.spawn.x,
-      record.towerStyle === 'lifeguard' ? 2.4 : 1.6,
+      groundY + (record.towerStyle === 'lifeguard' || record.towerStyle === 'ski_hut' ? 2.4 : 1.6),
       record.spawn.z
     );
     this.callbacks.onCrashImpact?.('house', 0.9);
@@ -2722,11 +3310,15 @@ export class DestructiblesManager {
     particleCount: number
   ): void {
     const isLifeguard = record.towerStyle === 'lifeguard';
-    const palette = isLifeguard
-      ? [0xc89563, 0x9e6f45, 0xef4444, 0xf8fafc, 0x38bdf8, 0xef4444] // timber stilts, red/white roof & buoy!
-      : [0xfaf8f2, 0xc89563, record.accentColor, 0xe6d5b8, 0x38b000]; // white posts, cedar slats, canopy, planters
+    const isSkiHut = record.towerStyle === 'ski_hut';
+    const groundY = this.getTerrainHeightAt(record.spawn.x, record.spawn.z);
+    const palette = isSkiHut
+      ? [0x6b4423, 0x452b1a, record.accentColor, 0xf8fafc, 0x2563eb, 0x64748b]
+      : isLifeguard
+        ? [0xc89563, 0x9e6f45, 0xef4444, 0xf8fafc, 0x38bdf8, 0xef4444] // timber stilts, red/white roof & buoy!
+        : [0xfaf8f2, 0xc89563, record.accentColor, 0xe6d5b8, 0x38b000]; // white posts, cedar slats, canopy, planters
 
-    const maxY = isLifeguard ? 4.8 : 3.2;
+    const maxY = isLifeguard || isSkiHut ? 4.8 : 3.2;
     const speedBoost = Math.min(11, Math.max(4.0, impactSpeed * 0.65));
 
     for (let i = 0; i < chunkCount; i++) {
@@ -2734,7 +3326,7 @@ export class DestructiblesManager {
       const rad = 0.6 + Math.random() * 1.8;
       const pos = new THREE.Vector3(
         record.spawn.x + Math.cos(angle) * rad,
-        0.6 + Math.random() * maxY,
+        groundY + 0.6 + Math.random() * maxY,
         record.spawn.z + Math.sin(angle) * rad
       );
       const outSpd = 3.2 + Math.random() * 5.2;
@@ -2755,11 +3347,15 @@ export class DestructiblesManager {
       );
     }
 
-    const dustOrigin = new THREE.Vector3(record.spawn.x, isLifeguard ? 2.6 : 1.6, record.spawn.z);
+    const dustOrigin = new THREE.Vector3(
+      record.spawn.x,
+      groundY + (isLifeguard || isSkiHut ? 2.6 : 1.6),
+      record.spawn.z
+    );
     this.spawnParticles(
       dustOrigin,
       particleCount,
-      isLifeguard ? 0xf3e4c8 : 0xe9dfd0,
+      isSkiHut ? 0xeef6ff : isLifeguard ? 0xf3e4c8 : 0xe9dfd0,
       6.4,
       4.4,
       1.6,
@@ -2930,13 +3526,16 @@ export class DestructiblesManager {
     chunkCount: number,
     dustCount: number
   ): void {
-    const palette = [house.wallColor, house.roofColor, 0x9e5b40, 0xd9d9d9, 0xf8f9fa];
+    const groundY = this.getTerrainHeightAt(house.spawn.x, house.spawn.z);
+    const palette = this.isAlpine
+      ? [house.wallColor, house.roofColor, 0xf8fafc, 0x64748b, 0x452b1a]
+      : [house.wallColor, house.roofColor, 0x9e5b40, 0xd9d9d9, 0xf8f9fa];
     for (let i = 0; i < chunkCount; i++) {
       const angle = Math.random() * Math.PI * 2;
       const rad = 1.5 + Math.random() * (Math.max(house.width, house.depth) * 0.45);
       const pos = new THREE.Vector3(
         house.spawn.x + Math.cos(angle) * rad,
-        1.2 + Math.random() * (house.height * 0.8),
+        groundY + 1.2 + Math.random() * (house.height * 0.8),
         house.spawn.z + Math.sin(angle) * rad
       );
       const outSpd = 3.5 + Math.random() * 6.5;
@@ -2956,9 +3555,18 @@ export class DestructiblesManager {
       );
     }
 
-    // Billowing dust cloud + brick splinters
-    const dustOrigin = new THREE.Vector3(house.spawn.x, 2.2, house.spawn.z);
-    this.spawnParticles(dustOrigin, dustCount, 0xe8dfd1, 7.2, 4.2, 2.4, 1.9, -2.5);
+    // Billowing dust / snow cloud + splinters
+    const dustOrigin = new THREE.Vector3(house.spawn.x, groundY + 2.2, house.spawn.z);
+    this.spawnParticles(
+      dustOrigin,
+      dustCount,
+      this.isAlpine ? 0xeef6ff : 0xe8dfd1,
+      7.2,
+      4.2,
+      2.4,
+      1.9,
+      -2.5
+    );
   }
 
   public update(dt: number): void {
@@ -3020,7 +3628,7 @@ export class DestructiblesManager {
         const amp = h.shakeIntensity * decay;
         h.root.position.set(
           h.basePos.x + (Math.random() - 0.5) * 2 * amp,
-          0,
+          h.basePos.y,
           h.basePos.z + (Math.random() - 0.5) * 2 * amp
         );
         if (h.shakeTimer === 0) {
@@ -3183,8 +3791,9 @@ export class DestructiblesManager {
       this.tmpVec.copy(p.vel).multiplyScalar(clampedDt);
       p.pos.add(this.tmpVec);
 
-      if (p.pos.y < 0.08) {
-        p.pos.y = 0.08;
+      const floorY = this.getTerrainHeightAt(p.pos.x, p.pos.z) + 0.08;
+      if (p.pos.y < floorY) {
+        p.pos.y = floorY;
         p.vel.y = -p.vel.y * 0.3;
         p.vel.x *= 0.72;
         p.vel.z *= 0.72;

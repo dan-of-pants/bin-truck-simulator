@@ -999,6 +999,78 @@ const HUD_CSS = `
   display: inline-flex;
 }
 
+/* Alpine Ski Lift Ride Banner */
+.bts-skilift-banner {
+  display: none;
+  pointer-events: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 9px 20px;
+  border-radius: 999px;
+  border: 3px solid #1b1f2a;
+  background: linear-gradient(90deg, #0284c7 0%, #38bdf8 48%, #facc15 100%);
+  color: #0f172a;
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  text-align: center;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.72);
+  white-space: nowrap;
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 18px rgba(56, 189, 248, 0.85);
+  animation: bts-skilift-glow 0.9s ease-in-out infinite;
+}
+
+.bts-skilift-banner.visible {
+  display: inline-flex;
+}
+
+@keyframes bts-skilift-glow {
+  0%, 100% {
+    box-shadow: 4px 4px 0 #1b1f2a, 0 0 14px rgba(56, 189, 248, 0.75);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 4px 4px 0 #1b1f2a, 0 0 24px rgba(250, 204, 21, 0.95);
+    transform: scale(1.03);
+  }
+}
+
+/* Alpine Black Ice Slippery Pill */
+.bts-ice-banner {
+  display: none;
+  pointer-events: none;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 7px 17px;
+  border-radius: 999px;
+  border: 3px solid #0284c7;
+  background: linear-gradient(135deg, #e0f2fe 0%, #bae6fd 52%, #7dd3fc 100%);
+  color: #0c4a6e;
+  font-size: 13.5px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  text-align: center;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.9);
+  white-space: nowrap;
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 16px rgba(125, 211, 252, 0.92);
+  animation: bts-ice-shimmer 0.75s ease-in-out infinite;
+}
+
+.bts-ice-banner.visible {
+  display: inline-flex;
+}
+
+@keyframes bts-ice-shimmer {
+  0%, 100% {
+    box-shadow: 4px 4px 0 #1b1f2a, 0 0 12px rgba(125, 211, 252, 0.78);
+  }
+  50% {
+    box-shadow: 4px 4px 0 #1b1f2a, 0 0 22px rgba(224, 242, 254, 1);
+  }
+}
+
 @keyframes bts-blackhole-flash {
   0%, 100% {
     background: linear-gradient(90deg, #581c87 0%, #9333ea 50%, #dc2626 100%);
@@ -1651,6 +1723,29 @@ const HUD_CSS = `
   font-size: 13.5px;
 }
 
+.bts-context-prompt.mode-ski-patrol {
+  background: linear-gradient(135deg, #ef4444 0%, #dc2626 52%, #f8fafc 100%);
+  color: #ffffff;
+  text-shadow: 1.5px 1.5px 0 #1b1f2a;
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 16px rgba(239, 68, 68, 0.75);
+  animation: bts-pulse-prompt 1.05s ease-in-out infinite;
+}
+
+.bts-context-prompt.mode-summit-lodge {
+  background: linear-gradient(135deg, #38bdf8 0%, #0ea5e9 45%, #fde047 100%);
+  color: #0f172a;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.7);
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 16px rgba(56, 189, 248, 0.8);
+  animation: bts-pulse-prompt 1.05s ease-in-out infinite;
+}
+
+.bts-context-prompt.mode-chalet-shuttle {
+  background: linear-gradient(135deg, #f59e0b 0%, #fbbf24 55%, #fde68a 100%);
+  color: #451a03;
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 16px rgba(245, 158, 11, 0.78);
+  animation: bts-pulse-prompt 1.05s ease-in-out infinite;
+}
+
 .bts-context-prompt.mode-yeet {
   background: #fb923c;
   color: #1b1f2a;
@@ -1924,6 +2019,14 @@ const HUD_CSS = `
 
 .bts-manifest-item.kind-taxi {
   color: #fde047;
+}
+
+.bts-manifest-item.kind-stranded-skiers {
+  color: #fca5a5;
+}
+
+.bts-manifest-item.kind-vip-skiers {
+  color: #67e8f9;
 }
 
 .bts-manifest-warn {
@@ -3207,6 +3310,33 @@ const HUD_CSS = `
   line-height: 1.25;
 }
 
+.bts-neighborhood-card.locked {
+  cursor: not-allowed;
+  background: #e2e8f0;
+  border-color: #64748b;
+  color: #64748b;
+  opacity: 0.82;
+  box-shadow: 2px 2px 0 #475569;
+}
+
+.bts-neighborhood-card.locked .bts-neighborhood-active-tag {
+  background: #94a3b8;
+  border-color: #475569;
+  color: #f8fafc;
+}
+
+.bts-neighborhood-lock-note {
+  display: none;
+  margin-top: 3px;
+  font-size: 11px;
+  font-weight: 900;
+  color: #9a3412;
+}
+
+.bts-neighborhood-lock-note.visible {
+  display: block;
+}
+
 /* Crisp High-Contrast Gamepad / Keyboard Modal Focus Ring */
 .bts-gp-focus {
   outline: 4px solid #facc15 !important;
@@ -3254,6 +3384,8 @@ export class HudOverlay {
   // Top-center elements
   private readonly audioBannerEl: HTMLDivElement;
   private readonly drivingBannerEl: HTMLDivElement;
+  private readonly skiLiftBannerEl: HTMLDivElement;
+  private readonly iceBannerEl: HTMLDivElement;
   private readonly blackHoleBannerEl: HTMLDivElement;
   private readonly witnessBannerEl: HTMLDivElement;
   private readonly policeBannerEl: HTMLDivElement;
@@ -3356,7 +3488,7 @@ export class HudOverlay {
   private readonly shopNeighborhoodSectionEl: HTMLDivElement;
   private readonly shopNeighborhoodBtns = new Map<
     NeighborhoodId,
-    { btn: HTMLButtonElement; activeTag: HTMLSpanElement }
+    { btn: HTMLButtonElement; activeTag: HTMLSpanElement; lockNoteEl: HTMLDivElement }
   >();
   private readonly shopMainMenuBtn: HTMLButtonElement;
   private readonly shopNextShiftBtn: HTMLButtonElement;
@@ -3443,6 +3575,8 @@ export class HudOverlay {
   private lastShopModalSig = '';
   private lastPauseModalSig = '';
   private lastDrivingBannerSig = '';
+  private lastRidingSkiLift = false;
+  private lastOnIce = false;
   private lastGamepadConnected: boolean | null = null;
   private lastMechUnlocked: boolean | null = null;
   private lastDrivingBorrowedCar: boolean | null = null;
@@ -3656,6 +3790,15 @@ export class HudOverlay {
     this.drivingBannerEl = document.createElement('div');
     this.drivingBannerEl.className = 'bts-driving-banner';
 
+    this.skiLiftBannerEl = document.createElement('div');
+    this.skiLiftBannerEl.className = 'bts-skilift-banner';
+    this.skiLiftBannerEl.textContent =
+      '🚡 RIDING SKI LIFT TO SUMMIT! [Q] / [E] Release Early';
+
+    this.iceBannerEl = document.createElement('div');
+    this.iceBannerEl.className = 'bts-ice-banner';
+    this.iceBannerEl.textContent = '❄️ BLACK ICE — SLIPPERY!';
+
     this.blackHoleBannerEl = document.createElement('div');
     this.blackHoleBannerEl.className = 'bts-blackhole-banner';
 
@@ -3705,6 +3848,8 @@ export class HudOverlay {
     topCenter.append(
       this.audioBannerEl,
       this.drivingBannerEl,
+      this.skiLiftBannerEl,
+      this.iceBannerEl,
       this.blackHoleBannerEl,
       this.witnessBannerEl,
       this.policeBannerEl,
@@ -4223,10 +4368,17 @@ export class HudOverlay {
       subEl.className = 'bts-neighborhood-sub';
       subEl.textContent = def.subtitle;
 
-      info.append(nameRow, subEl);
+      const lockNoteEl = document.createElement('div');
+      lockNoteEl.className = 'bts-neighborhood-lock-note';
+      lockNoteEl.textContent =
+        def.id === 'alpine'
+          ? 'Clear 100% of Bayside bins to unlock'
+          : 'Clear 100% of Sunnyvale bins to unlock';
+
+      info.append(nameRow, subEl, lockNoteEl);
       btn.append(badge, info);
       neighborhoodGrid.appendChild(btn);
-      this.shopNeighborhoodBtns.set(def.id, { btn, activeTag });
+      this.shopNeighborhoodBtns.set(def.id, { btn, activeTag, lockNoteEl });
     }
 
     this.shopNeighborhoodSectionEl.append(neighborhoodHeading, neighborhoodGrid);
@@ -4826,6 +4978,19 @@ export class HudOverlay {
       }
     }
 
+    // Alpine Ski Lift Ride & Black Ice top-center banners
+    const ridingSkiLift = Boolean(state.ridingSkiLift);
+    if (ridingSkiLift !== this.lastRidingSkiLift) {
+      this.lastRidingSkiLift = ridingSkiLift;
+      this.skiLiftBannerEl.classList.toggle('visible', ridingSkiLift);
+    }
+
+    const onIce = Boolean(state.onIce);
+    if (onIce !== this.lastOnIce) {
+      this.lastOnIce = onIce;
+      this.iceBannerEl.classList.toggle('visible', onIce);
+    }
+
     // Witness Calling Council Alert Pill
     const witnessCount = Math.max(0, Math.round(state.witnessCallingCount));
     const witnessSig = witnessCount > 0 ? `1:${witnessCount}` : '0';
@@ -5394,6 +5559,49 @@ export class HudOverlay {
       ctx.stroke();
     }
 
+    // 1c. Alpine Ski Resort Mountain Slope Band (x > alpineSlopeX)
+    if (
+      minimap.alpineSlopeX !== undefined &&
+      Number.isFinite(minimap.alpineSlopeX)
+    ) {
+      const slopeMapX = toMapX(minimap.alpineSlopeX);
+      const slopeW = Math.max(0, size - slopeMapX);
+
+      // Subtle snow-dusted alpine village tint on left + frosty mountain slope on right
+      ctx.fillStyle = 'rgba(224, 242, 254, 0.14)';
+      ctx.fillRect(0, 0, Math.max(0, slopeMapX), size);
+
+      const slopeGrad = ctx.createLinearGradient(slopeMapX, 0, size, 0);
+      slopeGrad.addColorStop(0, '#bae6fd');
+      slopeGrad.addColorStop(0.45, '#e0f2fe');
+      slopeGrad.addColorStop(1, '#f8fafc');
+      ctx.fillStyle = slopeGrad;
+      ctx.fillRect(slopeMapX, 0, slopeW, size);
+
+      // Subtle diagonal ski-run lines clipped to mountain slope
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(slopeMapX, 0, slopeW, size);
+      ctx.clip();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.38)';
+      ctx.lineWidth = 1.1;
+      for (let d = -size; d < size + slopeW; d += 14) {
+        ctx.beginPath();
+        ctx.moveTo(slopeMapX + d, 0);
+        ctx.lineTo(slopeMapX + d - 28, size);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Crisp frosty snow-line border
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(slopeMapX, 0);
+      ctx.lineTo(slopeMapX, size);
+      ctx.stroke();
+    }
+
     // Subtle radar grid
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
     ctx.lineWidth = 1;
@@ -5685,6 +5893,170 @@ export class HudOverlay {
       }
     }
 
+    // 3g. Alpine Ski Lift Cable Line (dashed yellow/red cable from lift base up to summit)
+    if (
+      minimap.skiLiftBaseX !== undefined &&
+      minimap.skiLiftBaseZ !== undefined &&
+      minimap.summitLodgeX !== undefined &&
+      Number.isFinite(minimap.skiLiftBaseX) &&
+      Number.isFinite(minimap.skiLiftBaseZ) &&
+      Number.isFinite(minimap.summitLodgeX)
+    ) {
+      const lx1 = toMapX(minimap.skiLiftBaseX);
+      const ly1 = toMapY(minimap.skiLiftBaseZ);
+      const lx2 = toMapX(minimap.summitLodgeX);
+      const ly2 = toMapY(
+        minimap.summitLodgeZ !== undefined && Number.isFinite(minimap.summitLodgeZ)
+          ? minimap.summitLodgeZ
+          : minimap.skiLiftBaseZ,
+      );
+      ctx.save();
+      ctx.strokeStyle = '#dc2626';
+      ctx.lineWidth = 2.6;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(lx1, ly1);
+      ctx.lineTo(lx2, ly2);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(lx1, ly1);
+      ctx.lineTo(lx2, ly2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 3h. Alpine Ski Patrol First Aid (red/white +)
+    if (
+      minimap.skiPatrolX !== undefined &&
+      minimap.skiPatrolZ !== undefined &&
+      Number.isFinite(minimap.skiPatrolX) &&
+      Number.isFinite(minimap.skiPatrolZ)
+    ) {
+      const spX = toMapX(minimap.skiPatrolX);
+      const spY = toMapY(minimap.skiPatrolZ);
+      ctx.save();
+      ctx.translate(spX, spY);
+      ctx.beginPath();
+      ctx.arc(0, 0, 8.4 + pulse * 2.2, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(239, 68, 68, ${(0.24 + pulse * 0.2).toFixed(2)})`;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, 7.2, 0, Math.PI * 2);
+      ctx.fillStyle = '#dc2626';
+      ctx.fill();
+      ctx.lineWidth = 1.7;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-1.5, -4.2, 3, 8.4);
+      ctx.fillRect(-4.2, -1.5, 8.4, 3);
+      ctx.restore();
+    }
+
+    // 3i. Alpine Summit Après-Ski Lodge (gold/cyan 🏔)
+    if (
+      minimap.summitLodgeX !== undefined &&
+      minimap.summitLodgeZ !== undefined &&
+      Number.isFinite(minimap.summitLodgeX) &&
+      Number.isFinite(minimap.summitLodgeZ)
+    ) {
+      const slX = toMapX(minimap.summitLodgeX);
+      const slY = toMapY(minimap.summitLodgeZ);
+      ctx.save();
+      ctx.translate(slX, slY);
+      ctx.beginPath();
+      ctx.arc(0, 0, 8.6 + pulse * 2.2, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(56, 189, 248, ${(0.28 + pulse * 0.22).toFixed(2)})`;
+      ctx.fill();
+
+      const grad = ctx.createLinearGradient(-7, -7, 7, 7);
+      grad.addColorStop(0, '#fde047');
+      grad.addColorStop(1, '#38bdf8');
+      ctx.beginPath();
+      ctx.arc(0, 0, 7.4, 0, Math.PI * 2);
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = '#1b1f2a';
+      ctx.stroke();
+
+      ctx.font = '900 8.5px "Segoe UI Emoji", "Trebuchet MS", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#0f172a';
+      ctx.fillText('🏔', 0, 0.5);
+      ctx.restore();
+    }
+
+    // 3j. Alpine Village Hot Choc Chalet (warm amber ☕)
+    if (
+      minimap.chaletShuttleX !== undefined &&
+      minimap.chaletShuttleZ !== undefined &&
+      Number.isFinite(minimap.chaletShuttleX) &&
+      Number.isFinite(minimap.chaletShuttleZ)
+    ) {
+      const chX = toMapX(minimap.chaletShuttleX);
+      const chY = toMapY(minimap.chaletShuttleZ);
+      ctx.save();
+      ctx.translate(chX, chY);
+      ctx.beginPath();
+      ctx.arc(0, 0, 8.4 + pulse * 2.0, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(245, 158, 11, ${(0.26 + pulse * 0.2).toFixed(2)})`;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, 7.2, 0, Math.PI * 2);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = '#fef3c7';
+      ctx.stroke();
+
+      ctx.font = '900 8.5px "Segoe UI Emoji", "Trebuchet MS", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#1b1f2a';
+      ctx.fillText('☕', 0, 0.5);
+      ctx.restore();
+    }
+
+    // 3k. Alpine Ski Lift Base (bright yellow/red 🚡)
+    if (
+      minimap.skiLiftBaseX !== undefined &&
+      minimap.skiLiftBaseZ !== undefined &&
+      Number.isFinite(minimap.skiLiftBaseX) &&
+      Number.isFinite(minimap.skiLiftBaseZ)
+    ) {
+      const lbX = toMapX(minimap.skiLiftBaseX);
+      const lbY = toMapY(minimap.skiLiftBaseZ);
+      ctx.save();
+      ctx.translate(lbX, lbY);
+      ctx.beginPath();
+      ctx.arc(0, 0, 8.4 + pulse * 2.0, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(250, 204, 21, ${(0.28 + pulse * 0.22).toFixed(2)})`;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, 7.2, 0, Math.PI * 2);
+      ctx.fillStyle = '#facc15';
+      ctx.fill();
+      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = '#dc2626';
+      ctx.stroke();
+
+      ctx.font = '900 8.5px "Segoe UI Emoji", "Trebuchet MS", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#1b1f2a';
+      ctx.fillText('🚡', 0, 0.5);
+      ctx.restore();
+    }
+
     // 4. Wheelie bins (emptied faded, remaining bright orange)
     for (const bin of minimap.bins) {
       const bx = toMapX(bin.x);
@@ -5752,6 +6124,37 @@ export class HudOverlay {
           ctx.fill();
           ctx.lineWidth = 1.4;
           ctx.strokeStyle = '#1b1f2a';
+          ctx.stroke();
+        } else if (pax.kind === 'stranded_skier') {
+          // Bright red-white pulsing stranded skier rescue dot
+          ctx.beginPath();
+          ctx.arc(px, py, 5.2 + paxPulse * 2.6, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(239, 68, 68, ${(0.32 + paxPulse * 0.3).toFixed(2)})`;
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(px, py, 3.4 + paxPulse * 0.6, 0, Math.PI * 2);
+          ctx.fillStyle = paxPulse > 0.5 ? '#ef4444' : '#ffffff';
+          ctx.fill();
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = paxPulse > 0.5 ? '#ffffff' : '#dc2626';
+          ctx.stroke();
+        } else if (pax.kind === 'vip_skier') {
+          // Sparkling gold/cyan pulsing VIP skier dot
+          ctx.beginPath();
+          ctx.arc(px, py, 5.2 + paxPulse * 2.5, 0, Math.PI * 2);
+          ctx.fillStyle =
+            paxPulse > 0.5
+              ? `rgba(250, 204, 21, ${(0.34 + paxPulse * 0.26).toFixed(2)})`
+              : `rgba(34, 211, 238, ${(0.34 + (1 - paxPulse) * 0.26).toFixed(2)})`;
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(px, py, 3.4 + paxPulse * 0.5, 0, Math.PI * 2);
+          ctx.fillStyle = paxPulse > 0.5 ? '#fde047' : '#22d3ee';
+          ctx.fill();
+          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = paxPulse > 0.5 ? '#06b6d4' : '#facc15';
           ctx.stroke();
         } else {
           // Pulsing red/white dot for hospital patient
@@ -5984,6 +6387,57 @@ export class HudOverlay {
       }
     }
 
+    // 1c. Alpine Ski Resort Mountain Slope Band (x > alpineSlopeX)
+    if (
+      minimap.alpineSlopeX !== undefined &&
+      Number.isFinite(minimap.alpineSlopeX)
+    ) {
+      const slopeX = toMapX(minimap.alpineSlopeX);
+      const slopeW = Math.max(0, width - slopeX);
+
+      // Subtle frosty village snow dusting on left
+      ctx.fillStyle = 'rgba(224, 242, 254, 0.14)';
+      ctx.fillRect(0, 0, Math.max(0, slopeX), height);
+
+      const slopeGrad = ctx.createLinearGradient(slopeX, 0, width, 0);
+      slopeGrad.addColorStop(0, '#bae6fd');
+      slopeGrad.addColorStop(0.4, '#e0f2fe');
+      slopeGrad.addColorStop(1, '#f8fafc');
+      ctx.fillStyle = slopeGrad;
+      ctx.fillRect(slopeX, 0, slopeW, height);
+
+      // Subtle diagonal ski-run lines clipped to mountain slope
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(slopeX, 0, slopeW, height);
+      ctx.clip();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.36)';
+      ctx.lineWidth = 1.4;
+      for (let d = -height; d < height + slopeW; d += 22) {
+        ctx.beginPath();
+        ctx.moveTo(slopeX + d, 0);
+        ctx.lineTo(slopeX + d - 58, height);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Crisp frosty snowline edge
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(slopeX, 0);
+      ctx.lineTo(slopeX, height);
+      ctx.stroke();
+
+      ctx.font = '900 10px "Trebuchet MS", sans-serif';
+      ctx.fillStyle = 'rgba(12, 74, 110, 0.72)';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      if (slopeW > 54) {
+        ctx.fillText('SKI SLOPES', slopeX + slopeW * 0.5, height - 18);
+      }
+    }
+
     // 2. Full Road Network
     ctx.lineCap = 'round';
     for (const seg of minimap.roadSegments) {
@@ -6191,11 +6645,140 @@ export class HudOverlay {
       }
     }
 
-    // 5. Active Side Job Markers (👧 / 🏥 / 🛟 / 🚕)
+    // 4b. Alpine Ski Lift Cable Line + Landmark Pins
+    if (
+      minimap.skiLiftBaseX !== undefined &&
+      minimap.skiLiftBaseZ !== undefined &&
+      minimap.summitLodgeX !== undefined &&
+      Number.isFinite(minimap.skiLiftBaseX) &&
+      Number.isFinite(minimap.skiLiftBaseZ) &&
+      Number.isFinite(minimap.summitLodgeX)
+    ) {
+      const lx1 = toMapX(minimap.skiLiftBaseX);
+      const ly1 = toMapY(minimap.skiLiftBaseZ);
+      const lx2 = toMapX(minimap.summitLodgeX);
+      const ly2 = toMapY(
+        minimap.summitLodgeZ !== undefined && Number.isFinite(minimap.summitLodgeZ)
+          ? minimap.summitLodgeZ
+          : minimap.skiLiftBaseZ,
+      );
+      ctx.save();
+      ctx.strokeStyle = '#dc2626';
+      ctx.lineWidth = 4;
+      ctx.setLineDash([7, 5]);
+      ctx.beginPath();
+      ctx.moveTo(lx1, ly1);
+      ctx.lineTo(lx2, ly2);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(lx1, ly1);
+      ctx.lineTo(lx2, ly2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    drawPin(
+      minimap.skiPatrolX,
+      minimap.skiPatrolZ,
+      '⛑',
+      'SKI PATROL',
+      '#dc2626',
+      '#ffffff',
+      '#ffffff',
+      'rgba(239, 68, 68, 0.36)',
+    );
+    drawPin(
+      minimap.summitLodgeX,
+      minimap.summitLodgeZ,
+      '🏔',
+      'SUMMIT',
+      '#0ea5e9',
+      '#fde047',
+      '#ffffff',
+      'rgba(56, 189, 248, 0.4)',
+    );
+    drawPin(
+      minimap.chaletShuttleX,
+      minimap.chaletShuttleZ,
+      '☕',
+      'CHALET',
+      '#d97706',
+      '#fef3c7',
+      '#ffffff',
+      'rgba(245, 158, 11, 0.36)',
+    );
+    drawPin(
+      minimap.skiLiftBaseX,
+      minimap.skiLiftBaseZ,
+      '🚡',
+      'SKI LIFT',
+      '#facc15',
+      '#dc2626',
+      '#1b1f2a',
+      'rgba(250, 204, 21, 0.4)',
+    );
+
+    // 5. Active Side Job Markers (👧 / 🏥 / 🛟 / 🚕 / ⛷️ / ☕)
     if (minimap.passengers && minimap.passengers.length > 0) {
+      const paxPulse = 0.5 + 0.5 * Math.sin(nowMs * 0.01);
       for (const pax of minimap.passengers) {
         const px = toMapX(pax.x);
         const py = toMapY(pax.z);
+
+        if (pax.kind === 'stranded_skier') {
+          ctx.save();
+          ctx.translate(px, py);
+          ctx.beginPath();
+          ctx.arc(0, 0, 10.5 + paxPulse * 3.2, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(239, 68, 68, ${(0.3 + paxPulse * 0.32).toFixed(2)})`;
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(0, 0, 7.2 + paxPulse * 0.8, 0, Math.PI * 2);
+          ctx.fillStyle = paxPulse > 0.5 ? '#ef4444' : '#ffffff';
+          ctx.fill();
+          ctx.lineWidth = 2.2;
+          ctx.strokeStyle = paxPulse > 0.5 ? '#ffffff' : '#dc2626';
+          ctx.stroke();
+
+          ctx.font = '900 9.5px "Segoe UI Emoji", "Trebuchet MS", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('⛷', 0, 0.5);
+          ctx.restore();
+          continue;
+        }
+
+        if (pax.kind === 'vip_skier') {
+          ctx.save();
+          ctx.translate(px, py);
+          ctx.beginPath();
+          ctx.arc(0, 0, 10.5 + paxPulse * 3.2, 0, Math.PI * 2);
+          ctx.fillStyle =
+            paxPulse > 0.5
+              ? `rgba(250, 204, 21, ${(0.34 + paxPulse * 0.28).toFixed(2)})`
+              : `rgba(34, 211, 238, ${(0.34 + (1 - paxPulse) * 0.28).toFixed(2)})`;
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(0, 0, 7.2 + paxPulse * 0.8, 0, Math.PI * 2);
+          ctx.fillStyle = paxPulse > 0.5 ? '#fde047' : '#22d3ee';
+          ctx.fill();
+          ctx.lineWidth = 2.2;
+          ctx.strokeStyle = paxPulse > 0.5 ? '#06b6d4' : '#facc15';
+          ctx.stroke();
+
+          ctx.font = '900 9.5px "Segoe UI Emoji", "Trebuchet MS", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('☕', 0, 0.5);
+          ctx.restore();
+          continue;
+        }
+
         const emoji =
           pax.kind === 'school_child'
             ? '👧'
@@ -6390,15 +6973,19 @@ export class HudOverlay {
     const swimmers = manifest ? Math.max(0, Math.floor(manifest.swimmers)) : 0;
     const taxiPassengers = manifest ? Math.max(0, Math.floor(manifest.taxiPassengers)) : 0;
     const taxiDestinations = manifest?.taxiDestinations ?? [];
+    const strandedSkiers = manifest ? Math.max(0, Math.floor(manifest.strandedSkiers ?? 0)) : 0;
+    const vipSkiers = manifest ? Math.max(0, Math.floor(manifest.vipSkiers ?? 0)) : 0;
+    const vipDestinations = manifest?.vipDestinations ?? [];
     const locals = manifest ? Math.max(0, Math.floor(manifest.locals)) : 0;
     const cops = manifest ? Math.max(0, Math.floor(manifest.cops)) : 0;
     const injured = manifest ? Math.max(0, Math.floor(manifest.injuredCount)) : 0;
     const squished = manifest ? Math.max(0, Math.floor(manifest.incapacitatedCount)) : 0;
 
-    const totalRiders = kids + patients + swimmers + taxiPassengers + locals + cops;
+    const totalRiders =
+      kids + patients + swimmers + taxiPassengers + strandedSkiers + vipSkiers + locals + cops;
     const sig =
       totalRiders > 0
-        ? `${kids}|${patients}|${swimmers}|${taxiPassengers}:${taxiDestinations.join(',')}|${locals}|${cops}|${injured}|${squished}`
+        ? `${kids}|${patients}|${swimmers}|${taxiPassengers}:${taxiDestinations.join(',')}|${strandedSkiers}|${vipSkiers}:${vipDestinations.join(',')}|${locals}|${cops}|${injured}|${squished}`
         : '';
 
     if (sig === this.lastManifestSig) {
@@ -6435,6 +7022,14 @@ export class HudOverlay {
         taxiDestinations.length > 0 ? ` (→ ${taxiDestinations.join(', ')})` : '';
       addItem('kind-taxi', `🚕 ${taxiPassengers} Taxi${destText}`);
     }
+    if (strandedSkiers > 0) {
+      addItem('kind-stranded-skiers', `⛷️ ${strandedSkiers} Stranded`);
+    }
+    if (vipSkiers > 0) {
+      const vipDestText =
+        vipDestinations.length > 0 ? ` → ${vipDestinations.join('/')}` : '';
+      addItem('kind-vip-skiers', `☕ ${vipSkiers} VIP${vipDestText}`);
+    }
     if (locals > 0) {
       addItem('kind-locals', `😠 ${locals} ${locals === 1 ? 'Local' : 'Locals'}`);
     }
@@ -6469,6 +7064,8 @@ export class HudOverlay {
     const patientsInHopper = state.hopperManifest?.patients ?? 0;
     const swimmersInHopper = state.hopperManifest?.swimmers ?? 0;
     const taxiInHopper = state.hopperManifest?.taxiPassengers ?? 0;
+    const strandedInHopper = state.hopperManifest?.strandedSkiers ?? 0;
+    const vipInHopper = state.hopperManifest?.vipSkiers ?? 0;
 
     const isDrivingBorrowedCar = Boolean(state.drivingVehicleLabel);
     const leftHeld = state.leftHeldLabel ?? null;
@@ -6514,6 +7111,27 @@ export class HudOverlay {
     ) {
       text = `🚕 STOP & HONK [H]/[RB] TO DROP OFF TAXI PASSENGER AT ${state.inTaxiZoneLabel}!`;
       modeClass = 'mode-taxi';
+    } else if (
+      !state.isOnFoot &&
+      state.inSkiPatrolZone &&
+      (strandedInHopper > 0 || !state.hopperManifest)
+    ) {
+      text = '⛑️ SKI PATROL FIRST AID — Stop & Honk [H] to drop off Stranded Skiers!';
+      modeClass = 'mode-ski-patrol';
+    } else if (
+      !state.isOnFoot &&
+      state.inSummitLodgeZone &&
+      (vipInHopper > 0 || !state.hopperManifest)
+    ) {
+      text = '🏔️ SUMMIT APRÈS-SKI LODGE — Stop & Honk [H] for VIP Shuttle Drop-Off!';
+      modeClass = 'mode-summit-lodge';
+    } else if (
+      !state.isOnFoot &&
+      state.inChaletShuttleZone &&
+      (vipInHopper > 0 || !state.hopperManifest)
+    ) {
+      text = '☕ VILLAGE HOT CHOC CHALET — Stop & Honk [H] for VIP Shuttle Drop-Off!';
+      modeClass = 'mode-chalet-shuttle';
     } else if (!state.isOnFoot && (state.heldLabel || leftHeld)) {
       if (state.heldLabel && leftHeld) {
         text = `🦾 R: ${state.heldLabel} | L: ${leftHeld} — [${yeetKey}] YEET!`;
@@ -6552,6 +7170,15 @@ export class HudOverlay {
     } else if (!state.isOnFoot && state.inTaxiZoneLabel) {
       text = `🚕 TAXI DROP-OFF — ${state.inTaxiZoneLabel}`;
       modeClass = 'mode-taxi-hint';
+    } else if (!state.isOnFoot && state.inSkiPatrolZone) {
+      text = '⛑️ SKI PATROL FIRST AID — Stop & Honk [H] to drop off Stranded Skiers!';
+      modeClass = 'mode-ski-patrol';
+    } else if (!state.isOnFoot && state.inSummitLodgeZone) {
+      text = '🏔️ SUMMIT APRÈS-SKI LODGE — Stop & Honk [H] for VIP Shuttle Drop-Off!';
+      modeClass = 'mode-summit-lodge';
+    } else if (!state.isOnFoot && state.inChaletShuttleZone) {
+      text = '☕ VILLAGE HOT CHOC CHALET — Stop & Honk [H] for VIP Shuttle Drop-Off!';
+      modeClass = 'mode-chalet-shuttle';
     }
 
     const sig = `${text}|${modeClass}`;
@@ -6947,10 +7574,17 @@ export class HudOverlay {
         : `${formatMoney(netEarned)} Net Shift Pay`;
 
     this.shopArrestedBannerEl.classList.toggle('visible', Boolean(modal.wasArrested));
-    this.shopUnlockBannerEl.classList.toggle(
-      'visible',
-      modal.newlyUnlockedNeighborhood === 'bayside',
-    );
+    if (modal.newlyUnlockedNeighborhood === 'alpine') {
+      this.shopUnlockBannerEl.textContent =
+        '🏔️ NEW NEIGHBOURHOOD UNLOCKED: MT. SNOWY ALPINE RESORT!';
+      this.shopUnlockBannerEl.classList.add('visible');
+    } else if (modal.newlyUnlockedNeighborhood === 'bayside') {
+      this.shopUnlockBannerEl.textContent =
+        '🏖️ NEW NEIGHBOURHOOD UNLOCKED: BAYSIDE HEIGHTS!';
+      this.shopUnlockBannerEl.classList.add('visible');
+    } else {
+      this.shopUnlockBannerEl.classList.remove('visible');
+    }
 
     // Bins Collected Report Bar
     const pct =
@@ -6977,7 +7611,7 @@ export class HudOverlay {
 
     this.shopBankTotalEl.textContent = formatMoney(modal.bankCash);
 
-    // Neighbourhood Selector Cards (Sunnyvale / Bayside)
+    // Neighbourhood Selector Cards (Sunnyvale / Bayside / Alpine)
     this.shopNeighborhoodSectionEl.classList.add('visible');
     for (const def of NEIGHBORHOOD_CATALOG) {
       const refs = this.shopNeighborhoodBtns.get(def.id);
@@ -6988,6 +7622,7 @@ export class HudOverlay {
       refs.btn.classList.toggle('selected', isUnlocked && def.id === modal.selectedNeighborhood);
       refs.activeTag.textContent = isUnlocked ? '✓ SELECTED' : '🔒 LOCKED';
       refs.activeTag.style.display = !isUnlocked ? 'inline-block' : '';
+      refs.lockNoteEl.classList.toggle('visible', !isUnlocked);
     }
 
     this.shopBackdropEl.classList.add('visible');

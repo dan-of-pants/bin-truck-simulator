@@ -42,6 +42,7 @@ import { TrafficAndPoliceManager } from './world/traffic';
 import { SuburbanSpecialsManager } from './world/specials';
 import { SideJobsManager } from './world/jobs';
 import { CyclistsManager } from './world/cyclists';
+import { AlpineResortManager } from './world/alpine';
 import { JailbreakController, RadioSkyDropController } from './world/jail';
 import { BlackHoleManager } from './world/blackhole';
 import { GoreEffectsManager } from './world/gore';
@@ -226,9 +227,11 @@ function bootstrap(): void {
   let totalTownBins = 28;
 
   const sideJobsLabel =
-    layout.neighborhoodId === 'bayside'
-      ? 'Complete 2 Side Jobs (Lifeguard / Taxi)'
-      : 'Complete 2 Side Jobs (School / Hospital)';
+    layout.neighborhoodId === 'alpine'
+      ? 'Complete 2 Side Jobs (Ski Patrol / Shuttle)'
+      : layout.neighborhoodId === 'bayside'
+        ? 'Complete 2 Side Jobs (Lifeguard / Taxi)'
+        : 'Complete 2 Side Jobs (School / Hospital)';
 
   const objectives: ShiftObjective[] = [
     { id: 'empty_bins', label: 'Collect All Town Bins', current: 0, target: 28, completed: false, isMischief: false },
@@ -303,14 +306,20 @@ function bootstrap(): void {
     saveData.totalBinsAllTime += binsEmptied;
 
     let newlyUnlocked: NeighborhoodId | null = null;
-    if (
-      !wasArrested &&
-      appliedPenalty === 0 &&
-      binsEmptied >= totalTownBins &&
-      !saveData.unlockedNeighborhoods.includes('bayside')
-    ) {
-      saveData.unlockedNeighborhoods.push('bayside');
-      newlyUnlocked = 'bayside';
+    if (!wasArrested && appliedPenalty === 0 && binsEmptied >= totalTownBins) {
+      if (
+        layout.neighborhoodId === 'sunnyvale' &&
+        !saveData.unlockedNeighborhoods.includes('bayside')
+      ) {
+        saveData.unlockedNeighborhoods.push('bayside');
+        newlyUnlocked = 'bayside';
+      } else if (
+        layout.neighborhoodId === 'bayside' &&
+        !saveData.unlockedNeighborhoods.includes('alpine')
+      ) {
+        saveData.unlockedNeighborhoods.push('alpine');
+        newlyUnlocked = 'alpine';
+      }
     }
 
     if (wasArrested) {
@@ -809,6 +818,70 @@ function bootstrap(): void {
         const destLabel =
           (entity.mesh.userData?.taxiDestinationLabel as string | undefined) ?? 'their stop';
         hud.showToast(`🚕 TAXI FARE LOADED! Drive to ${destLabel} & Honk [H]!`, 'info');
+      } else if (entity.kind === 'stranded_skier') {
+        hud.showToast(
+          '⛑️ STRANDED SKIER LOADED! Haul them to Ski Patrol First Aid & Honk [H]!',
+          'info'
+        );
+      } else if (entity.kind === 'vip_skier') {
+        const destLabel =
+          (entity.mesh.userData?.vipDestinationLabel as string | undefined) ?? 'Summit Lodge';
+        const liftTip =
+          entity.mesh.userData?.vipDestination === 'summit'
+            ? ' (Grab the Ski Lift chair to ride up!)'
+            : '';
+        hud.showToast(`☕ VIP SKIER LOADED! Drop at ${destLabel} & Honk [H]!${liftTip}`, 'info');
+      }
+    },
+  });
+
+  const alpineManager = new AlpineResortManager(scene, world, layout, propMaterial, {
+    onSnowmanSmashed: (pos) => {
+      bumpChaosCombo();
+      adjustMenace(3);
+      audio.playSnowCrunch();
+      spawnWorldPopup('SNOWMAN SMASH! ☃️', pos, 'cyan');
+    },
+    onSkierSpeak: (_bubble, isPanic) => {
+      audio.playAngryGibberish(isPanic);
+    },
+    onSkierHit: (_entity, pos, causedByPlayer) => {
+      if (!causedByPlayer) return;
+      bumpChaosCombo();
+      adjustMenace(6);
+      audio.playSnowCrunch();
+      if (goreFx.isEnabled()) {
+        goreFx.spawnBloodBurst(pos, 18, 5.8);
+        goreFx.spawnRoadBloodSplat(pos, 1.1);
+        audio.playGoreSquish(0.85);
+        if (borrowedVehicle.isActive()) {
+          borrowedVehicle.triggerBloodyTires(4.6);
+        } else {
+          truckController.triggerBloodyTires(4.6);
+        }
+      }
+      spawnWorldPopup('YARD SALE!! ⛷️', pos, 'red');
+    },
+    onSnowbankSlow: () => {
+      audio.playSnowCrunch();
+      hud.showToast('❄️ Bogged in a deep snowbank! Hit Turbo Boost [F] to blast out!', 'info');
+    },
+    onSkiLiftSummitReached: (pos) => {
+      armSystem.setSkiLiftRideAnchor(null);
+      audio.playSkiLiftClank();
+      audio.playCashRegister();
+      spawnWorldPopup('🏔️ SUMMIT REACHED!', pos, 'gold');
+      hud.showToast(
+        '🏔️ ARRIVED AT THE SUMMIT! Drop VIPs at the Après-Ski Lodge or bomb down the slopes!',
+        'cash'
+      );
+    },
+    onSkiLiftReleased: (pos, midSlope) => {
+      armSystem.setSkiLiftRideAnchor(null);
+      audio.playSkiLiftClank();
+      if (midSlope) {
+        spawnWorldPopup('LIFT DROP!! 🚡', pos, 'cyan');
+        hud.showToast('🚡 Released from Ski Lift mid-slope! Hang on!', 'info');
       }
     },
   });
@@ -1266,6 +1339,20 @@ function bootstrap(): void {
       onGrab: () => {
         audio.playGrabClank();
       },
+      onSkiLiftGrabbed: (chairEntity) => {
+        if (alpineManager.attachTruckToChair(chairEntity.id, truckController.getBody())) {
+          audio.playSkiLiftClank();
+          truckController.triggerCameraShake(0.26, 0.2);
+          const anchor = alpineManager.getActiveChairAnchorWorldPos();
+          armSystem.setSkiLiftRideAnchor(anchor);
+          const p = truckController.getBody().position;
+          spawnWorldPopup('🚡 SKI LIFT RIDE!', new THREE.Vector3(p.x, p.y + 2.2, p.z), 'cyan');
+          hud.showToast(
+            '🚡 CLAMPED ONTO SKI LIFT CHAIR! Riding to the Summit — press [Q] or [E] to drop early!',
+            'cash'
+          );
+        }
+      },
       onBinEmptied: (entity) => {
         binsEmptied += 1;
         bumpChaosCombo();
@@ -1294,7 +1381,9 @@ function bootstrap(): void {
           entity.kind !== 'school_child' &&
           entity.kind !== 'patient' &&
           entity.kind !== 'swimmer' &&
-          entity.kind !== 'taxi_passenger'
+          entity.kind !== 'taxi_passenger' &&
+          entity.kind !== 'stranded_skier' &&
+          entity.kind !== 'vip_skier'
         ) {
           bumpChaosCombo();
           adjustMenace(entity.menaceValue > 0 ? Math.ceil(entity.menaceValue * 0.5) : 4);
@@ -1697,12 +1786,25 @@ function bootstrap(): void {
       }
     }
 
-    // Query ocean/pond water depth at truck position early for submersion exit lock & seabed driving
+    // Query ocean/pond water depth & Alpine mountain terrain height
     const truckPosPre = truckController.getBody().position;
     const truckWaterPre = layout.getWaterDepthAt?.(truckPosPre.x, truckPosPre.z) ?? null;
     const truckWaterSurfaceY = truckWaterPre && truckWaterPre.inWater ? truckWaterPre.surfaceY : null;
-    const truckFloorY = truckWaterPre && truckWaterPre.inWater ? truckWaterPre.floorY : 0;
+    const truckTerrainY = layout.getTerrainHeightAt?.(truckPosPre.x, truckPosPre.z) ?? 0;
+    const truckFloorY = truckWaterPre && truckWaterPre.inWater ? truckWaterPre.floorY : truckTerrainY;
     const truckSubmersionRatio = truckController.getSubmersionRatio(truckWaterSurfaceY);
+
+    // Handle early release while riding the Alpine Ski Lift!
+    let skiLiftJustReleased = false;
+    if (
+      !modalOpen &&
+      alpineManager.isTruckRidingLift() &&
+      (input.yeetPressed || input.armActionPressed || input.toggleOnFootPressed)
+    ) {
+      alpineManager.detachTruckFromChair(truckController.getBody(), false);
+      armSystem.setSkiLiftRideAnchor(null);
+      skiLiftJustReleased = true;
+    }
 
     // Check nearby hijacked/driveable neighbourhood car while on foot
     const nearbyDriveableVehicle =
@@ -1729,7 +1831,7 @@ function bootstrap(): void {
       (!canEnterTruckNow || distOnFootToCar < distOnFootToTruck);
 
     // --- Toggle On-Foot / Enter-Exit Bin Truck or Neighbourhood Car [G] ---
-    if (!modalOpen && input.toggleOnFootPressed) {
+    if (!modalOpen && !skiLiftJustReleased && !alpineManager.isTruckRidingLift() && input.toggleOnFootPressed) {
       if (mechController.isActive()) {
         hud.showToast('Transform back to Truck [M] before hopping out!', 'info');
       } else if (borrowedVehicle.isActive()) {
@@ -1871,6 +1973,21 @@ function bootstrap(): void {
       !!layout.lifeguardZone &&
       Math.hypot(bodyPos.x - layout.lifeguardZone.center.x, bodyPos.z - layout.lifeguardZone.center.z) <=
         layout.lifeguardZone.radius;
+    const inSkiPatrolZone =
+      isDrivingBinTruck &&
+      !!layout.skiPatrolZone &&
+      Math.hypot(bodyPos.x - layout.skiPatrolZone.center.x, bodyPos.z - layout.skiPatrolZone.center.z) <=
+        layout.skiPatrolZone.radius;
+    const inSummitLodgeZone =
+      isDrivingBinTruck &&
+      !!layout.summitLodgeZone &&
+      Math.hypot(bodyPos.x - layout.summitLodgeZone.center.x, bodyPos.z - layout.summitLodgeZone.center.z) <=
+        layout.summitLodgeZone.radius;
+    const inChaletShuttleZone =
+      isDrivingBinTruck &&
+      !!layout.chaletShuttleZone &&
+      Math.hypot(bodyPos.x - layout.chaletShuttleZone.center.x, bodyPos.z - layout.chaletShuttleZone.center.z) <=
+        layout.chaletShuttleZone.radius;
     let activeTaxiZone: TaxiZoneInfo | null = null;
     if (isDrivingBinTruck && layout.taxiZones) {
       for (let i = 0; i < layout.taxiZones.length; i++) {
@@ -1897,15 +2014,16 @@ function bootstrap(): void {
         ? localsManager.findNearestReportingWitness(onFootPlayer.getWorldPosition(), 4.2)
         : null;
 
-    let armInput = modalOpen
-      ? {
-          ...input,
-          armActionPressed: false,
-          yeetPressed: false,
-          compactPressed: false,
-          dumpHopperComboPressed: false,
-        }
-      : input;
+    let armInput =
+      modalOpen || skiLiftJustReleased
+        ? {
+            ...input,
+            armActionPressed: false,
+            yeetPressed: false,
+            compactPressed: false,
+            dumpHopperComboPressed: false,
+          }
+        : input;
     let suppressOnFootJump = false;
 
     // --- Bribe Nearby Calling Witness on Foot ([E] / [Space]) ---
@@ -2067,11 +2185,19 @@ function bootstrap(): void {
         camera,
         layout
       );
+    } else if (alpineManager.isTruckRidingLift()) {
+      if (!isPaused) {
+        alpineManager.update(dt, truckBody, new THREE.Vector3(truckBody.position.x, truckBody.position.y, truckBody.position.z));
+      }
+      armSystem.setSkiLiftRideAnchor(alpineManager.getActiveChairAnchorWorldPos());
+      activeTelemetry = truckController.updateOnSkiLift(dt, camera);
     } else if (borrowedVehicle.isActive()) {
       truckController.updateIdle(dt, truckFloorY);
       const carPos = borrowedVehicle.getWorldPosition();
       const carWater = layout.getWaterDepthAt?.(carPos.x, carPos.z);
-      const carFloorY = carWater && carWater.inWater ? carWater.floorY : 0;
+      const carTerrainY = layout.getTerrainHeightAt?.(carPos.x, carPos.z) ?? 0;
+      const carFloorY = carWater && carWater.inWater ? carWater.floorY : carTerrainY;
+      borrowedVehicle.setOnIce(Boolean(layout.isOnIce?.(carPos.x, carPos.z)));
       const driveInput = modalOpen
         ? { ...input, throttle: 0, steer: 0, brake: true, boost: false, horn: false }
         : input;
@@ -2124,6 +2250,8 @@ function bootstrap(): void {
     for (let i = 0; i < baseGrabbables.length; i++) combinedGrabbables.push(baseGrabbables[i]);
     const jobGrabbables = sideJobsManager.getGrabbables();
     for (let i = 0; i < jobGrabbables.length; i++) combinedGrabbables.push(jobGrabbables[i]);
+    const alpineGrabbables = alpineManager.getGrabbables();
+    for (let i = 0; i < alpineGrabbables.length; i++) combinedGrabbables.push(alpineGrabbables[i]);
     for (let i = 0; i < dynamicGrabbables.length; i++) combinedGrabbables.push(dynamicGrabbables[i]);
     const debrisGrabbables = destructiblesManager.getGrabbableDebris();
     for (let i = 0; i < debrisGrabbables.length; i++) combinedGrabbables.push(debrisGrabbables[i]);
@@ -2169,6 +2297,9 @@ function bootstrap(): void {
         destructiblesManager.isHouseIntact(idx)
       );
       cyclistsManager.update(dt, focusPos);
+      if (!alpineManager.isTruckRidingLift()) {
+        alpineManager.update(dt, truckBody, focusPos);
+      }
       trafficManager.update(
         dt,
         onFootTelemetry.active && !onFootTelemetry.isHidden ? onFootTelemetry.worldPosition : activeTelemetry.worldPosition,
@@ -2381,6 +2512,89 @@ function bootstrap(): void {
         } else {
           hud.showToast(`STOP AT ${activeTaxiZone.label.toUpperCase()} TO LET TAXI FARE OUT!`, 'info');
         }
+      } else if (inSkiPatrolZone && hopperContents.hasRelevantPassengers('ski_patrol')) {
+        if (activeTelemetry.speedKmh < 6.0) {
+          dropOffCooldown = 2.5;
+          const res = hopperContents.attemptDropOff(
+            'ski_patrol',
+            activeTelemetry.worldPosition,
+            activeTelemetry.worldQuaternion
+          );
+          const earned = res.relevantCount * 135 + res.escapedCount * 35;
+          saveData.bankCash += earned;
+          sideJobPayThisShift += earned;
+          saveProgress(saveData);
+          adjustMenace(res.incapacitatedCount > 0 ? 14 : -12);
+          incrementObjective('side_jobs', 1);
+          sideJobsManager.scheduleRespawn('ski_patrol');
+          audio.playTipDumpFanfare();
+          audio.playCashRegister();
+          spawnWorldPopup(`SKI PATROL! +$${earned}`, activeTelemetry.worldPosition, 'cyan');
+          hud.showToast(
+            `⛑️ SKI PATROL RESCUE PAID +$${earned}! (${res.escapedCount}/${res.relevantCount} treated — -12 Menace)`,
+            'cash'
+          );
+        } else {
+          hud.showToast('STOP AT SKI PATROL FIRST AID TO UNLOAD STRANDED SKIERS!', 'info');
+        }
+      } else if (
+        inSummitLodgeZone &&
+        hopperContents.hasRelevantPassengers('alpine_shuttle', 'summit')
+      ) {
+        if (activeTelemetry.speedKmh < 6.0) {
+          dropOffCooldown = 2.5;
+          const res = hopperContents.attemptDropOff(
+            'alpine_shuttle',
+            activeTelemetry.worldPosition,
+            activeTelemetry.worldQuaternion,
+            'summit'
+          );
+          const earned = res.relevantCount * 165 + res.escapedCount * 40;
+          saveData.bankCash += earned;
+          sideJobPayThisShift += earned;
+          saveProgress(saveData);
+          adjustMenace(res.incapacitatedCount > 0 ? 12 : -12);
+          incrementObjective('side_jobs', 1);
+          sideJobsManager.scheduleRespawn('alpine_shuttle');
+          audio.playTaxiBell();
+          audio.playCashRegister();
+          spawnWorldPopup(`SUMMIT VIP! +$${earned}`, activeTelemetry.worldPosition, 'gold');
+          hud.showToast(
+            `🏔️ SUMMIT APRÈS-SKI VIP SHUTTLE PAID +$${earned}! (-12 Menace)`,
+            'cash'
+          );
+        } else {
+          hud.showToast('STOP AT THE SUMMIT LODGE TO LET VIPS OUT!', 'info');
+        }
+      } else if (
+        inChaletShuttleZone &&
+        hopperContents.hasRelevantPassengers('alpine_shuttle', 'chalet')
+      ) {
+        if (activeTelemetry.speedKmh < 6.0) {
+          dropOffCooldown = 2.5;
+          const res = hopperContents.attemptDropOff(
+            'alpine_shuttle',
+            activeTelemetry.worldPosition,
+            activeTelemetry.worldQuaternion,
+            'chalet'
+          );
+          const earned = res.relevantCount * 135 + res.escapedCount * 35;
+          saveData.bankCash += earned;
+          sideJobPayThisShift += earned;
+          saveProgress(saveData);
+          adjustMenace(res.incapacitatedCount > 0 ? 10 : -10);
+          incrementObjective('side_jobs', 1);
+          sideJobsManager.scheduleRespawn('alpine_shuttle');
+          audio.playTaxiBell();
+          audio.playCashRegister();
+          spawnWorldPopup(`CHALET VIP! +$${earned}`, activeTelemetry.worldPosition, 'gold');
+          hud.showToast(
+            `☕ HOT CHOC CHALET VIP SHUTTLE PAID +$${earned}! (-10 Menace)`,
+            'cash'
+          );
+        } else {
+          hud.showToast('STOP AT THE HOT CHOC CHALET TO LET VIPS OUT!', 'info');
+        }
       }
     }
 
@@ -2391,7 +2605,8 @@ function bootstrap(): void {
     const tx = activeTelemetry.worldPosition.x;
     const tz = activeTelemetry.worldPosition.z;
     const lawnHouse = layout.getHouseLawnAt(tx, tz);
-    truckController.setSurface(lawnHouse !== -1 ? 'lawn' : 'road');
+    const onIce = Boolean(!alpineManager.isTruckRidingLift() && layout.isOnIce?.(tx, tz));
+    truckController.setSurface(onIce ? 'ice' : lawnHouse !== -1 ? 'lawn' : 'road');
 
     if (!onFootTelemetry.active && lawnHouse !== -1 && lawnDisturbCooldown <= 0 && activeTelemetry.speedKmh > 5) {
       lawnDisturbCooldown = 4.2;
@@ -2406,6 +2621,9 @@ function bootstrap(): void {
       !inHospitalZone &&
       !inLifeguardZone &&
       !activeTaxiZone &&
+      !inSkiPatrolZone &&
+      !inSummitLodgeZone &&
+      !inChaletShuttleZone &&
       (!wasHonking || hornDisturbCooldown <= 0)
     ) {
       hornDisturbCooldown = 3.2;
@@ -2522,6 +2740,11 @@ function bootstrap(): void {
       inHospitalZone,
       inLifeguardZone,
       inTaxiZoneLabel: activeTaxiZone ? activeTaxiZone.label : null,
+      inSkiPatrolZone,
+      inSummitLodgeZone,
+      inChaletShuttleZone,
+      ridingSkiLift: alpineManager.isTruckRidingLift(),
+      onIce,
       inServoZone,
       isPaused,
       showArmRangeCircles: userSettings.showArmRangeCircles,
@@ -2590,6 +2813,15 @@ function bootstrap(): void {
         lifeguardX: layout.lifeguardZone?.center.x,
         lifeguardZ: layout.lifeguardZone?.center.z,
         oceanShoreX: layout.ocean?.enabled ? layout.ocean.shoreX : undefined,
+        alpineSlopeX: layout.alpine?.enabled ? layout.alpine.slopeStartX : undefined,
+        skiPatrolX: layout.skiPatrolZone?.center.x,
+        skiPatrolZ: layout.skiPatrolZone?.center.z,
+        summitLodgeX: layout.summitLodgeZone?.center.x,
+        summitLodgeZ: layout.summitLodgeZone?.center.z,
+        chaletShuttleX: layout.chaletShuttleZone?.center.x,
+        chaletShuttleZ: layout.chaletShuttleZone?.center.z,
+        skiLiftBaseX: layout.alpine?.enabled ? layout.alpine.liftBasePos.x : undefined,
+        skiLiftBaseZ: layout.alpine?.enabled ? layout.alpine.liftBasePos.z : undefined,
         taxiZones: minimapTaxiZones,
         blackHole: blackHole.getClosestPosition(focusPos),
         parkedTruckX: onFootTelemetry.active || borrowedVehicle.isActive() ? truckBody.position.x : undefined,
@@ -2614,6 +2846,8 @@ function bootstrap(): void {
     for (let i = 0; i < hopperBubbles.length; i++) combinedBubbles.push(hopperBubbles[i]);
     const cyclistBubbles = cyclistsManager.getActiveBubbles();
     for (let i = 0; i < cyclistBubbles.length; i++) combinedBubbles.push(cyclistBubbles[i]);
+    const alpineBubbles = alpineManager.getActiveBubbles();
+    for (let i = 0; i < alpineBubbles.length; i++) combinedBubbles.push(alpineBubbles[i]);
 
     hud.update(hudState);
     hud.updateSpeechBubbles(combinedBubbles, camera);

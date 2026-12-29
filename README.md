@@ -12,9 +12,10 @@ Collect every wheelie bin in town before the 9:00 PM Council Depot curfew — or
 
 ## ✨ Features
 
-### 🏘️ Two Distinct Neighbourhoods
+### 🏘️ Three Distinct Neighbourhoods
 - **Sunnyvale Suburbs:** Leafy Australian suburbia with cul-de-sacs, backyard BBQs, trampolines, fire hydrants, a duck pond, bin chickens, Sunnyvale Primary School, Suburb General Hospital, Suburb Servo, Police Station, Tip, and Council Depot.
 - **Bayside Heights** *(unlocked by clearing 100% of Sunnyvale bins)*: A sun-bleached coastal resort town with 22 modern flat-roof villas, palm-lined boulevards, a marina boardwalk & lagoon, narrow single-lane side streets, bin-blocking parked cars, Lycra cyclist pelotons, a beachfront esplanade (Grand Hotel, Beachside Cafe, Sunset Bar, Muscle Gym, high-rise apartments, destructible lifeguard towers, sunbathers, surfboards, soft sand traps), and a **drivable sloped ocean**.
+- **Mt. Snowy Alpine Resort** *(unlocked by clearing 100% of Bayside Heights bins)*: A snow-blanketed timber chalet village with slippery black-ice physics, a frozen skating rink, boggy roadside snowbanks, smashable/grabbable snowmen, zooming road-crossing skiers, gentle snowfall, a **drivable 22 m ski mountain slope**, and a working **aerial Ski Lift** whose moving chairs you can grab with your bin truck arm to ride all the way to the Summit Après-Ski Lodge.
 
 ### 🦾 Hydraulic Grabber Arm, Hopper Physics & Side Jobs
 - **Universal Claw:** Grab wheelie bins, garden gnomes, flamingos, letterboxes, surfboards, bin chickens, ducks, grumpy locals, police officers — and at high arm tiers, **entire cars, lifeguard towers, and houses**. Release mid-swing to **yeet** anything across the street.
@@ -22,6 +23,7 @@ Collect every wheelie bin in town before the 9:00 PM Council Depot curfew — or
 - **Moonlighting Side Jobs:** Scoop waiting passengers into the hopper, drive to their destination, stop, and honk (`H`) to let them scramble out:
   - *Sunnyvale:* **School Bus Runs** (kids head home at evening curfew!) & **Ambulance ER Runs**.
   - *Bayside Heights:* **Lifeguard Rescues** (scoop struggling swimmers from the ocean back to safe sand) & **Taxi Fares** (deliver beachgoers to the Hotel, Cafe, Bar, or Gym).
+  - *Mt. Snowy Alpine Resort:* **Ski Patrol Mountain Rescue** (haul stranded injured skiers to Ski Patrol First Aid) & **Après-Ski VIP Shuttle** (ferry luxury fur-coat VIPs up the Ski Lift to the Summit Après-Ski Lodge or Village Hot Choc Chalet).
 - **Illegal Dumping & Witnesses:** Hold the dual-button dump combo (`Shift + Q` / `LB + X`) to dump rubbish anywhere on the road — blocking traffic and angering locals. Nearby witnesses pull out their phones to call the Council for a fine unless you silence or bribe them (`$25`) first.
 
 ### 🔧 Council Depot, Day/Night Cycle & Durability

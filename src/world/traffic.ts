@@ -987,7 +987,12 @@ export class TrafficAndPoliceManager {
     this.layout = layout;
     this.vehicleMaterial = vehicleMaterial;
     this.callbacks = callbacks;
-    this.totalCruiserBudget = layout.neighborhoodId === 'bayside' ? 7 : 4;
+    this.totalCruiserBudget =
+      layout.neighborhoodId === 'alpine'
+        ? 9
+        : layout.neighborhoodId === 'bayside'
+          ? 7
+          : 4;
 
     for (const node of layout.roadNodes ?? []) {
       this.nodeMap.set(node.id, node);
@@ -1770,11 +1775,17 @@ export class TrafficAndPoliceManager {
     if (nodes.length < 2) return;
 
     // Gather directed valid road edges (prevNode -> targetNode)
+    const alpineSlopeMaxX = this.layout.alpine?.enabled ? this.layout.alpine.slopeStartX - 2 : null;
     const edges: Array<{ from: RoadNode; to: RoadNode }> = [];
     for (const node of nodes) {
+      if (alpineSlopeMaxX !== null && node.x > alpineSlopeMaxX) continue;
       for (const nId of node.neighbors) {
         const neighbor = this.nodeMap.get(nId);
-        if (neighbor && neighbor.id !== node.id) {
+        if (
+          neighbor &&
+          neighbor.id !== node.id &&
+          (alpineSlopeMaxX === null || neighbor.x <= alpineSlopeMaxX)
+        ) {
           edges.push({ from: node, to: neighbor });
         }
       }
@@ -2178,14 +2189,17 @@ export class TrafficAndPoliceManager {
     let bestTo: RoadNode | null = null;
     let bestScore = -Infinity;
 
+    const alpineSlopeMaxX = this.layout.alpine?.enabled ? this.layout.alpine.slopeStartX - 2 : null;
     for (let i = 0; i < nodes.length; i++) {
       const node = nodes[i];
       if (node.neighbors.length === 0) continue;
+      if (alpineSlopeMaxX !== null && node.x > alpineSlopeMaxX) continue;
       const distTruck = Math.hypot(node.x - truckPos.x, node.z - truckPos.z);
       if (distTruck < 42) continue;
 
       const neighbor = this.nodeMap.get(pickRandom(node.neighbors));
       if (!neighbor) continue;
+      if (alpineSlopeMaxX !== null && neighbor.x > alpineSlopeMaxX) continue;
 
       // Avoid spawning right on top of another vehicle
       const midX = (node.x + neighbor.x) * 0.5;
@@ -2298,6 +2312,18 @@ export class TrafficAndPoliceManager {
       const lookAhead = Math.min(along + 8.5, segLen);
       aimX = startLaneX + segDirX * lookAhead;
       aimZ = startLaneZ + segDirZ * lookAhead;
+    }
+
+    // Keep Alpine traffic strictly on village roads off the mountain slope
+    const alpineSlopeMaxX = this.layout.alpine?.enabled ? this.layout.alpine.slopeStartX - 2 : null;
+    if (alpineSlopeMaxX !== null) {
+      if (aimX > alpineSlopeMaxX) {
+        aimX = alpineSlopeMaxX;
+      }
+      if (isGrounded && body.position.x > alpineSlopeMaxX) {
+        body.position.x = alpineSlopeMaxX;
+        if (body.velocity.x > 0) body.velocity.x = 0;
+      }
     }
 
     const toAimX = aimX - body.position.x;
@@ -2638,8 +2664,10 @@ export class TrafficAndPoliceManager {
       let bestNode: RoadNode | null = null;
       let bestScore = -Infinity;
 
+      const alpineSlopeMaxX = this.layout.alpine?.enabled ? this.layout.alpine.slopeStartX - 2 : null;
       for (let i = 0; i < nodes.length; i++) {
         const n = nodes[i];
+        if (alpineSlopeMaxX !== null && n.x > alpineSlopeMaxX) continue;
         const distTruck = Math.hypot(n.x - truckPos.x, n.z - truckPos.z);
 
         // Prefer nodes 55-85m away from the truck
@@ -3226,10 +3254,12 @@ export class TrafficAndPoliceManager {
       let targetX: number;
       let targetZ: number;
       const shoreX = this.layout.ocean?.enabled ? this.layout.ocean.shoreX : null;
+      const alpineSlopeMaxX = this.layout.alpine?.enabled ? this.layout.alpine.slopeStartX - 2 : null;
       let waitingAtShoreline = false;
+      let waitingAtMountainBase = false;
 
       if (cruiser.disengaging) {
-        // Cruise away from the truck (staying inland away from the ocean!)
+        // Cruise away from the truck (staying inland away from the ocean & off Alpine slopes!)
         const awayX = body.position.x - truckPos.x;
         const awayZ = body.position.z - truckPos.z;
         const awayLen = Math.hypot(awayX, awayZ) || 1;
@@ -3237,6 +3267,9 @@ export class TrafficAndPoliceManager {
         targetZ = body.position.z + (awayZ / awayLen) * 40;
         if (shoreX !== null && targetX > shoreX - 2.0) {
           targetX = shoreX - 18.0;
+        }
+        if (alpineSlopeMaxX !== null && targetX > alpineSlopeMaxX) {
+          targetX = alpineSlopeMaxX - 16.0;
         }
       } else {
         // Intercept point slightly ahead of the truck: truckPos + truckVel * 0.6
@@ -3259,6 +3292,14 @@ export class TrafficAndPoliceManager {
           }
         }
 
+        // Alpine mountain slope stay-off: keep chasing cruisers on village roads (x <= slopeStartX - 2)!
+        if (alpineSlopeMaxX !== null && (truckPos.x > alpineSlopeMaxX || targetX > alpineSlopeMaxX)) {
+          targetX = Math.min(targetX, alpineSlopeMaxX);
+          if (truckPos.x > alpineSlopeMaxX) {
+            waitingAtMountainBase = true;
+          }
+        }
+
         // Slight flanking separation if 2 police cruisers are close together
         if (this.policeCars.length > 1) {
           for (let otherIdx = 0; otherIdx < this.policeCars.length; otherIdx++) {
@@ -3275,12 +3316,15 @@ export class TrafficAndPoliceManager {
           }
         }
 
-        // Re-clamp after flanking separation so cruisers never shove each other into deep water
+        // Re-clamp after flanking separation so cruisers never shove each other into deep water or up the mountain slope
         if (shoreX !== null) {
           const finalTargetWater = this.layout.getWaterDepthAt?.(targetX, targetZ);
           if (waitingAtShoreline || (finalTargetWater?.isOcean && finalTargetWater.depth > 1.15)) {
             targetX = Math.min(targetX, shoreX + 2.5);
           }
+        }
+        if (alpineSlopeMaxX !== null && targetX > alpineSlopeMaxX) {
+          targetX = alpineSlopeMaxX;
         }
       }
 
@@ -3379,7 +3423,7 @@ export class TrafficAndPoliceManager {
       // Stuck recovery (reverses briefly if wedged against a house/wall/tree)
       const horizSpeed = Math.hypot(body.velocity.x, body.velocity.z);
       const isClosePinning = !cruiser.disengaging && distToTruck < 9.5;
-      const holdingAtShore = waitingAtShoreline && toTargetLen < 6.5;
+      const holdingAtShore = (waitingAtShoreline || waitingAtMountainBase) && toTargetLen < 6.5;
       if (!isClosePinning && !holdingAtShore && cruiser.backoffTimer <= 0 && horizSpeed < 1.15) {
         cruiser.stuckTimer += dt;
         if (cruiser.stuckTimer > 1.35) {
@@ -3426,6 +3470,17 @@ export class TrafficAndPoliceManager {
               desiredSpeed = Math.min(desiredSpeed, ((toTargetLen - 3.5) / 7.5) * 9.0);
             }
           }
+          // Stop cleanly at the Alpine mountain base when player rides the ski lift up the slope
+          if (waitingAtMountainBase) {
+            if (
+              toTargetLen < 3.5 ||
+              (alpineSlopeMaxX !== null && body.position.x >= alpineSlopeMaxX - 0.5 && this.tmpForwardXZ.x > 0.15)
+            ) {
+              desiredSpeed = 0;
+            } else if (toTargetLen < 11.0) {
+              desiredSpeed = Math.min(desiredSpeed, ((toTargetLen - 3.5) / 7.5) * 9.0);
+            }
+          }
 
           const accel = forwardSpeed < desiredSpeed ? 11.5 : 16.0;
           forwardSpeed += THREE.MathUtils.clamp(
@@ -3444,6 +3499,11 @@ export class TrafficAndPoliceManager {
         body.velocity.z =
           this.tmpForwardXZ.z * forwardSpeed + this.tmpRightXZ.z * lateralSpeed;
 
+        if (alpineSlopeMaxX !== null && body.position.x > alpineSlopeMaxX) {
+          body.position.x = alpineSlopeMaxX;
+          if (body.velocity.x > 0) body.velocity.x = 0;
+        }
+
         const yawBlend = 1 - Math.exp(-11.0 * dt);
         body.angularVelocity.y += (targetYawRate - body.angularVelocity.y) * yawBlend;
 
@@ -3456,9 +3516,11 @@ export class TrafficAndPoliceManager {
         (targetVisualSteer - cruiser.currentSteer) * (1 - Math.exp(-12 * dt));
       cruiser.wheelSpin += (forwardSpeed / WHEEL_RADIUS) * dt;
 
-      // Periodic funny megaphone shout while chasing nearby (or taunting from the shoreline!)
+      // Periodic funny megaphone shout while chasing nearby (or taunting from the shoreline / mountain base!)
       if (!cruiser.disengaging && cruiser.speakCooldown <= 0) {
-        if (waitingAtShoreline && distToTruck < 70) {
+        if (waitingAtMountainBase && distToTruck < 95) {
+          this.policeSpeak(cruiser, 'GET DOWN FROM THAT MOUNTAIN, BIN BANDIT!', 3.8, false);
+        } else if (waitingAtShoreline && distToTruck < 70) {
           this.policeSpeak(cruiser, 'COME BACK TO SHORE, BIN BANDIT!', 3.8, false);
         } else if (distToTruck < 45) {
           this.policeSpeak(cruiser, pickRandom(POLICE_PURSUIT_QUOTES), 3.4, false);

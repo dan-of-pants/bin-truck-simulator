@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import {
   COLLISION_GROUPS,
+  type AlpineShuttleDestId,
   type GrabbableEntity,
   type HousePlot,
   type SpeechBubbleSource,
@@ -15,7 +16,13 @@ export interface SideJobsCallbacks {
   onPassengerPickedUp?: (entity: GrabbableEntity) => void;
 }
 
-type PassengerKind = 'school_child' | 'patient' | 'swimmer' | 'taxi_passenger';
+type PassengerKind =
+  | 'school_child'
+  | 'patient'
+  | 'swimmer'
+  | 'taxi_passenger'
+  | 'stranded_skier'
+  | 'vip_skier';
 type PassengerState =
   | 'waiting'
   | 'grabbed'
@@ -67,6 +74,26 @@ interface TaxiStyle {
   hatColor: number | null;
 }
 
+interface StrandedSkierStyle {
+  name: string;
+  jacketColor: number;
+  pantsColor: number;
+  beanieColor: number;
+  skiColor: number;
+  goggleColor: number;
+  skinColor: number;
+}
+
+interface VipSkierStyle {
+  name: string;
+  parkaColor: number;
+  furColor: number;
+  pantsColor: number;
+  beanieColor: number;
+  mugColor: number;
+  skinColor: number;
+}
+
 interface PassengerRig {
   root: THREE.Group;
   bodyPivot: THREE.Group;
@@ -77,6 +104,7 @@ interface PassengerRig {
   rightLegPivot: THREE.Group;
   beaconGroup: THREE.Group;
   splashRing?: THREE.Mesh;
+  haloGroup?: THREE.Group;
 }
 
 interface SpawnSpot {
@@ -93,6 +121,8 @@ interface PassengerAgent {
   variant?: PatientVariant;
   taxiDestId?: TaxiDestinationId;
   taxiDestLabel?: string;
+  vipDestId?: AlpineShuttleDestId;
+  vipDestLabel?: string;
   entity: GrabbableEntity;
   rig: PassengerRig;
   spot: SpawnSpot;
@@ -123,6 +153,8 @@ const TARGET_WAITING_KIDS = 3;
 const TARGET_WAITING_PATIENTS = 2;
 const TARGET_WAITING_SWIMMERS = 3;
 const TARGET_WAITING_TAXIS = 3;
+const TARGET_WAITING_STRANDED_SKIERS = 3;
+const TARGET_WAITING_VIP_SKIERS = 3;
 const RESPAWN_DELAY_SEC = 10.0;
 
 const KID_STYLES: KidStyle[] = [
@@ -404,6 +436,118 @@ const FALLBACK_TAXI_ZONES: TaxiZoneInfo[] = [
     center: new THREE.Vector3(-42, 0, 42),
     radius: 10,
   },
+];
+
+const STRANDED_SKIER_STYLES: StrandedSkierStyle[] = [
+  {
+    name: 'Stranded Skier',
+    jacketColor: 0xff5a1f,
+    pantsColor: 0x1e293b,
+    beanieColor: 0xfacc15,
+    skiColor: 0x06b6d4,
+    goggleColor: 0x38bdf8,
+    skinColor: 0xf4c29f,
+  },
+  {
+    name: 'Stranded Skier',
+    jacketColor: 0xec4899,
+    pantsColor: 0x0f172a,
+    beanieColor: 0x38bdf8,
+    skiColor: 0xfacc15,
+    goggleColor: 0xffbe0b,
+    skinColor: 0xffd7ba,
+  },
+  {
+    name: 'Stranded Skier',
+    jacketColor: 0x14b8a6,
+    pantsColor: 0x312e81,
+    beanieColor: 0xef4444,
+    skiColor: 0xff2a85,
+    goggleColor: 0x39ff14,
+    skinColor: 0xe8b490,
+  },
+  {
+    name: 'Stranded Skier',
+    jacketColor: 0xfacc15,
+    pantsColor: 0x1f2937,
+    beanieColor: 0xa855f7,
+    skiColor: 0xef4444,
+    goggleColor: 0x00f5ff,
+    skinColor: 0xd49a6a,
+  },
+];
+
+const VIP_SKIER_STYLES: VipSkierStyle[] = [
+  {
+    name: 'VIP Skier',
+    parkaColor: 0x881337,
+    furColor: 0xfef3c7,
+    pantsColor: 0x18181b,
+    beanieColor: 0xfacc15,
+    mugColor: 0xef4444,
+    skinColor: 0xffd8be,
+  },
+  {
+    name: 'VIP Skier',
+    parkaColor: 0x1e3a8a,
+    furColor: 0xf8fafc,
+    pantsColor: 0x1e293b,
+    beanieColor: 0x38bdf8,
+    mugColor: 0xf59e0b,
+    skinColor: 0xf5c6a5,
+  },
+  {
+    name: 'VIP Skier',
+    parkaColor: 0x065f46,
+    furColor: 0xfde68a,
+    pantsColor: 0x111827,
+    beanieColor: 0xf43f5e,
+    mugColor: 0x06b6d4,
+    skinColor: 0xc98a5b,
+  },
+  {
+    name: 'VIP Skier',
+    parkaColor: 0xf1f5f9,
+    furColor: 0xd6bfa2,
+    pantsColor: 0x334155,
+    beanieColor: 0xa855f7,
+    mugColor: 0xec4899,
+    skinColor: 0xe6ad84,
+  },
+];
+
+const STRANDED_SKIER_WAIT_QUOTES = [
+  'MY ANKLE! SKI PATROL!!',
+  'STUCK IN THIS SNOWBANK!',
+  'HEEEELP! NEED FIRST AID!',
+];
+
+const STRANDED_SKIER_GRAB_QUOTES = [
+  'THANK GOODNESS! SKI PATROL CLAW!',
+  'EASY ON MY TWISTED SKI!',
+  'BEST MOUNTAIN RESCUE EVER!',
+];
+
+const STRANDED_SKIER_HOPPER_QUOTES = [
+  'TO THE SKI PATROL FIRST AID HUT!',
+  'GET ME SOME ICE AND A BANDAGE!',
+  'NEVER DOING A BLACK DIAMOND AGAIN!',
+];
+
+const VIP_SKIER_SUMMIT_QUOTES = [
+  'TAKE ME TO THE SUMMIT LODGE! 🏔️',
+  'DOES THIS TRUCK TAKE THE SKI LIFT?!',
+];
+
+const VIP_SKIER_CHALET_QUOTES = [
+  'CHALET FONDUE, DRIVER! ☕',
+  'DOES THIS TRUCK TAKE THE SKI LIFT?!',
+];
+
+const VIP_SKIER_GRAB_QUOTES = [
+  "DON'T SPILL MY HOT CHOCOLATE!",
+  'LUXURY CLAW SHUTTLE! FIVE STARS!',
+  'SO GLAMOROUS! UP TO THE LODGE!',
 ];
 
 function flatMat(
@@ -1093,6 +1237,321 @@ function createPatientRig(style: PatientStyle): PassengerRig {
   };
 }
 
+function createStrandedSkierRig(style: StrandedSkierStyle): PassengerRig {
+  const root = new THREE.Group();
+  const bodyPivot = new THREE.Group();
+  root.add(bodyPivot);
+
+  const jacketMat = flatMat(style.jacketColor, 0.62);
+  const pantsMat = flatMat(style.pantsColor, 0.78);
+  const beanieMat = flatMat(style.beanieColor, 0.84);
+  const skiMat = flatMat(style.skiColor, 0.35, 0.25);
+  const goggleMat = flatMat(style.goggleColor, 0.18, 0.6);
+  const skinMat = flatMat(style.skinColor, 0.78);
+  const whiteMat = flatMat(0xf8fafc, 0.8);
+  const darkMat = flatMat(0x18181b, 0.75);
+  const redCrossMat = flatMat(0xff2a2a, 0.25, 0.05, 0xff1111, 1.3);
+  const poleMat = flatMat(0xdbeafe, 0.35, 0.6);
+
+  // Bright ski jacket torso (adult proportions, half-height = 0.85)
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.25, 0.56, 8), jacketMat);
+  torso.position.y = 0.06;
+  torso.castShadow = true;
+  bodyPivot.add(torso);
+
+  // Reflective chest stripe
+  const stripe = new THREE.Mesh(new THREE.CylinderGeometry(0.255, 0.26, 0.11, 8), whiteMat);
+  stripe.position.y = 0.1;
+  bodyPivot.add(stripe);
+
+  // Head + Goggles + Beanie + Wincing Face
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.54, 0);
+
+  const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.21, 1), skinMat);
+  head.castShadow = true;
+  headGroup.add(head);
+
+  // Crooked ski goggles
+  const goggles = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.095, 0.09), goggleMat);
+  goggles.position.set(0, 0.05, 0.185);
+  goggles.rotation.z = 0.14;
+  headGroup.add(goggles);
+
+  const mouth = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.03, 8), darkMat);
+  mouth.rotation.x = Math.PI * 0.5;
+  mouth.position.set(0, -0.07, 0.195);
+  headGroup.add(mouth);
+
+  const beanie = new THREE.Mesh(
+    new THREE.SphereGeometry(0.22, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.54),
+    beanieMat
+  );
+  beanie.position.y = 0.06;
+  const pom = new THREE.Mesh(new THREE.IcosahedronGeometry(0.07, 0), whiteMat);
+  pom.position.set(0, 0.3, -0.03);
+  headGroup.add(beanie, pom);
+
+  // Spinning red-cross / bandage dizzy halo around head!
+  const haloGroup = new THREE.Group();
+  haloGroup.position.set(0, 0.42, 0);
+  const haloRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.26, 0.03, 6, 14),
+    flatMat(0xffffff, 0.4, 0.05, 0xfef2f2, 0.6)
+  );
+  haloRing.rotation.x = Math.PI * 0.5;
+  haloGroup.add(haloRing);
+  for (const side of [-1, 1] as const) {
+    const miniV = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.14, 0.045), redCrossMat);
+    const miniH = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.045, 0.045), redCrossMat);
+    miniV.position.set(side * 0.26, 0.04, 0);
+    miniH.position.set(side * 0.26, 0.04, 0);
+    haloGroup.add(miniV, miniH);
+  }
+  headGroup.add(haloGroup);
+
+  bodyPivot.add(headGroup);
+
+  // Arms — right hand waves a ski pole overhead for Ski Patrol rescue!
+  const makeArm = (sideX: number, withWavePole: boolean): THREE.Group => {
+    const pivot = new THREE.Group();
+    pivot.position.set(sideX * 0.3, 0.27, 0);
+    const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.42, 0.14), jacketMat);
+    sleeve.position.y = -0.19;
+    sleeve.castShadow = true;
+    const glove = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, 0.11), darkMat);
+    glove.position.y = -0.43;
+    pivot.add(sleeve, glove);
+
+    if (withWavePole) {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1.15, 5), poleMat);
+      pole.position.set(0, -0.82, 0.05);
+      const basket = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.02, 8), redCrossMat);
+      basket.position.set(0, -1.28, 0.05);
+      pivot.add(pole, basket);
+    }
+    return pivot;
+  };
+  const leftArmPivot = makeArm(-1, false);
+  const rightArmPivot = makeArm(1, true);
+  bodyPivot.add(leftArmPivot, rightArmPivot);
+
+  // Legs + Crooked Splayed Skis (twisted awkwardly in a snowdrift!)
+  const makeLeg = (sideX: number): THREE.Group => {
+    const pivot = new THREE.Group();
+    pivot.position.set(sideX * 0.14, -0.23, 0);
+    const pant = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.44, 0.15), pantsMat);
+    pant.position.y = -0.22;
+    pant.castShadow = true;
+
+    // Bandaged ankle wrap on right leg!
+    if (sideX > 0) {
+      const bandage = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.18, 8), whiteMat);
+      bandage.position.y = -0.42;
+      pivot.add(bandage);
+    }
+
+    const boot = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.15, 0.25), darkMat);
+    boot.position.set(0, -0.52, 0.04);
+
+    // Crooked splayed ski
+    const ski = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.036, 1.62), skiMat);
+    ski.position.set(sideX * 0.06, -0.6, 0.1);
+    ski.rotation.y = sideX * 0.58;
+    ski.rotation.z = sideX * 0.14;
+    ski.castShadow = true;
+
+    pivot.add(pant, boot, ski);
+    return pivot;
+  };
+  const leftLegPivot = makeLeg(-1);
+  const rightLegPivot = makeLeg(1);
+  bodyPivot.add(leftLegPivot, rightLegPivot);
+
+  // Pulsing red-and-white SKI PATROL CROSS BEACON overhead!
+  const beaconGroup = new THREE.Group();
+  beaconGroup.position.set(0, 1.58, 0);
+
+  const backingPlate = new THREE.Mesh(
+    new THREE.BoxGeometry(0.62, 0.62, 0.08),
+    flatMat(0xffffff, 0.25, 0.05, 0xf8fafc, 0.65)
+  );
+  const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.48, 0.13), redCrossMat);
+  const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.17, 0.13), redCrossMat);
+  const borderRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.45, 0.05, 6, 16),
+    redCrossMat
+  );
+  beaconGroup.add(backingPlate, crossV, crossH, borderRing);
+  root.add(beaconGroup);
+
+  return {
+    root,
+    bodyPivot,
+    headGroup,
+    leftArmPivot,
+    rightArmPivot,
+    leftLegPivot,
+    rightLegPivot,
+    beaconGroup,
+    haloGroup,
+  };
+}
+
+function createVipSkierRig(style: VipSkierStyle): PassengerRig {
+  const root = new THREE.Group();
+  const bodyPivot = new THREE.Group();
+  root.add(bodyPivot);
+
+  const parkaMat = flatMat(style.parkaColor, 0.68, 0.06);
+  const furMat = flatMat(style.furColor, 0.92, 0.02);
+  const pantsMat = flatMat(style.pantsColor, 0.78);
+  const beanieMat = flatMat(style.beanieColor, 0.85);
+  const skinMat = flatMat(style.skinColor, 0.76);
+  const goldMat = flatMat(0xfacc15, 0.2, 0.72, 0xd97706, 0.35);
+  const lensMat = flatMat(0xf59e0b, 0.14, 0.8);
+  const mugMat = flatMat(style.mugColor, 0.35, 0.15);
+  const creamMat = flatMat(0xfffbeb, 0.8);
+  const steamMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.72,
+  });
+  const bootMat = flatMat(0x451a03, 0.8);
+
+  // Plush luxury winter parka torso + fluffy faux-fur collar & hem!
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.29, 0.62, 8), parkaMat);
+  torso.position.y = 0.04;
+  torso.castShadow = true;
+  bodyPivot.add(torso);
+
+  const furCollar = new THREE.Mesh(new THREE.TorusGeometry(0.25, 0.085, 6, 12), furMat);
+  furCollar.rotation.x = Math.PI * 0.5;
+  furCollar.position.y = 0.34;
+  bodyPivot.add(furCollar);
+
+  const furHem = new THREE.Mesh(new THREE.TorusGeometry(0.29, 0.06, 6, 12), furMat);
+  furHem.rotation.x = Math.PI * 0.5;
+  furHem.position.y = -0.25;
+  bodyPivot.add(furHem);
+
+  // Gold luxury zipper trim down center front
+  const zipper = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.56, 0.04), goldMat);
+  zipper.position.set(0, 0.04, 0.265);
+  bodyPivot.add(zipper);
+
+  // Head + Golden Ski Goggles + Beanie
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.55, 0);
+
+  const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.21, 1), skinMat);
+  head.castShadow = true;
+  headGroup.add(head);
+
+  // Golden ski goggles perched over eyes
+  const goggleFrame = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.11, 0.085), goldMat);
+  goggleFrame.position.set(0, 0.05, 0.185);
+  const goggleLens = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.075, 0.095), lensMat);
+  goggleLens.position.set(0, 0.05, 0.19);
+  headGroup.add(goggleFrame, goggleLens);
+
+  const smile = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.025, 0.025), creamMat);
+  smile.position.set(0, -0.065, 0.198);
+  headGroup.add(smile);
+
+  const beanie = new THREE.Mesh(
+    new THREE.SphereGeometry(0.22, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.54),
+    beanieMat
+  );
+  beanie.position.y = 0.06;
+  const pom = new THREE.Mesh(new THREE.IcosahedronGeometry(0.085, 0), furMat);
+  pom.position.set(0, 0.31, -0.02);
+  headGroup.add(beanie, pom);
+
+  bodyPivot.add(headGroup);
+
+  // Arms — left hand holds a steaming hot chocolate mug!
+  const makeArm = (sideX: number, withHotChoc: boolean): THREE.Group => {
+    const pivot = new THREE.Group();
+    pivot.position.set(sideX * 0.3, 0.27, 0);
+
+    const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.42, 0.145), parkaMat);
+    sleeve.position.y = -0.19;
+    sleeve.castShadow = true;
+    const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.08, 8), furMat);
+    cuff.position.y = -0.39;
+    const mitten = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.1, 0.11), beanieMat);
+    mitten.position.y = -0.46;
+    pivot.add(sleeve, cuff, mitten);
+
+    if (withHotChoc) {
+      const mugGroup = new THREE.Group();
+      mugGroup.position.set(0, -0.46, 0.12);
+      const mug = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.068, 0.16, 8), mugMat);
+      const cream = new THREE.Mesh(new THREE.SphereGeometry(0.072, 7, 5), creamMat);
+      cream.position.y = 0.08;
+      const steam1 = new THREE.Mesh(new THREE.IcosahedronGeometry(0.036, 0), steamMat);
+      steam1.position.set(0.02, 0.19, 0);
+      const steam2 = new THREE.Mesh(new THREE.IcosahedronGeometry(0.044, 0), steamMat);
+      steam2.position.set(-0.02, 0.28, 0.02);
+      mugGroup.add(mug, cream, steam1, steam2);
+      pivot.add(mugGroup);
+    }
+    return pivot;
+  };
+  const leftArmPivot = makeArm(-1, true);
+  const rightArmPivot = makeArm(1, false);
+  bodyPivot.add(leftArmPivot, rightArmPivot);
+
+  // Legs + Cozy Fur-Lined Snow Boots
+  const makeLeg = (sideX: number): THREE.Group => {
+    const pivot = new THREE.Group();
+    pivot.position.set(sideX * 0.13, -0.24, 0);
+    const pant = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.44, 0.145), pantsMat);
+    pant.position.y = -0.22;
+    pant.castShadow = true;
+    const bootTop = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.08, 8), furMat);
+    bootTop.position.y = -0.44;
+    const boot = new THREE.Mesh(new THREE.BoxGeometry(0.155, 0.15, 0.24), bootMat);
+    boot.position.set(0, -0.54, 0.04);
+    pivot.add(pant, bootTop, boot);
+    return pivot;
+  };
+  const leftLegPivot = makeLeg(-1);
+  const rightLegPivot = makeLeg(1);
+  bodyPivot.add(leftLegPivot, rightLegPivot);
+
+  // Pulsing GOLD / CYAN ALPINE DIAMOND BEACON overhead!
+  const beaconGroup = new THREE.Group();
+  beaconGroup.position.set(0, 1.58, 0);
+
+  const beaconGoldMat = flatMat(0xfacc15, 0.2, 0.25, 0xf59e0b, 1.15);
+  const beaconCyanMat = flatMat(0x22d3ee, 0.2, 0.2, 0x06b6d4, 1.25);
+
+  const diamond = new THREE.Mesh(new THREE.OctahedronGeometry(0.27, 0), beaconGoldMat);
+  diamond.scale.set(0.95, 1.32, 0.95);
+
+  const cyanRing = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.055, 6, 16), beaconCyanMat);
+  cyanRing.rotation.x = Math.PI * 0.5;
+
+  const peakCrown = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.22, 4), beaconCyanMat);
+  peakCrown.position.y = 0.46;
+
+  beaconGroup.add(diamond, cyanRing, peakCrown);
+  root.add(beaconGroup);
+
+  return {
+    root,
+    bodyPivot,
+    headGroup,
+    leftArmPivot,
+    rightArmPivot,
+    leftLegPivot,
+    rightLegPivot,
+    beaconGroup,
+  };
+}
+
 export class SideJobsManager {
   private readonly scene: THREE.Scene;
   private readonly world: CANNON.World;
@@ -1104,6 +1563,8 @@ export class SideJobsManager {
   private readonly patientSpots: SpawnSpot[] = [];
   private readonly swimmerSpots: SpawnSpot[] = [];
   private readonly taxiSpots: SpawnSpot[] = [];
+  private readonly strandedSkierSpots: SpawnSpot[] = [];
+  private readonly vipSkierSpots: SpawnSpot[] = [];
   private readonly agents: PassengerAgent[] = [];
   private readonly grabbables: GrabbableEntity[] = [];
 
@@ -1111,6 +1572,8 @@ export class SideJobsManager {
   private nextPatientSpotCursor = 0;
   private nextSwimmerSpotCursor = 0;
   private nextTaxiSpotCursor = 0;
+  private nextStrandedSkierCursor = 0;
+  private nextVipSkierCursor = 0;
   private passengerCounter = 0;
   private bubbleCounter = 0;
   private elapsed = 0;
@@ -1120,6 +1583,8 @@ export class SideJobsManager {
   private hospitalRespawnTimer = -1;
   private lifeguardRespawnTimer = -1;
   private taxiRespawnTimer = -1;
+  private skiPatrolRespawnTimer = -1;
+  private alpineShuttleRespawnTimer = -1;
 
   constructor(
     scene: THREE.Scene,
@@ -1151,6 +1616,9 @@ export class SideJobsManager {
       (!this.layout.hasSchool || checkZone(this.layout.schoolZone)) &&
       (!this.layout.hasHospital || checkZone(this.layout.hospitalZone)) &&
       checkZone(this.layout.lifeguardZone) &&
+      checkZone(this.layout.skiPatrolZone) &&
+      checkZone(this.layout.summitLodgeZone) &&
+      checkZone(this.layout.chaletShuttleZone) &&
       checkZone(this.layout.servoZone)
     );
   }
@@ -1165,8 +1633,10 @@ export class SideJobsManager {
   }
 
   private buildCandidateSpots(): void {
-    // 1. Kerbside Bus Stop spots (ONLY when layout.hasSchool!)
-    if (this.layout.hasSchool) {
+    const isAlpine = this.layout.neighborhoodId === 'alpine';
+
+    // 1. Kerbside Bus Stop spots (ONLY when layout.hasSchool and NOT alpine!)
+    if (!isAlpine && this.layout.hasSchool) {
       const preferredHouseIndices = [1, 5, 17, 9, 20, 3, 12, 15, 7, 19];
       const usedIndices = new Set<number>();
 
@@ -1223,8 +1693,8 @@ export class SideJobsManager {
       }
     }
 
-    // 2. Injured / Ill Patient kerbside verge spots (ONLY when layout.hasHospital!)
-    if (this.layout.hasHospital) {
+    // 2. Injured / Ill Patient kerbside verge spots (ONLY when layout.hasHospital and NOT alpine!)
+    if (!isAlpine && this.layout.hasHospital) {
       const rawPatientSpots: Array<{ x: number; z: number; nx: number; nz: number }> = [
         { x: -28, z: -6.75, nx: 0, nz: 1 },
         { x: -6.75, z: 26, nx: 1, nz: 0 },
@@ -1322,9 +1792,89 @@ export class SideJobsManager {
         }
       }
     }
+
+    // 4. Alpine Ski Resort Exclusive Side Jobs: Ski Patrol Stranded Skiers + VIP Après-Ski Shuttle!
+    if (isAlpine) {
+      // 4A. Stranded Skiers in snowdrifts & along the lower/mid ski slope!
+      const rawStrandedCoords: ReadonlyArray<[number, number]> = [
+        [104, 18],
+        [124, -28],
+        [146, 12],
+        [112, -38],
+        [136, -18],
+        [158, -32],
+      ];
+      for (const [sx, sz] of rawStrandedCoords) {
+        const groundY = this.layout.getTerrainHeightAt?.(sx, sz) ?? 0;
+        const roadNormal = new THREE.Vector3(-1, 0, 0); // face downhill toward village/truck
+        this.strandedSkierSpots.push({
+          pos: new THREE.Vector3(sx, groundY, sz),
+          roadNormal,
+          yaw: Math.atan2(roadNormal.x, roadNormal.z),
+          houseIndex: -1,
+        });
+      }
+
+      // 4B. VIP Après-Ski Shuttle Passengers near village chalets & the Ski Lift Base!
+      const rawVipSpecs: Array<{ x: number; z: number; nx: number; nz: number }> = [
+        // Right by the Ski Lift Base plaza (super visible!)
+        { x: 84.5, z: -18, nx: -1, nz: 0 },
+        // Village east chalet verge near lift approach
+        { x: 84.5, z: 16, nx: -1, nz: 0 },
+        // Central alpine village chalet kerb
+        { x: 22, z: -6.75, nx: 0, nz: 1 },
+        // West-central chalet kerb
+        { x: -24, z: 6.75, nx: 0, nz: -1 },
+        // North village chalet kerb
+        { x: 6.75, z: -28, nx: -1, nz: 0 },
+        // West chalet avenue kerb
+        { x: -69.25, z: -18, nx: -1, nz: 0 },
+        // South village chalet kerb
+        { x: 6.75, z: 28, nx: -1, nz: 0 },
+        // North ski village verge
+        { x: 84.5, z: -44, nx: -1, nz: 0 },
+      ];
+      for (const spec of rawVipSpecs) {
+        if (!this.isClearOfZones(spec.x, spec.z)) continue;
+        const groundY = this.layout.getTerrainHeightAt?.(spec.x, spec.z) ?? 0;
+        const roadNormal = new THREE.Vector3(spec.nx, 0, spec.nz).normalize();
+        this.vipSkierSpots.push({
+          pos: new THREE.Vector3(spec.x, groundY, spec.z),
+          roadNormal,
+          yaw: Math.atan2(roadNormal.x, roadNormal.z),
+          houseIndex: -1,
+        });
+      }
+
+      // Fallback from house kerbs if needed
+      if (this.vipSkierSpots.length < 3) {
+        for (let i = 0; i < this.layout.houses.length; i += 2) {
+          const h = this.layout.houses[i];
+          const pos = h.kerbPos.clone().addScaledVector(h.streetTangent, -3.8);
+          pos.y = this.layout.getTerrainHeightAt?.(pos.x, pos.z) ?? 0;
+          const roadNormal = h.lotNormal.clone().negate().normalize();
+          this.vipSkierSpots.push({
+            pos,
+            roadNormal,
+            yaw: Math.atan2(roadNormal.x, roadNormal.z),
+            houseIndex: h.index,
+          });
+        }
+      }
+    }
   }
 
   private spawnInitialPassengers(): void {
+    if (this.layout.neighborhoodId === 'alpine') {
+      if (this.strandedSkierSpots.length > 0) {
+        this.ensureWaitingCount('stranded_skier', TARGET_WAITING_STRANDED_SKIERS);
+      }
+      if (this.vipSkierSpots.length > 0) {
+        this.ensureWaitingCount('vip_skier', TARGET_WAITING_VIP_SKIERS);
+      }
+      return;
+    }
+
     if (this.layout.hasSchool && this.busStopSpots.length > 0) {
       this.ensureWaitingCount('school_child', TARGET_WAITING_KIDS);
     }
@@ -1349,7 +1899,11 @@ export class SideJobsManager {
           ? this.patientSpots
           : kind === 'swimmer'
             ? this.swimmerSpots
-            : this.taxiSpots;
+            : kind === 'taxi_passenger'
+              ? this.taxiSpots
+              : kind === 'stranded_skier'
+                ? this.strandedSkierSpots
+                : this.vipSkierSpots;
 
     const occupiedSpots = new Set<SpawnSpot>();
     for (let i = 0; i < this.agents.length; i++) {
@@ -1366,13 +1920,19 @@ export class SideJobsManager {
           ? this.nextPatientSpotCursor
           : kind === 'swimmer'
             ? this.nextSwimmerSpotCursor
-            : this.nextTaxiSpotCursor;
+            : kind === 'taxi_passenger'
+              ? this.nextTaxiSpotCursor
+              : kind === 'stranded_skier'
+                ? this.nextStrandedSkierCursor
+                : this.nextVipSkierCursor;
 
     const setCursor = (next: number): void => {
       if (kind === 'school_child') this.nextBusStopCursor = next;
       else if (kind === 'patient') this.nextPatientSpotCursor = next;
       else if (kind === 'swimmer') this.nextSwimmerSpotCursor = next;
-      else this.nextTaxiSpotCursor = next;
+      else if (kind === 'taxi_passenger') this.nextTaxiSpotCursor = next;
+      else if (kind === 'stranded_skier') this.nextStrandedSkierCursor = next;
+      else this.nextVipSkierCursor = next;
     };
 
     for (let offset = 0; offset < list.length; offset++) {
@@ -1386,6 +1946,28 @@ export class SideJobsManager {
     const fallback = list[startCursor % list.length];
     setCursor((startCursor + 1) % list.length);
     return fallback;
+  }
+
+  private pickVipDestination(): { id: AlpineShuttleDestId; label: string } {
+    let waitingSummit = 0;
+    let waitingChalet = 0;
+    for (let i = 0; i < this.agents.length; i++) {
+      const a = this.agents[i];
+      if (a.kind === 'vip_skier' && (a.state === 'waiting' || a.state === 'tumbled')) {
+        if (a.vipDestId === 'summit') waitingSummit++;
+        else if (a.vipDestId === 'chalet') waitingChalet++;
+      }
+    }
+    // Always guarantee at least 2 VIPs requesting Summit Lodge and 1 requesting Hot Choc Chalet!
+    if (waitingSummit < 2) {
+      return { id: 'summit', label: 'Summit Lodge' };
+    }
+    if (waitingChalet < 1) {
+      return { id: 'chalet', label: 'Hot Choc Chalet' };
+    }
+    return Math.random() < 0.67
+      ? { id: 'summit', label: 'Summit Lodge' }
+      : { id: 'chalet', label: 'Hot Choc Chalet' };
   }
 
   private pickFarTaxiDestination(fromPos: THREE.Vector3): TaxiZoneInfo {
@@ -1448,15 +2030,22 @@ export class SideJobsManager {
     const isChild = kind === 'school_child';
     const isSwimmer = kind === 'swimmer';
     const isTaxi = kind === 'taxi_passenger';
+    const isStrandedSkier = kind === 'stranded_skier';
+    const isVipSkier = kind === 'vip_skier';
 
     const halfH = isChild ? 0.62 : isSwimmer ? 0.8 : 0.85;
-    const spawnY = isSwimmer ? (this.layout.ocean?.waterSurfaceY ?? 0.1) : halfH + 0.02;
+    const terrainY = this.layout.getTerrainHeightAt?.(spot.pos.x, spot.pos.z) ?? spot.pos.y;
+    const spawnY = isSwimmer
+      ? (this.layout.ocean?.waterSurfaceY ?? 0.1)
+      : terrainY + halfH + 0.02;
 
     let label: string;
     let rig: PassengerRig;
     let variant: PatientVariant | undefined;
     let taxiDestId: TaxiDestinationId | undefined;
     let taxiDestLabel: string | undefined;
+    let vipDestId: AlpineShuttleDestId | undefined;
+    let vipDestLabel: string | undefined;
 
     if (isChild) {
       const style = KID_STYLES[idx % KID_STYLES.length];
@@ -1471,7 +2060,7 @@ export class SideJobsManager {
       const style = SWIMMER_STYLES[idx % SWIMMER_STYLES.length];
       label = style.name;
       rig = createSwimmerRig(style);
-    } else {
+    } else if (isTaxi) {
       const style = TAXI_STYLES[idx % TAXI_STYLES.length];
       const dest = this.pickFarTaxiDestination(spot.pos);
       taxiDestId = dest.id;
@@ -1480,13 +2069,26 @@ export class SideJobsManager {
       rig = createTaxiPassengerRig(style);
       rig.root.userData.taxiDestination = dest.id;
       rig.root.userData.taxiDestinationLabel = dest.label;
+    } else if (isStrandedSkier) {
+      const style = STRANDED_SKIER_STYLES[idx % STRANDED_SKIER_STYLES.length];
+      label = 'Stranded Skier';
+      rig = createStrandedSkierRig(style);
+    } else {
+      const style = VIP_SKIER_STYLES[idx % VIP_SKIER_STYLES.length];
+      const dest = this.pickVipDestination();
+      vipDestId = dest.id;
+      vipDestLabel = dest.label;
+      label = `VIP Skier (→ ${dest.label})`;
+      rig = createVipSkierRig(style);
+      rig.root.userData.vipDestination = dest.id;
+      rig.root.userData.vipDestinationLabel = dest.label;
     }
 
     rig.root.position.set(spot.pos.x, spawnY, spot.pos.z);
     rig.root.rotation.y = spot.yaw;
     this.scene.add(rig.root);
 
-    const mass = isChild ? 36 : isSwimmer ? 58 : isTaxi ? 62 : 60;
+    const mass = isChild ? 36 : isSwimmer ? 58 : isTaxi ? 62 : isVipSkier ? 62 : 60;
     const body = new CANNON.Body({
       mass,
       material: this.propMaterial,
@@ -1511,9 +2113,9 @@ export class SideJobsManager {
       body,
       mesh: rig.root,
       mass,
-      hopperFillValue: isChild ? 10 : isSwimmer ? 12 : isTaxi ? 12 : 14,
-      cashValue: isChild ? 45 : isSwimmer ? 80 : isTaxi ? 75 : 65,
-      menaceValue: isChild ? 6 : isSwimmer ? 0 : 4,
+      hopperFillValue: isChild ? 10 : isSwimmer || isTaxi || isVipSkier ? 12 : 14,
+      cashValue: isChild ? 45 : isSwimmer ? 80 : isStrandedSkier ? 85 : isVipSkier ? 90 : isTaxi ? 75 : 65,
+      menaceValue: isChild ? 6 : isSwimmer || isStrandedSkier ? 0 : 4,
       isBin: false,
       isEmptied: false,
       isTipped: false,
@@ -1529,6 +2131,8 @@ export class SideJobsManager {
       variant,
       taxiDestId,
       taxiDestLabel,
+      vipDestId,
+      vipDestLabel,
       entity,
       rig,
       spot,
@@ -1563,7 +2167,11 @@ export class SideJobsManager {
             ? 'BLUB! WATCH THE BUMPER!'
             : isTaxi
               ? 'HEY! SLOW DOWN CABBIE!'
-              : 'OW!! MY OTHER LEG!!';
+              : isStrandedSkier
+                ? 'OW!! MY OTHER ANKLE!!'
+                : isVipSkier
+                  ? 'HEY! MY HOT CHOCOLATE!!'
+                  : 'OW!! MY OTHER LEG!!';
         this.speak(agent, bumpQuote, 'panic', true, 2.6, true);
       }
     });
@@ -1582,12 +2190,16 @@ export class SideJobsManager {
           ? pickRandom(SWIMMER_GRAB_QUOTES)
           : isTaxi
             ? pickRandom(TAXI_GRAB_QUOTES)
-            : pickRandom(PATIENT_GRAB_QUOTES);
+            : isStrandedSkier
+              ? pickRandom(STRANDED_SKIER_GRAB_QUOTES)
+              : isVipSkier
+                ? pickRandom(VIP_SKIER_GRAB_QUOTES)
+                : pickRandom(PATIENT_GRAB_QUOTES);
       this.speak(
         agent,
         grabQuote,
-        isChild || isTaxi ? 'cheer' : 'panic',
-        !isTaxi,
+        isChild || isTaxi || isVipSkier ? 'cheer' : 'panic',
+        !isTaxi && !isVipSkier,
         2.5,
         true
       );
@@ -1608,7 +2220,11 @@ export class SideJobsManager {
             ? 'NOT BACK INTO THE OCEAN!!'
             : isTaxi
               ? 'ONE STAR REVIEW!!'
-              : 'NOT THIS WAY TO THE HOSPITAL!!';
+              : isStrandedSkier
+                ? 'NOT DOWN THE BLACK DIAMOND!!'
+                : isVipSkier
+                  ? 'MY FUR PARKA!! ONE STAR!!'
+                  : 'NOT THIS WAY TO THE HOSPITAL!!';
         this.speak(agent, yeetQuote, 'panic', true, 2.6, true);
       }
     };
@@ -1626,12 +2242,18 @@ export class SideJobsManager {
           ? pickRandom(SWIMMER_HOPPER_QUOTES)
           : isTaxi
             ? `TO ${(taxiDestLabel ?? 'TOWN').toUpperCase()}!`
-            : pickRandom(PATIENT_HOPPER_QUOTES);
+            : isStrandedSkier
+              ? pickRandom(STRANDED_SKIER_HOPPER_QUOTES)
+              : isVipSkier
+                ? vipDestId === 'summit'
+                  ? 'UP THE SKI LIFT TO SUMMIT LODGE! 🏔️'
+                  : 'TO THE HOT CHOC CHALET, DRIVER! ☕'
+                : pickRandom(PATIENT_HOPPER_QUOTES);
       this.speak(
         agent,
         hopperQuote,
-        isChild || isTaxi ? 'cheer' : 'panic',
-        !isChild && !isTaxi,
+        isChild || isTaxi || isVipSkier ? 'cheer' : 'panic',
+        !isChild && !isTaxi && !isVipSkier,
         3.2,
         true
       );
@@ -1685,12 +2307,24 @@ export class SideJobsManager {
   public getWaitingMinimapMarkers(): Array<{
     x: number;
     z: number;
-    kind: 'school_child' | 'patient' | 'swimmer' | 'taxi_passenger';
+    kind:
+      | 'school_child'
+      | 'patient'
+      | 'swimmer'
+      | 'taxi_passenger'
+      | 'stranded_skier'
+      | 'vip_skier';
   }> {
     const markers: Array<{
       x: number;
       z: number;
-      kind: 'school_child' | 'patient' | 'swimmer' | 'taxi_passenger';
+      kind:
+        | 'school_child'
+        | 'patient'
+        | 'swimmer'
+        | 'taxi_passenger'
+        | 'stranded_skier'
+        | 'vip_skier';
     }> = [];
     for (let i = 0; i < this.agents.length; i++) {
       const a = this.agents[i];
@@ -1717,13 +2351,15 @@ export class SideJobsManager {
     return out;
   }
 
-  public scheduleRespawn(jobKind: 'school' | 'hospital' | 'lifeguard' | 'taxi'): void {
+  public scheduleRespawn(
+    jobKind: 'school' | 'hospital' | 'lifeguard' | 'taxi' | 'ski_patrol' | 'alpine_shuttle'
+  ): void {
     if (jobKind === 'school') {
-      if (this.layout.hasSchool && !this.lastIsEvening) {
+      if (this.layout.neighborhoodId !== 'alpine' && this.layout.hasSchool && !this.lastIsEvening) {
         this.schoolRespawnTimer = RESPAWN_DELAY_SEC;
       }
     } else if (jobKind === 'hospital') {
-      if (this.layout.hasHospital) {
+      if (this.layout.neighborhoodId !== 'alpine' && this.layout.hasHospital) {
         this.hospitalRespawnTimer = RESPAWN_DELAY_SEC;
       }
     } else if (jobKind === 'lifeguard') {
@@ -1733,6 +2369,14 @@ export class SideJobsManager {
     } else if (jobKind === 'taxi') {
       if (this.layout.neighborhoodId === 'bayside') {
         this.taxiRespawnTimer = RESPAWN_DELAY_SEC;
+      }
+    } else if (jobKind === 'ski_patrol') {
+      if (this.layout.neighborhoodId === 'alpine') {
+        this.skiPatrolRespawnTimer = RESPAWN_DELAY_SEC;
+      }
+    } else if (jobKind === 'alpine_shuttle') {
+      if (this.layout.neighborhoodId === 'alpine') {
+        this.alpineShuttleRespawnTimer = RESPAWN_DELAY_SEC;
       }
     }
   }
@@ -1819,6 +2463,22 @@ export class SideJobsManager {
         this.taxiRespawnTimer = -1;
         this.pruneFinishedAgents();
         this.ensureWaitingCount('taxi_passenger', TARGET_WAITING_TAXIS);
+      }
+    }
+    if (this.skiPatrolRespawnTimer > 0 && this.layout.neighborhoodId === 'alpine') {
+      this.skiPatrolRespawnTimer -= stepDt;
+      if (this.skiPatrolRespawnTimer <= 0) {
+        this.skiPatrolRespawnTimer = -1;
+        this.pruneFinishedAgents();
+        this.ensureWaitingCount('stranded_skier', TARGET_WAITING_STRANDED_SKIERS);
+      }
+    }
+    if (this.alpineShuttleRespawnTimer > 0 && this.layout.neighborhoodId === 'alpine') {
+      this.alpineShuttleRespawnTimer -= stepDt;
+      if (this.alpineShuttleRespawnTimer <= 0) {
+        this.alpineShuttleRespawnTimer = -1;
+        this.pruneFinishedAgents();
+        this.ensureWaitingCount('vip_skier', TARGET_WAITING_VIP_SKIERS);
       }
     }
 
@@ -2051,12 +2711,21 @@ export class SideJobsManager {
     // Bob & rotate floating overhead beacon
     rig.beaconGroup.visible = true;
     const baseBeaconY =
-      agent.kind === 'school_child' ? 1.32 : agent.kind === 'patient' ? 1.48 : 1.56;
+      agent.kind === 'school_child' ? 1.32 : agent.kind === 'patient' ? 1.48 : 1.58;
     rig.beaconGroup.position.y = baseBeaconY + Math.sin(this.elapsed * 3.8 + agent.animTime) * 0.14;
     rig.beaconGroup.rotation.y += dt * (agent.kind === 'school_child' ? 2.4 : 2.2);
-    if (agent.kind === 'patient' || agent.kind === 'swimmer' || agent.kind === 'taxi_passenger') {
+    if (
+      agent.kind === 'patient' ||
+      agent.kind === 'swimmer' ||
+      agent.kind === 'taxi_passenger' ||
+      agent.kind === 'stranded_skier' ||
+      agent.kind === 'vip_skier'
+    ) {
       const pulse = 1 + Math.sin(this.elapsed * 6.5 + agent.animTime) * 0.14;
       rig.beaconGroup.scale.setScalar(pulse);
+    }
+    if (rig.haloGroup) {
+      rig.haloGroup.rotation.y += dt * 4.5;
     }
 
     if (agent.kind === 'school_child') {
@@ -2139,6 +2808,58 @@ export class SideJobsManager {
           : `TAKE ME TO ${(agent.taxiDestLabel ?? 'THE BEACH').toUpperCase()}!`;
         this.speak(agent, quote, 'cheer', false, 3.4, false);
       }
+    } else if (agent.kind === 'stranded_skier') {
+      // Stranded skier stuck in snowdrift waving ski pole overhead!
+      rig.bodyPivot.position.y = -0.06;
+      rig.bodyPivot.rotation.set(0.18, 0, Math.sin(agent.animTime * 2.8) * 0.12);
+
+      // Right arm waves ski pole high overhead for Ski Patrol!
+      const waveRate = dist < 26 ? 12.0 : 6.0;
+      rig.rightArmPivot.rotation.x = -2.85;
+      rig.rightArmPivot.rotation.z = 0.25 + Math.sin(agent.animTime * waveRate) * 0.45;
+      // Left arm clutches sore knee/hip
+      rig.leftArmPivot.rotation.x = -0.65;
+      rig.leftArmPivot.rotation.z = 0.22;
+      rig.leftLegPivot.rotation.x = 0.18;
+      rig.rightLegPivot.rotation.x = -0.22;
+      rig.headGroup.rotation.y = Math.sin(agent.animTime * 3.4) * 0.25;
+
+      // Tether gently to snowdrift spot on sloped terrain so gravity never slides them downhill
+      const terrainY = this.layout.getTerrainHeightAt?.(agent.spot.pos.x, agent.spot.pos.z) ?? agent.spot.pos.y;
+      body.velocity.x = (agent.spot.pos.x - body.position.x) * 3.0;
+      body.velocity.z = (agent.spot.pos.z - body.position.z) * 3.0;
+      if (body.position.y < terrainY + 0.85) {
+        body.position.y = terrainY + 0.85;
+        if (body.velocity.y < 0) body.velocity.y = 0;
+      }
+
+      if (dist < 26 && agent.speechCooldown <= 0) {
+        this.speak(agent, pickRandom(STRANDED_SKIER_WAIT_QUOTES), 'panic', true, 3.2, false);
+      }
+    } else if (agent.kind === 'vip_skier') {
+      // Glamorous VIP Après-Ski guest holding steaming hot chocolate & hailing the shuttle!
+      const eager = dist < 24;
+      rig.bodyPivot.position.y = eager ? Math.abs(Math.sin(agent.animTime * 7.0)) * 0.045 : 0;
+      rig.bodyPivot.rotation.set(0, 0, Math.sin(agent.animTime * 2.0) * 0.04);
+
+      // Right arm waves elegantly; left arm cradles hot chocolate mug
+      const waveRate = eager ? 10.5 : 5.0;
+      rig.rightArmPivot.rotation.x = -2.5;
+      rig.rightArmPivot.rotation.z =
+        0.35 + Math.sin(agent.animTime * waveRate) * (eager ? 0.45 : 0.22);
+      rig.leftArmPivot.rotation.x = -0.78;
+      rig.leftArmPivot.rotation.z = -0.1;
+      rig.leftLegPivot.rotation.x = 0;
+      rig.rightLegPivot.rotation.x = 0;
+      rig.headGroup.rotation.y = Math.sin(agent.animTime * 2.2) * 0.2;
+
+      if (dist < 24 && agent.speechCooldown <= 0) {
+        const quote =
+          agent.vipDestId === 'summit'
+            ? pickRandom(VIP_SKIER_SUMMIT_QUOTES)
+            : pickRandom(VIP_SKIER_CHALET_QUOTES);
+        this.speak(agent, quote, 'cheer', false, 3.4, false);
+      }
     } else {
       // Patient waiting animations (Bandaged hunched wince vs Queasy clutching stomach sway)
       rig.bodyPivot.position.y = 0;
@@ -2204,7 +2925,12 @@ export class SideJobsManager {
     rig.rightLegPivot.rotation.x = -Math.cos(t) * 0.6;
 
     // Stand back up once settled so player can still pick them up!
-    if (agent.tumbleTimer > 1.7 && body.velocity.lengthSquared() < 0.8 && body.position.y < 1.5) {
+    const groundY = this.layout.getTerrainHeightAt?.(body.position.x, body.position.z) ?? 0;
+    if (
+      agent.tumbleTimer > 1.7 &&
+      body.velocity.lengthSquared() < 0.8 &&
+      body.position.y < groundY + 1.5
+    ) {
       if (agent.kind === 'school_child' && isEvening) {
         agent.state = 'going_home';
         agent.walkHomeTimer = 0;
@@ -2221,7 +2947,7 @@ export class SideJobsManager {
           ? 0.64
           : agent.kind === 'swimmer'
             ? (this.layout.ocean?.waterSurfaceY ?? 0.1)
-            : 0.87;
+            : groundY + 0.87;
       body.position.y = Math.max(body.position.y, halfH);
       body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), agent.yaw);
     }
@@ -2247,12 +2973,16 @@ export class SideJobsManager {
 
     const speed = health === 'injured' ? 6 : 12;
     const t = agent.animTime * speed;
-    if (agent.kind === 'school_child' || agent.kind === 'taxi_passenger') {
+    if (
+      agent.kind === 'school_child' ||
+      agent.kind === 'taxi_passenger' ||
+      agent.kind === 'vip_skier'
+    ) {
       rig.leftArmPivot.rotation.x = -2.5 + Math.sin(t) * 0.45;
       rig.rightArmPivot.rotation.x = -2.5 + Math.cos(t) * 0.45;
       rig.leftArmPivot.rotation.z = -0.35;
       rig.rightArmPivot.rotation.z = 0.35;
-    } else if (agent.kind === 'swimmer') {
+    } else if (agent.kind === 'swimmer' || agent.kind === 'stranded_skier') {
       rig.leftArmPivot.rotation.x = -2.0 + Math.sin(t) * 0.5;
       rig.rightArmPivot.rotation.x = -2.0 + Math.cos(t) * 0.5;
       rig.leftArmPivot.rotation.z = -0.4;

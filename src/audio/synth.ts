@@ -2949,6 +2949,174 @@ export class ProceduralAudioSynth implements AudioSynth {
     }
   }
 
+  public playSkiLiftClank(): void {
+    if (!this.canPlay() || !this.ctx || !this.compressor) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const dest = this.compressor;
+    const now = ctx.currentTime;
+
+    // 1. Crisp metallic cable-clamp latch ring (820 Hz + 440 Hz steel body resonance)
+    const ringHigh = ctx.createOscillator();
+    ringHigh.type = 'triangle';
+    ringHigh.frequency.setValueAtTime(820, now);
+    ringHigh.frequency.exponentialRampToValueAtTime(808, now + 0.21);
+
+    const ringLow = ctx.createOscillator();
+    ringLow.type = 'sine';
+    ringLow.frequency.setValueAtTime(440, now);
+    ringLow.frequency.exponentialRampToValueAtTime(432, now + 0.23);
+
+    const ringOvertone = ctx.createOscillator();
+    ringOvertone.type = 'sine';
+    ringOvertone.frequency.setValueAtTime(1640, now);
+
+    const highGain = ctx.createGain();
+    highGain.gain.setValueAtTime(0.0001, now);
+    highGain.gain.linearRampToValueAtTime(0.18, now + 0.003);
+    highGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.21);
+
+    const lowGain = ctx.createGain();
+    lowGain.gain.setValueAtTime(0.0001, now);
+    lowGain.gain.linearRampToValueAtTime(0.16, now + 0.004);
+    lowGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+
+    const overGain = ctx.createGain();
+    overGain.gain.setValueAtTime(0.0001, now);
+    overGain.gain.linearRampToValueAtTime(0.065, now + 0.002);
+    overGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+
+    ringHigh.connect(highGain);
+    ringLow.connect(lowGain);
+    ringOvertone.connect(overGain);
+    highGain.connect(dest);
+    lowGain.connect(dest);
+    overGain.connect(dest);
+
+    ringHigh.start(now);
+    ringLow.start(now);
+    ringOvertone.start(now);
+    ringHigh.stop(now + 0.22);
+    ringLow.stop(now + 0.25);
+    ringOvertone.stop(now + 0.1);
+
+    // 2. Short crisp double ratchet click as the grip latches onto the haul cable
+    const clickOffsets = [0.0, 0.036];
+    for (let i = 0; i < clickOffsets.length; i++) {
+      const t = now + clickOffsets[i];
+      const clickOsc = ctx.createOscillator();
+      clickOsc.type = 'square';
+      clickOsc.frequency.setValueAtTime(i === 0 ? 1950 : 2450, t);
+      clickOsc.frequency.exponentialRampToValueAtTime(860, t + 0.02);
+
+      const clickBp = ctx.createBiquadFilter();
+      clickBp.type = 'bandpass';
+      clickBp.frequency.setValueAtTime(2200, t);
+      clickBp.Q.setValueAtTime(2.6, t);
+
+      const clickGain = ctx.createGain();
+      clickGain.gain.setValueAtTime(0.0001, t);
+      clickGain.gain.linearRampToValueAtTime(i === 0 ? 0.13 : 0.16, t + 0.002);
+      clickGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.024);
+
+      clickOsc.connect(clickBp);
+      clickBp.connect(clickGain);
+      clickGain.connect(dest);
+      clickOsc.start(t);
+      clickOsc.stop(t + 0.028);
+
+      if (this.whiteNoiseBuffer) {
+        const tick = ctx.createBufferSource();
+        tick.buffer = this.whiteNoiseBuffer;
+
+        const hp = ctx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.setValueAtTime(2800, t);
+
+        const tickGain = ctx.createGain();
+        tickGain.gain.setValueAtTime(0.0001, t);
+        tickGain.gain.linearRampToValueAtTime(0.11, t + 0.002);
+        tickGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.018);
+
+        tick.connect(hp);
+        hp.connect(tickGain);
+        tickGain.connect(dest);
+        tick.start(t, Math.random() * 1.1, 0.024);
+      }
+    }
+  }
+
+  public playSnowCrunch(): void {
+    if (!this.canPlay() || !this.ctx || !this.compressor || !this.whiteNoiseBuffer) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const dest = this.compressor;
+    const now = ctx.currentTime;
+
+    // 1. Crisp powdery snow crunch / poof (filtered noise sweeping gently from ~2100 Hz -> 620 Hz)
+    const powder = ctx.createBufferSource();
+    powder.buffer = this.whiteNoiseBuffer;
+
+    const startCutoff = 1950 + Math.random() * 250; // ~1950..2200 Hz
+    const endCutoff = 600 + Math.random() * 80; // ~600..680 Hz
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.setValueAtTime(1.15, now);
+    bp.frequency.setValueAtTime(startCutoff, now);
+    bp.frequency.exponentialRampToValueAtTime(endCutoff, now + 0.17);
+
+    const pGain = ctx.createGain();
+    pGain.gain.setValueAtTime(0.0001, now);
+    pGain.gain.linearRampToValueAtTime(0.24, now + 0.014);
+    pGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.19);
+
+    powder.connect(bp);
+    bp.connect(pGain);
+    pGain.connect(dest);
+    powder.start(now, Math.random() * 1.1, 0.21);
+
+    // 2. Secondary crisp snow-crystal compression crackle
+    const crystal = ctx.createBufferSource();
+    crystal.buffer = this.whiteNoiseBuffer;
+
+    const cBp = ctx.createBiquadFilter();
+    cBp.type = 'bandpass';
+    cBp.Q.setValueAtTime(2.4, now + 0.03);
+    cBp.frequency.setValueAtTime(1600 + Math.random() * 400, now + 0.03);
+    cBp.frequency.exponentialRampToValueAtTime(700, now + 0.14);
+
+    const cGain = ctx.createGain();
+    cGain.gain.setValueAtTime(0.0001, now + 0.025);
+    cGain.gain.linearRampToValueAtTime(0.14, now + 0.038);
+    cGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
+
+    crystal.connect(cBp);
+    cBp.connect(cGain);
+    cGain.connect(dest);
+    crystal.start(now + 0.025, Math.random() * 1.1, 0.14);
+
+    // 3. Soft muffled snowbank poof body
+    const poof = ctx.createOscillator();
+    poof.type = 'sine';
+    poof.frequency.setValueAtTime(118, now);
+    poof.frequency.exponentialRampToValueAtTime(54, now + 0.11);
+
+    const poofGain = ctx.createGain();
+    poofGain.gain.setValueAtTime(0.0001, now);
+    poofGain.gain.linearRampToValueAtTime(0.09, now + 0.01);
+    poofGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+
+    poof.connect(poofGain);
+    poofGain.connect(dest);
+    poof.start(now);
+    poof.stop(now + 0.13);
+  }
+
   public setMenuMusic(active: boolean): void {
     this.menuMusicDesired = active;
 

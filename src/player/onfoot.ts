@@ -695,7 +695,11 @@ export class OnFootPlayerController {
     const maxCoord = Math.max(20, this.layout.worldHalfExtent - 4);
     const spawnX = THREE.MathUtils.clamp(truckPos.x - rightXZ.x * 2.4, -maxCoord, maxCoord);
     const spawnZ = THREE.MathUtils.clamp(truckPos.z - rightXZ.z * 2.4, -maxCoord, maxCoord);
-    const spawnY = Math.max(PLAYER_HALF_HEIGHT + 0.04, truckPos.y + PLAYER_HALF_HEIGHT + 0.04);
+    const spawnTerrainY = this.layout.getTerrainHeightAt?.(spawnX, spawnZ) ?? 0;
+    const spawnY = Math.max(
+      spawnTerrainY + PLAYER_HALF_HEIGHT + 0.04,
+      truckPos.y + PLAYER_HALF_HEIGHT + 0.04,
+    );
 
     // Face forward along truck heading (forward = up x right = (right.z, 0, -right.x))
     const fwdX = rightXZ.z;
@@ -1065,11 +1069,12 @@ export class OnFootPlayerController {
     if (this.jumpLockTimer > 0) {
       this.jumpLockTimer = Math.max(0, this.jumpLockTimer - safeDt);
     }
-    const effectiveFloorY = water ? water.floorY : 0;
+    const terrainY = this.layout.getTerrainHeightAt?.(this.body.position.x, this.body.position.z) ?? 0;
+    const effectiveFloorY = water && water.inWater ? water.floorY : terrainY;
     const nearFloor =
       !this.swimming &&
-      this.body.position.y <= effectiveFloorY + PLAYER_HALF_HEIGHT + 0.16 &&
-      Math.abs(this.body.velocity.y) < 1.25;
+      this.body.position.y <= effectiveFloorY + PLAYER_HALF_HEIGHT + 0.22 &&
+      this.body.velocity.y <= 3.5;
     const isGrounded =
       !this.swimming && this.jumpLockTimer <= 0 && (this.contactGroundTimer > 0 || nearFloor);
 
@@ -1162,21 +1167,28 @@ export class OnFootPlayerController {
     const targetVx = this.tmpMoveDir.x * targetSpeed;
     const targetVz = this.tmpMoveDir.z * targetSpeed;
 
+    const onIce =
+      !this.swimming &&
+      isGrounded &&
+      Boolean(this.layout.isOnIce?.(this.body.position.x, this.body.position.z));
+
     const accelLambda = this.swimming
       ? moveMag > 0.04
         ? this.isSprinting
           ? 9.2
           : 6.8
         : 4.4
-      : isGrounded
-        ? moveMag > 0.04
-          ? this.isSprinting
-            ? 18.5
-            : 14.0
-          : 12.5
-        : this.isSprinting
-          ? 6.5
-          : 4.5;
+      : onIce
+        ? 3.2
+        : isGrounded
+          ? moveMag > 0.04
+            ? this.isSprinting
+              ? 18.5
+              : 14.0
+            : 12.5
+          : this.isSprinting
+            ? 6.5
+            : 4.5;
     const velBlend = 1 - Math.exp(-accelLambda * safeDt);
     this.body.velocity.x += (targetVx - this.body.velocity.x) * velBlend;
     this.body.velocity.z += (targetVz - this.body.velocity.z) * velBlend;
@@ -1953,7 +1965,9 @@ export class OnFootPlayerController {
       .addScaledVector(this.tmpCamFwd, -horizDist)
       .addScaledVector(this.tmpCamRight, shoulderOffset)
       .addScaledVector(THREE.Object3D.DEFAULT_UP, vertDist);
-    this.tmpDesiredCamPos.y = Math.max(0.65, this.tmpDesiredCamPos.y);
+    const camTerrainY =
+      this.layout.getTerrainHeightAt?.(this.tmpDesiredCamPos.x, this.tmpDesiredCamPos.z) ?? 0;
+    this.tmpDesiredCamPos.y = Math.max(camTerrainY + 0.65, this.tmpDesiredCamPos.y);
 
     this.tmpDesiredLook
       .copy(this.tmpPivot)

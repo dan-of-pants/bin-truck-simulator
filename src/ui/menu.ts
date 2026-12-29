@@ -984,7 +984,10 @@ export class TitleMenuOverlay {
       if (!isUnlocked) {
         const lockNote = document.createElement('div');
         lockNote.className = 'bts-menu-hood-lock-note';
-        lockNote.textContent = 'Clear 100% of Sunnyvale bins to unlock';
+        lockNote.textContent =
+          def.id === 'alpine'
+            ? 'Clear 100% of Bayside Heights bins to unlock'
+            : 'Clear 100% of Sunnyvale bins to unlock';
         info.appendChild(lockNote);
       }
 

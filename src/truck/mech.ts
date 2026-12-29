@@ -1046,7 +1046,11 @@ export class BipedalMechController {
   } {
     return {
       minX: MECH_BOUND_MIN_X,
-      maxX: layout?.ocean?.enabled ? MECH_BOUND_MAX_X_OCEAN : MECH_BOUND_MAX_X_LAND,
+      maxX: layout?.ocean?.enabled
+        ? MECH_BOUND_MAX_X_OCEAN
+        : layout?.alpine?.enabled
+          ? 204
+          : MECH_BOUND_MAX_X_LAND,
       minZ: MECH_BOUND_MIN_Z,
       maxZ: MECH_BOUND_MAX_Z,
     };
@@ -1054,7 +1058,8 @@ export class BipedalMechController {
 
   private getFloorYAt(x: number, z: number, layout?: SuburbLayout): number {
     const water = layout?.getWaterDepthAt?.(x, z);
-    return water && water.inWater ? water.floorY : 0;
+    if (water && water.inWater) return water.floorY;
+    return layout?.getTerrainHeightAt?.(x, z) ?? 0;
   }
 
   public enterMech(
@@ -1226,9 +1231,12 @@ export class BipedalMechController {
     truckBody.position.x = THREE.MathUtils.clamp(truckBody.position.x, bounds.minX, bounds.maxX);
     truckBody.position.z = THREE.MathUtils.clamp(truckBody.position.z, bounds.minZ, bounds.maxZ);
 
-    // Query water & floor height (handles Bayside sloped seabed so Mech wades instead of walking on water!)
+    // Query water & mountain terrain elevation height
     const water = activeLayout?.getWaterDepthAt?.(truckBody.position.x, truckBody.position.z);
-    const floorY = water && water.inWater ? water.floorY : 0;
+    const floorY =
+      water && water.inWater
+        ? water.floorY
+        : activeLayout?.getTerrainHeightAt?.(truckBody.position.x, truckBody.position.z) ?? 0;
     const groundedBodyY = floorY + BODY_CENTER_Y;
     const maxBodyY = Math.max(BODY_CENTER_Y, groundedBodyY) + JETPACK_MAX_ALTITUDE;
 

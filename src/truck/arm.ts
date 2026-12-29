@@ -13,6 +13,7 @@ import type { HopperContentsManager } from './hopper';
 
 export interface ArmCallbacks {
   onGrab?: (entity: GrabbableEntity) => void;
+  onSkiLiftGrabbed?: (chairEntity: GrabbableEntity) => void;
   onBinEmptied?: (entity: GrabbableEntity, fillAdded: number) => void;
   onEntityHoppered?: (entity: GrabbableEntity) => void;
   onYeet?: (entity: GrabbableEntity, launchSpeed: number) => void;
@@ -255,6 +256,7 @@ export class HydraulicArmSystem {
   private hasReleasedOnReturn = false;
   private isWhiffExtend = false;
   private whiffLocalTarget = new THREE.Vector3(2.0, -0.55, 0);
+  private skiLiftRideAnchor: THREE.Vector3 | null = null;
 
   // Hopper & compactor state
   private hopperFill = 0;
@@ -1329,7 +1331,7 @@ export class HydraulicArmSystem {
     }
 
     // 5. Handle primary arm button (Space / E / Gamepad A)
-    if (input.armActionPressed) {
+    if (input.armActionPressed && this.skiLiftRideAnchor === null) {
       let triggeredHopperFull = false;
       const dualEnabled = this.armTier >= 4;
       const rightHasTarget = this.targetedEntity !== null;
@@ -1339,7 +1341,11 @@ export class HydraulicArmSystem {
       if (this.phase === 'idle') {
         const shouldUseRight = !dualEnabled || rightHasTarget || !leftHasTarget;
         if (shouldUseRight) {
-          if (this.hopperFill >= 99.5 && !this.isSuperHeavy(this.targetedEntity)) {
+          if (
+            this.hopperFill >= 99.5 &&
+            !this.isSuperHeavy(this.targetedEntity) &&
+            this.targetedEntity?.kind !== 'ski_lift_chair'
+          ) {
             this.callbacks.onHopperFull?.();
             triggeredHopperFull = true;
           } else {
@@ -1357,7 +1363,11 @@ export class HydraulicArmSystem {
       // Left arm simultaneous action (Tier 4 Dual Doc-Ock!)
       if (dualEnabled) {
         if (this.leftPhase === 'idle' && leftHasTarget) {
-          if (this.hopperFill >= 99.5 && !this.isSuperHeavy(this.leftTargetedEntity)) {
+          if (
+            this.hopperFill >= 99.5 &&
+            !this.isSuperHeavy(this.leftTargetedEntity) &&
+            this.leftTargetedEntity?.kind !== 'ski_lift_chair'
+          ) {
             if (!triggeredHopperFull) {
               this.callbacks.onHopperFull?.();
             }
@@ -1460,7 +1470,26 @@ export class HydraulicArmSystem {
     return { dumpedFill };
   }
 
+  public setSkiLiftRideAnchor(worldPos: THREE.Vector3 | null): void {
+    if (worldPos !== null) {
+      if (this.skiLiftRideAnchor === null) {
+        this.skiLiftRideAnchor = worldPos.clone();
+      } else {
+        this.skiLiftRideAnchor.copy(worldPos);
+      }
+      this.pendingTarget = null;
+      this.phase = 'clamping';
+      this.phaseTime = 0;
+    } else if (this.skiLiftRideAnchor !== null) {
+      this.skiLiftRideAnchor = null;
+      if (this.heldEntity === null) {
+        this.enterReturning();
+      }
+    }
+  }
+
   public forceRelease(): void {
+    this.skiLiftRideAnchor = null;
     if (this.heldEntity !== null) {
       const entity = this.heldEntity;
       this.restoreEntityPhysics(entity);
@@ -1530,9 +1559,13 @@ export class HydraulicArmSystem {
       this.truckBody.quaternion.w,
     );
     this.tmpVecA.copy(this.reticleLocalOffset).applyQuaternion(this.tmpQuatA);
+    const groundReticleY =
+      this.truckBody.position.y >= 1.8
+        ? Math.max(RETICLE_Y, this.truckBody.position.y - 0.95 + RETICLE_Y)
+        : RETICLE_Y;
     this.reticleWorldPos.set(
       this.truckBody.position.x + this.tmpVecA.x,
-      RETICLE_Y,
+      groundReticleY,
       this.truckBody.position.z + this.tmpVecA.z,
     );
     this.reticleGroup.position.copy(this.reticleWorldPos);
@@ -1543,7 +1576,7 @@ export class HydraulicArmSystem {
       .applyQuaternion(this.tmpQuatA);
     this.leftReticleWorldPos.set(
       this.truckBody.position.x + this.tmpVecB.x,
-      RETICLE_Y,
+      groundReticleY,
       this.truckBody.position.z + this.tmpVecB.z,
     );
     this.leftReticleGroup.position.copy(this.leftReticleWorldPos);
@@ -1565,15 +1598,20 @@ export class HydraulicArmSystem {
       if (entity.kind === 'vehicle' && this.armTier < 2) continue;
       if (entity.kind === 'house_chunk' && this.armTier < 3) continue;
 
+      const isSkiLiftChair = entity.kind === 'ski_lift_chair';
       const dx = entity.body.position.x - reticlePos.x;
       const dz = entity.body.position.z - reticlePos.z;
       const horizDist = Math.hypot(dx, dz);
-      if (horizDist > this.reachScanRadius) continue;
+      const effectiveReach = isSkiLiftChair ? this.reachScanRadius + 1.5 : this.reachScanRadius;
+      if (horizDist > effectiveReach) continue;
 
-      const maxVert = this.isSuperHeavy(entity)
-        ? 6.0
-        : MAX_VERTICAL_REACH + this.armTier * 0.45;
-      const vertDist = Math.abs(entity.body.position.y - reticlePos.y);
+      const maxVert = isSkiLiftChair
+        ? 5.5 + this.armTier * 0.45
+        : this.isSuperHeavy(entity)
+          ? 6.0
+          : MAX_VERTICAL_REACH + this.armTier * 0.45;
+      const refY = Math.max(reticlePos.y, this.truckBody.position.y - 0.95);
+      const vertDist = Math.abs(entity.body.position.y - refY);
       if (vertDist >= maxVert) continue;
 
       // Slight preference for non-emptied wheelie bins when distances are close
@@ -1617,6 +1655,11 @@ export class HydraulicArmSystem {
   }
 
   private stepStateMachine(dt: number): void {
+    if (this.skiLiftRideAnchor !== null) {
+      this.updateSkiLiftRidePose(dt);
+      return;
+    }
+
     if (this.phase === 'idle') {
       lerpPose(this.currentPose, IDLE_POSE, Math.min(1, dt * 10), this.currentPose);
       return;
@@ -1635,7 +1678,11 @@ export class HydraulicArmSystem {
           } else {
             const dx = this.pendingTarget.body.position.x - this.reticleWorldPos.x;
             const dz = this.pendingTarget.body.position.z - this.reticleWorldPos.z;
-            if (Math.hypot(dx, dz) <= this.reachScanRadius + 1.15) {
+            const trackReach =
+              this.pendingTarget.kind === 'ski_lift_chair'
+                ? this.reachScanRadius + 2.65
+                : this.reachScanRadius + 1.15;
+            if (Math.hypot(dx, dz) <= trackReach) {
               this.computePoseForEntity(this.pendingTarget, 1.0, this.targetPose);
             }
           }
@@ -1814,11 +1861,22 @@ export class HydraulicArmSystem {
           grabY - this.tmpVecA.y,
           entity.body.position.z - this.tmpVecA.z,
         );
-        const grabTol = this.isSuperHeavy(entity)
-          ? 3.6
-          : 1.45 + this.armTier * 0.55;
+        const grabTol =
+          entity.kind === 'ski_lift_chair'
+            ? 4.8
+            : this.isSuperHeavy(entity)
+              ? 3.6
+              : 1.45 + this.armTier * 0.55;
         if (dist <= grabTol) {
-          this.grabEntity(entity);
+          if (entity.kind === 'ski_lift_chair') {
+            // Clamp onto the moving overhead ski lift chair without moving its body or dumping it!
+            entity.isGrabbed = false;
+            this.heldEntity = null;
+            this.heldOriginalFilter = null;
+            this.callbacks.onSkiLiftGrabbed?.(entity);
+          } else {
+            this.grabEntity(entity);
+          }
         }
       }
     }
@@ -1957,7 +2015,9 @@ export class HydraulicArmSystem {
     if (this.hopperContents) {
       this.hopperContents.addEntity(
         entity,
-        entity.kind === 'patient' ? 'injured' : 'healthy',
+        entity.kind === 'patient' || entity.kind === 'stranded_skier'
+          ? 'injured'
+          : 'healthy',
       );
     } else {
       entity.mesh.visible = false;
@@ -2140,7 +2200,10 @@ export class HydraulicArmSystem {
         entity.kind === 'swimmer' ||
         entity.kind === 'taxi_passenger' ||
         entity.kind === 'sunbather' ||
-        entity.kind === 'cyclist'
+        entity.kind === 'cyclist' ||
+        entity.kind === 'skier' ||
+        entity.kind === 'stranded_skier' ||
+        entity.kind === 'vip_skier'
           ? COLLISION_GROUPS.LOCAL
           : COLLISION_GROUPS.PROP;
       entity.body.collisionFilterMask =
@@ -2318,6 +2381,60 @@ export class HydraulicArmSystem {
     out.clawOpen = 0.08;
   }
 
+  /**
+   * Smoothly poses the hydraulic arm reaching UPWARD toward the moving ski lift chair anchor
+   * with clamped pincers so the truck visibly hangs from the overhead lift cable!
+   */
+  private updateSkiLiftRidePose(dt: number): void {
+    if (this.skiLiftRideAnchor === null) return;
+
+    this.truckRig.root.updateMatrixWorld(true);
+    this.tmpVecA.copy(this.skiLiftRideAnchor);
+    this.truckRig.armMount.worldToLocal(this.tmpVecA);
+
+    const carriageZ = clamp(this.tmpVecA.z, MIN_CARRIAGE_Z, MAX_CARRIAGE_Z);
+    const remZ = this.tmpVecA.z - carriageZ;
+    const extX = 0.08;
+    const wristR = this.tmpVecA.x - 0.08 - extX;
+    const wristH = Math.max(1.4, this.tmpVecA.y - GRAB_ANCHOR_X * 0.5);
+
+    const minReach = Math.abs(BOOM_LENGTH - FOREARM_LENGTH) + 0.12;
+    const maxReach = BOOM_LENGTH + FOREARM_LENGTH - 0.05;
+    const d = clamp(Math.hypot(wristR, wristH), minReach, maxReach);
+
+    const alpha = Math.atan2(wristH, wristR);
+    const cosBeta = clamp(
+      (BOOM_LENGTH * BOOM_LENGTH + d * d - FOREARM_LENGTH * FOREARM_LENGTH) /
+        (2 * BOOM_LENGTH * d),
+      -1,
+      1,
+    );
+    const beta = Math.acos(cosBeta);
+
+    const cosGamma = clamp(
+      (BOOM_LENGTH * BOOM_LENGTH + FOREARM_LENGTH * FOREARM_LENGTH - d * d) /
+        (2 * BOOM_LENGTH * FOREARM_LENGTH),
+      -1,
+      1,
+    );
+    const gamma = Math.acos(cosGamma);
+
+    this.targetPose.extX = extX;
+    this.targetPose.carriageZ = carriageZ;
+    this.targetPose.yaw = clamp(
+      Math.atan2(-remZ, Math.max(0.8, Math.abs(wristR) + 0.8)),
+      -MAX_TURRET_YAW,
+      MAX_TURRET_YAW,
+    );
+    this.targetPose.boomAngle = alpha - beta;
+    this.targetPose.forearmAngle = Math.PI - gamma;
+    // Point clamped jaws straight UP toward the chair bar
+    this.targetPose.wristTilt = Math.PI * 0.5;
+    this.targetPose.clawOpen = 0.06;
+
+    lerpPose(this.currentPose, this.targetPose, Math.min(1, dt * 12), this.currentPose);
+  }
+
   private applyPose(pose: ArmPose): void {
     this.carriageGroup.position.z = pose.carriageZ;
     this.slideGroup.position.x = pose.extX;
@@ -2363,16 +2480,22 @@ export class HydraulicArmSystem {
   }
 
   private updateDocOckTentacle(dt: number): void {
-    const targetIdle = this.phase === 'idle' ? 1 : 0;
+    const ridingSkiLift = this.skiLiftRideAnchor !== null;
+    const targetIdle = this.phase === 'idle' && !ridingSkiLift ? 1 : 0;
     const blendRate = dt > 0 ? Math.min(1, dt * 8) : 1;
     this.docOckIdleBlend = lerp(this.docOckIdleBlend, targetIdle, blendRate);
 
     // Shoulder mount origin in baseGroup local space
     const p0 = this.tmpVecA.set(0.14, 0.08, 0.15);
 
-    // Active wrist tip position & orientation in baseGroup local space
-    this.wristPivot.getWorldPosition(this.tmpVecB);
-    this.baseGroup.worldToLocal(this.tmpVecB);
+    // Active wrist tip position in baseGroup local space (directly reaches skiLiftRideAnchor when riding lift!)
+    if (ridingSkiLift && this.skiLiftRideAnchor !== null) {
+      this.tmpVecB.copy(this.skiLiftRideAnchor);
+      this.baseGroup.worldToLocal(this.tmpVecB);
+    } else {
+      this.wristPivot.getWorldPosition(this.tmpVecB);
+      this.baseGroup.worldToLocal(this.tmpVecB);
+    }
 
     // Coiled, snaking idle hover tip beside/above the truck
     const t = this.elapsed;
@@ -2455,7 +2578,8 @@ export class HydraulicArmSystem {
 
     // Pulse crimson central eye core & red-orange power rings
     const eyePulse = 0.5 + 0.5 * Math.sin(t * 6.0);
-    const alertBoost = this.heldEntity !== null || this.targetedEntity !== null ? 0.75 : 0;
+    const alertBoost =
+      this.heldEntity !== null || this.targetedEntity !== null || ridingSkiLift ? 0.75 : 0;
     this.docOckEyeMat.emissiveIntensity = 1.7 + eyePulse * 0.9 + alertBoost;
 
     for (let r = 0; r < this.docOckRingMats.length; r++) {
@@ -2511,6 +2635,8 @@ export class HydraulicArmSystem {
         manifest.patients +
         manifest.swimmers +
         manifest.taxiPassengers +
+        (manifest.strandedSkiers ?? 0) +
+        (manifest.vipSkiers ?? 0) +
         manifest.locals +
         manifest.cops >
         0;
@@ -2702,7 +2828,10 @@ export class HydraulicArmSystem {
     this.currentReticleScale = lerp(this.currentReticleScale, this.targetReticleScale, scaleBlend);
 
     const pulse = 0.5 + 0.5 * Math.sin(this.elapsed * 5.2);
-    const isFull = this.hopperFill >= 99.5 && !this.isSuperHeavy(this.targetedEntity);
+    const isFull =
+      this.hopperFill >= 99.5 &&
+      !this.isSuperHeavy(this.targetedEntity) &&
+      this.targetedEntity?.kind !== 'ski_lift_chair';
     const hasTarget = this.targetedEntity !== null;
 
     if (isFull) {
@@ -2731,9 +2860,13 @@ export class HydraulicArmSystem {
     // Snap target lock-on ring beneath nearest grabbable entity inside reach
     if (this.targetedEntity !== null && this.heldEntity === null) {
       this.lockRingGroup.visible = true;
+      const lockY =
+        this.targetedEntity.kind === 'ski_lift_chair'
+          ? Math.max(this.reticleWorldPos.y + 0.02, this.targetedEntity.body.position.y - 1.1)
+          : this.reticleWorldPos.y + 0.02;
       this.lockRingGroup.position.set(
         this.targetedEntity.body.position.x,
-        RETICLE_Y + 0.02,
+        lockY,
         this.targetedEntity.body.position.z,
       );
       const lockBase = this.isSuperHeavy(this.targetedEntity) ? 2.2 : 1.0;
@@ -2841,7 +2974,11 @@ export class HydraulicArmSystem {
           } else {
             const dx = this.leftPendingTarget.body.position.x - this.leftReticleWorldPos.x;
             const dz = this.leftPendingTarget.body.position.z - this.leftReticleWorldPos.z;
-            if (Math.hypot(dx, dz) <= this.reachScanRadius + 1.15) {
+            const leftTrackReach =
+              this.leftPendingTarget.kind === 'ski_lift_chair'
+                ? this.reachScanRadius + 2.65
+                : this.reachScanRadius + 1.15;
+            if (Math.hypot(dx, dz) <= leftTrackReach) {
               this.leftTargetTipYaw = this.computeLeftLocalTargetForEntity(
                 this.leftPendingTarget,
                 this.leftTargetTipPos,
@@ -3026,11 +3163,21 @@ export class HydraulicArmSystem {
           grabY - this.tmpVecA.y,
           entity.body.position.z - this.tmpVecA.z,
         );
-        const grabTol = this.isSuperHeavy(entity)
-          ? 3.8
-          : 1.55 + this.armTier * 0.55;
+        const grabTol =
+          entity.kind === 'ski_lift_chair'
+            ? 4.8
+            : this.isSuperHeavy(entity)
+              ? 3.8
+              : 1.55 + this.armTier * 0.55;
         if (dist <= grabTol) {
-          this.grabLeftEntity(entity);
+          if (entity.kind === 'ski_lift_chair') {
+            entity.isGrabbed = false;
+            this.leftHeldEntity = null;
+            this.leftOriginalFilter = null;
+            this.callbacks.onSkiLiftGrabbed?.(entity);
+          } else {
+            this.grabLeftEntity(entity);
+          }
         }
       }
     }
@@ -3144,7 +3291,9 @@ export class HydraulicArmSystem {
     if (this.hopperContents) {
       this.hopperContents.addEntity(
         entity,
-        entity.kind === 'patient' ? 'injured' : 'healthy',
+        entity.kind === 'patient' || entity.kind === 'stranded_skier'
+          ? 'injured'
+          : 'healthy',
       );
     } else {
       entity.mesh.visible = false;
@@ -3455,7 +3604,10 @@ export class HydraulicArmSystem {
     }
 
     const pulse = 0.5 + 0.5 * Math.sin(this.elapsed * 5.2 + 0.8);
-    const isFull = this.hopperFill >= 99.5 && !this.isSuperHeavy(this.leftTargetedEntity);
+    const isFull =
+      this.hopperFill >= 99.5 &&
+      !this.isSuperHeavy(this.leftTargetedEntity) &&
+      this.leftTargetedEntity?.kind !== 'ski_lift_chair';
     const hasTarget = this.leftTargetedEntity !== null;
 
     if (isFull) {
@@ -3484,9 +3636,13 @@ export class HydraulicArmSystem {
 
     if (this.leftTargetedEntity !== null && this.leftHeldEntity === null) {
       this.leftLockRingGroup.visible = true;
+      const lockY =
+        this.leftTargetedEntity.kind === 'ski_lift_chair'
+          ? Math.max(this.leftReticleWorldPos.y + 0.02, this.leftTargetedEntity.body.position.y - 1.1)
+          : this.leftReticleWorldPos.y + 0.02;
       this.leftLockRingGroup.position.set(
         this.leftTargetedEntity.body.position.x,
-        RETICLE_Y + 0.02,
+        lockY,
         this.leftTargetedEntity.body.position.z,
       );
       const lockBase = this.isSuperHeavy(this.leftTargetedEntity) ? 2.2 : 1.0;

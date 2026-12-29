@@ -42,6 +42,11 @@ export type GrabbableKind =
   | 'taxi_passenger'
   | 'sunbather'
   | 'surfboard'
+  | 'snowman'
+  | 'skier'
+  | 'stranded_skier'
+  | 'vip_skier'
+  | 'ski_lift_chair'
   | 'cyclist'
   | 'ibis'
   | 'duck'
@@ -248,7 +253,7 @@ export interface DestructibleSpawn {
   color?: number;
   roofColor?: number;
   treeVariant?: 'deciduous' | 'pine' | 'jacaranda' | 'palm';
-  towerStyle?: 'lifeguard' | 'pergola';
+  towerStyle?: 'lifeguard' | 'pergola' | 'ski_hut';
 }
 
 export interface ParkedCarSpawn {
@@ -265,7 +270,7 @@ export interface PondZoneInfo {
   waterLevel: number;
 }
 
-export type NeighborhoodId = 'sunnyvale' | 'bayside';
+export type NeighborhoodId = 'sunnyvale' | 'bayside' | 'alpine';
 
 export interface PoliceStationInfo {
   center: THREE.Vector3;
@@ -298,6 +303,19 @@ export interface SandTrapZone {
   radiusZ: number;
 }
 
+export type AlpineShuttleDestId = 'summit' | 'chalet';
+
+export interface AlpineInfo {
+  enabled: boolean;
+  slopeStartX: number;
+  summitStartX: number;
+  summitY: number;
+  liftBasePos: THREE.Vector3;
+  liftSummitPos: THREE.Vector3;
+  iceZones: SandTrapZone[];
+  snowbankZones: SandTrapZone[];
+}
+
 export interface SuburbLayout {
   neighborhoodId: NeighborhoodId;
   neighborhoodName: string;
@@ -320,6 +338,14 @@ export interface SuburbLayout {
   ocean?: OceanInfo;
   /** Soft beach sand traps in Bayside Heights */
   sandTraps?: SandTrapZone[];
+  /** Alpine Ski Resort mountain slope, ski lift, ice & snowbank info */
+  alpine?: AlpineInfo;
+  /** Alpine Ski Patrol First Aid drop-off zone */
+  skiPatrolZone?: TipZoneInfo;
+  /** Alpine Summit Après-Ski Lodge drop-off zone (top of slopes!) */
+  summitLodgeZone?: TipZoneInfo;
+  /** Alpine Village Hot Choc Chalet drop-off zone */
+  chaletShuttleZone?: TipZoneInfo;
   truckSpawnPos: THREE.Vector3;
   truckSpawnYaw: number;
   /** Total playable half-extent (world runs approx -worldHalfExtent..+worldHalfExtent) */
@@ -348,6 +374,12 @@ export interface SuburbLayout {
   getWaterDepthAt?(x: number, z: number): { inWater: boolean; depth: number; surfaceY: number; floorY: number; isOcean: boolean };
   /** Checks if XZ is inside a Bayside soft sand trap */
   isInSandTrap?(x: number, z: number): boolean;
+  /** Returns ground elevation Y at world XZ (0 on flat roads, up to +22m on Alpine ski slope/summit) */
+  getTerrainHeightAt?(x: number, z: number): number;
+  /** Checks if XZ is on a slippery Alpine black-ice patch or frozen rink */
+  isOnIce?(x: number, z: number): boolean;
+  /** Checks if XZ is inside a boggy Alpine roadside snowbank */
+  isInSnowbank?(x: number, z: number): boolean;
 }
 
 export interface SpeechBubbleSource {
@@ -386,6 +418,15 @@ export interface MinimapState {
   lifeguardX?: number;
   lifeguardZ?: number;
   oceanShoreX?: number;
+  alpineSlopeX?: number;
+  skiPatrolX?: number;
+  skiPatrolZ?: number;
+  summitLodgeX?: number;
+  summitLodgeZ?: number;
+  chaletShuttleX?: number;
+  chaletShuttleZ?: number;
+  skiLiftBaseX?: number;
+  skiLiftBaseZ?: number;
   taxiZones?: Array<{ x: number; z: number; badge: string; highlighted: boolean }>;
   servoX?: number;
   servoZ?: number;
@@ -395,7 +436,11 @@ export interface MinimapState {
   blackHole?: { x: number; z: number; radius?: number } | null;
   parkedTruckX?: number;
   parkedTruckZ?: number;
-  passengers?: Array<{ x: number; z: number; kind: 'school_child' | 'patient' | 'swimmer' | 'taxi_passenger' }>;
+  passengers?: Array<{
+    x: number;
+    z: number;
+    kind: 'school_child' | 'patient' | 'swimmer' | 'taxi_passenger' | 'stranded_skier' | 'vip_skier';
+  }>;
 }
 
 export type UpgradeId =
@@ -496,6 +541,9 @@ export interface HopperManifest {
   swimmers: number;
   taxiPassengers: number;
   taxiDestinations: string[];
+  strandedSkiers?: number;
+  vipSkiers?: number;
+  vipDestinations?: string[];
   locals: number;
   cops: number;
   injuredCount: number;
@@ -545,6 +593,11 @@ export interface GameHudState {
   inHospitalZone: boolean;
   inLifeguardZone: boolean;
   inTaxiZoneLabel: string | null;
+  inSkiPatrolZone?: boolean;
+  inSummitLodgeZone?: boolean;
+  inChaletShuttleZone?: boolean;
+  ridingSkiLift?: boolean;
+  onIce?: boolean;
   inServoZone: boolean;
   isPaused: boolean;
   showArmRangeCircles: boolean;
@@ -654,6 +707,8 @@ export interface AudioSynth {
   playRepairWrench(): void;
   playPunchHit(): void;
   playPhoneRing(): void;
+  playSkiLiftClank(): void;
+  playSnowCrunch(): void;
   setMenuMusic(active: boolean): void;
   playCashRegister(): void;
   playTipDumpFanfare(): void;
