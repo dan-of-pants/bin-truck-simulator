@@ -1913,12 +1913,12 @@ export class TrafficAndPoliceManager {
     const len = Math.hypot(dx, dz) || 1;
     const dirX = dx / len;
     const dirZ = dz / len;
-    // Right-hand lane offset: right of (dirX, dirZ) in Y-up XZ plane is (-dirZ, dirX)
-    const rightX = -dirZ;
-    const rightZ = dirX;
+    // Left-hand lane offset: left of (dirX, dirZ) in Y-up XZ plane is (dirZ, -dirX)
+    const leftX = dirZ;
+    const leftZ = -dirX;
 
-    const px = from.x + dx * t + rightX * LANE_OFFSET;
-    const pz = from.z + dz * t + rightZ * LANE_OFFSET;
+    const px = from.x + dx * t + leftX * LANE_OFFSET;
+    const pz = from.z + dz * t + leftZ * LANE_OFFSET;
     // Local forward is -Z => yaw = atan2(-dirX, -dirZ)
     const yaw = Math.atan2(-dirX, -dirZ);
 
@@ -2267,7 +2267,7 @@ export class TrafficAndPoliceManager {
       return;
     }
 
-    // Compute road segment direction & right-hand lane offset
+    // Compute road segment direction & left-hand lane offset
     let segDirX = targetNode.x - (prevNode ? prevNode.x : body.position.x);
     let segDirZ = targetNode.z - (prevNode ? prevNode.z : body.position.z);
     const segLen = Math.hypot(segDirX, segDirZ);
@@ -2278,11 +2278,11 @@ export class TrafficAndPoliceManager {
       segDirX = this.tmpForwardXZ.x;
       segDirZ = this.tmpForwardXZ.z;
     }
-    const laneRightX = -segDirZ * LANE_OFFSET;
-    const laneRightZ = segDirX * LANE_OFFSET;
+    const laneLeftX = segDirZ * LANE_OFFSET;
+    const laneLeftZ = -segDirX * LANE_OFFSET;
 
-    const targetLaneX = targetNode.x + laneRightX;
-    const targetLaneZ = targetNode.z + laneRightZ;
+    const targetLaneX = targetNode.x + laneLeftX;
+    const targetLaneZ = targetNode.z + laneLeftZ;
 
     // Advance to next node when arriving within ~6m
     const distToTargetNode = Math.hypot(
@@ -2304,8 +2304,8 @@ export class TrafficAndPoliceManager {
     let aimX = targetLaneX;
     let aimZ = targetLaneZ;
     if (prevNode && segLen > 2.0) {
-      const startLaneX = prevNode.x + laneRightX;
-      const startLaneZ = prevNode.z + laneRightZ;
+      const startLaneX = prevNode.x + laneLeftX;
+      const startLaneZ = prevNode.z + laneLeftZ;
       const relX = body.position.x - startLaneX;
       const relZ = body.position.z - startLaneZ;
       const along = THREE.MathUtils.clamp(relX * segDirX + relZ * segDirZ, 0, segLen);
@@ -2726,7 +2726,15 @@ export class TrafficAndPoliceManager {
     const dirX = aimX - spawnX;
     const dirZ = aimZ - spawnZ;
     const len = Math.hypot(dirX, dirZ) || 1;
-    const yaw = Math.atan2(-(dirX / len), -(dirZ / len));
+    const unitDirX = dirX / len;
+    const unitDirZ = dirZ / len;
+    const yaw = Math.atan2(-unitDirX, -unitDirZ);
+
+    // Offset cruiser into the left-hand lane along its departure heading
+    if (nodes.length > 0) {
+      spawnX += unitDirZ * LANE_OFFSET;
+      spawnZ += -unitDirX * LANE_OFFSET;
+    }
 
     const rig = this.policeRigPool.pop() ?? createVehicleVisual('police', 0x13203d);
     this.resetPooledPoliceRig(rig);
@@ -2736,7 +2744,7 @@ export class TrafficAndPoliceManager {
     const body = createVehicleBody('police', 1450, this.vehicleMaterial, 0.24, 0.65, false);
     body.position.set(spawnX, CAR_CENTER_Y, spawnZ);
     body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), yaw);
-    body.velocity.set((dirX / len) * 8.0, 0, (dirZ / len) * 8.0);
+    body.velocity.set(unitDirX * 8.0, 0, unitDirZ * 8.0);
     this.world.addBody(body);
 
     const policeId = `police_cruiser_${++this.policeIdCounter}`;

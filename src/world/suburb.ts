@@ -7443,7 +7443,6 @@ function createAlpineSkiMountainAndHazards(
   const rockMatB = flatMat(0x475569, 0.94);
   const timberMat = flatMat(0x6b4423, 0.88);
   const darkTimberMat = flatMat(0x452b1a, 0.9);
-  const steelMat = flatMat(0x334155, 0.5, 0.45);
   const redPatrolMat = flatMat(0xdc2626, 0.6);
   const blueGateMat = flatMat(0x2563eb, 0.6);
   const warmWinMat = new THREE.MeshStandardMaterial({
@@ -7564,104 +7563,35 @@ function createAlpineSkiMountainAndHazards(
     mtnCasters.add(peakSnow);
   }
 
-  // --- 4. Ski Lift Base Terminal at (95, 0, -10) & Summit Terminal at (181, 22, -10) + Cables ---
-  const buildLiftTerminal = (pos: THREE.Vector3, isSummit: boolean) => {
-    const term = new THREE.Group();
-    term.position.copy(pos);
+  // --- 4. Glowing Ski Lift Boarding Pad Decal at Base (95, 0, -10) ---
+  // (All ski lift terminals, lattice towers, bullwheels, overhead signs & cables are built by AlpineResortManager
+  // with zero duplicate geometry or summit-blocking static colliders!)
+  const liftBoardRing = new THREE.Mesh(
+    new THREE.RingGeometry(2.6, 3.2, 32),
+    new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+    })
+  );
+  liftBoardRing.rotation.x = -Math.PI / 2;
+  liftBoardRing.position.set(liftBasePos.x, 0.068, liftBasePos.z - 2.6);
+  liftBoardRing.userData.noMerge = true;
 
-    // Timber boarding / unloading deck
-    const deck = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.2, 7.6), darkTimberMat);
-    deck.position.y = 0.08;
-    deck.receiveShadow = true;
-    term.add(deck);
-
-    // Twin side arch support columns flanking z = ±3.2 (leaves z = 0 chairlift lane 100% open!)
-    for (const sz of [-3.2, 3.2]) {
-      const col = new THREE.Mesh(new THREE.BoxGeometry(0.65, 6.2, 0.65), steelMat);
-      col.position.set(0, 3.1, sz);
-      col.castShadow = true;
-      term.add(col);
-      addStaticBox(world, pos.x, pos.y + 3.1, pos.z + sz, 0.36, 3.1, 0.36);
-    }
-
-    // Overhead bullwheel housing & snow-capped gable canopy
-    const canopy = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.75, 7.8), redPatrolMat);
-    canopy.position.set(0, 6.35, 0);
-    canopy.castShadow = true;
-    term.add(canopy);
-
-    const canopySnow = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.32, 8.0), snowCapMat);
-    canopySnow.position.set(0, 6.86, 0);
-    term.add(canopySnow);
-
-    const bullwheel = new THREE.Mesh(new THREE.TorusGeometry(1.5, 0.16, 6, 16), flatMat(0xfacc15, 0.4, 0.4));
-    bullwheel.rotation.x = Math.PI / 2;
-    bullwheel.position.set(0, 5.85, 0);
-    term.add(bullwheel);
-
-    // Glowing overhead terminal sign
-    const liftSignTex = createAlpineSignTexture(
-      isSummit ? 'MT. SNOWY SUMMIT — 2200M' : '🚡 SKI LIFT — GRAB CHAIR TO SUMMIT!',
-      isSummit ? 'UNLOAD FOR APRÈS-SKI LODGE' : 'DRIVE UP SLOPE OR RIDE CHAIRLIFT',
-      '#0f172a',
-      '#38bdf8',
-      '#ffffff',
-      1024,
-      160
-    );
-    const liftSignFace = new THREE.MeshStandardMaterial({
-      map: liftSignTex,
-      roughness: 0.4,
-      emissive: 0x0c4a6e,
-      emissiveIntensity: 0.38,
-      flatShading: true,
-    });
-    const signBoard = new THREE.Mesh(new THREE.BoxGeometry(0.36, 1.55, 7.6), [
-      liftSignFace,
-      liftSignFace,
-      steelMat,
-      steelMat,
-      steelMat,
-      steelMat,
-    ]);
-    signBoard.position.set(isSummit ? -2.75 : -2.75, 6.65, 0);
-    term.add(signBoard);
-
-    mtnCasters.add(term);
-  };
-
-  buildLiftTerminal(liftBasePos, false);
-  buildLiftTerminal(liftSummitPos, true);
-
-  // 2 Intermediate Steel Ski-Lift T-Pylons climbing the slope at x = 123 and x = 151 (z = -10)
-  for (const px of [123, 151]) {
-    const py = getTerrainHeightAt(px, -10);
-    const pylonH = 7.4;
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.36, pylonH, 8), steelMat);
-    pole.position.set(px, py + pylonH / 2, -10);
-    pole.castShadow = true;
-    const crossArm = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.36, 4.2), steelMat);
-    crossArm.position.set(px, py + pylonH - 0.3, -10);
-    mtnCasters.add(pole, crossArm);
-    addStaticBox(world, px, py + 2.2, -10, 0.35, 2.2, 0.35);
-  }
-
-  // Twin overhead steel haul cables linking Base Terminal (95, 5.85, -10±1.5) -> Summit Terminal (181, 27.85, -10±1.5)
-  const cableStart = new THREE.Vector3(liftBasePos.x, liftBasePos.y + 5.85, liftBasePos.z);
-  const cableEnd = new THREE.Vector3(liftSummitPos.x, liftSummitPos.y + 5.85, liftSummitPos.z);
-  const cableDir = new THREE.Vector3().subVectors(cableEnd, cableStart);
-  const cableLen = cableDir.length();
-  const cableMid = new THREE.Vector3().addVectors(cableStart, cableEnd).multiplyScalar(0.5);
-  const cableAngle = Math.atan2(cableDir.y, cableDir.x);
-  for (const czOff of [-1.5, 1.5]) {
-    const cable = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.055, 0.055, cableLen, 6),
-      flatMat(0x1e293b, 0.4, 0.6)
-    );
-    cable.position.set(cableMid.x, cableMid.y, cableMid.z + czOff);
-    cable.rotation.z = cableAngle - Math.PI / 2;
-    mtnCasters.add(cable);
-  }
+  const liftBoardPad = new THREE.Mesh(
+    new THREE.CircleGeometry(2.55, 32),
+    new THREE.MeshBasicMaterial({
+      color: 0x0ea5e9,
+      transparent: true,
+      opacity: 0.18,
+      side: THREE.DoubleSide,
+    })
+  );
+  liftBoardPad.rotation.x = -Math.PI / 2;
+  liftBoardPad.position.set(liftBasePos.x, 0.062, liftBasePos.z - 2.6);
+  liftBoardPad.userData.noMerge = true;
+  mtnGround.add(liftBoardRing, liftBoardPad);
 
   // --- 5. Ski Patrol First Aid Lodge (`skiPatrolZone`: center (82, 0, -34), radius 8.5) ---
   const skiPatrolZone: TipZoneInfo = {
@@ -9131,34 +9061,34 @@ export function createSuburb(
     });
   }
 
-  // 8. Knockable Parked Car Spawns
+  // 8. Knockable Parked Car Spawns (oriented WITH left-hand traffic flow!)
   // Ambient street & shop parked cars (kept clear of traffic lanes, facility bays & Bayside laneway mouths!)
   const parkedCarList: [number, number, number, number][] = [
-    // East Ave west kerb (only in Sunnyvale; in Bayside these spots are laneway T-junctions!)
+    // East Ave west kerb (x < 76 -> left-hand traffic heads North -Z => yaw = 0; omitted in Bayside laneway T-junctions)
     ...(isBayside
       ? ([] as [number, number, number, number][])
       : ([
-          [71.05, 38, Math.PI, 0xe63946],
-          [71.05, -38, Math.PI, 0x457b9d],
+          [71.05, 38, 0, 0xe63946],
+          [71.05, -38, 0, 0x457b9d],
         ] as [number, number, number, number][])),
-    // Central Ave west kerb (centerline x=0, kerb at -6)
+    // Central Ave west kerb (x < 0 -> left-hand traffic heads North -Z => yaw = 0)
     [-4.95, -46, 0, 0x2a9d8f],
     [-4.95, 46, 0, 0xf4a261],
-    // North St inner kerb (centerline z=-76, kerb at -70; offset away from School/Hospital bay entrances)
+    // North St south/inner kerb (z > -76 -> left-hand traffic heads West -X => yaw = PI/2)
     [-56, -71.05, Math.PI / 2, 0xf9c74f],
-    [56, -71.05, -Math.PI / 2, 0x9b5de5],
-    // Civic Blvd south kerb (centerline z=-148, kerb at -142)
+    [56, -71.05, Math.PI / 2, 0x9b5de5],
+    // Civic Blvd south kerb (z > -148 -> left-hand traffic heads West -X => yaw = PI/2)
     [-38, -143.05, Math.PI / 2, 0x38bdf8],
-    [38, -143.05, -Math.PI / 2, 0xfbbf24],
-    // Mid St inner kerb (centerline z=0, kerbs at ±6)
-    [-38, -4.95, Math.PI / 2, 0x00bbf9],
-    [38, 4.95, -Math.PI / 2, 0xf15bb5],
-    // West Ave inner kerb (centerline x=-76, kerb at -70)
-    [-71.05, -38, 0, 0x4cc9f0],
-    [-71.05, 38, 0, 0xee9b00],
-    // SW Corner Shops Parking Bay (facing shops toward -Z)
-    [-46, 32.5, Math.PI, 0xd62828],
-    [-30, 32.5, Math.PI, 0x52b788],
+    [38, -143.05, Math.PI / 2, 0xfbbf24],
+    // Mid St inner kerbs (north kerb z < 0 -> East -PI/2; south kerb z > 0 -> West +PI/2)
+    [-38, -4.95, -Math.PI / 2, 0x00bbf9],
+    [38, 4.95, Math.PI / 2, 0xf15bb5],
+    // West Ave east/inner kerb (x > -76 -> left-hand traffic heads South +Z => yaw = PI)
+    [-71.05, -38, Math.PI, 0x4cc9f0],
+    [-71.05, 38, Math.PI, 0xee9b00],
+    // SW Corner Shops Parking Bay (facing shops toward -Z => yaw = 0)
+    [-46, 32.5, 0, 0xd62828],
+    [-30, 32.5, 0, 0x52b788],
   ];
   for (const [cx, cz, yaw, color] of parkedCarList) {
     parkedCarSpawns.push({ x: cx, z: cz, yaw, color });
@@ -9174,7 +9104,8 @@ export function createSuburb(
       // Positioned right at the kerb directly in front of the bin (kerbPos - lotNormal * 2.1, parallel to kerb!)
       const carX = h.kerbPos.x - h.lotNormal.x * 2.1;
       const carZ = h.kerbPos.z - h.lotNormal.z * 2.1;
-      const carYaw = Math.atan2(-h.streetTangent.x, -h.streetTangent.z);
+      // Flipped +PI to face WITH left-hand traffic flow
+      const carYaw = Math.atan2(-h.streetTangent.x, -h.streetTangent.z) + Math.PI;
       parkedCarSpawns.push({
         x: carX,
         z: carZ,

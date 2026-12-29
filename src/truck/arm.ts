@@ -40,7 +40,7 @@ interface SavedCollisionFilter {
   mask: number;
 }
 
-const BASE_RETICLE_LOCAL_OFFSET = new THREE.Vector3(3.2, 0, -0.35);
+const BASE_RETICLE_LOCAL_OFFSET = new THREE.Vector3(-3.2, 0, -0.35);
 const RETICLE_VISUAL_RADIUS = 2.5;
 const BASE_REACH_SCAN_RADIUS = 2.6;
 const MAX_VERTICAL_REACH = 3.0;
@@ -58,8 +58,8 @@ const DOC_OCK_SEGMENTS = 6;
 const BOOM_LENGTH = 1.85;
 const FOREARM_LENGTH = 1.75;
 const GRAB_ANCHOR_X = 0.38;
-const MIN_CARRIAGE_Z = -0.85;
-const MAX_CARRIAGE_Z = 1.45;
+const MIN_CARRIAGE_Z = -1.45;
+const MAX_CARRIAGE_Z = 0.85;
 const MAX_TURRET_YAW = 0.68;
 
 const IDLE_POSE: ArmPose = {
@@ -147,7 +147,7 @@ export class HydraulicArmSystem {
   // Standard yellow arm visual meshes (hidden in Doc-Ock tier 3)
   private readonly standardArmMeshes: THREE.Object3D[] = [];
 
-  // Doc-Ock Tier 3 Metallic Articulated Tentacle Arm (Right +X Side)
+  // Doc-Ock Tier 3 Metallic Articulated Tentacle Arm (Left -X Kerbside)
   private readonly docOckGroup: THREE.Group;
   private readonly docOckSegments: THREE.Group[] = [];
   private readonly docOckRingMats: THREE.MeshStandardMaterial[] = [];
@@ -156,7 +156,7 @@ export class HydraulicArmSystem {
   private readonly docOckEyeMat: THREE.MeshStandardMaterial;
   private docOckIdleBlend = 1;
 
-  // Dual Doc-Ock Tier 4 Left-Side (-X) Tentacle Arm & Independent State Machine
+  // Dual Doc-Ock Tier 4 Secondary Right-Side (+X) Tentacle Arm & Independent State Machine
   private readonly leftBaseGroup: THREE.Group;
   private readonly leftDocOckSegments: THREE.Group[] = [];
   private readonly leftDocOckRingMats: THREE.MeshStandardMaterial[] = [];
@@ -167,7 +167,7 @@ export class HydraulicArmSystem {
   private readonly leftEyeMat: THREE.MeshStandardMaterial;
   private leftDocOckIdleBlend = 1;
 
-  // Left-side (-X) kerb ground reach reticle (visible only when armTier >= 4)
+  // Right-side (+X) secondary kerb ground reach reticle (visible only when armTier >= 4)
   private readonly leftReticleGroup: THREE.Group;
   private readonly leftReticleOuterMat: THREE.MeshBasicMaterial;
   private readonly leftReticleInnerMat: THREE.MeshBasicMaterial;
@@ -176,15 +176,15 @@ export class HydraulicArmSystem {
   private readonly leftLockRingMat: THREE.MeshBasicMaterial;
   private readonly leftReticleWorldPos = new THREE.Vector3();
 
-  // Left arm independent grab cycle state
+  // Secondary (right-side) arm independent grab cycle state
   private leftPhase: ArmPhase = 'idle';
   private leftPhaseTime = 0;
   private leftPhaseDuration = 0.01;
   private leftPhaseSpeedBoost = 1;
-  private readonly leftTipPos = new THREE.Vector3(-1.12, 1.68, 0.24);
-  private readonly leftStartTipPos = new THREE.Vector3(-1.12, 1.68, 0.24);
-  private readonly leftTargetTipPos = new THREE.Vector3(-1.12, 1.68, 0.24);
-  private readonly leftSetDownTipPos = new THREE.Vector3(-2.25, -0.62, 0.0);
+  private readonly leftTipPos = new THREE.Vector3(1.12, 1.68, 0.24);
+  private readonly leftStartTipPos = new THREE.Vector3(1.12, 1.68, 0.24);
+  private readonly leftTargetTipPos = new THREE.Vector3(1.12, 1.68, 0.24);
+  private readonly leftSetDownTipPos = new THREE.Vector3(2.25, -0.62, 0.0);
   private leftClawOpen = 0.16;
   private leftStartClawOpen = 0.16;
   private leftWristTilt = 0;
@@ -358,21 +358,25 @@ export class HydraulicArmSystem {
 
     this.baseGroup = new THREE.Group();
     this.baseGroup.name = 'hydraulicArmBase';
+    // Mounted on LEFT (-X) kerbside: rotate 180 deg around Y so local +X points outward (-X truck)
+    // and local -X points inward toward the hopper center (x = 0)
+    this.baseGroup.rotation.y = Math.PI;
     this.truckRig.armMount.add(this.baseGroup);
 
-    // Side-mount heavy rail bolted to the +X kerbside of the truck
+    // Side-mount heavy rail bolted to the -X left kerbside of the truck
+    // (local -0.22 Z in rotated baseGroup maps to +0.22 Z in armMount along the hopper flank)
     const railBar = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.34, 2.35), darkSteelMat);
-    railBar.position.set(-0.04, 0, 0.22);
+    railBar.position.set(-0.04, 0, -0.22);
     railBar.castShadow = true;
     railBar.receiveShadow = true;
     this.baseGroup.add(railBar);
 
     const railLipTop = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.07, 2.38), charcoalMat);
-    railLipTop.position.set(-0.01, 0.19, 0.22);
+    railLipTop.position.set(-0.01, 0.19, -0.22);
     this.baseGroup.add(railLipTop);
 
     const railLipBot = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.07, 2.38), charcoalMat);
-    railLipBot.position.set(-0.01, -0.19, 0.22);
+    railLipBot.position.set(-0.01, -0.19, -0.22);
     this.baseGroup.add(railLipBot);
 
     // Sliding Z carriage
@@ -559,14 +563,15 @@ export class HydraulicArmSystem {
     this.docOckGroup.visible = false;
     this.baseGroup.add(this.docOckGroup);
 
-    // Build Tier 4 Mirrored Left-Side (-X) Doc-Ock Tentacle Arm (hidden until armTier >= 4)
+    // Build Tier 4 Secondary Right-Side (+X) Doc-Ock Tentacle Arm (hidden until armTier >= 4)
     this.leftBaseGroup = new THREE.Group();
-    this.leftBaseGroup.name = 'leftDocOckArmBase';
+    this.leftBaseGroup.name = 'rightDocOckArmBase';
     this.leftBaseGroup.position.set(
       -this.truckRig.armMount.position.x,
       this.truckRig.armMount.position.y,
       this.truckRig.armMount.position.z,
     );
+    this.leftBaseGroup.rotation.y = 0;
     this.leftBaseGroup.visible = false;
     this.truckRig.bodyGroup.add(this.leftBaseGroup);
 
@@ -761,13 +766,13 @@ export class HydraulicArmSystem {
       flatShading: true,
     });
 
-    // Heavy metallic tentacle shoulder socket bolted onto the kerbside mount
+    // Heavy metallic tentacle shoulder socket bolted onto the -X left kerbside mount
     const socketBase = new THREE.Mesh(
       new THREE.CylinderGeometry(0.28, 0.34, 0.24, 10),
       gunmetalMat,
     );
     socketBase.rotation.z = -Math.PI / 2;
-    socketBase.position.set(0.02, 0.08, 0.15);
+    socketBase.position.set(0.02, 0.08, -0.15);
     socketBase.castShadow = true;
     group.add(socketBase);
 
@@ -783,7 +788,7 @@ export class HydraulicArmSystem {
       socketGlowMat,
     );
     socketRing.rotation.y = Math.PI / 2;
-    socketRing.position.set(0.13, 0.08, 0.15);
+    socketRing.position.set(0.13, 0.08, -0.15);
     group.add(socketRing);
 
     // 6-segment articulated chrome/gunmetal spine with glowing red-orange power rings
@@ -970,13 +975,13 @@ export class HydraulicArmSystem {
       flatShading: true,
     });
 
-    // Heavy left-side (-X) metallic shoulder socket bolted to the driver side of the truck
+    // Heavy right-side (+X) metallic shoulder socket bolted to the driver side of the truck
     const socketBase = new THREE.Mesh(
       new THREE.CylinderGeometry(0.28, 0.34, 0.24, 10),
       titaniumMat,
     );
-    socketBase.rotation.z = Math.PI / 2;
-    socketBase.position.set(-0.02, 0.08, 0.15);
+    socketBase.rotation.z = -Math.PI / 2;
+    socketBase.position.set(0.02, 0.08, 0.15);
     socketBase.castShadow = true;
     group.add(socketBase);
 
@@ -992,7 +997,7 @@ export class HydraulicArmSystem {
       socketGlowMat,
     );
     socketRing.rotation.y = Math.PI / 2;
-    socketRing.position.set(-0.13, 0.08, 0.15);
+    socketRing.position.set(0.13, 0.08, 0.15);
     group.add(socketRing);
 
     // 6-segment articulated dark-titanium spine with alternating neon-cyan & amber power rings
@@ -1057,16 +1062,16 @@ export class HydraulicArmSystem {
       segments.push(seg);
     }
 
-    // Left-side twin glowing pincer claw head (extends outward along local -X)
+    // Right-side (+X) twin glowing pincer claw head (extends outward along local +X)
     const clawPivot = new THREE.Group();
-    clawPivot.name = 'leftDocOckClawPivot';
+    clawPivot.name = 'rightDocOckClawPivot';
 
     const collar = new THREE.Mesh(
       new THREE.CylinderGeometry(0.18, 0.14, 0.24, 10),
       titaniumMat,
     );
-    collar.rotation.z = Math.PI / 2;
-    collar.position.set(0.02, 0, 0);
+    collar.rotation.z = -Math.PI / 2;
+    collar.position.set(-0.02, 0, 0);
     collar.castShadow = true;
     clawPivot.add(collar);
 
@@ -1074,8 +1079,8 @@ export class HydraulicArmSystem {
       new THREE.CylinderGeometry(0.22, 0.2, 0.22, 8),
       silverPlateMat,
     );
-    headHousing.rotation.z = Math.PI / 2;
-    headHousing.position.set(-0.13, 0, 0);
+    headHousing.rotation.z = -Math.PI / 2;
+    headHousing.position.set(0.13, 0, 0);
     headHousing.castShadow = true;
     clawPivot.add(headHousing);
 
@@ -1083,8 +1088,8 @@ export class HydraulicArmSystem {
       new THREE.CylinderGeometry(0.12, 0.14, 0.08, 10),
       darkJointMat,
     );
-    eyeSocket.rotation.z = Math.PI / 2;
-    eyeSocket.position.set(-0.24, 0, 0);
+    eyeSocket.rotation.z = -Math.PI / 2;
+    eyeSocket.position.set(0.24, 0, 0);
     clawPivot.add(eyeSocket);
 
     const eyeMat = new THREE.MeshStandardMaterial({
@@ -1095,10 +1100,10 @@ export class HydraulicArmSystem {
       metalness: 0.1,
     });
     const eyeCore = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 10), eyeMat);
-    eyeCore.position.set(-0.27, 0, 0);
+    eyeCore.position.set(0.27, 0, 0);
     clawPivot.add(eyeCore);
 
-    const buildLeftPincerJaw = (sideSign: -1 | 1): THREE.Group => {
+    const buildRightPincerJaw = (sideSign: -1 | 1): THREE.Group => {
       const jaw = new THREE.Group();
       const knuckle = new THREE.Mesh(
         new THREE.CylinderGeometry(0.06, 0.06, 0.24, 8),
@@ -1106,46 +1111,46 @@ export class HydraulicArmSystem {
       );
       jaw.add(knuckle);
 
-      // Proximal jaw arm angled outward (-X, sideSign * Z)
+      // Proximal jaw arm angled outward (+X, sideSign * Z)
       const seg1 = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.14, 0.08), silverPlateMat);
-      seg1.position.set(-0.15, 0, sideSign * 0.1);
-      seg1.rotation.y = sideSign * 0.42;
+      seg1.position.set(0.15, 0, sideSign * 0.1);
+      seg1.rotation.y = -sideSign * 0.42;
       seg1.castShadow = true;
       jaw.add(seg1);
 
       // Distal curved talon hooking inward toward grabAnchor
       const seg2 = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.13, 0.075), titaniumMat);
-      seg2.position.set(-0.4, 0, sideSign * 0.13);
-      seg2.rotation.y = -sideSign * 0.42;
+      seg2.position.set(0.4, 0, sideSign * 0.13);
+      seg2.rotation.y = sideSign * 0.42;
       seg2.castShadow = true;
       jaw.add(seg2);
 
       // Glowing neon-cyan/amber energy edge strip along inner jaw face
       const glowStrip = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.07, 0.03), eyeMat);
-      glowStrip.position.set(-0.39, 0, sideSign * 0.09);
-      glowStrip.rotation.y = -sideSign * 0.42;
+      glowStrip.position.set(0.39, 0, sideSign * 0.09);
+      glowStrip.rotation.y = sideSign * 0.42;
       jaw.add(glowStrip);
 
       // Sharp tip
       const tip = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.18, 4), silverPlateMat);
-      tip.position.set(-0.56, 0, sideSign * 0.03);
-      tip.rotation.z = Math.PI / 2;
-      tip.rotation.y = -sideSign * 0.52;
+      tip.position.set(0.56, 0, sideSign * 0.03);
+      tip.rotation.z = -Math.PI / 2;
+      tip.rotation.y = sideSign * 0.52;
       jaw.add(tip);
 
       return jaw;
     };
 
-    const clawLeft = buildLeftPincerJaw(-1);
-    clawLeft.position.set(-0.14, 0, -0.17);
+    const clawLeft = buildRightPincerJaw(-1);
+    clawLeft.position.set(0.14, 0, -0.17);
     clawPivot.add(clawLeft);
 
-    const clawRight = buildLeftPincerJaw(1);
-    clawRight.position.set(-0.14, 0, 0.17);
+    const clawRight = buildRightPincerJaw(1);
+    clawRight.position.set(0.14, 0, 0.17);
     clawPivot.add(clawRight);
 
     const grabAnchor = new THREE.Object3D();
-    grabAnchor.position.set(-GRAB_ANCHOR_X, 0, 0);
+    grabAnchor.position.set(GRAB_ANCHOR_X, 0, 0);
     clawPivot.add(grabAnchor);
 
     group.add(clawPivot);
@@ -1535,7 +1540,7 @@ export class HydraulicArmSystem {
     this.leftDumpingAsBinShake = false;
     this.leftDumpingAsSuperHeavyFling = false;
     this.leftHasReleasedOnReturn = false;
-    this.leftTipPos.set(-1.12, 1.68, 0.24);
+    this.leftTipPos.set(1.12, 1.68, 0.24);
     this.leftClawOpen = 0.16;
     this.leftWristTilt = 0;
     this.leftTipYaw = 0;
@@ -1550,7 +1555,8 @@ export class HydraulicArmSystem {
   private updateReticlePosition(dt: number): void {
     const blend = Math.min(1, dt * 8);
     this.currentReticleOffsetX = lerp(this.currentReticleOffsetX, this.targetReticleOffsetX, blend);
-    this.reticleLocalOffset.set(this.currentReticleOffsetX, 0, BASE_RETICLE_LOCAL_OFFSET.z);
+    // Primary kerbside reach reticle sits on the LEFT (-X) side of the truck
+    this.reticleLocalOffset.set(-this.currentReticleOffsetX, 0, BASE_RETICLE_LOCAL_OFFSET.z);
 
     this.tmpQuatA.set(
       this.truckBody.quaternion.x,
@@ -1570,9 +1576,9 @@ export class HydraulicArmSystem {
     );
     this.reticleGroup.position.copy(this.reticleWorldPos);
 
-    // Mirrored left-side (-X) kerb reticle
+    // Tier 4 secondary kerb reticle sits on the RIGHT (+X) side of the truck
     this.tmpVecB
-      .set(-this.currentReticleOffsetX, 0, BASE_RETICLE_LOCAL_OFFSET.z)
+      .set(this.currentReticleOffsetX, 0, BASE_RETICLE_LOCAL_OFFSET.z)
       .applyQuaternion(this.tmpQuatA);
     this.leftReticleWorldPos.set(
       this.truckBody.position.x + this.tmpVecB.x,
@@ -1645,10 +1651,10 @@ export class HydraulicArmSystem {
     } else {
       this.pendingTarget = null;
       this.isWhiffExtend = true;
-      // Whiff-extend out to reticle center at waist height
+      // Whiff-extend out to reticle center at waist height (in baseGroup local space)
       this.truckRig.root.updateMatrixWorld(true);
       this.tmpVecA.set(this.reticleWorldPos.x, 0.65, this.reticleWorldPos.z);
-      this.truckRig.armMount.worldToLocal(this.tmpVecA);
+      this.baseGroup.worldToLocal(this.tmpVecA);
       this.whiffLocalTarget.copy(this.tmpVecA);
       this.solveKerbIK(this.whiffLocalTarget, 1.0, this.targetPose);
     }
@@ -1764,7 +1770,7 @@ export class HydraulicArmSystem {
 
           this.currentPose.extX = lerp(this.targetPose.extX, Math.min(this.maxExtX, 1.8), whipT);
           this.currentPose.carriageZ = this.targetPose.carriageZ;
-          this.currentPose.yaw = lerp(0, 0.35, whipT);
+          this.currentPose.yaw = lerp(0, -0.35, whipT);
           this.currentPose.boomAngle =
             this.targetPose.boomAngle + 0.24 * windUpT - 0.65 * whipT;
           this.currentPose.forearmAngle =
@@ -2089,7 +2095,8 @@ export class HydraulicArmSystem {
       this.truckBody.quaternion.z,
       this.truckBody.quaternion.w,
     );
-    const rightDir = this.tmpVecA.set(1, 0, 0).applyQuaternion(this.tmpQuatA).normalize();
+    // Outward LEFT kerbside (-X) & slightly forward (-Z) direction in world space
+    const leftDir = this.tmpVecA.set(-1, 0, 0).applyQuaternion(this.tmpQuatA).normalize();
     const forwardDir = this.tmpVecB.set(0, 0, -1).applyQuaternion(this.tmpQuatA).normalize();
 
     const impulseMag = isManualYeet
@@ -2097,7 +2104,7 @@ export class HydraulicArmSystem {
       : 22.0 + Math.random() * 5.0;
 
     const launchDir = new THREE.Vector3()
-      .addScaledVector(rightDir, isManualYeet ? 0.68 : 0.72)
+      .addScaledVector(leftDir, isManualYeet ? 0.68 : 0.72)
       .addScaledVector(forwardDir, isManualYeet ? 0.36 : 0.24)
       .add(new THREE.Vector3(0, isManualYeet ? 0.66 : 0.64, 0))
       .normalize();
@@ -2137,14 +2144,14 @@ export class HydraulicArmSystem {
     this.restoreEntityPhysics(entity);
     entity.isGrabbed = false;
 
-    // Outward kerbside (+X) & slightly forward (-Z) direction in world space
+    // Outward LEFT kerbside (-X) & slightly forward (-Z) direction in world space
     this.tmpQuatA.set(
       this.truckBody.quaternion.x,
       this.truckBody.quaternion.y,
       this.truckBody.quaternion.z,
       this.truckBody.quaternion.w,
     );
-    const rightDir = this.tmpVecA.set(1, 0, 0).applyQuaternion(this.tmpQuatA).normalize();
+    const leftDir = this.tmpVecA.set(-1, 0, 0).applyQuaternion(this.tmpQuatA).normalize();
     const forwardDir = this.tmpVecB.set(0, 0, -1).applyQuaternion(this.tmpQuatA).normalize();
 
     // Combine truck velocity + damped claw swing velocity + dramatic 14-18 m/s outward/upward impulse
@@ -2155,7 +2162,7 @@ export class HydraulicArmSystem {
 
     const impulseMag = 15.0 + Math.random() * 3.0; // 15..18 m/s
     const launchDir = new THREE.Vector3()
-      .addScaledVector(rightDir, 0.78)
+      .addScaledVector(leftDir, 0.78)
       .addScaledVector(forwardDir, 0.16)
       .add(new THREE.Vector3(0, 0.62, 0))
       .normalize();
@@ -2270,7 +2277,7 @@ export class HydraulicArmSystem {
       entity.body.position.y + (entity.grabOffsetY ?? 0),
       entity.body.position.z,
     );
-    this.truckRig.armMount.worldToLocal(this.tmpVecA);
+    this.baseGroup.worldToLocal(this.tmpVecA);
     this.solveKerbIK(this.tmpVecA, clawOpen, out);
   }
 
@@ -2324,15 +2331,18 @@ export class HydraulicArmSystem {
 
   /**
    * Computes exact arm pose above truckRig.hopperDropLocal with the elbow cleanly
-   * outside and above the right hopper wall (boomAngle ~65..85 deg, forearmAngle > 0).
+   * outside and above the left hopper wall (boomAngle ~65..85 deg, forearmAngle > 0).
    */
   private computeHopperDumpPose(out: ArmPose): void {
+    // baseGroup is rotated 180 deg around Y inside armMount, so local (x, y, z) = (-dx, dy, -dz)
     const dropInMount = this.tmpVecB
       .copy(this.truckRig.hopperDropLocal)
       .sub(this.truckRig.armMount.position);
+    dropInMount.x = -dropInMount.x;
+    dropInMount.z = -dropInMount.z;
 
     const carriageZ = clamp(dropInMount.z, MIN_CARRIAGE_Z, MAX_CARRIAGE_Z);
-    // Offset wrist slightly +X so tipping +145 deg swings the bin mouth dead-center over hopper
+    // Offset wrist slightly +X (in baseGroup = outward left) so tipping +145 deg swings bin mouth dead-center over hopper
     const wristR = dropInMount.x - 0.08 + 0.18;
     const wristH = Math.max(1.85, dropInMount.y + 0.52);
 
@@ -2373,8 +2383,8 @@ export class HydraulicArmSystem {
    */
   private computeOverheadFlingPose(out: ArmPose): void {
     out.extX = 0.35;
-    out.carriageZ = -0.15;
-    out.yaw = 0.08;
+    out.carriageZ = 0.15;
+    out.yaw = -0.08;
     out.boomAngle = 1.38;
     out.forearmAngle = 0.22;
     out.wristTilt = -0.15;
@@ -2390,7 +2400,7 @@ export class HydraulicArmSystem {
 
     this.truckRig.root.updateMatrixWorld(true);
     this.tmpVecA.copy(this.skiLiftRideAnchor);
-    this.truckRig.armMount.worldToLocal(this.tmpVecA);
+    this.baseGroup.worldToLocal(this.tmpVecA);
 
     const carriageZ = clamp(this.tmpVecA.z, MIN_CARRIAGE_Z, MAX_CARRIAGE_Z);
     const remZ = this.tmpVecA.z - carriageZ;
@@ -2485,8 +2495,8 @@ export class HydraulicArmSystem {
     const blendRate = dt > 0 ? Math.min(1, dt * 8) : 1;
     this.docOckIdleBlend = lerp(this.docOckIdleBlend, targetIdle, blendRate);
 
-    // Shoulder mount origin in baseGroup local space
-    const p0 = this.tmpVecA.set(0.14, 0.08, 0.15);
+    // Shoulder mount origin in baseGroup local space (z = -0.15 aligns with hopper front flank)
+    const p0 = this.tmpVecA.set(0.14, 0.08, -0.15);
 
     // Active wrist tip position in baseGroup local space (directly reaches skiLiftRideAnchor when riding lift!)
     if (ridingSkiLift && this.skiLiftRideAnchor !== null) {
@@ -2497,12 +2507,12 @@ export class HydraulicArmSystem {
       this.baseGroup.worldToLocal(this.tmpVecB);
     }
 
-    // Coiled, snaking idle hover tip beside/above the truck
+    // Coiled, snaking idle hover tip beside/above the left side of the truck
     const t = this.elapsed;
     const idleTip = this.tmpVecC.set(
       1.12 + Math.sin(t * 1.9) * 0.22,
       1.68 + Math.cos(t * 2.3) * 0.24,
-      0.24 + Math.sin(t * 1.35) * 0.34,
+      -0.24 + Math.sin(t * 1.35) * 0.34,
     );
 
     const p3 = this.tmpVecD.lerpVectors(this.tmpVecB, idleTip, this.docOckIdleBlend);
@@ -2516,13 +2526,13 @@ export class HydraulicArmSystem {
     const p1 = this.tmpVecE.set(
       lerp(p0.x, p3.x, 0.28) + 0.18,
       Math.max(p0.y, p3.y) + archLift + swayY,
-      lerp(p0.z, p3.z, 0.25) - 0.35 + swayZ,
+      lerp(p0.z, p3.z, 0.25) + 0.35 + swayZ,
     );
 
     const p2 = this.tmpVecF.set(
       lerp(p0.x, p3.x, 0.72) + 0.24,
       lerp(p0.y, p3.y, 0.65) + archLift * 0.65 - swayY * 0.8,
-      lerp(p0.z, p3.z, 0.75) + 0.32 - swayZ,
+      lerp(p0.z, p3.z, 0.75) - 0.32 - swayZ,
     );
 
     // Place and orient all 6 articulated spine segments seamlessly along the bezier arc
@@ -2887,7 +2897,7 @@ export class HydraulicArmSystem {
   }
 
   // =========================================================================
-  // Tier 4 Dual Doc-Ock: Independent Left-Side (-X) Arm State Machine & Kinematics
+  // Tier 4 Dual Doc-Ock: Independent Secondary Right-Side (+X) Arm State Machine & Kinematics
   // =========================================================================
 
   private computeLeftLocalTargetForEntity(entity: GrabbableEntity, outPos: THREE.Vector3): number {
@@ -2898,23 +2908,23 @@ export class HydraulicArmSystem {
       entity.body.position.z,
     );
     this.leftBaseGroup.worldToLocal(outPos);
-    // Offset slightly inward (+X) so leftGrabAnchor (-GRAB_ANCHOR_X) lands dead-center on entity
-    outPos.x = Math.min(-0.55, outPos.x + GRAB_ANCHOR_X * 0.85);
+    // Offset slightly inward (-X) so leftGrabAnchor (+GRAB_ANCHOR_X) lands dead-center on entity
+    outPos.x = Math.max(0.55, outPos.x - GRAB_ANCHOR_X * 0.85);
     outPos.y = clamp(outPos.y, -1.35, 3.2);
-    const tx = Math.max(0.45, -outPos.x);
-    return clamp(Math.atan2(outPos.z, tx), -MAX_TURRET_YAW, MAX_TURRET_YAW);
+    const tx = Math.max(0.45, outPos.x);
+    return clamp(Math.atan2(-outPos.z, tx), -MAX_TURRET_YAW, MAX_TURRET_YAW);
   }
 
   private getLeftHopperDumpTarget(outPos: THREE.Vector3): void {
     outPos.copy(this.truckRig.hopperDropLocal).sub(this.leftBaseGroup.position);
-    outPos.x -= 0.18; // Slightly left (-X) so inward tilt swings bin mouth dead-center over hopper
+    outPos.x += 0.18; // Slightly right (+X) so inward tilt (+2.53 rad) swings bin mouth dead-center over hopper
     outPos.y = Math.max(2.05, outPos.y + 0.56);
   }
 
   private getLeftIdleTipPos(outPos: THREE.Vector3): void {
     const t = this.elapsed;
     outPos.set(
-      -1.12 - Math.sin(t * 1.9 + 1.1) * 0.22,
+      1.12 + Math.sin(t * 1.9 + 1.1) * 0.22,
       1.68 + Math.cos(t * 2.3 + 0.7) * 0.24,
       0.24 + Math.sin(t * 1.35 + 1.4) * 0.34,
     );
@@ -3044,8 +3054,8 @@ export class HydraulicArmSystem {
           this.leftTipPos.copy(this.leftTargetTipPos);
           this.leftTipPos.y += shake;
           this.leftTipYaw = 0;
-          // Mirror of right arm (+2.53): -2.53 rad tips left claw inward (+X) over hopper!
-          this.leftWristTilt = lerp(-2.53 * tipIn, 0.0, tipOut);
+          // +2.53 rad tips right-side claw inward (-X) over hopper!
+          this.leftWristTilt = lerp(2.53 * tipIn, 0.0, tipOut);
           this.leftClawOpen = 0.08;
 
           if (!this.leftHasDumpedThisCycle && rawT >= 0.36) {
@@ -3061,12 +3071,12 @@ export class HydraulicArmSystem {
           const whipT = rawT > 0.4 ? easeOutCubic((rawT - 0.4) / 0.6) : 0;
 
           this.leftTipPos.set(
-            lerp(this.leftTargetTipPos.x, -2.5, whipT),
+            lerp(this.leftTargetTipPos.x, 2.5, whipT),
             this.leftTargetTipPos.y + 0.55 * windUpT - 0.45 * whipT,
             this.leftTargetTipPos.z - 0.65 * whipT,
           );
-          this.leftTipYaw = lerp(0, -0.35, whipT);
-          this.leftWristTilt = lerp(0.25 * windUpT, -0.7, whipT);
+          this.leftTipYaw = lerp(0, 0.35, whipT);
+          this.leftWristTilt = lerp(-0.25 * windUpT, 0.7, whipT);
           this.leftClawOpen =
             rawT > 0.44 ? lerp(0.08, 1.0, smoothstep((rawT - 0.44) / 0.22)) : 0.08;
 
@@ -3083,7 +3093,7 @@ export class HydraulicArmSystem {
           const tipT = smoothstep(clamp(rawT / 0.5, 0, 1));
           this.leftTipPos.copy(this.leftTargetTipPos);
           this.leftTipYaw = 0;
-          this.leftWristTilt = lerp(0, -1.35, tipT);
+          this.leftWristTilt = lerp(0, 1.35, tipT);
           this.leftClawOpen =
             rawT > 0.4 ? lerp(0.08, 1.0, smoothstep((rawT - 0.4) / 0.35)) : 0.08;
 
@@ -3233,7 +3243,7 @@ export class HydraulicArmSystem {
     this.leftTargetTipYaw = 0;
 
     if (this.isSuperHeavy(this.leftHeldEntity)) {
-      this.leftTargetTipPos.set(-0.55, 3.05, -0.15);
+      this.leftTargetTipPos.set(0.55, 3.05, -0.15);
     } else {
       this.getLeftHopperDumpTarget(this.leftTargetTipPos);
     }
@@ -3271,7 +3281,7 @@ export class HydraulicArmSystem {
 
     if (this.leftHeldEntity !== null) {
       this.leftPhaseDuration = 0.96;
-      this.leftSetDownTipPos.set(-2.25, -0.62, 0.0);
+      this.leftSetDownTipPos.set(2.25, -0.62, 0.0);
     } else {
       this.leftPhaseDuration = 0.46;
     }
@@ -3362,8 +3372,8 @@ export class HydraulicArmSystem {
       this.truckBody.quaternion.z,
       this.truckBody.quaternion.w,
     );
-    // Outward left side (-X) & forward (-Z)
-    const leftDir = this.tmpVecA.set(-1, 0, 0).applyQuaternion(this.tmpQuatA).normalize();
+    // Outward right side (+X) & forward (-Z)
+    const rightDir = this.tmpVecA.set(1, 0, 0).applyQuaternion(this.tmpQuatA).normalize();
     const forwardDir = this.tmpVecB.set(0, 0, -1).applyQuaternion(this.tmpQuatA).normalize();
 
     const impulseMag = isManualYeet
@@ -3371,7 +3381,7 @@ export class HydraulicArmSystem {
       : 22.0 + Math.random() * 5.0;
 
     const launchDir = new THREE.Vector3()
-      .addScaledVector(leftDir, isManualYeet ? 0.68 : 0.72)
+      .addScaledVector(rightDir, isManualYeet ? 0.68 : 0.72)
       .addScaledVector(forwardDir, isManualYeet ? 0.36 : 0.24)
       .add(new THREE.Vector3(0, isManualYeet ? 0.66 : 0.64, 0))
       .normalize();
@@ -3411,14 +3421,14 @@ export class HydraulicArmSystem {
     this.restoreEntityPhysics(entity, this.leftOriginalFilter);
     entity.isGrabbed = false;
 
-    // Outward left-kerb (-X) & slightly forward (-Z) direction in world space
+    // Outward right-kerb (+X) & slightly forward (-Z) direction in world space
     this.tmpQuatA.set(
       this.truckBody.quaternion.x,
       this.truckBody.quaternion.y,
       this.truckBody.quaternion.z,
       this.truckBody.quaternion.w,
     );
-    const leftDir = this.tmpVecA.set(-1, 0, 0).applyQuaternion(this.tmpQuatA).normalize();
+    const rightDir = this.tmpVecA.set(1, 0, 0).applyQuaternion(this.tmpQuatA).normalize();
     const forwardDir = this.tmpVecB.set(0, 0, -1).applyQuaternion(this.tmpQuatA).normalize();
 
     const swingClamped = this.tmpVecC.copy(this.leftGrabWorldVel);
@@ -3428,7 +3438,7 @@ export class HydraulicArmSystem {
 
     const impulseMag = 15.0 + Math.random() * 3.0;
     const launchDir = new THREE.Vector3()
-      .addScaledVector(leftDir, 0.78)
+      .addScaledVector(rightDir, 0.78)
       .addScaledVector(forwardDir, 0.16)
       .add(new THREE.Vector3(0, 0.62, 0))
       .normalize();
@@ -3509,8 +3519,8 @@ export class HydraulicArmSystem {
     const blendRate = dt > 0 ? Math.min(1, dt * 8) : 1;
     this.leftDocOckIdleBlend = lerp(this.leftDocOckIdleBlend, targetIdle, blendRate);
 
-    // Shoulder mount origin in leftBaseGroup local space (mirror of right side)
-    const p0 = this.tmpVecA.set(-0.14, 0.08, 0.15);
+    // Shoulder mount origin in leftBaseGroup (right-side +X) local space
+    const p0 = this.tmpVecA.set(0.14, 0.08, 0.15);
 
     const t = this.elapsed;
     const idleTip = this.tmpVecC;
@@ -3518,20 +3528,20 @@ export class HydraulicArmSystem {
 
     const p3 = this.tmpVecD.lerpVectors(this.leftTipPos, idleTip, this.leftDocOckIdleBlend);
 
-    // Mirrored cubic Bezier S-curve arching high on the -X side of the truck
+    // Cubic Bezier S-curve arching high on the +X right side of the truck
     const span = p0.distanceTo(p3);
     const archLift = Math.max(0.85, Math.min(2.6, span * 0.48));
     const swayZ = Math.sin(t * 2.4 + 1.3) * (0.18 + 0.22 * this.leftDocOckIdleBlend);
     const swayY = Math.cos(t * 2.9 + 0.9) * (0.12 + 0.16 * this.leftDocOckIdleBlend);
 
     const p1 = this.tmpVecE.set(
-      lerp(p0.x, p3.x, 0.28) - 0.18,
+      lerp(p0.x, p3.x, 0.28) + 0.18,
       Math.max(p0.y, p3.y) + archLift + swayY,
       lerp(p0.z, p3.z, 0.25) - 0.35 + swayZ,
     );
 
     const p2 = this.tmpVecF.set(
-      lerp(p0.x, p3.x, 0.72) - 0.24,
+      lerp(p0.x, p3.x, 0.72) + 0.24,
       lerp(p0.y, p3.y, 0.65) + archLift * 0.65 - swayY * 0.8,
       lerp(p0.z, p3.z, 0.75) + 0.32 - swayZ,
     );
@@ -3569,7 +3579,7 @@ export class HydraulicArmSystem {
     const idleEuler = this.tmpEuler.set(
       Math.sin(t * 1.6 + 0.9) * 0.18,
       Math.cos(t * 1.4 + 0.5) * 0.28,
-      0.42 + Math.sin(t * 2.1 + 1.1) * 0.14,
+      -0.42 + Math.sin(t * 2.1 + 1.1) * 0.14,
       'YXZ',
     );
     this.tmpQuatB.setFromEuler(idleEuler);
@@ -3581,8 +3591,8 @@ export class HydraulicArmSystem {
     const idleFlex = 0.24 + 0.16 * Math.sin(t * 3.1 + 1.2);
     const effectiveOpen = lerp(this.leftClawOpen, idleFlex, this.leftDocOckIdleBlend);
     const jawAngle = 0.62 * effectiveOpen;
-    this.leftClawLeft.rotation.y = -jawAngle;
-    this.leftClawRight.rotation.y = jawAngle;
+    this.leftClawLeft.rotation.y = jawAngle;
+    this.leftClawRight.rotation.y = -jawAngle;
 
     // Pulse neon-cyan central eye core & cyan/amber power rings
     const eyePulse = 0.5 + 0.5 * Math.sin(t * 6.0 + 1.4);

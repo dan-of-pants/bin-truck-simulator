@@ -100,7 +100,7 @@ export const UPGRADE_CATALOG: readonly UpgradeDefinition[] = [
       'Dual Doc-Ock Arms (Left + Right Sides!)',
     ],
     description:
-      'Lv1 Extended Reach, Lv2 Heavy-Duty (Lift Cars!), Lv3 Doc-Ock Tentacle Arm (Lift Cars & Houses!), Lv4 Dual Doc-Ock Arms (adds a second articulated arm on the left side of the truck so you can grab from BOTH sides of the street!).',
+      'Lv1 Extended Reach, Lv2 Heavy-Duty (Lift Cars!), Lv3 Doc-Ock Tentacle Arm (Lift Cars & Houses!), Lv4 Dual Doc-Ock Arms (adds a second articulated arm on the right side so you can grab from BOTH sides of the street!).',
   },
   {
     id: 'turboTier',

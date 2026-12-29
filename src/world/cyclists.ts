@@ -106,7 +106,7 @@ const CYCLIST_PALETTES: readonly CyclistPalette[] = [
 ];
 
 const INDIGNANT_QUOTES: readonly string[] = [
-  'ON YOUR RIGHT!',
+  'ON YOUR LEFT!',
   'SHARE THE ROAD!',
   'THIS BIKE COSTS $8,000!',
   'MY STRAVA SEGMENT!',
@@ -501,7 +501,7 @@ export class CyclistsManager {
 
   // Scratch vectors to avoid per-frame allocations
   private readonly tmpTargetPos = new THREE.Vector3();
-  private readonly tmpRight = new THREE.Vector3();
+  private readonly tmpLeft = new THREE.Vector3();
 
   constructor(
     scene: THREE.Scene,
@@ -605,8 +605,9 @@ export class CyclistsManager {
       };
       this.packs.push(pack);
 
-      const rightX = -fwdZ;
-      const rightZ = fwdX;
+      // Left-hand kerb offset: left of (fwdX, fwdZ) in Y-up XZ plane is (fwdZ, -fwdX)
+      const leftX = fwdZ;
+      const leftZ = -fwdX;
 
       for (let sIdx = 0; sIdx < PELOTON_SLOTS.length; sIdx++) {
         const slot = PELOTON_SLOTS[sIdx];
@@ -614,9 +615,9 @@ export class CyclistsManager {
         const palette = CYCLIST_PALETTES[riderIdx % CYCLIST_PALETTES.length];
 
         const sx =
-          centerPos.x + rightX * (CYCLIST_LANE_OFFSET + slot.lat) + fwdX * slot.fwd;
+          centerPos.x + leftX * (CYCLIST_LANE_OFFSET + slot.lat) + fwdX * slot.fwd;
         const sz =
-          centerPos.z + rightZ * (CYCLIST_LANE_OFFSET + slot.lat) + fwdZ * slot.fwd;
+          centerPos.z + leftZ * (CYCLIST_LANE_OFFSET + slot.lat) + fwdZ * slot.fwd;
 
         this.createCyclist(riderIdx, pIdx, sIdx, palette, sx, sz, yaw);
       }
@@ -1007,17 +1008,17 @@ export class CyclistsManager {
         continue;
       }
 
-      // --- 'riding' state: Track assigned staggered 2x2+1 formation slot ---
+      // --- 'riding' state: Track assigned staggered 2x2+1 formation slot (left-hand kerb) ---
       const slot = PELOTON_SLOTS[agent.slotIndex];
-      this.tmpRight.set(-pack.forwardDir.z, 0, pack.forwardDir.x);
+      this.tmpLeft.set(pack.forwardDir.z, 0, -pack.forwardDir.x);
 
       this.tmpTargetPos.set(
         pack.centerPos.x +
-          this.tmpRight.x * (CYCLIST_LANE_OFFSET + slot.lat) +
+          this.tmpLeft.x * (CYCLIST_LANE_OFFSET + slot.lat) +
           pack.forwardDir.x * slot.fwd,
         BODY_HALF_HEIGHT,
         pack.centerPos.z +
-          this.tmpRight.z * (CYCLIST_LANE_OFFSET + slot.lat) +
+          this.tmpLeft.z * (CYCLIST_LANE_OFFSET + slot.lat) +
           pack.forwardDir.z * slot.fwd
       );
 

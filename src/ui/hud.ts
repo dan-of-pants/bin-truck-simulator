@@ -7134,26 +7134,26 @@ export class HudOverlay {
       modeClass = 'mode-chalet-shuttle';
     } else if (!state.isOnFoot && (state.heldLabel || leftHeld)) {
       if (state.heldLabel && leftHeld) {
-        text = `🦾 R: ${state.heldLabel} | L: ${leftHeld} — [${yeetKey}] YEET!`;
+        text = `🦾 L: ${state.heldLabel} | R: ${leftHeld} — [${yeetKey}] YEET!`;
       } else if (state.heldLabel && leftTargeted) {
-        text = `🦾 R: ${state.heldLabel} ([${yeetKey}] Yeet) | L: ${leftTargeted} ([${grabKey}] Grab)`;
+        text = `🦾 L: ${state.heldLabel} ([${yeetKey}] Yeet) | R: ${leftTargeted} ([${grabKey}] Grab)`;
       } else if (leftHeld && state.targetedLabel) {
-        text = `🦾 R: ${state.targetedLabel} ([${grabKey}] Grab) | L: ${leftHeld} ([${yeetKey}] Yeet)`;
+        text = `🦾 L: ${state.targetedLabel} ([${grabKey}] Grab) | R: ${leftHeld} ([${yeetKey}] Yeet)`;
       } else if (leftHeld) {
-        text = `🦾 L: ${leftHeld} — [${yeetKey}] YEET!`;
+        text = `🦾 R: ${leftHeld} — [${yeetKey}] YEET!`;
       } else if (hasDualArms) {
-        text = `🦾 R: ${state.heldLabel} — [${yeetKey}] YEET!`;
+        text = `🦾 L: ${state.heldLabel} — [${yeetKey}] YEET!`;
       } else {
         text = `[${yeetKey}] YEET ${state.heldLabel}!`;
       }
       modeClass = 'mode-yeet';
     } else if (!state.isOnFoot && (state.targetedLabel || leftTargeted)) {
       if (state.targetedLabel && leftTargeted) {
-        text = `🦾 R: ${state.targetedLabel} | L: ${leftTargeted} — [${grabKey}] Grab`;
+        text = `🦾 L: ${state.targetedLabel} | R: ${leftTargeted} — [${grabKey}] Grab`;
       } else if (leftTargeted) {
-        text = `🦾 L: ${leftTargeted} — [${grabKey}] Grab`;
+        text = `🦾 R: ${leftTargeted} — [${grabKey}] Grab`;
       } else if (hasDualArms) {
-        text = `🦾 R: ${state.targetedLabel} — [${grabKey}] Grab`;
+        text = `🦾 L: ${state.targetedLabel} — [${grabKey}] Grab`;
       } else {
         text = `[${grabKey}] Grab ${state.targetedLabel}`;
       }

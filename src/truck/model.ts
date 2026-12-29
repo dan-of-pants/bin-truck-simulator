@@ -459,8 +459,8 @@ export function createTruckModel(): TruckVisualRig {
     bodyGroup.add(indicator);
   }
 
-  // Chrome Vertical Exhaust Stack behind cab (driver side -X)
-  const exhaustBaseX = -1.06;
+  // Chrome Vertical Exhaust Stack behind cab (driver side +X)
+  const exhaustBaseX = 1.06;
   const exhaustBaseZ = -0.94;
   const exhaustPipe = new THREE.Mesh(
     new THREE.CylinderGeometry(0.075, 0.085, 2.15, 8),
@@ -566,14 +566,14 @@ export function createTruckModel(): TruckVisualRig {
   rearTopLip.position.set(0, 2.5, 3.0);
   bodyGroup.add(rearTopLip);
 
-  // Heavy Mounting Plate on +X Kerbside for Hydraulic Arm
+  // Heavy Mounting Plate on -X Left Kerbside for Hydraulic Arm
   const armBracket = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.68, 0.86), chassisDarkMat);
-  armBracket.position.set(1.13, 1.25, -0.35);
+  armBracket.position.set(-1.15, 1.25, -0.35);
   bodyGroup.add(armBracket);
 
   const armMount = new THREE.Group();
   armMount.name = 'HydraulicArmMount';
-  armMount.position.set(1.18, 1.25, -0.35);
+  armMount.position.set(-1.18, 1.25, -0.35);
   bodyGroup.add(armMount);
 
   // Compactor Paddle inside hopper (moves along Z inside [-0.35 .. +2.1])

@@ -295,6 +295,44 @@ function shortestAngleDiff(from: number, to: number): number {
   return wrapAngleRad(to - from);
 }
 
+function createLiftTerminalSignTexture(
+  title: string,
+  subtitle: string
+): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 160;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(8, 8, canvas.width - 16, canvas.height - 16);
+
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillRect(14, 14, canvas.width - 28, 8);
+  ctx.fillRect(14, canvas.height - 22, canvas.width - 28, 8);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 44px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(title, canvas.width / 2, 66);
+
+  ctx.fillStyle = '#bae6fd';
+  ctx.font = '700 24px system-ui, -apple-system, sans-serif';
+  ctx.fillText(subtitle, canvas.width / 2, 118);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 function createSoftSnowflakeTexture(): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
@@ -564,16 +602,18 @@ export class AlpineResortManager {
     this.rideElapsed = 0;
 
     if (isSummitAuto) {
-      const dropX = this.liftSummitPos.x + 1.0; // ~182 on flat summit plateau
-      const dropZ = this.liftSummitPos.z; // -10
+      // Unload cleanly onto the wide-open snowy Summit Plateau apron, well clear of
+      // the Summit Terminal pillar (182.5, 22, -10), Operator booth (z=-5), and Summit Lodge (x>=195.8)
+      const dropX = this.liftSummitPos.x + 6.5; // 187.5
+      const dropZ = this.liftSummitPos.z - 4.0; // -14.0
       const groundY = this.getTerrainY(dropX, dropZ);
-      const dropY = Math.max(groundY + 1.2, this.liftSummitPos.y + 1.2);
+      const dropY = Math.max(groundY + 1.15, this.liftSummitPos.y + 1.15);
 
       truckBody.position.set(dropX, dropY, dropZ);
       truckBody.velocity.set(0, 0, 0);
       truckBody.angularVelocity.set(0, 0, 0);
-      // Local -Z faces world +X (onto the summit plateau)
-      truckBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), -Math.PI * 0.5);
+      // Face South (yaw = Math.PI => local -Z points +Z toward Summit Lodge bay at (190, 22, -8))
+      truckBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), Math.PI);
       truckBody.wakeUp();
 
       this.callbacks.onSkiLiftSummitReached?.(new THREE.Vector3(dropX, dropY, dropZ));
@@ -829,6 +869,31 @@ export class AlpineResortManager {
 
       this.scene.add(bullwheel);
       this.bullwheels.push(bullwheel);
+
+      // Crisp overhead terminal sign mounted on the canopy (added directly to scene to preserve CanvasTexture)
+      const signTex = createLiftTerminalSignTexture(
+        isSummit ? '🏔️ MT. SNOWY SUMMIT — 2200M' : '🚡 SKI LIFT — GRAB CHAIR TO SUMMIT!',
+        isSummit ? 'UNLOAD FOR APRÈS-SKI LODGE' : 'DRIVE UP SLOPE OR RIDE CHAIRLIFT'
+      );
+      if (signTex) {
+        const signFaceMat = new THREE.MeshStandardMaterial({
+          map: signTex,
+          roughness: 0.4,
+          emissive: 0x0c4a6e,
+          emissiveIntensity: 0.38,
+          flatShading: true,
+        });
+        const signBoard = new THREE.Mesh(new THREE.BoxGeometry(0.32, 1.45, 6.4), [
+          signFaceMat,
+          signFaceMat,
+          darkSteelMat,
+          darkSteelMat,
+          darkSteelMat,
+          darkSteelMat,
+        ]);
+        signBoard.position.set(pos.x + colOffsetX * 0.35, groundY + termH + 1.92, pos.z);
+        this.scene.add(signBoard);
+      }
     };
 
     buildTerminal(this.liftBasePos, false);

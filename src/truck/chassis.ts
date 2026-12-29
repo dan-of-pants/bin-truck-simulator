@@ -2306,17 +2306,17 @@ export class TruckController {
         .copy(this.tmpCamPivot)
         .addScaledVector(this.tmpForwardXZ, forwardLead);
     } else {
-      // 'arm' mode: swings smoothly to frame the +X kerbside hydraulic claw and reach zone,
+      // 'arm' mode: swings smoothly to frame the -X left kerbside hydraulic claw and reach zone,
       // while still supporting full 360° mouse / right-stick orbit & scroll zoom around the claw!
       this.tmpCamPivot
         .copy(truckPos)
-        .addScaledVector(this.tmpRightXZ, 2.5)
+        .addScaledVector(this.tmpRightXZ, -2.5)
         .addScaledVector(this.tmpForwardXZ, 0.35)
         .addScaledVector(WORLD_UP, 1.25);
 
       this.tmpCamHorizDir
         .set(0, 0, 0)
-        .addScaledVector(this.tmpRightXZ, 3.3)
+        .addScaledVector(this.tmpRightXZ, -3.3)
         .addScaledVector(this.tmpForwardXZ, -4.35);
       const baseHoriz = this.tmpCamHorizDir.length();
       this.tmpCamHorizDir.divideScalar(baseHoriz).applyAxisAngle(WORLD_UP, this.userCamYawOffset);
