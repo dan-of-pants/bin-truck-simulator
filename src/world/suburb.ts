@@ -12,12 +12,15 @@ import {
   DestructibleSpawn,
   HousePlot,
   NeighborhoodId,
+  OceanInfo,
   ParkedCarSpawn,
   PoliceStationInfo,
   PondZoneInfo,
   RoadNode,
   RoadSegment,
+  SandTrapZone,
   SuburbLayout,
+  TaxiZoneInfo,
   TipZoneInfo,
 } from '../types';
 
@@ -1166,10 +1169,26 @@ function createRoadGrid(
   westOuterKerb.receiveShadow = true;
   roadGroup.add(westOuterKerb);
 
-  const eastOuterKerb = new THREE.Mesh(new THREE.BoxGeometry(kerbW, 0.05, nsLen), kerbMat);
-  eastOuterKerb.position.set(ROAD_EAST_EDGE + kerbW / 2, 0.025, nsCenterZ);
-  eastOuterKerb.receiveShadow = true;
-  roadGroup.add(eastOuterKerb);
+  if (isBayside) {
+    // Split east outer kerb cleanly around Beachside Cafe bay (z=-35..-21) and Sunset Bar bay (z=25..39)
+    const eastSegs: [number, number][] = [
+      [ROAD_NORTH_EDGE, -35],
+      [-21, 25],
+      [39, ROAD_SOUTH_EDGE],
+    ];
+    for (const [z1, z2] of eastSegs) {
+      const segLen = z2 - z1;
+      const seg = new THREE.Mesh(new THREE.BoxGeometry(kerbW, 0.05, segLen), kerbMat);
+      seg.position.set(ROAD_EAST_EDGE + kerbW / 2, 0.025, (z1 + z2) / 2);
+      seg.receiveShadow = true;
+      roadGroup.add(seg);
+    }
+  } else {
+    const eastOuterKerb = new THREE.Mesh(new THREE.BoxGeometry(kerbW, 0.05, nsLen), kerbMat);
+    eastOuterKerb.position.set(ROAD_EAST_EDGE + kerbW / 2, 0.025, nsCenterZ);
+    eastOuterKerb.receiveShadow = true;
+    roadGroup.add(eastOuterKerb);
+  }
 
   // South outer kerb cleanly split into 3 pieces around Police Station bay (x = -48..-28) AND Tip Depot bay (x = 28..48)
   const southFarLeftStart = ROAD_WEST_EDGE - kerbW; // -83.4
@@ -3447,21 +3466,916 @@ function createPalmTree(heightScale = 1.0, leanAngle = 0): THREE.Group {
   return palm;
 }
 
+function createCoastalSignTexture(
+  title: string,
+  subtitle: string,
+  bg: string,
+  fg: string,
+  borderColor: string
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 176;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, 1024, 176);
+
+    ctx.fillStyle = borderColor;
+    ctx.fillRect(0, 0, 1024, 16);
+    ctx.fillRect(0, 160, 1024, 16);
+
+    ctx.strokeStyle = borderColor;
+    ctx.lineWidth = 6;
+    ctx.strokeRect(16, 22, 992, 132);
+
+    ctx.fillStyle = fg;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (subtitle) {
+      ctx.font = '900 54px system-ui, -apple-system, sans-serif';
+      ctx.fillText(title, 512, 72);
+      ctx.fillStyle = borderColor;
+      ctx.font = '800 28px system-ui, -apple-system, sans-serif';
+      ctx.fillText(subtitle, 512, 128);
+    } else {
+      ctx.font = '900 62px system-ui, -apple-system, sans-serif';
+      ctx.fillText(title, 512, 90);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 /**
- * Builds Bayside Heights' signature East Oceanfront:
- * - Sandy coastal verge along East Ave (x = 83.4..87.5)
- * - Charming wooden beach boardwalk (x = 87.5..94.0) with palm trees
- * - Golden sandy beach strip (x = 94..116) with colorful beach umbrellas, towels & Lifeguard Tower
- * - Shimmering animated turquoise ocean water (x = 116..260) with animated white seafoam edge
- * - Low coastal beach railing collider at x = 115.5 so players stay out of deep water while enjoying the view!
+ * Adds a glowing animated yellow & cyan Taxi Pull-In Bay marking & dual pulsing ground rings.
+ */
+function addGlowingTaxiBay(
+  groundGroup: THREE.Group,
+  center: THREE.Vector3,
+  ringOuterRadius: number,
+  bayLine1: string,
+  bayLine2: string,
+  markingOffsetX: number,
+  markingOffsetZ: number,
+  markingRotY = 0,
+  markingW = 14.5,
+  markingD = 7.2
+): void {
+  const bayMarkTex = createBayMarkingTexture(
+    bayLine1,
+    bayLine2,
+    '#facc15',
+    '#22d3ee',
+    '#fef9c3',
+    true
+  );
+  const bayMarkMat = new THREE.MeshBasicMaterial({
+    map: bayMarkTex,
+    transparent: true,
+    opacity: 0.94,
+  });
+  const bayMarking = new THREE.Mesh(new THREE.PlaneGeometry(markingW, markingD), bayMarkMat);
+  bayMarking.rotation.order = 'YXZ';
+  bayMarking.rotation.x = -Math.PI / 2;
+  bayMarking.rotation.y = markingRotY;
+  bayMarking.position.set(center.x + markingOffsetX, 0.056, center.z + markingOffsetZ);
+  groundGroup.add(bayMarking);
+
+  const outerRingMat = new THREE.MeshBasicMaterial({
+    color: 0xfacc15,
+    transparent: true,
+    opacity: 0.84,
+    side: THREE.DoubleSide,
+  });
+  const outerRing = new THREE.Mesh(
+    new THREE.RingGeometry(ringOuterRadius - 0.85, ringOuterRadius, 36),
+    outerRingMat
+  );
+  outerRing.rotation.x = -Math.PI / 2;
+  outerRing.position.set(center.x, 0.078, center.z);
+  outerRing.userData.noMerge = true;
+
+  const innerRingMat = new THREE.MeshBasicMaterial({
+    color: 0x22d3ee,
+    transparent: true,
+    opacity: 0.78,
+    side: THREE.DoubleSide,
+  });
+  const innerRing = new THREE.Mesh(
+    new THREE.RingGeometry(ringOuterRadius - 1.5, ringOuterRadius - 0.92, 36),
+    innerRingMat
+  );
+  innerRing.rotation.x = -Math.PI / 2;
+  innerRing.position.set(center.x, 0.075, center.z);
+  innerRing.userData.noMerge = true;
+
+  outerRing.onBeforeRender = () => {
+    const t = performance.now() * 0.0044;
+    const pulse = 0.94 + Math.sin(t) * 0.065;
+    outerRing.scale.set(pulse, pulse, 1);
+    innerRing.scale.set(pulse, pulse, 1);
+    const wave = Math.sin(t) * 0.5 + 0.5;
+    outerRingMat.opacity = 0.48 + wave * 0.44;
+    innerRingMat.opacity = 0.48 + (1 - wave) * 0.44;
+  };
+  groundGroup.add(outerRing, innerRing);
+
+  const innerPad = new THREE.Mesh(
+    new THREE.CircleGeometry(ringOuterRadius - 1.55, 36),
+    new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.14,
+      side: THREE.DoubleSide,
+    })
+  );
+  innerPad.rotation.x = -Math.PI / 2;
+  innerPad.position.set(center.x, 0.065, center.z);
+  groundGroup.add(innerPad);
+}
+
+/**
+ * Builds a sleek tall white & glass terraced coastal High-Rise Upmarket Apartment Tower
+ * with wrap-around balconies and a rooftop penthouse overlooking the bay.
+ */
+function createCoastalApartmentTower(
+  x: number,
+  z: number,
+  floors: number,
+  accentColor: number,
+  world: CANNON.World,
+  groundGroup: THREE.Group,
+  castersGroup: THREE.Group
+): void {
+  const tower = new THREE.Group();
+  tower.position.set(x, 0, z);
+
+  const width = 14.6;
+  const depth = 12.6;
+  const floorH = 3.2;
+  const mainH = floors * floorH;
+
+  const whiteMat = flatMat(0xf8fafc, 0.72);
+  const creamMat = flatMat(0xf1f5f9, 0.78);
+  const glassMat = flatMat(0x5eead4, 0.18, 0.28);
+  const darkGlassMat = flatMat(0x0ea5e9, 0.2, 0.25);
+  const accentMat = flatMat(accentColor, 0.58);
+  const woodMat = flatMat(0xc49562, 0.85);
+  const shrubMat = flatMat(0x22c55e, 0.88);
+
+  // Clean travertine plaza base beneath tower
+  const basePad = new THREE.Mesh(new THREE.BoxGeometry(width + 3.0, 0.06, depth + 3.0), creamMat);
+  basePad.position.set(x, 0.03, z);
+  basePad.receiveShadow = true;
+  groundGroup.add(basePad);
+
+  // Ground-floor double-height lobby core
+  const lobbyCore = new THREE.Mesh(new THREE.BoxGeometry(width - 1.4, floorH, depth - 1.4), darkGlassMat);
+  lobbyCore.position.y = floorH / 2;
+  lobbyCore.castShadow = true;
+  tower.add(lobbyCore);
+
+  // Corner concrete lobby columns
+  for (const sx of [-width / 2 + 0.5, width / 2 - 0.5]) {
+    for (const sz of [-depth / 2 + 0.5, depth / 2 - 0.5]) {
+      const col = new THREE.Mesh(new THREE.BoxGeometry(0.85, floorH, 0.85), whiteMat);
+      col.position.set(sx, floorH / 2, sz);
+      col.castShadow = true;
+      tower.add(col);
+    }
+  }
+
+  // Stacked terraced residential floors with balconies & glass railings
+  for (let f = 1; f < floors; f++) {
+    const fy = f * floorH;
+    // Subtle coastal setback on top residential floor
+    const inset = f === floors - 1 ? 1.4 : 0;
+    const fw = width - inset;
+    const fd = depth - inset;
+
+    // Floor slab overhang (creates crisp balcony deck all around)
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(fw + 1.1, 0.34, fd + 1.1), whiteMat);
+    slab.position.y = fy + 0.17;
+    slab.castShadow = true;
+    slab.receiveShadow = true;
+    tower.add(slab);
+
+    // Accent trim ribbon beneath balcony edge
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(fw + 1.18, 0.14, fd + 1.18), accentMat);
+    trim.position.y = fy + 0.02;
+    tower.add(trim);
+
+    // Glass living core
+    const core = new THREE.Mesh(new THREE.BoxGeometry(fw - 1.2, floorH - 0.34, fd - 1.2), glassMat);
+    core.position.y = fy + 0.34 + (floorH - 0.34) / 2;
+    core.castShadow = true;
+    tower.add(core);
+
+    // Crisp vertical white architectural fins framing the glass facade
+    for (const fx of [-fw / 2 + 0.45, 0, fw / 2 - 0.45]) {
+      for (const fz of [-fd / 2 + 0.35, fd / 2 - 0.35]) {
+        const fin = new THREE.Mesh(new THREE.BoxGeometry(0.7, floorH - 0.2, 0.65), whiteMat);
+        fin.position.set(fx, fy + floorH / 2, fz);
+        fin.castShadow = true;
+        tower.add(fin);
+      }
+    }
+
+    // Balcony railing strips on South (+Z) and East (+X ocean-view!) faces
+    const railS = new THREE.Mesh(new THREE.BoxGeometry(fw + 0.9, 0.92, 0.12), darkGlassMat);
+    railS.position.set(0, fy + 0.8, fd / 2 + 0.44);
+    const railN = new THREE.Mesh(new THREE.BoxGeometry(fw + 0.9, 0.92, 0.12), darkGlassMat);
+    railN.position.set(0, fy + 0.8, -fd / 2 - 0.44);
+    const railE = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.92, fd + 0.9), darkGlassMat);
+    railE.position.set(fw / 2 + 0.44, fy + 0.8, 0);
+    const railW = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.92, fd + 0.9), darkGlassMat);
+    railW.position.set(-fw / 2 - 0.44, fy + 0.8, 0);
+    tower.add(railS, railN, railE, railW);
+  }
+
+  // Rooftop Terrace & Penthouse Suite overlooking the bay!
+  const roofSlab = new THREE.Mesh(new THREE.BoxGeometry(width - 0.2, 0.42, depth - 0.2), whiteMat);
+  roofSlab.position.y = mainH + 0.21;
+  roofSlab.castShadow = true;
+  roofSlab.receiveShadow = true;
+  tower.add(roofSlab);
+
+  const roofDeck = new THREE.Mesh(new THREE.BoxGeometry(width - 1.2, 0.12, depth - 1.2), woodMat);
+  roofDeck.position.y = mainH + 0.46;
+  tower.add(roofDeck);
+
+  // Glass penthouse pavilion set slightly west so its east terrace overlooks the turquoise ocean!
+  const pentW = width * 0.56;
+  const pentD = depth * 0.58;
+  const pentH = 3.1;
+  const penthouse = new THREE.Mesh(new THREE.BoxGeometry(pentW, pentH, pentD), glassMat);
+  penthouse.position.set(-1.8, mainH + 0.5 + pentH / 2, -0.6);
+  penthouse.castShadow = true;
+  tower.add(penthouse);
+
+  const pentRoof = new THREE.Mesh(new THREE.BoxGeometry(pentW + 1.6, 0.42, pentD + 1.6), whiteMat);
+  pentRoof.position.set(-1.8, mainH + 0.5 + pentH + 0.21, -0.6);
+  pentRoof.castShadow = true;
+  tower.add(pentRoof);
+
+  const pentTrim = new THREE.Mesh(new THREE.BoxGeometry(pentW + 1.7, 0.18, pentD + 1.7), accentMat);
+  pentTrim.position.set(-1.8, mainH + 0.5 + pentH + 0.48, -0.6);
+  tower.add(pentTrim);
+
+  // Rooftop planter shrubs along the penthouse terrace edge
+  for (const pz of [-3.6, 0, 3.6]) {
+    const bush = new THREE.Mesh(new THREE.DodecahedronGeometry(0.68, 0), shrubMat);
+    bush.position.set(width / 2 - 1.6, mainH + 1.0, pz);
+    tower.add(bush);
+  }
+
+  castersGroup.add(tower);
+  addStaticBox(world, x, mainH / 2, z, width / 2 + 0.35, mainH / 2, depth / 2 + 0.35);
+}
+
+/**
+ * Bayside Heights NW Civic Block:
+ * - Bayside Muscle Gym (modern glass-front fitness center + giant rooftop dumbbell + "BAYSIDE GYM" sign)
+ * - Taxi Pull-In Bay at (-38, 0, -86.5)
+ * - 2 High-Rise Upmarket Coastal Apartment Towers at (-52, -124) & (-20, -124)
+ */
+function createBaysideGymBlock(
+  staticGroundGroup: THREE.Group,
+  staticCastersGroup: THREE.Group,
+  world: CANNON.World
+): TaxiZoneInfo {
+  const center = new THREE.Vector3(-38, 0, -86.5);
+  const radius = 9.5;
+  const cx = -38;
+
+  const gymGround = new THREE.Group();
+  const gymCasters = new THREE.Group();
+
+  // Coastal lawn & bright sandstone civic esplanade
+  const lawn = new THREE.Mesh(
+    new THREE.BoxGeometry(61.2, 0.04, 57.2),
+    flatMat(0x8cd66e, 0.92)
+  );
+  lawn.position.set(cx, 0.012, -112);
+  lawn.receiveShadow = true;
+  gymGround.add(lawn);
+
+  const plazaSlab = new THREE.Mesh(
+    new THREE.BoxGeometry(54.0, 0.045, 44.0),
+    flatMat(0xe5dfd3, 0.88)
+  );
+  plazaSlab.position.set(cx, 0.02, -114);
+  plazaSlab.receiveShadow = true;
+  gymGround.add(plazaSlab);
+
+  // Wide asphalt taxi pull-in bay joining North St cleanly (x in -49..-27, z in -94..-81.5)
+  const bayAsphalt = new THREE.Mesh(
+    new THREE.BoxGeometry(22.0, 0.05, 13.0),
+    flatMat(0x47505c, 0.9)
+  );
+  bayAsphalt.position.set(cx, 0.022, -88.0);
+  bayAsphalt.receiveShadow = true;
+  gymGround.add(bayAsphalt);
+
+  addGlowingTaxiBay(
+    gymGround,
+    center,
+    5.6,
+    'TAXI DROP-OFF BAY',
+    'BAYSIDE MUSCLE GYM',
+    0,
+    -1.0,
+    0,
+    15.5,
+    7.6
+  );
+
+  // --- Modern Glass-Front Fitness Center ("BAYSIDE GYM") centered at (-38, 0, -103) ---
+  const gym = new THREE.Group();
+  gym.position.set(cx, 0, -103);
+
+  const slateMat = flatMat(0x1e293b, 0.72);
+  const lightWallMat = flatMat(0xf1f5f9, 0.78);
+  const cyanAccentMat = flatMat(0x06b6d4, 0.45, 0.15);
+  const yellowAccentMat = flatMat(0xfacc15, 0.48, 0.2);
+  const glassMat = flatMat(0x38bdf8, 0.15, 0.28);
+  const steelMat = flatMat(0xcbd5e1, 0.3, 0.65);
+  const ironMat = flatMat(0x334155, 0.55, 0.35);
+
+  // Main building body (22m wide x 7.4m tall x 11m deep -> z in [-108.5, -97.5])
+  const mainBody = new THREE.Mesh(new THREE.BoxGeometry(22.0, 7.4, 11.0), lightWallMat);
+  mainBody.position.y = 3.7;
+  mainBody.castShadow = true;
+  mainBody.receiveShadow = true;
+  gym.add(mainBody);
+
+  // Dark athletic side towers & overhanging fascia roof
+  for (const sx of [-9.4, 9.4]) {
+    const pylon = new THREE.Mesh(new THREE.BoxGeometry(3.4, 8.1, 11.4), slateMat);
+    pylon.position.set(sx, 4.05, 0);
+    pylon.castShadow = true;
+    gym.add(pylon);
+
+    const glowBar = new THREE.Mesh(
+      new THREE.BoxGeometry(0.32, 6.2, 0.32),
+      new THREE.MeshStandardMaterial({
+        color: 0x22d3ee,
+        emissive: 0x06b6d4,
+        emissiveIntensity: 0.95,
+        roughness: 0.25,
+        flatShading: true,
+      })
+    );
+    glowBar.position.set(sx, 4.1, 5.75);
+    gym.add(glowBar);
+  }
+
+  const roofOverhang = new THREE.Mesh(new THREE.BoxGeometry(23.4, 0.75, 13.0), slateMat);
+  roofOverhang.position.set(0, 7.65, 0.6);
+  roofOverhang.castShadow = true;
+  gym.add(roofOverhang);
+
+  const roofStripe = new THREE.Mesh(new THREE.BoxGeometry(23.5, 0.24, 13.1), yellowAccentMat);
+  roofStripe.position.set(0, 8.1, 0.6);
+  gym.add(roofStripe);
+
+  // Sweeping modern panoramic glass storefront on South front (+Z) & North rear (-Z)
+  const frontGlass = new THREE.Mesh(new THREE.BoxGeometry(15.0, 5.4, 0.26), glassMat);
+  frontGlass.position.set(0, 2.9, 5.48);
+  gym.add(frontGlass);
+
+  // Crisp slate mullions dividing the glass front
+  for (const mx of [-5.0, -1.8, 1.8, 5.0]) {
+    const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.24, 5.5, 0.36), slateMat);
+    mullion.position.set(mx, 2.9, 5.52);
+    gym.add(mullion);
+  }
+  const midTransom = new THREE.Mesh(new THREE.BoxGeometry(15.2, 0.24, 0.36), cyanAccentMat);
+  midTransom.position.set(0, 3.6, 5.52);
+  gym.add(midTransom);
+
+  // Entrance canopy above double doors
+  const doorCanopy = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.32, 2.4), cyanAccentMat);
+  doorCanopy.position.set(0, 3.55, 6.6);
+  doorCanopy.castShadow = true;
+  gym.add(doorCanopy);
+
+  // Prominent "BAYSIDE GYM" canvas sign above the glass facade facing South (+Z)!
+  const gymSignTex = createCoastalSignTexture(
+    'BAYSIDE GYM',
+    'MUSCLE & COASTAL FITNESS',
+    '#0f172a',
+    '#facc15',
+    '#22d3ee'
+  );
+  const gymSignFace = new THREE.MeshStandardMaterial({
+    map: gymSignTex,
+    roughness: 0.38,
+    flatShading: true,
+  });
+  const gymSignBoard = new THREE.Mesh(new THREE.BoxGeometry(14.6, 2.25, 0.42), [
+    slateMat,
+    slateMat,
+    slateMat,
+    slateMat,
+    gymSignFace,
+    gymSignFace,
+  ]);
+  gymSignBoard.position.set(0, 6.75, 5.85);
+  gymSignBoard.castShadow = true;
+  gym.add(gymSignBoard);
+
+  // --- GIANT ROOFTOP LOW-POLY DUMBBELL SCULPTURE! ---
+  const dumbbell = new THREE.Group();
+  dumbbell.position.set(0, 9.7, 0.4);
+  dumbbell.rotation.y = 0.14;
+
+  // Twin steel cradle pedestals anchoring the giant dumbbell to the gym roof
+  for (const px of [-3.4, 3.4]) {
+    const ped = new THREE.Mesh(new THREE.BoxGeometry(0.85, 1.8, 1.3), slateMat);
+    ped.position.set(px, -0.9, 0);
+    ped.castShadow = true;
+    dumbbell.add(ped);
+  }
+
+  // Thick chrome handle bar spanning 12.6m!
+  const handleBar = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 12.6, 10), steelMat);
+  handleBar.rotation.z = Math.PI / 2;
+  handleBar.castShadow = true;
+  dumbbell.add(handleBar);
+
+  // Center knurled cyan grip band
+  const gripBand = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.48, 3.8, 10), cyanAccentMat);
+  gripBand.rotation.z = Math.PI / 2;
+  dumbbell.add(gripBand);
+
+  // Oversized hexagonal weight plates stacked on both ends!
+  for (const side of [-1, 1]) {
+    const innerPlate = new THREE.Mesh(new THREE.CylinderGeometry(2.15, 2.15, 0.95, 6), ironMat);
+    innerPlate.rotation.z = Math.PI / 2;
+    innerPlate.position.x = side * 4.55;
+    innerPlate.castShadow = true;
+    dumbbell.add(innerPlate);
+
+    const accentRing = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.75, 1.75, 0.99, 6),
+      yellowAccentMat
+    );
+    accentRing.rotation.z = Math.PI / 2;
+    accentRing.position.x = side * 4.55;
+    dumbbell.add(accentRing);
+
+    const outerPlate = new THREE.Mesh(new THREE.CylinderGeometry(1.72, 1.72, 0.85, 6), ironMat);
+    outerPlate.rotation.z = Math.PI / 2;
+    outerPlate.position.x = side * 5.65;
+    outerPlate.castShadow = true;
+    dumbbell.add(outerPlate);
+
+    const capNut = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.62, 0.55, 8), steelMat);
+    capNut.rotation.z = Math.PI / 2;
+    capNut.position.x = side * 6.35;
+    dumbbell.add(capNut);
+  }
+  gym.add(dumbbell);
+
+  gymCasters.add(gym);
+  addStaticBox(world, cx, 3.8, -103, 11.1, 3.8, 5.6);
+
+  // --- 2 High-Rise Upmarket Apartments in the NW North Civic rear lots ---
+  createCoastalApartmentTower(-52, -124, 5, 0x14b8a6, world, gymGround, gymCasters);
+  createCoastalApartmentTower(-20, -124, 6, 0x38bdf8, world, gymGround, gymCasters);
+
+  // Coastal palms framing the Gym & Apartments plaza
+  const gymPalms: [number, number, number, number][] = [
+    [-62, -88, 1.05, 0.4],
+    [-14, -88, 1.08, 2.3],
+    [-63, -106, 1.0, 4.1],
+    [-13, -106, 1.04, 1.5],
+    [-36, -128, 1.12, 3.2],
+  ];
+  for (const [px, pz, sc, rot] of gymPalms) {
+    const palm = createPalmTree(sc, rot);
+    palm.position.set(px, 0, pz);
+    gymCasters.add(palm);
+  }
+
+  staticGroundGroup.add(gymGround);
+  staticCastersGroup.add(gymCasters);
+  return { id: 'gym', label: 'Bayside Muscle Gym', badge: '💪', center, radius };
+}
+
+/**
+ * Bayside Heights NE Civic Block:
+ * - Bayside Grand Hotel (tall pastel-cream & aqua resort tower, balcony stripes, rooftop pool deck, portico, "BAYSIDE GRAND HOTEL" sign)
+ * - Taxi Pull-In Bay at (38, 0, -86.5)
+ * - 3rd High-Rise Upmarket Apartment Tower at (56, -124)
+ */
+function createBaysideHotelBlock(
+  staticGroundGroup: THREE.Group,
+  staticCastersGroup: THREE.Group,
+  world: CANNON.World
+): TaxiZoneInfo {
+  const center = new THREE.Vector3(38, 0, -86.5);
+  const radius = 9.5;
+  const cx = 38;
+
+  const hotelGround = new THREE.Group();
+  const hotelCasters = new THREE.Group();
+
+  // Coastal resort lawn & travertine arrival court
+  const lawn = new THREE.Mesh(
+    new THREE.BoxGeometry(61.2, 0.04, 57.2),
+    flatMat(0x8ad56e, 0.92)
+  );
+  lawn.position.set(cx, 0.012, -112);
+  lawn.receiveShadow = true;
+  hotelGround.add(lawn);
+
+  const resortPlaza = new THREE.Mesh(
+    new THREE.BoxGeometry(56.0, 0.045, 46.0),
+    flatMat(0xefe6d5, 0.88)
+  );
+  resortPlaza.position.set(cx, 0.02, -114);
+  resortPlaza.receiveShadow = true;
+  hotelGround.add(resortPlaza);
+
+  // Wide taxi pull-in bay joining North St cleanly (x in 27..49, z in -94..-81.5)
+  const bayAsphalt = new THREE.Mesh(
+    new THREE.BoxGeometry(22.0, 0.05, 13.0),
+    flatMat(0x47505c, 0.9)
+  );
+  bayAsphalt.position.set(cx, 0.022, -88.0);
+  bayAsphalt.receiveShadow = true;
+  hotelGround.add(bayAsphalt);
+
+  addGlowingTaxiBay(
+    hotelGround,
+    center,
+    5.6,
+    'TAXI DROP-OFF BAY',
+    'BAYSIDE GRAND HOTEL',
+    0,
+    -1.0,
+    0,
+    15.5,
+    7.6
+  );
+
+  // --- Tall Sleek Pastel-Cream & Aqua Resort Tower (centered at x = 27, z = -116) ---
+  const hotel = new THREE.Group();
+  hotel.position.set(27, 0, -116);
+
+  const creamMat = flatMat(0xfff4e0, 0.78);
+  const warmSandMat = flatMat(0xf5e1bf, 0.82);
+  const aquaMat = flatMat(0x2dd4bf, 0.55);
+  const deepAquaMat = flatMat(0x0f766e, 0.62);
+  const glassMat = flatMat(0x67e8f9, 0.16, 0.25);
+  const goldMat = flatMat(0xfbbf24, 0.4, 0.35);
+  const coralMat = flatMat(0xff6b6b, 0.68);
+  const deckWoodMat = flatMat(0xc89563, 0.88);
+  const whiteMat = flatMat(0xffffff, 0.75);
+
+  const towerW = 22.0;
+  const towerD = 15.0;
+  const towerH = 21.6;
+
+  // Main resort tower shaft
+  const towerBody = new THREE.Mesh(new THREE.BoxGeometry(towerW, towerH, towerD), creamMat);
+  towerBody.position.y = towerH / 2;
+  towerBody.castShadow = true;
+  towerBody.receiveShadow = true;
+  hotel.add(towerBody);
+
+  // Crisp pastel-aqua & cream balcony stripes across 6 resort floors!
+  for (let fl = 1; fl <= 6; fl++) {
+    const by = fl * 3.45;
+    const balconyDeck = new THREE.Mesh(
+      new THREE.BoxGeometry(towerW + 1.4, 0.42, towerD + 1.4),
+      fl % 2 === 0 ? aquaMat : warmSandMat
+    );
+    balconyDeck.position.y = by;
+    balconyDeck.castShadow = true;
+    hotel.add(balconyDeck);
+
+    // Panoramic resort suite glass windows on South, North, East & West faces
+    if (fl < 6) {
+      const winY = by + 1.65;
+      for (const wz of [towerD / 2 + 0.06, -towerD / 2 - 0.06]) {
+        for (const wx of [-7.4, -2.5, 2.5, 7.4]) {
+          const pane = new THREE.Mesh(new THREE.BoxGeometry(3.8, 2.0, 0.18), glassMat);
+          pane.position.set(wx, winY, wz);
+          hotel.add(pane);
+        }
+      }
+      for (const wx of [towerW / 2 + 0.06, -towerW / 2 - 0.06]) {
+        for (const wz of [-3.6, 3.6]) {
+          const sidePane = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.0, 4.8), glassMat);
+          sidePane.position.set(wx, winY, wz);
+          hotel.add(sidePane);
+        }
+      }
+    }
+  }
+
+  // Rooftop Parapet Crown + Sparkling Rooftop Infinity Pool Deck!
+  const parapetH = 1.05;
+  const paraN = new THREE.Mesh(new THREE.BoxGeometry(towerW + 0.6, parapetH, 0.55), aquaMat);
+  paraN.position.set(0, towerH + parapetH / 2, -towerD / 2);
+  const paraS = new THREE.Mesh(new THREE.BoxGeometry(towerW + 0.6, parapetH, 0.55), aquaMat);
+  paraS.position.set(0, towerH + parapetH / 2, towerD / 2);
+  const paraW = new THREE.Mesh(new THREE.BoxGeometry(0.55, parapetH, towerD + 0.6), aquaMat);
+  paraW.position.set(-towerW / 2, towerH + parapetH / 2, 0);
+  const paraE = new THREE.Mesh(new THREE.BoxGeometry(0.55, parapetH, towerD + 0.6), aquaMat);
+  paraE.position.set(towerW / 2, towerH + parapetH / 2, 0);
+  hotel.add(paraN, paraS, paraW, paraE);
+
+  // Timber rooftop pool sundeck
+  const poolDeck = new THREE.Mesh(
+    new THREE.BoxGeometry(towerW - 1.0, 0.2, towerD - 1.0),
+    deckWoodMat
+  );
+  poolDeck.position.y = towerH + 0.12;
+  hotel.add(poolDeck);
+
+  // Sparkling glowing turquoise rooftop pool!
+  const poolBorder = new THREE.Mesh(new THREE.BoxGeometry(13.2, 0.34, 6.8), whiteMat);
+  poolBorder.position.set(1.5, towerH + 0.24, 0);
+  hotel.add(poolBorder);
+
+  const poolWater = new THREE.Mesh(
+    new THREE.BoxGeometry(12.2, 0.38, 5.8),
+    new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x06b6d4,
+      emissiveIntensity: 0.45,
+      roughness: 0.16,
+      metalness: 0.12,
+      flatShading: true,
+    })
+  );
+  poolWater.position.set(1.5, towerH + 0.28, 0);
+  hotel.add(poolWater);
+
+  // Poolside coral umbrellas & loungers on rooftop deck
+  for (const lz of [-4.6, 4.6]) {
+    const lounger = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.28, 0.9), whiteMat);
+    lounger.position.set(-6.8, towerH + 0.38, lz);
+    hotel.add(lounger);
+
+    const uPole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.3, 6), whiteMat);
+    uPole.position.set(-7.6, towerH + 1.35, lz);
+    const uTop = new THREE.Mesh(new THREE.ConeGeometry(1.5, 0.6, 8), coralMat);
+    uTop.position.set(-7.6, towerH + 2.55, lz);
+    hotel.add(uPole, uTop);
+  }
+
+  // Rooftop "BAYSIDE GRAND HOTEL" crown sign facing South (+Z)
+  const hotelSignTex = createCoastalSignTexture(
+    'BAYSIDE GRAND HOTEL',
+    '★★★★★ BEACHFRONT RESORT & SPA',
+    '#0f766e',
+    '#fff8e7',
+    '#facc15'
+  );
+  const hotelSignFace = new THREE.MeshStandardMaterial({
+    map: hotelSignTex,
+    roughness: 0.38,
+    flatShading: true,
+  });
+  const crownSign = new THREE.Mesh(new THREE.BoxGeometry(17.5, 2.55, 0.48), [
+    deepAquaMat,
+    deepAquaMat,
+    deepAquaMat,
+    deepAquaMat,
+    hotelSignFace,
+    hotelSignFace,
+  ]);
+  crownSign.position.set(0, towerH + 2.25, towerD / 2 - 0.3);
+  crownSign.castShadow = true;
+  hotel.add(crownSign);
+
+  hotelCasters.add(hotel);
+  addStaticBox(world, 27, towerH / 2, -116, towerW / 2 + 0.3, towerH / 2, towerD / 2 + 0.3);
+
+  // --- Grand 2-Story Resort Lobby & Portico directly facing the (38, 0, -86.5) Taxi Bay! ---
+  const lobby = new THREE.Group();
+  lobby.position.set(35, 0, -103.5);
+
+  const lobbyBody = new THREE.Mesh(new THREE.BoxGeometry(18.0, 6.2, 9.6), creamMat);
+  lobbyBody.position.y = 3.1;
+  lobbyBody.castShadow = true;
+  lobbyBody.receiveShadow = true;
+  lobby.add(lobbyBody);
+
+  const lobbyTrim = new THREE.Mesh(new THREE.BoxGeometry(18.5, 0.65, 10.1), aquaMat);
+  lobbyTrim.position.y = 6.25;
+  lobby.add(lobbyTrim);
+
+  // Wide glass resort foyer doors facing South (+Z)
+  const foyerGlass = new THREE.Mesh(new THREE.BoxGeometry(9.2, 3.8, 0.26), glassMat);
+  foyerGlass.position.set(3.0, 1.95, 4.82);
+  lobby.add(foyerGlass);
+
+  // Covered Grand Portico Canopy projecting toward the taxi pull-in bay (aligned at x = 38 => local x = +3)
+  const porticoRoof = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.72, 5.2), creamMat);
+  porticoRoof.position.set(3.0, 4.85, 7.2);
+  porticoRoof.castShadow = true;
+  lobby.add(porticoRoof);
+
+  const porticoStripe = new THREE.Mesh(new THREE.BoxGeometry(12.4, 0.26, 5.35), aquaMat);
+  porticoStripe.position.set(3.0, 5.32, 7.2);
+  lobby.add(porticoStripe);
+
+  for (const px of [-2.4, 8.4]) {
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.38, 4.6, 8), creamMat);
+    col.position.set(px, 2.3, 9.3);
+    col.castShadow = true;
+    lobby.add(col);
+
+    const colRing = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.35, 8), goldMat);
+    colRing.position.set(px, 4.35, 9.3);
+    lobby.add(colRing);
+  }
+
+  // Portico "BAYSIDE GRAND HOTEL" front marquee sign right above the taxi drop-off!
+  const porticoSign = new THREE.Mesh(new THREE.BoxGeometry(11.6, 1.75, 0.36), [
+    deepAquaMat,
+    deepAquaMat,
+    deepAquaMat,
+    deepAquaMat,
+    hotelSignFace,
+    hotelSignFace,
+  ]);
+  porticoSign.position.set(3.0, 5.85, 9.75);
+  porticoSign.castShadow = true;
+  lobby.add(porticoSign);
+
+  hotelCasters.add(lobby);
+  addStaticBox(world, 35, 3.1, -103.5, 9.1, 3.1, 4.9);
+
+  // --- 3rd High-Rise Upmarket Apartment Tower at (56, -124) ---
+  createCoastalApartmentTower(56, -124, 6, 0xfb7185, world, hotelGround, hotelCasters);
+
+  // Tropical palms framing the Grand Hotel arrival court
+  const hotelPalms: [number, number, number, number][] = [
+    [12, -90, 1.12, 0.8],
+    [64, -90, 1.06, 2.9],
+    [12, -134, 1.08, 4.5],
+    [43, -134, 1.1, 1.6],
+    [64, -104, 1.02, 5.1],
+  ];
+  for (const [px, pz, sc, rot] of hotelPalms) {
+    const palm = createPalmTree(sc, rot);
+    palm.position.set(px, 0, pz);
+    hotelCasters.add(palm);
+  }
+
+  staticGroundGroup.add(hotelGround);
+  staticCastersGroup.add(hotelCasters);
+  return { id: 'hotel', label: 'Bayside Grand Hotel', badge: '🏨', center, radius };
+}
+
+/**
+ * Builds an iconic elevated Red-and-White Coastal Lifeguard Tower on stilts
+ * with a slanted roof, panoramic lookout windows, rescue lifebuoy, and access ladder.
+ */
+function createLifeguardTower(
+  x: number,
+  z: number,
+  world: CANNON.World,
+  castersGroup: THREE.Group
+): void {
+  const lg = new THREE.Group();
+  lg.position.set(x, 0, z);
+
+  const lgWhite = flatMat(0xf8fafc, 0.78);
+  const lgRed = flatMat(0xef4444, 0.62);
+  const deckWoodMat = flatMat(0xc89563, 0.88);
+  const railWoodMat = flatMat(0x9e6f45, 0.9);
+  const glassMat = flatMat(0x38bdf8, 0.16, 0.25);
+
+  // 4 elevated timber stilts
+  for (const lx of [-1.35, 1.35]) {
+    for (const lz of [-1.35, 1.35]) {
+      const stilt = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.85, 0.24), railWoodMat);
+      stilt.position.set(lx, 1.42, lz);
+      stilt.castShadow = true;
+      lg.add(stilt);
+    }
+  }
+  // Cross-bracing on North & South faces
+  for (const lz of [-1.35, 1.35]) {
+    const brace = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.14, 0.14), lgWhite);
+    brace.position.set(0, 1.35, lz);
+    brace.rotation.z = 0.62;
+    lg.add(brace);
+  }
+
+  // Elevated lookout deck + safety railings
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.24, 3.6), deckWoodMat);
+  deck.position.y = 2.82;
+  deck.castShadow = true;
+  deck.receiveShadow = true;
+  lg.add(deck);
+
+  for (const rx of [-1.72, 1.72]) {
+    const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 3.55), lgWhite);
+    topRail.position.set(rx, 3.68, 0);
+    lg.add(topRail);
+  }
+  for (const rz of [-1.72, 1.72]) {
+    const topRail = new THREE.Mesh(new THREE.BoxGeometry(3.55, 0.1, 0.1), lgWhite);
+    topRail.position.set(0, 3.68, rz);
+    lg.add(topRail);
+  }
+
+  // Crisp red-and-white lookout hut cabin
+  const cabinLower = new THREE.Mesh(new THREE.BoxGeometry(2.45, 1.15, 2.45), lgRed);
+  cabinLower.position.y = 3.52;
+  cabinLower.castShadow = true;
+  lg.add(cabinLower);
+
+  const cabinUpper = new THREE.Mesh(new THREE.BoxGeometry(2.45, 1.05, 2.45), lgWhite);
+  cabinUpper.position.y = 4.62;
+  cabinUpper.castShadow = true;
+  lg.add(cabinUpper);
+
+  // Wrap-around lookout windows facing the ocean (+X) and beach flanks
+  const windowBand = new THREE.Mesh(new THREE.BoxGeometry(2.52, 0.72, 2.52), glassMat);
+  windowBand.position.y = 4.58;
+  lg.add(windowBand);
+
+  // Iconic slanted lifeguard roof tilted slightly seaward (+X)!
+  const slantedRoof = new THREE.Mesh(new THREE.BoxGeometry(3.55, 0.26, 3.45), lgRed);
+  slantedRoof.position.set(0.12, 5.42, 0);
+  slantedRoof.rotation.z = -0.22;
+  slantedRoof.castShadow = true;
+  lg.add(slantedRoof);
+
+  const roofTrim = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.1, 3.5), lgWhite);
+  roofTrim.position.set(0.12, 5.26, 0);
+  roofTrim.rotation.z = -0.22;
+  lg.add(roofTrim);
+
+  // Angled wooden access ladder climbing up the landward (-X) side!
+  const ladder = new THREE.Group();
+  ladder.position.set(-2.15, 1.42, 0);
+  ladder.rotation.z = -0.32;
+  for (const sz of [-0.32, 0.32]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.1, 3.2, 0.1), lgWhite);
+    rail.position.z = sz;
+    rail.castShadow = true;
+    ladder.add(rail);
+  }
+  for (let r = -1.25; r <= 1.25; r += 0.42) {
+    const rung = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.68), railWoodMat);
+    rung.position.y = r;
+    ladder.add(rung);
+  }
+  lg.add(ladder);
+
+  // Red rescue lifebuoy ring mounted on ocean-facing (+X) front railing
+  const buoy = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.1, 6, 12), lgRed);
+  buoy.rotation.y = Math.PI / 2;
+  buoy.position.set(1.78, 3.32, 0);
+  lg.add(buoy);
+
+  castersGroup.add(lg);
+  addStaticBox(world, x, 2.5, z, 1.5, 2.5, 1.5);
+}
+
+/**
+ * Builds Bayside Heights' signature East Beachfront Esplanade & Drivable Sloped Ocean:
+ * - Beachside Cafe (taxi bay at (82, 0, -28)) & Sunset Beach Bar (taxi bay at (82, 0, 32))
+ * - 3 Iconic Lifeguard Towers at x = 99, z = -46, +12, +56
+ * - Lifeguard Safe Beach Zone at (103, 0, 12), r = 9.0 with pulsing orange-and-white ring
+ * - 5 Soft Sand Traps along the golden beach (x ≈ 101..110, clear of Lifeguard Safe Zone)
+ * - Open shoreline (NO barrier!) sloping smoothly into a sunlit sandy seabed (x = 112..164, y = 0..-5.4)
+ *   with underwater rocks & coral tufts beneath a translucent turquoise animated ocean plane!
  */
 function createBaysideOceanfront(
   staticGroundGroup: THREE.Group,
   staticCastersGroup: THREE.Group,
   world: CANNON.World
-): void {
+): {
+  lifeguardZone: TipZoneInfo;
+  cafeZone: TaxiZoneInfo;
+  barZone: TaxiZoneInfo;
+  ocean: OceanInfo;
+  sandTraps: SandTrapZone[];
+} {
   const coastGround = new THREE.Group();
   const coastCasters = new THREE.Group();
+
+  const ocean: OceanInfo = {
+    enabled: true,
+    shoreX: 112,
+    deepStartX: 164,
+    maxDepth: 5.4,
+    waterSurfaceY: 0.05,
+  };
 
   // Sandy coastal verge strip between East Ave outer kerb (x=83.4) and boardwalk (x=87.5)
   const vergeSand = new THREE.Mesh(
@@ -3472,35 +4386,150 @@ function createBaysideOceanfront(
   vergeSand.receiveShadow = true;
   coastGround.add(vergeSand);
 
-  // Golden sandy beach strip (x = 94..116, running far North/South so no grass leaks into the bay!)
+  // Golden sandy beach strip (x = 94..112, stopping cleanly at shoreline x = 112!)
   const beachSandMat = flatMat(0xf4d58d, 0.94);
-  const beachStrip = new THREE.Mesh(new THREE.PlaneGeometry(24, 720), beachSandMat);
+  const beachStrip = new THREE.Mesh(new THREE.PlaneGeometry(18.2, 720), beachSandMat);
   beachStrip.rotation.x = -Math.PI / 2;
-  beachStrip.position.set(105, -0.005, 0);
+  beachStrip.position.set(103.0, -0.005, 0);
   beachStrip.receiveShadow = true;
   coastGround.add(beachStrip);
 
-  // Warm wet-sand tidal edge (x = 113.5..117.5)
+  // Warm wet-sand tidal strip along the water's edge (x = 109.4..112.1)
   const wetSand = new THREE.Mesh(
-    new THREE.PlaneGeometry(4.2, 720),
+    new THREE.PlaneGeometry(2.7, 720),
     flatMat(0xdab872, 0.78)
   );
   wetSand.rotation.x = -Math.PI / 2;
-  wetSand.position.set(115.5, -0.002, 0);
+  wetSand.position.set(110.75, -0.002, 0);
   wetSand.receiveShadow = true;
   coastGround.add(wetSand);
 
-  // Shimmering animated turquoise ocean water (x = 116..260, z = -360..+360)
+  // --- Visual Sloped Sandy Seabed matching physics ramp (x = 112..164, y = 0..-5.4) ---
+  const slopeDx = ocean.deepStartX - ocean.shoreX; // 52
+  const slopeDy = -ocean.maxDepth; // -5.4
+  const slopeLen = Math.hypot(slopeDx, slopeDy);
+  const slopeTheta = Math.atan2(slopeDy, slopeDx);
+
+  const slopedSeabedGroup = new THREE.Group();
+  slopedSeabedGroup.position.set(
+    (ocean.shoreX + ocean.deepStartX) / 2,
+    slopeDy / 2,
+    0
+  );
+  slopedSeabedGroup.rotation.z = slopeTheta;
+
+  const slopedSeabedMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(slopeLen + 0.2, 720),
+    flatMat(0xd9bd82, 0.94)
+  );
+  slopedSeabedMesh.rotation.x = -Math.PI / 2;
+  slopedSeabedMesh.receiveShadow = true;
+  slopedSeabedGroup.add(slopedSeabedMesh);
+  coastGround.add(slopedSeabedGroup);
+
+  // Deep ocean sandy seabed flat mesh (x = 163.5..268, y = -5.4)
+  const deepSeabedMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(106, 720),
+    flatMat(0xc8aa6d, 0.96)
+  );
+  deepSeabedMesh.rotation.x = -Math.PI / 2;
+  deepSeabedMesh.position.set(216.5, -ocean.maxDepth, 0);
+  deepSeabedMesh.receiveShadow = true;
+  coastGround.add(deepSeabedMesh);
+
+  // Helper to compute exact seabed height at any x > shoreX for rocks & coral placement
+  const getSeabedY = (x: number): number => {
+    const t = Math.min(1, Math.max(0, (x - ocean.shoreX) / (ocean.deepStartX - ocean.shoreX)));
+    return -t * ocean.maxDepth;
+  };
+
+  // --- Low-Poly Underwater Rocks, Coral Reef Tufts & Seaweed Kelp along the Sloped Seabed ---
+  const rockMatA = flatMat(0x7c8691, 0.92);
+  const rockMatB = flatMat(0x9a8f7a, 0.92);
+  const coralColors = [0xff6b8b, 0xff9f43, 0x2dd4bf, 0xc084fc, 0xfacc15];
+  const kelpMat = flatMat(0x16a34a, 0.86);
+
+  const reefClusters: [number, number, number][] = [
+    [124, -128, 1.0],
+    [136, -96, 1.2],
+    [152, -112, 1.35],
+    [128, -64, 0.95],
+    [146, -48, 1.3],
+    [168, -72, 1.5],
+    [132, -22, 1.1],
+    [156, -14, 1.25],
+    [125, 6, 0.9],
+    [144, 18, 1.35],
+    [172, 8, 1.45],
+    [130, 44, 1.05],
+    [154, 52, 1.3],
+    [178, 42, 1.5],
+    [136, 86, 1.15],
+    [162, 92, 1.4],
+    [182, -28, 1.55],
+    [184, -124, 1.4],
+  ];
+  for (let i = 0; i < reefClusters.length; i++) {
+    const [rx, rz, sc] = reefClusters[i];
+    const ry = getSeabedY(rx);
+
+    // Low-poly seabed boulder
+    const rock = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(0.95 * sc, 0),
+      i % 2 === 0 ? rockMatA : rockMatB
+    );
+    rock.position.set(rx, ry + 0.35 * sc, rz);
+    rock.scale.set(1.3, 0.68, 1.15);
+    rock.rotation.set(i * 0.4, i * 1.1, 0);
+    coastGround.add(rock);
+
+    // Clustered coral branches sprouting beside the rock
+    const coralMat = flatMat(coralColors[i % coralColors.length], 0.78);
+    for (let b = 0; b < 3; b++) {
+      const ang = (b / 3) * Math.PI * 2 + i * 0.5;
+      const tuft = new THREE.Mesh(
+        new THREE.ConeGeometry(0.28 * sc, 0.95 * sc, 5),
+        coralMat
+      );
+      tuft.position.set(
+        rx + Math.cos(ang) * 0.85 * sc,
+        ry + 0.45 * sc,
+        rz + Math.sin(ang) * 0.85 * sc
+      );
+      tuft.rotation.z = (b - 1) * 0.28;
+      tuft.rotation.x = (b % 2 === 0 ? 1 : -1) * 0.22;
+      coastGround.add(tuft);
+    }
+
+    // Tall kelp fronds in deeper water (x > 135)
+    if (rx > 135) {
+      for (let k = 0; k < 2; k++) {
+        const blade = new THREE.Mesh(
+          new THREE.BoxGeometry(0.18 * sc, 1.8 * sc, 0.45 * sc),
+          kelpMat
+        );
+        blade.position.set(rx - 0.9 + k * 1.4, ry + 0.9 * sc, rz + 0.8 - k * 1.2);
+        blade.rotation.set(0.12 * (k === 0 ? 1 : -1), i + k, 0.16);
+        coastGround.add(blade);
+      }
+    }
+  }
+
+  // --- Shimmering Translucent Turquoise Ocean Surface Plane at y = 0.05 (x = 112..260) ---
   const oceanTex = getWaterRippleTexture(12, 46);
   const oceanMat = new THREE.MeshStandardMaterial({
-    color: oceanTex ? 0x6ff5f0 : 0x2ec4d6,
+    color: oceanTex ? 0x45e8e2 : 0x22d3ee,
     map: oceanTex,
-    roughness: 0.2,
+    roughness: 0.18,
     metalness: 0.14,
+    transparent: true,
+    opacity: 0.72,
+    side: THREE.DoubleSide,
+    depthWrite: false,
   });
   const oceanMesh = new THREE.Mesh(new THREE.PlaneGeometry(148, 720), oceanMat);
   oceanMesh.rotation.x = -Math.PI / 2;
-  oceanMesh.position.set(190, 0.015, 0);
+  oceanMesh.position.set(186, ocean.waterSurfaceY, 0);
   oceanMesh.receiveShadow = true;
   oceanMesh.userData.noMerge = true;
   if (oceanTex) {
@@ -3511,25 +4540,25 @@ function createBaysideOceanfront(
   }
   coastGround.add(oceanMesh);
 
-  // Animated gentle white seafoam surf ribbon along shoreline (x = 116.8)
+  // Animated gentle white seafoam surf ribbon along open shoreline (x = 112.6, y = 0.068)
   const foamMat = new THREE.MeshBasicMaterial({
     color: 0xf0fdff,
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.74,
     side: THREE.DoubleSide,
   });
-  const foamStrip = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 720), foamMat);
+  const foamStrip = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 720), foamMat);
   foamStrip.rotation.x = -Math.PI / 2;
-  foamStrip.position.set(116.8, 0.025, 0);
+  foamStrip.position.set(112.6, ocean.waterSurfaceY + 0.018, 0);
   foamStrip.userData.noMerge = true;
   foamStrip.onBeforeRender = () => {
     const t = performance.now() * 0.0022;
-    foamStrip.position.x = 116.8 + Math.sin(t) * 0.55;
+    foamStrip.position.x = 112.6 + Math.sin(t) * 0.55;
     foamMat.opacity = 0.52 + (Math.sin(t * 1.4) * 0.5 + 0.5) * 0.32;
   };
   coastGround.add(foamStrip);
 
-  // Charming Wooden Beach Boardwalk (x = 87.5..94.0, z = -156..+86)
+  // --- Charming Wooden Beach Boardwalk (x = 87.5..94.0, z = -156..+86) ---
   const deckWoodMat = flatMat(0xc89563, 0.88);
   const railWoodMat = flatMat(0x9e6f45, 0.9);
   const plankAccentMat = flatMat(0xbd8958, 0.9);
@@ -3541,7 +4570,6 @@ function createBaysideOceanfront(
   boardwalkDeck.receiveShadow = true;
   coastGround.add(boardwalkDeck);
 
-  // Timber curb rails along boardwalk edges
   for (const bx of [87.6, 93.9]) {
     const edgeBeam = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.2, bwLen), railWoodMat);
     edgeBeam.position.set(bx, 0.1, bwCenterZ);
@@ -3549,7 +4577,6 @@ function createBaysideOceanfront(
     coastGround.add(edgeBeam);
   }
 
-  // Subtle cross-plank texture slats along boardwalk
   for (let pz = -154; pz <= 84; pz += 4.0) {
     const slat = new THREE.Mesh(new THREE.BoxGeometry(6.1, 0.03, 0.55), plankAccentMat);
     slat.position.set(90.75, 0.145, pz);
@@ -3557,32 +4584,454 @@ function createBaysideOceanfront(
     coastGround.add(slat);
   }
 
-  // Short rustic boardwalk timber bollards along ocean edge (with wide openings onto the sand!)
+  // Short rustic boardwalk timber bollards along ocean edge (leaving Cafe, Bar & beach gaps wide open!)
   for (let pz = -148; pz <= 76; pz += 14) {
-    if (Math.abs(pz) % 28 < 6) continue; // Beach access gaps
+    if (Math.abs(pz) % 28 < 6) continue;
+    if (pz >= -38 && pz <= -18) continue; // Beachside Cafe deck
+    if (pz >= 22 && pz <= 42) continue; // Sunset Beach Bar deck
     const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.95, 6), railWoodMat);
     post.position.set(93.85, 0.52, pz);
     post.castShadow = true;
     coastCasters.add(post);
   }
 
-  // Lush Palm Trees lining the boardwalk & beach verge (x = 85.4 and x = 95.6)
+  // --- Beachside Cafe (East Esplanade, taxi bay at (82, 0, -28), radius 8.5) ---
+  const cafeCenter = new THREE.Vector3(82, 0, -28);
+  const cafeZone: TaxiZoneInfo = {
+    id: 'cafe',
+    label: 'Beachside Cafe',
+    badge: '☕',
+    center: cafeCenter,
+    radius: 8.5,
+  };
+
+  // Paved pull-in taxi bay pad joining East Ave cleanly
+  const cafeBayPad = new THREE.Mesh(
+    new THREE.BoxGeometry(6.4, 0.05, 14.0),
+    flatMat(0x47505c, 0.9)
+  );
+  cafeBayPad.position.set(84.7, 0.024, -28);
+  cafeBayPad.receiveShadow = true;
+  coastGround.add(cafeBayPad);
+
+  addGlowingTaxiBay(
+    coastGround,
+    cafeCenter,
+    4.6,
+    'TAXI BAY',
+    'BEACHSIDE CAFE',
+    2.2,
+    0,
+    Math.PI / 2,
+    11.5,
+    5.2
+  );
+
+  // Expanded coastal wooden terrace deck for Beachside Cafe
+  const cafeDeck = new THREE.Mesh(new THREE.BoxGeometry(11.6, 0.18, 16.4), deckWoodMat);
+  cafeDeck.position.set(93.8, 0.09, -28);
+  cafeDeck.receiveShadow = true;
+  coastGround.add(cafeDeck);
+
+  // Charming Coral & White Beachside Cafe pavilion at (92.4, 0.18, -28)
+  const cafeGroup = new THREE.Group();
+  cafeGroup.position.set(92.4, 0.18, -28);
+  const cafeCoralMat = flatMat(0xff7b6b, 0.72);
+  const cafeWhiteMat = flatMat(0xfffaf3, 0.8);
+  const cafeAquaMat = flatMat(0x2dd4bf, 0.65);
+  const cafeDarkMat = flatMat(0x2d3748, 0.78);
+  const cafeGlassMat = flatMat(0x7dd3fc, 0.18, 0.22);
+
+  const cafeBody = new THREE.Mesh(new THREE.BoxGeometry(6.0, 4.2, 10.0), cafeWhiteMat);
+  cafeBody.position.y = 2.1;
+  cafeBody.castShadow = true;
+  cafeBody.receiveShadow = true;
+  cafeGroup.add(cafeBody);
+
+  // Coral lower wainscot & coastal roof cornice
+  const cafeBaseBand = new THREE.Mesh(new THREE.BoxGeometry(6.14, 1.35, 10.14), cafeCoralMat);
+  cafeBaseBand.position.y = 0.68;
+  cafeGroup.add(cafeBaseBand);
+
+  const cafeRoof = new THREE.Mesh(new THREE.BoxGeometry(6.6, 0.55, 10.6), cafeCoralMat);
+  cafeRoof.position.y = 4.45;
+  cafeRoof.castShadow = true;
+  cafeGroup.add(cafeRoof);
+
+  const cafeTrim = new THREE.Mesh(new THREE.BoxGeometry(6.72, 0.22, 10.72), cafeAquaMat);
+  cafeTrim.position.y = 4.82;
+  cafeGroup.add(cafeTrim);
+
+  // Striped coral & white awnings on West (road-facing) & East (ocean-facing) sides
+  for (const side of [-1, 1]) {
+    for (let s = 0; s < 5; s++) {
+      const strip = new THREE.Mesh(
+        new THREE.BoxGeometry(2.1, 0.16, 1.85),
+        s % 2 === 0 ? cafeCoralMat : cafeWhiteMat
+      );
+      strip.position.set(side * 3.85, 2.95, -3.7 + s * 1.85);
+      strip.rotation.z = side * -0.26;
+      strip.castShadow = true;
+      cafeGroup.add(strip);
+    }
+    const winMesh = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.7, 7.6), cafeGlassMat);
+    winMesh.position.set(side * 3.04, 2.15, 0);
+    cafeGroup.add(winMesh);
+  }
+
+  // Prominent "BEACHSIDE CAFE" canvas sign facing West (-X) toward East Ave & Taxi Bay!
+  const cafeSignTex = createCoastalSignTexture(
+    'BEACHSIDE CAFE',
+    'ESPRESSO • BRUNCH • GELATO',
+    '#ff7b6b',
+    '#ffffff',
+    '#fef08a'
+  );
+  const cafeSignFace = new THREE.MeshStandardMaterial({
+    map: cafeSignTex,
+    roughness: 0.42,
+    flatShading: true,
+  });
+  // BoxGeometry +X is index 0, -X is index 1
+  const cafeSignBoard = new THREE.Mesh(new THREE.BoxGeometry(0.36, 1.55, 8.6), [
+    cafeSignFace,
+    cafeSignFace,
+    cafeDarkMat,
+    cafeDarkMat,
+    cafeDarkMat,
+    cafeDarkMat,
+  ]);
+  cafeSignBoard.position.set(-3.12, 4.95, 0);
+  cafeSignBoard.castShadow = true;
+  cafeGroup.add(cafeSignBoard);
+
+  // Outdoor bistro tables & striped patio umbrellas on the oceanfront terrace (x = +4.8 local => world x = 97.2)
+  const poleWhiteMat = flatMat(0xf8fafc, 0.6);
+  for (const [tz, col] of [
+    [-5.4, 0xff7b6b],
+    [0, 0x2dd4bf],
+    [5.4, 0xfbbf24],
+  ] as [number, number][]) {
+    const tTop = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.68, 0.08, 10), cafeWhiteMat);
+    tTop.position.set(4.8, 0.84, tz);
+    tTop.castShadow = true;
+    const tLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.14, 0.84, 6), cafeDarkMat);
+    tLeg.position.set(4.8, 0.42, tz);
+    const uPole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.5, 6), poleWhiteMat);
+    uPole.position.set(4.8, 1.25, tz);
+    const uCanopy = new THREE.Mesh(new THREE.ConeGeometry(1.55, 0.58, 8), flatMat(col, 0.72));
+    uCanopy.position.set(4.8, 2.55, tz);
+    uCanopy.castShadow = true;
+    const uStripe = new THREE.Mesh(new THREE.ConeGeometry(0.95, 0.38, 8), cafeWhiteMat);
+    uStripe.position.set(4.8, 2.68, tz);
+    cafeGroup.add(tTop, tLeg, uPole, uCanopy, uStripe);
+
+    // Pair of bistro chairs flanking each table
+    for (const czOff of [-0.95, 0.95]) {
+      const chair = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.46, 0.48), cafeAquaMat);
+      chair.position.set(4.8, 0.25, tz + czOff);
+      cafeGroup.add(chair);
+    }
+  }
+
+  coastCasters.add(cafeGroup);
+  addStaticBox(world, 92.4, 2.2, -28, 3.15, 2.2, 5.1);
+
+  // --- Sunset Beach Bar (East Esplanade, taxi bay at (82, 0, 32), radius 8.5) ---
+  const barCenter = new THREE.Vector3(82, 0, 32);
+  const barZone: TaxiZoneInfo = {
+    id: 'bar',
+    label: 'Sunset Beach Bar',
+    badge: '🍹',
+    center: barCenter,
+    radius: 8.5,
+  };
+
+  // Paved pull-in taxi bay pad joining East Ave cleanly
+  const barBayPad = new THREE.Mesh(
+    new THREE.BoxGeometry(6.4, 0.05, 14.0),
+    flatMat(0x47505c, 0.9)
+  );
+  barBayPad.position.set(84.7, 0.024, 32);
+  barBayPad.receiveShadow = true;
+  coastGround.add(barBayPad);
+
+  addGlowingTaxiBay(
+    coastGround,
+    barCenter,
+    4.6,
+    'TAXI BAY',
+    'SUNSET BEACH BAR',
+    2.2,
+    0,
+    Math.PI / 2,
+    11.5,
+    5.2
+  );
+
+  // Expanded wooden tiki lounge deck for Sunset Beach Bar
+  const barDeck = new THREE.Mesh(new THREE.BoxGeometry(11.6, 0.18, 16.4), deckWoodMat);
+  barDeck.position.set(93.8, 0.09, 32);
+  barDeck.receiveShadow = true;
+  coastGround.add(barDeck);
+
+  // Vibrant Tiki-Roofed Sunset Beach Bar at (92.4, 0.18, 32)
+  const barGroup = new THREE.Group();
+  barGroup.position.set(92.4, 0.18, 32);
+  const bambooMat = flatMat(0xb68248, 0.88);
+  const darkWoodMat = flatMat(0x5c3d28, 0.88);
+  const thatchMatA = flatMat(0xd9a857, 0.94);
+  const thatchMatB = flatMat(0xc48f3e, 0.94);
+  const neonTurquoiseMat = new THREE.MeshStandardMaterial({
+    color: 0x22d3ee,
+    emissive: 0x06b6d4,
+    emissiveIntensity: 1.35,
+    roughness: 0.22,
+    flatShading: true,
+  });
+  const neonCoralMat = new THREE.MeshStandardMaterial({
+    color: 0xff6b8b,
+    emissive: 0xf43f5e,
+    emissiveIntensity: 1.35,
+    roughness: 0.22,
+    flatShading: true,
+  });
+
+  // Central tiki bar core & wrap-around timber counter
+  const barCore = new THREE.Mesh(new THREE.BoxGeometry(4.4, 3.6, 8.2), darkWoodMat);
+  barCore.position.y = 1.8;
+  barCore.castShadow = true;
+  barGroup.add(barCore);
+
+  const barCounter = new THREE.Mesh(new THREE.BoxGeometry(6.2, 1.15, 10.0), bambooMat);
+  barCounter.position.y = 0.58;
+  barCounter.castShadow = true;
+  barGroup.add(barCounter);
+
+  const barCounterTop = new THREE.Mesh(new THREE.BoxGeometry(6.5, 0.16, 10.3), darkWoodMat);
+  barCounterTop.position.y = 1.22;
+  barGroup.add(barCounterTop);
+
+  // Bamboo structural posts around the tiki perimeter
+  for (const bx of [-2.85, 2.85]) {
+    for (const bz of [-4.6, 0, 4.6]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 3.9, 7), bambooMat);
+      post.position.set(bx, 1.95, bz);
+      post.castShadow = true;
+      barGroup.add(post);
+    }
+  }
+
+  // Layered tropical thatched Tiki Roof!
+  const thatchLower = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 5.8, 1.8, 4), thatchMatA);
+  thatchLower.rotation.y = Math.PI / 4;
+  thatchLower.scale.set(0.95, 1.0, 1.48);
+  thatchLower.position.y = 4.55;
+  thatchLower.castShadow = true;
+  barGroup.add(thatchLower);
+
+  const thatchUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 3.6, 1.7, 4), thatchMatB);
+  thatchUpper.rotation.y = Math.PI / 4;
+  thatchUpper.scale.set(0.92, 1.0, 1.45);
+  thatchUpper.position.y = 5.95;
+  thatchUpper.castShadow = true;
+  barGroup.add(thatchUpper);
+
+  // Glowing Neon Turquoise & Coral Trim Strips framing the tiki roof & bar counter!
+  for (const bx of [-3.35, 3.35]) {
+    const neonEave = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.18, 10.6), neonTurquoiseMat);
+    neonEave.position.set(bx, 3.72, 0);
+    barGroup.add(neonEave);
+
+    const neonBarStrip = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 10.1), neonCoralMat);
+    neonBarStrip.position.set(bx * 0.96, 1.12, 0);
+    barGroup.add(neonBarStrip);
+  }
+  for (const bz of [-5.25, 5.25]) {
+    const neonEnd = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.18, 0.16), neonCoralMat);
+    neonEnd.position.set(0, 3.72, bz);
+    barGroup.add(neonEnd);
+  }
+
+  // Prominent "SUNSET BAR" canvas sign facing West (-X) toward East Ave & Taxi Bay!
+  const barSignTex = createCoastalSignTexture(
+    'SUNSET BAR',
+    'TIKI LOUNGE • COLD DRINKS',
+    '#1e1b4b',
+    '#ff6b8b',
+    '#22d3ee'
+  );
+  const barSignFace = new THREE.MeshStandardMaterial({
+    map: barSignTex,
+    roughness: 0.35,
+    emissive: 0x3b0764,
+    emissiveIntensity: 0.4,
+    flatShading: true,
+  });
+  const barSignBoard = new THREE.Mesh(new THREE.BoxGeometry(0.36, 1.65, 8.4), [
+    barSignFace,
+    barSignFace,
+    darkWoodMat,
+    darkWoodMat,
+    darkWoodMat,
+    darkWoodMat,
+  ]);
+  barSignBoard.position.set(-3.38, 4.45, 0);
+  barSignBoard.castShadow = true;
+  barGroup.add(barSignBoard);
+
+  // Colorful Patio Bar Stools lining the oceanfront tiki bar & lounge tables!
+  const stoolColors = [0xff6b8b, 0x22d3ee, 0xfacc15, 0x34d399];
+  for (let s = 0; s < 5; s++) {
+    const sz = -3.8 + s * 1.9;
+    const sMat = flatMat(stoolColors[s % stoolColors.length], 0.65);
+    const stoolSeat = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.1, 8), sMat);
+    stoolSeat.position.set(3.75, 0.78, sz);
+    const stoolLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.1, 0.76, 6), bambooMat);
+    stoolLeg.position.set(3.75, 0.38, sz);
+    barGroup.add(stoolSeat, stoolLeg);
+  }
+  // Two oceanfront cocktail high-top tables with glowing neon rims
+  for (const tz of [-5.5, 5.5]) {
+    const htTop = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.65, 0.1, 10), darkWoodMat);
+    htTop.position.set(5.1, 1.05, tz);
+    const htLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.16, 1.05, 6), bambooMat);
+    htLeg.position.set(5.1, 0.52, tz);
+    barGroup.add(htTop, htLeg);
+  }
+
+  coastCasters.add(barGroup);
+  addStaticBox(world, 92.4, 2.2, 32, 3.15, 2.2, 5.1);
+
+  // --- 3 Iconic Lifeguard Towers along the Golden Beach (x = 99, z = -46, +12, +56) ---
+  for (const tz of [-46, 12, 56]) {
+    createLifeguardTower(99, tz, world, coastCasters);
+  }
+
+  // --- Lifeguard Safe Beach Zone: center = (103, 0, 12), radius = 9.0, pulsing orange-and-white ring ---
+  const lifeguardZone: TipZoneInfo = {
+    center: new THREE.Vector3(103, 0, 12),
+    radius: 9.0,
+  };
+
+  const lgOuterRingMat = new THREE.MeshBasicMaterial({
+    color: 0xff6b00,
+    transparent: true,
+    opacity: 0.88,
+    side: THREE.DoubleSide,
+  });
+  const lgOuterRing = new THREE.Mesh(new THREE.RingGeometry(4.1, 5.05, 36), lgOuterRingMat);
+  lgOuterRing.rotation.x = -Math.PI / 2;
+  lgOuterRing.position.set(lifeguardZone.center.x, 0.068, lifeguardZone.center.z);
+  lgOuterRing.userData.noMerge = true;
+
+  const lgInnerRingMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.85,
+    side: THREE.DoubleSide,
+  });
+  const lgInnerRing = new THREE.Mesh(new THREE.RingGeometry(3.35, 4.02, 36), lgInnerRingMat);
+  lgInnerRing.rotation.x = -Math.PI / 2;
+  lgInnerRing.position.set(lifeguardZone.center.x, 0.066, lifeguardZone.center.z);
+  lgInnerRing.userData.noMerge = true;
+
+  lgOuterRing.onBeforeRender = () => {
+    const t = performance.now() * 0.0046;
+    const pulse = 0.94 + Math.sin(t) * 0.07;
+    lgOuterRing.scale.set(pulse, pulse, 1);
+    lgInnerRing.scale.set(pulse, pulse, 1);
+    const wave = Math.sin(t) * 0.5 + 0.5;
+    lgOuterRingMat.opacity = 0.5 + wave * 0.45;
+    lgInnerRingMat.opacity = 0.5 + (1 - wave) * 0.45;
+  };
+  coastGround.add(lgOuterRing, lgInnerRing);
+
+  const lgInnerPad = new THREE.Mesh(
+    new THREE.CircleGeometry(3.3, 36),
+    new THREE.MeshBasicMaterial({
+      color: 0xff7b00,
+      transparent: true,
+      opacity: 0.16,
+      side: THREE.DoubleSide,
+    })
+  );
+  lgInnerPad.rotation.x = -Math.PI / 2;
+  lgInnerPad.position.set(lifeguardZone.center.x, 0.056, lifeguardZone.center.z);
+  coastGround.add(lgInnerPad);
+
+  // Aussie Red-and-Yellow Lifeguard Patrol Flags framing the Safe Beach Zone!
+  const flagRedMat = flatMat(0xef4444, 0.72);
+  const flagYellowMat = flatMat(0xfacc15, 0.72);
+  for (const fz of [6.5, 17.5]) {
+    const fPole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3.0, 6), poleWhiteMat);
+    fPole.position.set(107.2, 1.5, fz);
+    fPole.castShadow = true;
+    const fTop = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.45, 0.95), flagRedMat);
+    fTop.position.set(107.2, 2.7, fz + 0.45);
+    const fBot = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.45, 0.95), flagYellowMat);
+    fBot.position.set(107.2, 2.25, fz + 0.45);
+    coastCasters.add(fPole, fTop, fBot);
+  }
+
+  // --- 5 Soft Sand Traps along the Golden Beach (clear of Lifeguard Safe Zone & Towers!) ---
+  const sandTraps: SandTrapZone[] = [
+    { x: 105.5, z: -78, radiusX: 4.5, radiusZ: 7.0 },
+    { x: 106.0, z: -26, radiusX: 4.4, radiusZ: 6.8 },
+    { x: 105.5, z: -6, radiusX: 4.2, radiusZ: 6.0 },
+    { x: 106.0, z: 34, radiusX: 4.4, radiusZ: 6.8 },
+    { x: 105.5, z: 74, radiusX: 4.6, radiusZ: 7.2 },
+  ];
+
+  const deepSandMat = flatMat(0xe2b766, 0.96);
+  const rippleCrestMat = flatMat(0xf1cd84, 0.94);
+  const rippleTroughMat = flatMat(0xcfa04c, 0.96);
+
+  for (let i = 0; i < sandTraps.length; i++) {
+    const st = sandTraps[i];
+    const patch = new THREE.Group();
+    patch.position.set(st.x, 0.012, st.z);
+
+    // Sculpted elliptical soft-sand patch base
+    const baseDisc = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.06, 0.04, 18), deepSandMat);
+    baseDisc.scale.set(st.radiusX, 1, st.radiusZ);
+    baseDisc.receiveShadow = true;
+    patch.add(baseDisc);
+
+    // 6 distinct rippled golden sand ridges across the trap so players spot soft sand easily!
+    for (let r = -2.5; r <= 2.5; r += 1.0) {
+      const rz = (r / 3.0) * st.radiusZ * 0.86;
+      const frac = Math.sqrt(Math.max(0.15, 1 - (rz / st.radiusZ) * (rz / st.radiusZ)));
+      const ridgeLen = st.radiusX * 1.65 * frac;
+      const ridge = new THREE.Mesh(
+        new THREE.BoxGeometry(ridgeLen, 0.09, 0.42),
+        Math.round(r + 2.5) % 2 === 0 ? rippleCrestMat : rippleTroughMat
+      );
+      ridge.position.set(Math.sin(r * 1.4 + i) * 0.35, 0.045, rz);
+      ridge.rotation.y = 0.08 * (i % 2 === 0 ? 1 : -1);
+      ridge.receiveShadow = true;
+      patch.add(ridge);
+    }
+
+    coastGround.add(patch);
+  }
+
+  // Lush Palm Trees lining the boardwalk & beach verge (clear of Cafe, Bar & Lifeguard Towers!)
   const palmSpots: [number, number, number, number][] = [
     [85.4, -142, 1.05, 0.5],
     [85.4, -118, 0.95, 2.2],
     [85.4, -92, 1.1, 4.0],
     [85.4, -64, 1.0, 1.1],
-    [85.4, -38, 1.12, 3.1],
+    [85.4, -44, 1.12, 3.1],
     [85.4, -12, 0.96, 5.2],
-    [85.4, 14, 1.08, 0.8],
-    [85.4, 40, 0.98, 2.7],
-    [85.4, 66, 1.06, 4.6],
+    [85.4, 12, 1.08, 0.8],
+    [85.4, 48, 0.98, 2.7],
+    [85.4, 68, 1.06, 4.6],
     [95.8, -130, 1.14, 1.8],
-    [95.8, -78, 1.02, 4.9],
-    [95.8, -24, 1.1, 0.4],
-    [95.8, 28, 1.05, 3.4],
+    [95.8, -94, 1.04, 4.9],
+    [95.8, -62, 1.06, 0.4],
+    [95.8, -14, 1.02, 2.5],
     [95.8, 78, 0.98, 5.5],
-    // Extra coastal palms flanking South beach corners
     [88.0, 96, 1.08, 2.1],
     [98.0, 102, 1.12, 4.2],
   ];
@@ -3592,7 +5041,7 @@ function createBaysideOceanfront(
     coastCasters.add(palm);
   }
 
-  // Colorful Beach Umbrellas & Sunbathing Towels dotted along the golden sand (x = 99..109)
+  // Colorful Beach Umbrellas & Sunbathing Towels dotted along the golden sand (clear of Safe Zone, Towers & Sand Traps!)
   const umbrellaPalettes: [number, number][] = [
     [0xff595e, 0xffffff],
     [0x00bbf9, 0xfff3b0],
@@ -3603,18 +5052,13 @@ function createBaysideOceanfront(
   ];
   const umbrellaSpots: [number, number, number][] = [
     [101.5, -134, 0.3],
-    [107.0, -114, -0.4],
-    [100.5, -94, 0.6],
-    [106.5, -62, -0.2],
-    [101.0, -44, 0.4],
-    [108.0, -28, -0.5],
-    [102.0, 10, 0.2],
-    [107.5, 24, -0.35],
-    [101.0, 46, 0.5],
-    [106.5, 64, -0.25],
-    [102.5, 86, 0.15],
+    [106.5, -114, -0.4],
+    [100.5, -96, 0.6],
+    [105.5, -60, -0.2],
+    [106.5, -42, 0.4],
+    [105.5, 48, 0.5],
+    [101.5, 90, 0.15],
   ];
-  const poleMat = flatMat(0xf8fafc, 0.6);
   for (let i = 0; i < umbrellaSpots.length; i++) {
     const [ux, uz, yaw] = umbrellaSpots[i];
     const [colA, colB] = umbrellaPalettes[i % umbrellaPalettes.length];
@@ -3623,23 +5067,16 @@ function createBaysideOceanfront(
     uGroup.position.set(ux, 0, uz);
     uGroup.rotation.y = yaw;
 
-    // Beach towel laid flat on the golden sand
     const towel = new THREE.Mesh(
       new THREE.BoxGeometry(1.4, 0.04, 2.3),
       flatMat(colA, 0.92)
     );
-    towel.position.set(1.15, 0.02, 0.2);
+    towel.position.set(ux + Math.cos(yaw) * 1.15, 0.02, uz - Math.sin(yaw) * 1.15);
+    towel.rotation.y = yaw;
     towel.receiveShadow = true;
-    coastGround.add(
-      (() => {
-        towel.position.set(ux + Math.cos(yaw) * 1.15, 0.02, uz - Math.sin(yaw) * 1.15);
-        towel.rotation.y = yaw;
-        return towel;
-      })()
-    );
+    coastGround.add(towel);
 
-    // Tilted umbrella pole & cheerful faceted parasol canopy
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.55, 6), poleMat);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.55, 6), poleWhiteMat);
     pole.position.y = 1.25;
     pole.rotation.z = 0.1;
     pole.castShadow = true;
@@ -3662,49 +5099,18 @@ function createBaysideOceanfront(
     coastCasters.add(uGroup);
   }
 
-  // Charming Red-and-White Coastal Lifeguard Tower on the beach at (106.5, 0, -8)
-  const lg = new THREE.Group();
-  lg.position.set(106.5, 0, -8);
-  const lgWhite = flatMat(0xf8fafc, 0.78);
-  const lgRed = flatMat(0xef4444, 0.65);
-  const lgDeck = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.24, 3.4), deckWoodMat);
-  lgDeck.position.y = 2.6;
-  lgDeck.castShadow = true;
-  lg.add(lgDeck);
-  for (const lx of [-1.4, 1.4]) {
-    for (const lz of [-1.4, 1.4]) {
-      const stilt = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.6, 0.24), railWoodMat);
-      stilt.position.set(lx, 1.3, lz);
-      stilt.castShadow = true;
-      lg.add(stilt);
-    }
-  }
-  const lgCabin = new THREE.Mesh(new THREE.BoxGeometry(2.6, 2.2, 2.6), lgWhite);
-  lgCabin.position.y = 3.8;
-  lgCabin.castShadow = true;
-  lg.add(lgCabin);
-  const lgStripe = new THREE.Mesh(new THREE.BoxGeometry(2.68, 0.55, 2.68), lgRed);
-  lgStripe.position.y = 3.15;
-  lg.add(lgStripe);
-  const lgRoof = new THREE.Mesh(new THREE.ConeGeometry(2.5, 1.15, 4), lgRed);
-  lgRoof.rotation.y = Math.PI / 4;
-  lgRoof.position.y = 5.45;
-  lgRoof.castShadow = true;
-  lg.add(lgRoof);
-  coastCasters.add(lg);
-  addStaticBox(world, 106.5, 2.6, -8, 1.7, 2.6, 1.7);
-
-  // Two cute little sailboats bobbing far out on the turquoise bay for scenic horizon life!
+  // Three scenic sailboats bobbing out on the turquoise bay beyond the deep-sea play wall!
+  const sailWhite = flatMat(0xf8fafc, 0.78);
   const sailBoats: [number, number, number, number][] = [
-    [148, -68, 0.4, 0xff595e],
-    [164, 34, -0.7, 0xfacc15],
-    [152, -135, 1.1, 0x38bdf8],
+    [206, -68, 0.4, 0xff595e],
+    [214, 34, -0.7, 0xfacc15],
+    [208, -135, 1.1, 0x38bdf8],
   ];
   for (const [bx, bz, rot, sailCol] of sailBoats) {
     const boat = new THREE.Group();
-    boat.position.set(bx, 0.15, bz);
+    boat.position.set(bx, 0.18, bz);
     boat.rotation.y = rot;
-    const hull = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.85, 5.4), lgWhite);
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.85, 5.4), sailWhite);
     hull.position.y = 0.2;
     const hullStripe = new THREE.Mesh(new THREE.BoxGeometry(2.28, 0.24, 5.45), flatMat(sailCol, 0.6));
     hullStripe.position.y = 0.45;
@@ -3717,21 +5123,13 @@ function createBaysideOceanfront(
     coastCasters.add(boat);
   }
 
-  // Low shoreline timber barrier posts + invisible shoreline physics guardrail at x = 114.8
-  // Keeps truck safely on the golden sand without obstructing the sweeping turquoise ocean panorama!
-  for (let bz = -164; bz <= 124; bz += 12) {
-    const buoyPost = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.14, 0.16, 0.85, 6),
-      bz % 24 === 0 ? lgRed : lgWhite
-    );
-    buoyPost.position.set(114.2, 0.42, bz);
-    buoyPost.castShadow = true;
-    coastCasters.add(buoyPost);
-  }
-  addStaticBox(world, 115.6, 3.2, -20, 1.4, 3.2, 150);
+  // Outer invisible deep-sea boundary wall at x = 198 (COLLISION_GROUPS.STATIC) so nobody drives off the world!
+  addStaticBox(world, 198, 2.0, 0, 1.5, 14.0, 260);
 
   staticGroundGroup.add(coastGround);
   staticCastersGroup.add(coastCasters);
+
+  return { lifeguardZone, cafeZone, barZone, ocean, sandTraps };
 }
 
 function createClouds(scene: THREE.Scene): void {
@@ -3813,9 +5211,9 @@ function createPerimeterWorld(
   }
 
   // Outer perimeter hedge & wooden rail boundary walls enclosing all houses, Tip Depot, Police Station & Civic District
-  // x in [-130, +130] (or +115.6 coastal shoreline barrier in Bayside), z in [-168, +128]
+  // In Bayside, visual hedges stop cleanly at the shoreline (x = 111) while invisible physics walls continue over the sea to x = 200!
   const minX = -130;
-  const maxX = isBayside ? 115 : 130;
+  const maxX = isBayside ? 111 : 130;
   const minZ = -168;
   const maxZ = 128;
   const spanX = maxX - minX;
@@ -3846,8 +5244,11 @@ function createPerimeterWorld(
   addPerimeterEdge(centerX, minZ, spanX + 2.4, 2.4);
   addPerimeterEdge(centerX, maxZ, spanX + 2.4, 2.4);
   addPerimeterEdge(minX, centerZ, 2.4, spanZ + 2.4);
-  // In Bayside Heights, East oceanfront uses the open shoreline guardrail from createBaysideOceanfront!
-  if (!isBayside) {
+  if (isBayside) {
+    // Invisible deep-water North & South perimeter walls spanning shoreline (x = 111) to deep-sea wall (x = 200)
+    addStaticBox(world, 155.5, 2.0, minZ, 44.5, 14.0, 1.2);
+    addStaticBox(world, 155.5, 2.0, maxZ, 44.5, 14.0, 1.2);
+  } else {
     addPerimeterEdge(maxX, centerZ, 2.4, spanZ + 2.4);
   }
 
@@ -3915,11 +5316,15 @@ function createInstancedFoliage(
     for (const rz of ROAD_Z_COORDS) {
       if (Math.abs(z - rz) < 8.4) return false;
     }
-    // Clear of Tip, Police Station, School & Hospital pull-in bays and main campus pads
+    // Clear of Tip, Police Station, School/Gym & Hospital/Hotel pull-in bays and main campus pads
     if (x > 25 && x < 51 && z > 80 && z < 110) return false;
     if (x > -56 && x < -24 && z > 80 && z < 114) return false;
     if (x > -54 && x < -22 && z > -100 && z < -78) return false;
     if (x > 22 && x < 54 && z > -100 && z < -78) return false;
+    // Clear of Bayside NW & NE Civic resort/gym/high-rise plaza slabs
+    if (isBayside && z > -142 && z < -82 && ((x > -70 && x < -6) || (x > 6 && x < 70))) {
+      return false;
+    }
     // Clear of NW Park duck pond & central gazebo/paths
     if (Math.hypot(x + 22, z + 21) < 9.5) return false;
     if (Math.hypot(x + 38, z + 38) < 9.8) return false;
@@ -4100,21 +5505,72 @@ export function createSuburb(
   const staticGroundGroup = new THREE.Group();
   const staticCastersGroup = new THREE.Group();
 
-  // 1. Infinite physics ground plane at y = 0
-  const groundBody = new CANNON.Body({
-    mass: 0,
-    material: groundMaterial,
-    shape: new CANNON.Plane(),
-    collisionFilterGroup: COLLISION_GROUPS.GROUND,
-    collisionFilterMask: -1,
-  });
-  groundBody.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
-  world.addBody(groundBody);
+  // 1. Physics ground:
+  // - Sunnyvale: infinite flat plane at y = 0
+  // - Bayside: flat land box (x in [-220, 112], top at y=0) + sloped ocean floor ramp (x=112..164, y=0..-5.4)
+  //   + deep ocean seabed flat box (x=163.5..225, top at y=-5.4) so vehicles genuinely drive into the sea!
+  if (isBayside) {
+    // Flat Land Box: x in [-220, 112], z in [-260, 260], top surface exactly at y = 0
+    const landBoxBody = new CANNON.Body({
+      mass: 0,
+      material: groundMaterial,
+      shape: new CANNON.Box(new CANNON.Vec3(166, 5, 260)),
+      position: new CANNON.Vec3(-54, -5, 0),
+      collisionFilterGroup: COLLISION_GROUPS.GROUND,
+      collisionFilterMask: -1,
+    });
+    world.addBody(landBoxBody);
 
-  // 2. Vast sunny grass ground mesh with seamless mowed lawn texture (warm coastal tint in Bayside)
-  const worldGrassTex = getLawnGrassTexture(44, 44);
+    // Sloped Ocean Floor Ramp Box: (x = 112, y = 0) -> (x = 164, y = -5.4)
+    const slopeDx = 164 - 112; // 52
+    const slopeDy = -5.4;
+    const slopeLen = Math.hypot(slopeDx, slopeDy);
+    const slopeTheta = Math.atan2(slopeDy, slopeDx);
+    const rampHalfY = 2.0;
+    const normalX = -Math.sin(slopeTheta);
+    const normalY = Math.cos(slopeTheta);
+    const rampBody = new CANNON.Body({
+      mass: 0,
+      material: groundMaterial,
+      shape: new CANNON.Box(new CANNON.Vec3(slopeLen / 2, rampHalfY, 260)),
+      position: new CANNON.Vec3(
+        138 - normalX * rampHalfY,
+        -2.7 - normalY * rampHalfY,
+        0
+      ),
+      collisionFilterGroup: COLLISION_GROUPS.GROUND,
+      collisionFilterMask: -1,
+    });
+    rampBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 0, 1), slopeTheta);
+    world.addBody(rampBody);
+
+    // Deep Ocean Seabed Flat Box: x in [163.5, 225], z in [-260, 260], top surface at y = -5.4
+    const deepSeabedBody = new CANNON.Body({
+      mass: 0,
+      material: groundMaterial,
+      shape: new CANNON.Box(new CANNON.Vec3(30.75, 5, 260)),
+      position: new CANNON.Vec3(194.25, -10.4, 0),
+      collisionFilterGroup: COLLISION_GROUPS.GROUND,
+      collisionFilterMask: -1,
+    });
+    world.addBody(deepSeabedBody);
+  } else {
+    const groundBody = new CANNON.Body({
+      mass: 0,
+      material: groundMaterial,
+      shape: new CANNON.Plane(),
+      collisionFilterGroup: COLLISION_GROUPS.GROUND,
+      collisionFilterMask: -1,
+    });
+    groundBody.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
+    world.addBody(groundBody);
+  }
+
+  // 2. Vast sunny grass ground mesh with seamless mowed lawn texture
+  // (In Bayside, terminates cleanly at x = 94 where the sandy beach begins so no grass pokes into the ocean!)
+  const worldGrassTex = getLawnGrassTexture(isBayside ? 28 : 44, 44);
   const grassMesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(720, 720),
+    isBayside ? new THREE.PlaneGeometry(454, 720) : new THREE.PlaneGeometry(720, 720),
     worldGrassTex
       ? new THREE.MeshStandardMaterial({
           color: isBayside ? 0xdaf5c4 : 0xffffff,
@@ -4125,7 +5581,7 @@ export function createSuburb(
       : flatMat(isBayside ? 0x9de07c : 0x7ed363, 0.94)
   );
   grassMesh.rotation.x = -Math.PI / 2;
-  grassMesh.position.y = -0.02;
+  grassMesh.position.set(isBayside ? -133 : 0, -0.02, 0);
   grassMesh.receiveShadow = true;
   grassMesh.userData.noMerge = true;
   staticGroundGroup.add(grassMesh);
@@ -4157,22 +5613,37 @@ export function createSuburb(
     radiusZ: 6.0,
     waterLevel: 0.16,
   };
-  // NW Civic Block: Primary School + Bus Drop-Off Bay
-  const schoolZone = createSchoolCampusBlock(
-    staticGroundGroup,
-    staticCastersGroup,
-    world,
-    destructibleSpawns,
-    isBayside
-  );
-  // NE Civic Block: General Hospital + ER Drop-Off Bay
-  const hospitalZone = createHospitalCampusBlock(
-    staticGroundGroup,
-    staticCastersGroup,
-    world,
-    destructibleSpawns,
-    isBayside
-  );
+  // North Civic District:
+  // - Sunnyvale: Primary School (NW) + General Hospital (NE)
+  // - Bayside:   Bayside Muscle Gym + Apartments (NW) + Bayside Grand Hotel + Apartment (NE) (NO School/Hospital!)
+  const hasSchool = !isBayside;
+  const hasHospital = !isBayside;
+  let schoolZone: TipZoneInfo;
+  let hospitalZone: TipZoneInfo;
+  const baysideTaxiZones: TaxiZoneInfo[] = [];
+
+  if (isBayside) {
+    schoolZone = { center: new THREE.Vector3(0, 0, -999), radius: 0 };
+    hospitalZone = { center: new THREE.Vector3(0, 0, -999), radius: 0 };
+    const gymZone = createBaysideGymBlock(staticGroundGroup, staticCastersGroup, world);
+    const hotelZone = createBaysideHotelBlock(staticGroundGroup, staticCastersGroup, world);
+    baysideTaxiZones.push(hotelZone, gymZone);
+  } else {
+    schoolZone = createSchoolCampusBlock(
+      staticGroundGroup,
+      staticCastersGroup,
+      world,
+      destructibleSpawns,
+      false
+    );
+    hospitalZone = createHospitalCampusBlock(
+      staticGroundGroup,
+      staticCastersGroup,
+      world,
+      destructibleSpawns,
+      false
+    );
+  }
 
   // Lush shared backyard greenbelts for NE & SE Residential Blocks
   // (Split cleanly around Bayside's two 7.2m narrow laneways so grass never covers the asphalt!)
@@ -4384,9 +5855,16 @@ export function createSuburb(
   // 6b. Suburb Police Station & Open-Top Jail Cell Wing on South-West Avenue (center = (-38, 0, 96))
   const policeStation = createPoliceStation(staticGroundGroup, staticCastersGroup, world);
 
-  // 6c. Bayside Heights Signature Coastal Oceanfront: Turquoise Bay, Sandy Beach, Boardwalk & Palms!
+  // 6c. Bayside Heights Signature Coastal Oceanfront: Drivable Turquoise Bay, Beachfront Cafe/Bar, Lifeguard Towers & Sand Traps!
+  let lifeguardZone: TipZoneInfo | undefined;
+  let ocean: OceanInfo | undefined;
+  let sandTraps: SandTrapZone[] | undefined;
   if (isBayside) {
-    createBaysideOceanfront(staticGroundGroup, staticCastersGroup, world);
+    const coastal = createBaysideOceanfront(staticGroundGroup, staticCastersGroup, world);
+    lifeguardZone = coastal.lifeguardZone;
+    ocean = coastal.ocean;
+    sandTraps = coastal.sandTraps;
+    baysideTaxiZones.push(coastal.cafeZone, coastal.barZone);
   }
 
   // 7. Destructible Street Lamp Posts lining avenues, intersections & North Civic District (arm points out over road)
@@ -4562,12 +6040,14 @@ export function createSuburb(
   };
 
   const isInSchoolZone = (x: number, z: number): boolean => {
+    if (!hasSchool) return false;
     const dx = x - schoolZone.center.x;
     const dz = z - schoolZone.center.z;
     return dx * dx + dz * dz <= schoolZone.radius * schoolZone.radius;
   };
 
   const isInHospitalZone = (x: number, z: number): boolean => {
+    if (!hasHospital) return false;
     const dx = x - hospitalZone.center.x;
     const dz = z - hospitalZone.center.z;
     return dx * dx + dz * dz <= hospitalZone.radius * hospitalZone.radius;
@@ -4585,9 +6065,59 @@ export function createSuburb(
     return nx * nx + nz * nz <= 1;
   };
 
+  const getWaterDepthAt = (
+    x: number,
+    z: number
+  ): { inWater: boolean; depth: number; surfaceY: number; floorY: number; isOcean: boolean } => {
+    if (isBayside && ocean && ocean.enabled && x > ocean.shoreX) {
+      const floorY =
+        -Math.min(
+          ocean.maxDepth,
+          Math.max(0, (x - ocean.shoreX) / (ocean.deepStartX - ocean.shoreX)) * ocean.maxDepth
+        );
+      const depth = Math.max(0, ocean.waterSurfaceY - floorY);
+      return {
+        inWater: depth > 0.02,
+        depth,
+        surfaceY: ocean.waterSurfaceY,
+        floorY,
+        isOcean: true,
+      };
+    }
+    if (isInPond(x, z)) {
+      return {
+        inWater: true,
+        depth: 1.05,
+        surfaceY: pondZone.waterLevel,
+        floorY: pondZone.waterLevel - 1.05,
+        isOcean: false,
+      };
+    }
+    return {
+      inWater: false,
+      depth: 0,
+      surfaceY: 0,
+      floorY: 0,
+      isOcean: false,
+    };
+  };
+
+  const isInSandTrap = (x: number, z: number): boolean => {
+    if (!sandTraps || sandTraps.length === 0) return false;
+    for (let i = 0; i < sandTraps.length; i++) {
+      const st = sandTraps[i];
+      const nx = (x - st.x) / st.radiusX;
+      const nz = (z - st.z) / st.radiusZ;
+      if (nx * nx + nz * nz <= 1) return true;
+    }
+    return false;
+  };
+
   return {
     neighborhoodId,
     neighborhoodName,
+    hasSchool,
+    hasHospital,
     houses,
     tipZone,
     schoolZone,
@@ -4595,6 +6125,14 @@ export function createSuburb(
     servoZone,
     pondZone,
     policeStation,
+    ...(isBayside
+      ? {
+          lifeguardZone,
+          taxiZones: baysideTaxiZones,
+          ocean,
+          sandTraps,
+        }
+      : {}),
     truckSpawnPos,
     truckSpawnYaw,
     worldHalfExtent: WORLD_HALF_EXTENT,
@@ -4608,5 +6146,7 @@ export function createSuburb(
     isInHospitalZone,
     isInServoZone,
     isInPond,
+    getWaterDepthAt,
+    isInSandTrap,
   };
 }

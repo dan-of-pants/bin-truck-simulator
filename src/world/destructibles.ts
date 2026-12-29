@@ -2021,4 +2021,14 @@ export class DestructiblesManager {
     }
     return list;
   }
+
+  public isHouseIntact(houseIndex: number): boolean {
+    for (let i = 0; i < this.houses.length; i++) {
+      const h = this.houses[i];
+      if (h.houseIndex === houseIndex) {
+        return !h.destroyed && !h.uprooted && !h.collapsing;
+      }
+    }
+    return true;
+  }
 }

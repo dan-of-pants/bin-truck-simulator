@@ -7,6 +7,7 @@ import {
   type NeighborhoodId,
   type ShiftObjective,
   type SpeechBubbleSource,
+  type TaxiZoneInfo,
   type TipDumpModalData,
   type TruckTelemetry,
   type UpgradeId,
@@ -19,10 +20,13 @@ import { HydraulicArmSystem } from './truck/arm';
 import { HopperContentsManager } from './truck/hopper';
 import { BipedalMechController } from './truck/mech';
 import { OnFootPlayerController } from './player/onfoot';
+import { MenuBackdropDiorama } from './player/menuBackdrop';
 import {
   UPGRADE_CATALOG,
   computeShiftPayout,
+  deleteSavedProgress,
   getPlayerMaxHp,
+  hasExistingSave,
   loadProgress,
   resetSavedProgress,
   saveProgress,
@@ -36,9 +40,11 @@ import { SuburbanSpecialsManager } from './world/specials';
 import { SideJobsManager } from './world/jobs';
 import { CyclistsManager } from './world/cyclists';
 import { JailbreakController, RadioSkyDropController } from './world/jail';
+import { BlackHoleManager } from './world/blackhole';
 import { AtmosphereController } from './world/atmosphere';
 import { ProceduralAudioSynth } from './audio/synth';
 import { HudOverlay } from './ui/hud';
+import { TitleMenuOverlay } from './ui/menu';
 import { PostFxPipeline } from './render/postfx';
 import { deduplicateSceneMaterials } from './utils/optimize';
 
@@ -70,12 +76,22 @@ function bootstrap(): void {
   }
 
   // --- Load Persistent Save, Upgrades & Selected Neighbourhood ---
+  const hasSaveOnLaunch = hasExistingSave();
+  let skipMenuOnce = false;
+  try {
+    skipMenuOnce = window.sessionStorage.getItem('bts_skip_menu_once') === '1';
+    window.sessionStorage.removeItem('bts_skip_menu_once');
+  } catch {
+    skipMenuOnce = false;
+  }
+
   let saveData = loadProgress();
   const startedInJail = saveData.startInJailNextShift;
   if (startedInJail) {
     saveData.startInJailNextShift = false;
     saveProgress(saveData);
   }
+  const showTitleOnLaunch = !skipMenuOnce;
 
   // --- Three.js Scene, Camera & Renderer ---
   const scene = new THREE.Scene();
@@ -172,6 +188,10 @@ function bootstrap(): void {
   let servoBuyCooldown = 0;
   let savedFlashTimer = 0;
   let announcedNightClosed = false;
+  let pollutionToastCooldown = 0;
+  let blackHoleAbsorbToastCooldown = 0;
+  let underwaterTintActive = false;
+  const underwaterBgColor = new THREE.Color(0x0c4a6e);
   let tipDumpModal: TipDumpModalData | null = null;
   let upgradeShopModal: UpgradeShopModalData | null = null;
   const activePopups: WorldPopupSource[] = [];
@@ -194,9 +214,14 @@ function bootstrap(): void {
   let trafficManager!: TrafficAndPoliceManager;
   let totalTownBins = 28;
 
+  const sideJobsLabel =
+    layout.neighborhoodId === 'bayside'
+      ? 'Complete 2 Side Jobs (Lifeguard / Taxi)'
+      : 'Complete 2 Side Jobs (School / Hospital)';
+
   const objectives: ShiftObjective[] = [
     { id: 'empty_bins', label: 'Collect All Town Bins', current: 0, target: 28, completed: false, isMischief: false },
-    { id: 'side_jobs', label: 'Complete 2 Side Jobs (School / Hospital)', current: 0, target: 2, completed: false, isMischief: false },
+    { id: 'side_jobs', label: sideJobsLabel, current: 0, target: 2, completed: false, isMischief: false },
     { id: 'bin_locals', label: 'Bin 2 Grumpy Locals', current: 0, target: 2, completed: false, isMischief: true },
     { id: 'steal_gnomes', label: 'Steal 3 Garden Gnomes', current: 0, target: 3, completed: false, isMischief: true },
     { id: 'knock_bins', label: 'Knock Over 4 Bins', current: 0, target: 4, completed: false, isMischief: true },
@@ -221,6 +246,7 @@ function bootstrap(): void {
   function applyAllUpgrades(): void {
     armSystem.applyUpgrades(saveData.upgrades);
     truckController.applyTurboUpgrade(saveData.upgrades.turboTier);
+    truckController.setAmphibiousMode(saveData.upgrades.amphibiousUnlocked >= 1);
     mechController.setJetpackUnlocked(saveData.upgrades.mechJetpackUnlocked >= 1);
     onFootPlayer.setMaxHp(getPlayerMaxHp(saveData.upgrades.vestTier));
   }
@@ -329,6 +355,11 @@ function bootstrap(): void {
     onStartNextShift: () => {
       saveData.shiftNumber += 1;
       saveProgress(saveData);
+      try {
+        window.sessionStorage.setItem('bts_skip_menu_once', '1');
+      } catch {
+        // Ignore storage restrictions
+      }
       window.location.reload();
     },
     onContinueShift: () => {
@@ -336,6 +367,11 @@ function bootstrap(): void {
       upgradeShopModal = null;
     },
     onRestartShift: () => {
+      try {
+        window.sessionStorage.setItem('bts_skip_menu_once', '1');
+      } catch {
+        // Ignore storage restrictions
+      }
       window.location.reload();
     },
   });
@@ -482,14 +518,27 @@ function bootstrap(): void {
       saveData.bankCash -= bill;
       saveProgress(saveData);
       menace = Math.min(menace, 20);
-      onFootPlayer.teleportTo(new THREE.Vector3(38, 0.2, -83));
-      truckController.resetTruck(new THREE.Vector3(31, 0.05, -79), -Math.PI / 2);
-      hud.showToast(
-        bill > 0
-          ? `🏥 HOSPITALIZED! -$${bill} ER Bill — Restored at Suburb General!`
-          : '🏥 HOSPITALIZED! Woke up outside Suburb General!',
-        'menace'
-      );
+      if (layout.hasHospital) {
+        onFootPlayer.teleportTo(new THREE.Vector3(38, 0.2, -83));
+        truckController.resetTruck(new THREE.Vector3(31, 0.05, -79), -Math.PI / 2);
+        hud.showToast(
+          bill > 0
+            ? `🏥 HOSPITALIZED! -$${bill} ER Bill — Restored at Suburb General!`
+            : '🏥 HOSPITALIZED! Woke up outside Suburb General!',
+          'menace'
+        );
+      } else {
+        const respawnX = layout.servoZone.center.x - 4;
+        const respawnZ = layout.servoZone.center.z + 6;
+        onFootPlayer.teleportTo(new THREE.Vector3(respawnX, 0.2, respawnZ));
+        truckController.resetTruck(new THREE.Vector3(respawnX - 5, 0.05, respawnZ), 0);
+        hud.showToast(
+          bill > 0
+            ? `🩹 PATCHED UP! -$${bill} First Aid Bill — Restored at Bayside Servo!`
+            : '🩹 PATCHED UP! Woke up outside Bayside Servo!',
+          'menace'
+        );
+      }
     },
     onPunch: (hitPos) => {
       audio.playGrabClank();
@@ -555,6 +604,12 @@ function bootstrap(): void {
         hud.showToast('SCHOOL KID LOADED! Drop at Sunnyvale School (Yellow) & Honk [H]!', 'info');
       } else if (entity.kind === 'patient') {
         hud.showToast('PATIENT LOADED! Rush to Suburb Hospital (+) & Honk [H]!', 'info');
+      } else if (entity.kind === 'swimmer') {
+        hud.showToast('🛟 SWIMMER SCOOPED! Drop at the Lifeguard Safe Beach Zone & Honk [H]!', 'info');
+      } else if (entity.kind === 'taxi_passenger') {
+        const destLabel =
+          (entity.mesh.userData?.taxiDestinationLabel as string | undefined) ?? 'their stop';
+        hud.showToast(`🚕 TAXI FARE LOADED! Drive to ${destLabel} & Honk [H]!`, 'info');
       }
     },
   });
@@ -689,6 +744,15 @@ function bootstrap(): void {
     onWaterSplash: () => {
       audio.playWaterSplash();
     },
+    onShallowLimitHit: () => {
+      hud.showToast(
+        '🤿 Too deep! Unlock Amphibious Mode ($480) in the Garage to drive underwater!',
+        'info'
+      );
+    },
+    onSandTrapSlow: () => {
+      hud.showToast('🏖️ Bogged in soft beach sand! Hit Boost [Shift] to power out!', 'info');
+    },
   });
 
   const destructiblesManager = new DestructiblesManager(
@@ -822,8 +886,27 @@ function bootstrap(): void {
           hud.showToast('🚨 POLICE CRUISERS DISABLED! PURSUIT ENDED!', 'cash');
         }
       },
+      onDriverPulledFromTruck: (doorPos) => {
+        if (!onFootPlayer.isActive() && !mechController.isActive()) {
+          armSystem.forceRelease();
+          const bp = truckController.getBody().position;
+          const bq = truckController.getBody().quaternion;
+          const right = new THREE.Vector3(1, 0, 0).applyQuaternion(
+            new THREE.Quaternion(bq.x, bq.y, bq.z, bq.w)
+          );
+          onFootPlayer.enterOnFoot(new THREE.Vector3(bp.x, bp.y, bp.z), right);
+          audio.playAngryGibberish(true);
+          truckController.triggerCameraShake(0.45, 0.3);
+          spawnWorldPopup('YANKED OUT!', doorPos, 'red');
+          hud.showToast(
+            '🚨 PULLED FROM CAB! RUN, PUNCH [F], SWIM, OR HIDE [C] BEFORE THEY TACKLE YOU!',
+            'menace'
+          );
+        }
+      },
       onPlayerArrested: (reason) => {
         trafficManager.clearPolice();
+        trafficManager.resetArrestTimers();
         audio.playCompactorMaxed();
         hud.showToast(`🚓 BUSTED! ${reason} — Off to the Police Station Jail!`, 'menace');
         openEndOfShiftGarage(true);
@@ -874,6 +957,46 @@ function bootstrap(): void {
       propsManager.spawnRubbishBurst(pos, Math.max(14, Math.min(45, rubbishCount * 2)), 6.2);
       audio.playRubbishSpill();
     },
+    onWaterPolluted: (pos) => {
+      adjustMenace(4);
+      audio.playUnderwaterBubbles();
+      if (pollutionToastCooldown <= 0) {
+        pollutionToastCooldown = 3.5;
+        spawnWorldPopup('OCEAN POLLUTION!', pos, 'red');
+        hud.showToast('🌊 RUBBISH DRIFTING OUT! Polluting the ocean! (+4 Menace)', 'menace');
+      }
+    },
+    onPassengerDrowned: (entity) => {
+      adjustMenace(15);
+      audio.playUnderwaterBubbles();
+      const p = truckController.getBody().position;
+      spawnWorldPopup('DROWNED!', new THREE.Vector3(p.x, p.y + 1.5, p.z), 'red');
+      hud.showToast(`💀 ${entity.label.toUpperCase()} DROWNED IN THE HOPPER! (+15 Menace)`, 'menace');
+    },
+  });
+
+  // --- Miniature Black Hole Manager (Lv 3 Compactor Singularity) ---
+  const blackHole = new BlackHoleManager(scene, world, truckRig, {
+    onTruckSwallowed: () => {
+      audio.playExplosion();
+      truckController.triggerCameraShake(1.1, 0.65);
+      hud.showToast('🕳️ YOUR BIN TRUCK WAS ABSORBED BY THE BLACK HOLE!', 'menace');
+      blackHole.clearAll();
+      openEndOfShiftGarage(false);
+    },
+    onEntityAbsorbed: (entity) => {
+      adjustMenace(2);
+      if (entity.kind === 'police_officer') {
+        trafficManager.notifyOfficerBinned(entity.id);
+      }
+      if (blackHoleAbsorbToastCooldown <= 0) {
+        blackHoleAbsorbToastCooldown = 2.6;
+        const bhPos = blackHole.getClosestPosition(truckController.getBody().position as unknown as THREE.Vector3);
+        if (bhPos) {
+          spawnWorldPopup(`ABSORBED ${entity.label.toUpperCase()}!`, new THREE.Vector3(bhPos.x, 2.2, bhPos.z), 'red');
+        }
+      }
+    },
   });
 
   // --- Hydraulic Arm & Compactor ---
@@ -912,7 +1035,9 @@ function bootstrap(): void {
           entity.kind !== 'duck' &&
           entity.kind !== 'cyclist' &&
           entity.kind !== 'school_child' &&
-          entity.kind !== 'patient'
+          entity.kind !== 'patient' &&
+          entity.kind !== 'swimmer' &&
+          entity.kind !== 'taxi_passenger'
         ) {
           bumpChaosCombo();
           adjustMenace(entity.menaceValue > 0 ? Math.ceil(entity.menaceValue * 0.5) : 4);
@@ -953,6 +1078,17 @@ function bootstrap(): void {
         audio.playCompactorMaxed();
         hud.showToast('PACKED SOLID! Drive to the TIP to dump!', 'info');
       },
+      onBlackHoleFormed: () => {
+        blackHole.spawnInHopper();
+        audio.playBlackHoleSpawn();
+        truckController.triggerCameraShake(0.65, 0.45);
+        const p = truckController.getBody().position;
+        spawnWorldPopup('🕳️ SINGULARITY!!', new THREE.Vector3(p.x, p.y + 2.4, p.z), 'red');
+        hud.showToast(
+          '🕳️ MINIATURE BLACK HOLE IN HOPPER! PRESS [Q] / [X] IMMEDIATELY TO EJECT!',
+          'menace'
+        );
+      },
       onHopperFull: () => {
         hud.showToast('HOPPER FULL! Compact [R] or visit the TIP!', 'info');
       },
@@ -968,14 +1104,69 @@ function bootstrap(): void {
 
   applyAllUpgrades();
 
-  // If arrested last shift, start locked inside the Police Station Jail Cell!
-  if (startedInJail) {
+  // --- Launch Title Menu & Leaning Iced-Coffee Driver Backdrop ---
+  const menuBackdrop = new MenuBackdropDiorama(scene, truckRig);
+  let jailActivated = false;
+
+  function activateJailIfNeeded(): void {
+    if (!startedInJail || jailActivated) return;
+    jailActivated = true;
     jailbreak.activateJail();
     onFootPlayer.enterInJail(layout.policeStation.cellSpawnPos);
     hud.showToast(
       '🚓 YOU STARTED IN JAIL! Escape via the Keys, Air Vent, or Cracked Wall — your Truck is right outside!',
       'menace'
     );
+  }
+
+  const titleMenu = new TitleMenuOverlay(
+    document.body,
+    saveData,
+    hasSaveOnLaunch,
+    {
+      onStartGame: (chosenNeighborhood) => {
+        unlockAudio();
+        if (chosenNeighborhood !== saveData.selectedNeighborhood) {
+          saveData.selectedNeighborhood = chosenNeighborhood;
+          saveProgress(saveData);
+          try {
+            window.sessionStorage.setItem('bts_skip_menu_once', '1');
+          } catch {
+            // Ignore storage restrictions
+          }
+          window.location.reload();
+          return;
+        }
+        titleMenu.hide();
+        menuBackdrop.setActive(false);
+        hudEl.style.display = '';
+        activateJailIfNeeded();
+      },
+      onResetSave: () => {
+        saveData = deleteSavedProgress();
+        applyAllUpgrades();
+        return saveData;
+      },
+      onToggleMute: () => {
+        unlockAudio();
+        audio.setMuted(!audio.isMuted());
+      },
+      onToggleBloom: () => {
+        postFx.setEnabled(!postFx.isEnabled());
+      },
+    }
+  );
+
+  if (showTitleOnLaunch) {
+    hudEl.style.display = 'none';
+    menuBackdrop.setActive(true);
+    truckController.updateIdle(0.016);
+    menuBackdrop.update(0.016, camera);
+  } else {
+    titleMenu.hide();
+    menuBackdrop.setActive(false);
+    hudEl.style.display = '';
+    activateJailIfNeeded();
   }
 
   // Base static-list grabbables
@@ -1091,11 +1282,43 @@ function bootstrap(): void {
     projectileToastCooldown = Math.max(0, projectileToastCooldown - dt);
     dropOffCooldown = Math.max(0, dropOffCooldown - dt);
     servoBuyCooldown = Math.max(0, servoBuyCooldown - dt);
+    pollutionToastCooldown = Math.max(0, pollutionToastCooldown - dt);
+    blackHoleAbsorbToastCooldown = Math.max(0, blackHoleAbsorbToastCooldown - dt);
     if (savedFlashTimer > 0) {
       savedFlashTimer = Math.max(0, savedFlashTimer - dt);
       if (savedFlashTimer === 0 && upgradeShopModal?.savedFlash) {
         refreshShopModal();
       }
+    }
+
+    // --- Launch Title Menu & Iced-Coffee Backdrop Loop ---
+    if (titleMenu.isVisible()) {
+      const menuInput = truckController.pollInput();
+      titleMenu.handleGamepad(
+        menuInput.uiNavX,
+        menuInput.uiNavY,
+        menuInput.uiConfirmPressed,
+        menuInput.uiCancelPressed
+      );
+      atmosphere.setClockPaused(true);
+      const idleTel = truckController.updateIdle(dt);
+      const atmoMenu = atmosphere.update(dt, idleTel.worldPosition);
+      truckController.setHeadlightIntensity(atmoMenu.headlightFactor);
+      destructiblesManager.setNightLightFactor(atmoMenu.headlightFactor);
+      postFx.setNightIntensity(atmoMenu.headlightFactor);
+      const mSnapX = Math.round(idleTel.worldPosition.x * 0.5) * 2;
+      const mSnapZ = Math.round(idleTel.worldPosition.z * 0.5) * 2;
+      sunLight.target.position.set(mSnapX, 0, mSnapZ);
+      sunLight.position.set(
+        mSnapX + atmoMenu.sunOffset.x,
+        atmoMenu.sunOffset.y,
+        mSnapZ + atmoMenu.sunOffset.z
+      );
+      menuBackdrop.update(dt, camera);
+      audio.updateEngine(0.05, 0);
+      audio.setBlackHoleHum(0);
+      postFx.render();
+      return;
     }
 
     // Gentle natural menace decay
@@ -1169,21 +1392,35 @@ function bootstrap(): void {
       announcedNightClosed = false;
     }
 
-    // --- Toggle On-Foot Mode [G] ---
+    // Query ocean/pond water depth at truck position early for submersion exit lock & seabed driving
+    const truckPosPre = truckController.getBody().position;
+    const truckWaterPre = layout.getWaterDepthAt?.(truckPosPre.x, truckPosPre.z) ?? null;
+    const truckWaterSurfaceY = truckWaterPre && truckWaterPre.inWater ? truckWaterPre.surfaceY : null;
+    const truckFloorY = truckWaterPre && truckWaterPre.inWater ? truckWaterPre.floorY : 0;
+    const truckSubmersionRatio = truckController.getSubmersionRatio(truckWaterSurfaceY);
+
+    // --- Toggle On-Foot Mode [G] (Locked when Truck > 50% Submerged!) ---
     if (!modalOpen && input.toggleOnFootPressed) {
       if (mechController.isActive()) {
         hud.showToast('Transform back to Truck [M] before hopping out!', 'info');
       } else if (!onFootPlayer.isActive()) {
-        const bodyP = truckController.getBody().position;
-        const q = truckController.getBody().quaternion;
-        const right = new THREE.Vector3(1, 0, 0).applyQuaternion(
-          new THREE.Quaternion(q.x, q.y, q.z, q.w)
-        );
-        onFootPlayer.enterOnFoot(new THREE.Vector3(bodyP.x, bodyP.y, bodyP.z), right);
-        hud.showToast(
-          '🦺 On Foot! [F] Punch • [Shift] Sprint • [C] Crouch/Hide • [G] Re-enter Truck',
-          'info'
-        );
+        if (truckSubmersionRatio > 0.5) {
+          hud.showToast(
+            '🤿 Too deep underwater! Surface more than halfway above water to exit cab.',
+            'info'
+          );
+        } else {
+          const bodyP = truckController.getBody().position;
+          const q = truckController.getBody().quaternion;
+          const right = new THREE.Vector3(1, 0, 0).applyQuaternion(
+            new THREE.Quaternion(q.x, q.y, q.z, q.w)
+          );
+          onFootPlayer.enterOnFoot(new THREE.Vector3(bodyP.x, bodyP.y, bodyP.z), right);
+          hud.showToast(
+            '🦺 On Foot! [F] Punch • [Shift] Sprint • [C] Crouch/Hide • [G] Re-enter Truck',
+            'info'
+          );
+        }
       } else {
         const bodyP = truckController.getBody().position;
         const distToTruck = Math.hypot(
@@ -1191,8 +1428,16 @@ function bootstrap(): void {
           onFootPlayer.getWorldPosition().z - bodyP.z
         );
         if (distToTruck < 4.8) {
-          onFootPlayer.exitOnFoot();
-          hud.showToast('🚚 Back in the driver seat!', 'info');
+          if (truckSubmersionRatio > 0.5) {
+            hud.showToast(
+              '🤿 Truck is too deep underwater! It must be more than halfway above water to enter.',
+              'info'
+            );
+          } else {
+            onFootPlayer.exitOnFoot();
+            trafficManager.resetArrestTimers();
+            hud.showToast('🚚 Back in the driver seat!', 'info');
+          }
         } else {
           hud.showToast('Walk closer to the Bin Truck to get back in!', 'info');
         }
@@ -1255,8 +1500,32 @@ function bootstrap(): void {
     // Check Zones & Jail Interaction
     const bodyPos = truckController.getBody().position;
     const inTipZone = !onFootPlayer.isActive() && !mechController.isActive() && layout.isInTipZone(bodyPos.x, bodyPos.z);
-    const inSchoolZone = !onFootPlayer.isActive() && !mechController.isActive() && layout.isInSchoolZone(bodyPos.x, bodyPos.z);
-    const inHospitalZone = !onFootPlayer.isActive() && !mechController.isActive() && layout.isInHospitalZone(bodyPos.x, bodyPos.z);
+    const inSchoolZone =
+      layout.hasSchool &&
+      !onFootPlayer.isActive() &&
+      !mechController.isActive() &&
+      layout.isInSchoolZone(bodyPos.x, bodyPos.z);
+    const inHospitalZone =
+      layout.hasHospital &&
+      !onFootPlayer.isActive() &&
+      !mechController.isActive() &&
+      layout.isInHospitalZone(bodyPos.x, bodyPos.z);
+    const inLifeguardZone =
+      !onFootPlayer.isActive() &&
+      !mechController.isActive() &&
+      !!layout.lifeguardZone &&
+      Math.hypot(bodyPos.x - layout.lifeguardZone.center.x, bodyPos.z - layout.lifeguardZone.center.z) <=
+        layout.lifeguardZone.radius;
+    let activeTaxiZone: TaxiZoneInfo | null = null;
+    if (!onFootPlayer.isActive() && !mechController.isActive() && layout.taxiZones) {
+      for (let i = 0; i < layout.taxiZones.length; i++) {
+        const z = layout.taxiZones[i];
+        if (Math.hypot(bodyPos.x - z.center.x, bodyPos.z - z.center.z) <= z.radius) {
+          activeTaxiZone = z;
+          break;
+        }
+      }
+    }
     const activePlayerX = onFootPlayer.isActive() ? onFootPlayer.getWorldPosition().x : bodyPos.x;
     const activePlayerZ = onFootPlayer.isActive() ? onFootPlayer.getWorldPosition().z : bodyPos.z;
     const inServoZone = layout.isInServoZone(activePlayerX, activePlayerZ);
@@ -1265,6 +1534,32 @@ function bootstrap(): void {
       ? { ...input, armActionPressed: false, yeetPressed: false, compactPressed: false }
       : input;
     let suppressOnFootJump = false;
+
+    // --- Eject Miniature Black Hole from Hopper ([Q] / [X]) ---
+    if (
+      !modalOpen &&
+      !onFootPlayer.isActive() &&
+      !mechController.isActive() &&
+      blackHole.isInHopper() &&
+      armInput.yeetPressed
+    ) {
+      const bp = truckController.getBody().position;
+      const bq = truckController.getBody().quaternion;
+      const wPos = new THREE.Vector3(bp.x, bp.y, bp.z);
+      const wQuat = new THREE.Quaternion(bq.x, bq.y, bq.z, bq.w);
+      if (blackHole.ejectFromHopper(wPos, wQuat)) {
+        armSystem.clearHopperFill();
+        hopperContents.clearAllAtTip();
+        audio.playBlackHoleEject();
+        truckController.triggerCameraShake(0.55, 0.35);
+        spawnWorldPopup('🕳️ BLACK HOLE EJECTED!', wPos, 'cyan');
+        hud.showToast(
+          '🕳️ BLACK HOLE EJECTED ONTO THE ROAD! Keep clear — it stays active all shift!',
+          'menace'
+        );
+      }
+      armInput = { ...armInput, yeetPressed: false };
+    }
 
     // --- Jail Cell Interact ([E] / [Space]) ---
     if (!modalOpen && onFootPlayer.isActive() && jailbreak.isPlayerInJail() && input.armActionPressed) {
@@ -1340,12 +1635,12 @@ function bootstrap(): void {
         camera
       );
     } else if (onFootPlayer.isActive()) {
-      activeTelemetry = truckController.updateIdle(dt);
+      activeTelemetry = truckController.updateIdle(dt, truckFloorY);
     } else {
       const driveInput = modalOpen
         ? { ...input, throttle: 0, steer: 0, brake: true, boost: false, horn: false }
         : input;
-      activeTelemetry = truckController.update(dt, driveInput, camera, false);
+      activeTelemetry = truckController.update(dt, driveInput, camera, false, truckFloorY);
     }
 
     const onFootPosBefore = onFootPlayer.getWorldPosition();
@@ -1405,7 +1700,12 @@ function bootstrap(): void {
 
     // 6. Update World Systems (BEFORE hopperContents.update!)
     destructiblesManager.update(dt);
-    specialsManager.update(dt, truckBody, activeTelemetry.worldPosition);
+    specialsManager.update(
+      dt,
+      truckBody,
+      activeTelemetry.worldPosition,
+      saveData.upgrades.amphibiousUnlocked >= 1
+    );
     propsManager.update(dt);
     localsManager.update(
       dt,
@@ -1418,7 +1718,10 @@ function bootstrap(): void {
           }
         : undefined
     );
-    sideJobsManager.update(dt, focusPos);
+    const isEvening = atmosphere.getShiftHour() >= 17.5;
+    sideJobsManager.update(dt, focusPos, isEvening, (idx) =>
+      destructiblesManager.isHouseIntact(idx)
+    );
     cyclistsManager.update(dt, focusPos);
     trafficManager.update(
       dt,
@@ -1426,19 +1729,71 @@ function bootstrap(): void {
       truckVelTmp,
       onFootTelemetry.active ? onFootTelemetry.speedKmh : activeTelemetry.speedKmh,
       menace,
-      mechController.isActive() || modalOpen || jailbreak.isPlayerInJail()
+      mechController.isActive() || modalOpen || jailbreak.isPlayerInJail(),
+      onFootTelemetry.active
     );
 
-    // 7. Update Physical Visible Hopper Contents
+    // Police On-Foot Pursuit Tackle Check (player can run, punch, swim or hide after being pulled from truck!)
+    if (onFootTelemetry.active && !modalOpen && !jailbreak.isPlayerInJail()) {
+      const officerPositions: THREE.Vector3[] = [];
+      for (let i = 0; i < dynamicGrabbables.length; i++) {
+        const g = dynamicGrabbables[i];
+        if (g.kind === 'police_officer' && !g.isInHopper && !g.isGrabbed && g.body.position.y > -20) {
+          officerPositions.push(
+            new THREE.Vector3(g.body.position.x, g.body.position.y, g.body.position.z)
+          );
+        }
+      }
+      trafficManager.updateOnFootArrest(
+        dt,
+        onFootTelemetry.worldPosition,
+        onFootTelemetry.isHidden,
+        officerPositions
+      );
+    }
+
+    // Update Miniature Black Hole (hopper countdown + persistent neighbourhood vacuum)
+    blackHole.update(dt, truckBody, combinedGrabbables);
+
+    // 7. Update Physical Visible Hopper Contents (including ocean rubbish pollution & underwater passengers!)
+    const postWater = layout.getWaterDepthAt?.(
+      activeTelemetry.worldPosition.x,
+      activeTelemetry.worldPosition.z
+    );
+    const hopperWaterSurfaceY = postWater && postWater.inWater ? postWater.surfaceY : null;
     hopperContents.update(
       dt,
       truckVelTmp,
       activeTelemetry.worldQuaternion,
       armTelemetry.hopperFill,
-      armTelemetry.compactedFloor
+      armTelemetry.compactedFloor,
+      hopperWaterSurfaceY
     );
 
-    // 8. Stop-and-Honk Side Job Drop-Offs at School & Hospital
+    // Subtle underwater camera fog & deep teal tint when driving submerged in the Bayside Ocean
+    const camUnderwater =
+      !!layout.ocean?.enabled &&
+      camera.position.x > layout.ocean.shoreX &&
+      camera.position.y < layout.ocean.waterSurfaceY - 0.05;
+    if (camUnderwater) {
+      underwaterTintActive = true;
+      if (scene.background instanceof THREE.Color) {
+        scene.background.copy(underwaterBgColor);
+      }
+      if (scene.fog instanceof THREE.Fog) {
+        scene.fog.color.copy(underwaterBgColor);
+        scene.fog.near = 10;
+        scene.fog.far = 82;
+      }
+    } else if (underwaterTintActive) {
+      underwaterTintActive = false;
+      if (scene.fog instanceof THREE.Fog) {
+        scene.fog.near = 155;
+        scene.fog.far = 360;
+      }
+    }
+
+    // 8. Stop-and-Honk Side Job Drop-Offs (School, Hospital, Lifeguard & Taxi)
     const hornJustPressed = !onFootTelemetry.active && !mechController.isActive() && activeTelemetry.isHonking && !wasHonking;
     if (!modalOpen && hornJustPressed && dropOffCooldown <= 0) {
       if (inSchoolZone && hopperContents.hasRelevantPassengers('school')) {
@@ -1496,6 +1851,61 @@ function bootstrap(): void {
         } else {
           hud.showToast('STOP THE TRUCK TO UNLOAD PATIENTS AT ER!', 'info');
         }
+      } else if (inLifeguardZone && hopperContents.hasRelevantPassengers('lifeguard')) {
+        if (activeTelemetry.speedKmh < 6.0) {
+          dropOffCooldown = 2.5;
+          const res = hopperContents.attemptDropOff(
+            'lifeguard',
+            activeTelemetry.worldPosition,
+            activeTelemetry.worldQuaternion
+          );
+          const earned = res.relevantCount * 130 + res.escapedCount * 35;
+          saveData.bankCash += earned;
+          sideJobPayThisShift += earned;
+          saveProgress(saveData);
+          adjustMenace(res.incapacitatedCount > 0 ? 12 : -12);
+          incrementObjective('side_jobs', 1);
+          sideJobsManager.scheduleRespawn('lifeguard');
+          audio.playTipDumpFanfare();
+          audio.playCashRegister();
+          spawnWorldPopup(`LIFEGUARD RESCUE! +$${earned}`, activeTelemetry.worldPosition, 'cyan');
+          const detail =
+            res.incapacitatedCount > 0
+              ? `${res.escapedCount}/${res.relevantCount} reached sand (${res.incapacitatedCount} didn't make it!)`
+              : `Swimmer rescued back to dry sand! (-12 Menace)`;
+          hud.showToast(`🛟 LIFEGUARD RESCUE PAID +$${earned}! ${detail}`, 'cash');
+        } else {
+          hud.showToast('STOP ON THE SAFE BEACH ZONE TO UNLOAD SWIMMERS!', 'info');
+        }
+      } else if (
+        activeTaxiZone &&
+        hopperContents.hasRelevantPassengers('taxi', activeTaxiZone.id)
+      ) {
+        if (activeTelemetry.speedKmh < 6.0) {
+          dropOffCooldown = 2.5;
+          const res = hopperContents.attemptDropOff(
+            'taxi',
+            activeTelemetry.worldPosition,
+            activeTelemetry.worldQuaternion,
+            activeTaxiZone.id
+          );
+          const earned = res.relevantCount * 125 + res.escapedCount * 35;
+          saveData.bankCash += earned;
+          sideJobPayThisShift += earned;
+          saveProgress(saveData);
+          adjustMenace(res.incapacitatedCount > 0 ? 10 : -10);
+          incrementObjective('side_jobs', 1);
+          sideJobsManager.scheduleRespawn('taxi');
+          audio.playTaxiBell();
+          audio.playCashRegister();
+          spawnWorldPopup(`TAXI FARE! +$${earned}`, activeTelemetry.worldPosition, 'gold');
+          hud.showToast(
+            `🚕 ${activeTaxiZone.label.toUpperCase()} DROP-OFF PAID +$${earned}! (-10 Menace)`,
+            'cash'
+          );
+        } else {
+          hud.showToast(`STOP AT ${activeTaxiZone.label.toUpperCase()} TO LET TAXI FARE OUT!`, 'info');
+        }
       }
     }
 
@@ -1519,6 +1929,8 @@ function bootstrap(): void {
       activeTelemetry.isHonking &&
       !inSchoolZone &&
       !inHospitalZone &&
+      !inLifeguardZone &&
+      !activeTaxiZone &&
       (!wasHonking || hornDisturbCooldown <= 0)
     ) {
       hornDisturbCooldown = 3.2;
@@ -1552,6 +1964,7 @@ function bootstrap(): void {
 
     const sirenState = trafficManager.getClosestSirenState(focusPos, activeTelemetry.rightDir);
     audio.updatePoliceSiren(sirenState.active, sirenState.distance, sirenState.pan);
+    audio.setBlackHoleHum(blackHole.getHumIntensity(focusPos));
 
     // 11. Exhaust smoke puffs
     updateExhaust(
@@ -1573,11 +1986,23 @@ function bootstrap(): void {
       minimapBins[i].emptied = b.isEmptied;
     }
 
+    const manifest = hopperContents.getManifest();
+    const minimapTaxiZones = layout.taxiZones?.map((z) => ({
+      x: z.center.x,
+      z: z.center.z,
+      badge: z.badge,
+      highlighted: manifest.taxiDestinations.includes(z.id),
+    }));
+
     const hudState: GameHudState = {
       hopperFill: armTelemetry.hopperFill,
       compactedFloor: armTelemetry.compactedFloor,
       isFullyCompacted: armTelemetry.isFullyCompacted,
-      hopperManifest: hopperContents.getManifest(),
+      compactedDensity: armTelemetry.compactedDensity,
+      compactorTier: saveData.upgrades.compactorTier,
+      blackHoleInHopper: blackHole.isInHopper(),
+      blackHoleCountdown: blackHole.getHopperCountdown(),
+      hopperManifest: manifest,
       cash: saveData.bankCash,
       menace,
       speedKmh: onFootTelemetry.active ? onFootTelemetry.speedKmh : activeTelemetry.speedKmh,
@@ -1602,14 +2027,19 @@ function bootstrap(): void {
       inTipZone,
       inSchoolZone,
       inHospitalZone,
+      inLifeguardZone,
+      inTaxiZoneLabel: activeTaxiZone ? activeTaxiZone.label : null,
       inServoZone,
       isOnFoot: onFootTelemetry.active,
+      isSwimming: onFootTelemetry.isSwimming,
+      isSubmerged: !onFootTelemetry.active && truckSubmersionRatio > 0.5,
+      amphibiousUnlocked: saveData.upgrades.amphibiousUnlocked >= 1,
       isHidden: onFootTelemetry.isHidden,
       inJail: jailbreak.isPlayerInJail(),
       jailPrompt: onFootTelemetry.active ? jailbreak.getActivePrompt(onFootTelemetry.worldPosition) : null,
       playerHp: onFootTelemetry.hp,
       playerMaxHp: onFootTelemetry.maxHp,
-      canEnterTruck: onFootTelemetry.canEnterTruck,
+      canEnterTruck: onFootTelemetry.canEnterTruck && truckSubmersionRatio <= 0.5,
       isMechMode: mechController.isActive(),
       mechUnlocked: saveData.upgrades.mechUnlocked >= 1,
       mechJetpackUnlocked: saveData.upgrades.mechJetpackUnlocked >= 1,
@@ -1637,10 +2067,14 @@ function bootstrap(): void {
         truckYaw: displayYaw,
         tipX: layout.tipZone.center.x,
         tipZ: layout.tipZone.center.z,
-        schoolX: layout.schoolZone.center.x,
-        schoolZ: layout.schoolZone.center.z,
-        hospitalX: layout.hospitalZone.center.x,
-        hospitalZ: layout.hospitalZone.center.z,
+        schoolX: layout.hasSchool ? layout.schoolZone.center.x : undefined,
+        schoolZ: layout.hasSchool ? layout.schoolZone.center.z : undefined,
+        hospitalX: layout.hasHospital ? layout.hospitalZone.center.x : undefined,
+        hospitalZ: layout.hasHospital ? layout.hospitalZone.center.z : undefined,
+        lifeguardX: layout.lifeguardZone?.center.x,
+        lifeguardZ: layout.lifeguardZone?.center.z,
+        taxiZones: minimapTaxiZones,
+        blackHole: blackHole.getClosestPosition(focusPos),
         servoX: layout.servoZone.center.x,
         servoZ: layout.servoZone.center.z,
         roadSegments: layout.roadSegments,

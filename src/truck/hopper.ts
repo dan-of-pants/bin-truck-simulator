@@ -6,6 +6,7 @@ import {
   type HopperManifest,
   type HopperPassengerHealth,
   type SpeechBubbleSource,
+  type TaxiDestinationId,
   type TruckVisualRig,
 } from '../types';
 
@@ -20,10 +21,12 @@ export interface HopperCallbacks {
   onOfficerBinned?: (entityId: string) => void;
   onNonJobEscaped?: (entity: GrabbableEntity, worldPos: THREE.Vector3) => void;
   onMechSpill?: (worldPos: THREE.Vector3, rubbishCount: number) => void;
+  onWaterPolluted?: (worldPos: THREE.Vector3) => void;
+  onPassengerDrowned?: (entity: GrabbableEntity) => void;
 }
 
 export interface DropOffResult {
-  jobKind: 'school' | 'hospital';
+  jobKind: 'school' | 'hospital' | 'lifeguard' | 'taxi';
   relevantCount: number;
   escapedCount: number;
   stuckCount: number;
@@ -49,12 +52,28 @@ interface HopperRubbishPiece {
   radius: number;
   baseScale: number;
   age: number;
+  templateIdx: number;
+}
+
+interface FloatingLitterPiece {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  rotVel: THREE.Vector3;
+  waterY: number;
+  phase: number;
+  age: number;
+  maxAge: number;
+  baseScale: number;
 }
 
 interface HopperOccupant {
   entity: GrabbableEntity;
   isPerson: boolean;
   health: HopperPassengerHealth;
+  taxiDestination?: TaxiDestinationId;
+  underwaterTimer: number;
+  underwaterSpeechCooldown: number;
+  isSubmerged: boolean;
   state: OccupantState;
   localPos: THREE.Vector3;
   localVel: THREE.Vector3;
@@ -203,6 +222,43 @@ const QUOTES_MECH_TRANSFORM_EJECT = [
   'ABORT! ABORT!',
 ];
 
+const QUOTES_UNDERWATER_GARBLED = [
+  'BLUB-GLRGL-BLUB!!',
+  'GLUB-MRPH-GLUB!!',
+  'MMPH-BUBBLES-GLRBG!!',
+  'GLRGL-HELP-BLUB!!',
+];
+
+const QUOTES_RIDE_SWIMMER = [
+  'TAKE ME BACK TO THE BEACH!',
+  'THANKS FOR THE RESCUE, MATE!',
+  'MY ARMS WERE SO TIRED!',
+  'IS THIS THE LIFEGUARD TRUCK?!',
+];
+
+const QUOTES_RIDE_TAXI = [
+  '5 STARS IF WE MAKE IT ALIVE!',
+  'THIS TAXI SMELLS LIKE BINS!',
+  'KEEP THE METER RUNNING, MATE!',
+  'DROPPING ME AT THE RIGHT SPOT?!',
+];
+
+const QUOTES_ESCAPE_SWIMMER = [
+  'DRY LAND! THANK YOU!',
+  'BEST LIFEGUARD TRUCK EVER!',
+  'BACK ON THE SAND!',
+];
+
+const QUOTES_ESCAPE_TAXI = [
+  '5 STARS! GREAT RIDE!',
+  'KEEP THE CHANGE, DRIVER!',
+  'MADE IT IN ONE PIECE!',
+];
+
+const MAX_FLOATING_LITTER = 36;
+const WATER_POLLUTION_INTERVAL = 0.55;
+const DROWN_DURATION_SECONDS = 9.0;
+
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
@@ -216,7 +272,20 @@ function isPersonKind(kind: GrabbableKind): boolean {
     kind === 'local' ||
     kind === 'police_officer' ||
     kind === 'school_child' ||
-    kind === 'patient'
+    kind === 'patient' ||
+    kind === 'swimmer' ||
+    kind === 'taxi_passenger' ||
+    kind === 'sunbather' ||
+    kind === 'cyclist'
+  );
+}
+
+function isNonJobPersonKind(kind: GrabbableKind): boolean {
+  return (
+    kind === 'local' ||
+    kind === 'police_officer' ||
+    kind === 'sunbather' ||
+    kind === 'cyclist'
   );
 }
 
@@ -248,7 +317,13 @@ export class HopperContentsManager {
   private readonly callbacks: HopperCallbacks;
 
   private readonly rubbishPool: HopperRubbishPiece[] = [];
+  private readonly rubbishTemplates: Array<{
+    geo: THREE.BufferGeometry;
+    mat: THREE.MeshStandardMaterial;
+  }> = [];
+  private readonly floatingLitter: FloatingLitterPiece[] = [];
   private nextRubbishIdx = 0;
+  private waterPollutionTimer = 0;
 
   private readonly occupants: HopperOccupant[] = [];
   private readonly detachedBubbles: DetachedSpeechBubble[] = [];
@@ -312,6 +387,9 @@ export class HopperContentsManager {
     ];
 
     const mats = templates.map((t) => makeFlatMat(t.color, 0.82, 0.06));
+    for (let i = 0; i < templates.length; i++) {
+      this.rubbishTemplates.push({ geo: templates[i].geo, mat: mats[i] });
+    }
 
     for (let i = 0; i < RUBBISH_POOL_SIZE; i++) {
       const tIdx = i % templates.length;
@@ -331,6 +409,7 @@ export class HopperContentsManager {
         radius: tpl.radius,
         baseScale: 0.9 + (i % 4) * 0.08,
         age: 0,
+        templateIdx: tIdx,
       });
     }
   }
@@ -642,7 +721,8 @@ export class HopperContentsManager {
 
   public addEntity(
     entity: GrabbableEntity,
-    initialHealth?: HopperPassengerHealth
+    initialHealth?: HopperPassengerHealth,
+    taxiDestination?: TaxiDestinationId
   ): void {
     // Avoid double-adding same entity
     if (this.occupants.some((o) => o.entity.id === entity.id)) {
@@ -664,6 +744,9 @@ export class HopperContentsManager {
     const isPerson = isPersonKind(entity.kind);
     const health: HopperPassengerHealth =
       initialHealth ?? (entity.kind === 'patient' ? 'injured' : 'healthy');
+    const resolvedTaxiDest: TaxiDestinationId | undefined =
+      taxiDestination ??
+      (entity.mesh.userData?.taxiDestination as TaxiDestinationId | undefined);
 
     // Re-parent mesh into truckRig.bodyGroup while keeping it clearly visible!
     this.truckRig.bodyGroup.add(entity.mesh);
@@ -689,6 +772,10 @@ export class HopperContentsManager {
       entity,
       isPerson,
       health,
+      taxiDestination: resolvedTaxiDest,
+      underwaterTimer: 0,
+      underwaterSpeechCooldown: 0,
+      isSubmerged: false,
       state: 'riding',
       localPos: new THREE.Vector3(localX, localY, localZ),
       localVel: new THREE.Vector3((Math.random() - 0.5) * 0.5, -1.2, (Math.random() - 0.5) * 0.5),
@@ -834,13 +921,28 @@ export class HopperContentsManager {
     return { injured, incapacitated, totalPeople };
   }
 
-  public attemptDropOff(
-    jobKind: 'school' | 'hospital',
-    truckWorldPos: THREE.Vector3,
-    truckQuat: THREE.Quaternion
-  ): DropOffResult {
-    const targetKind: GrabbableKind = jobKind === 'school' ? 'school_child' : 'patient';
+  private isMatchingJobPassenger(
+    occ: HopperOccupant,
+    jobKind: 'school' | 'hospital' | 'lifeguard' | 'taxi',
+    taxiDestination?: TaxiDestinationId
+  ): boolean {
+    if (jobKind === 'school') return occ.entity.kind === 'school_child';
+    if (jobKind === 'hospital') return occ.entity.kind === 'patient';
+    if (jobKind === 'lifeguard') return occ.entity.kind === 'swimmer';
+    return (
+      occ.entity.kind === 'taxi_passenger' &&
+      (taxiDestination === undefined ||
+        occ.taxiDestination === undefined ||
+        occ.taxiDestination === taxiDestination)
+    );
+  }
 
+  public attemptDropOff(
+    jobKind: 'school' | 'hospital' | 'lifeguard' | 'taxi',
+    truckWorldPos: THREE.Vector3,
+    truckQuat: THREE.Quaternion,
+    taxiDestination?: TaxiDestinationId
+  ): DropOffResult {
     let relevantCount = 0;
     let escapedCount = 0;
     let stuckCount = 0;
@@ -853,11 +955,10 @@ export class HopperContentsManager {
       const occ = this.occupants[i];
       if (!occ.isPerson || occ.state !== 'riding') continue;
 
-      const isRelevant = occ.entity.kind === targetKind;
+      const isRelevant = this.isMatchingJobPassenger(occ, jobKind, taxiDestination);
       // Non-relevant locals & cops also try to escape when stopped & honking;
-      // keep non-matching job passengers (e.g., kids at hospital or patients at school) aboard!
-      const isOpportunisticEscaper =
-        occ.entity.kind === 'local' || occ.entity.kind === 'police_officer';
+      // keep non-matching job passengers (e.g., kids at hospital or wrong taxi stop) aboard!
+      const isOpportunisticEscaper = isNonJobPersonKind(occ.entity.kind);
 
       if (!isRelevant && !isOpportunisticEscaper) continue;
 
@@ -1079,6 +1180,9 @@ export class HopperContentsManager {
   public getManifest(): HopperManifest {
     let kids = 0;
     let patients = 0;
+    let swimmers = 0;
+    let taxiPassengers = 0;
+    const taxiDestinations: string[] = [];
     let locals = 0;
     let cops = 0;
     let injuredCount = 0;
@@ -1096,8 +1200,14 @@ export class HopperContentsManager {
 
       if (occ.entity.kind === 'school_child') kids++;
       else if (occ.entity.kind === 'patient') patients++;
-      else if (occ.entity.kind === 'police_officer') cops++;
-      else if (occ.entity.kind === 'local') locals++;
+      else if (occ.entity.kind === 'swimmer') swimmers++;
+      else if (occ.entity.kind === 'taxi_passenger') {
+        taxiPassengers++;
+        if (occ.taxiDestination && !taxiDestinations.includes(occ.taxiDestination)) {
+          taxiDestinations.push(occ.taxiDestination);
+        }
+      } else if (occ.entity.kind === 'police_officer') cops++;
+      else if (isNonJobPersonKind(occ.entity.kind)) locals++;
 
       if (occ.health === 'injured') injuredCount++;
       else if (occ.health === 'incapacitated') incapacitatedCount++;
@@ -1106,6 +1216,9 @@ export class HopperContentsManager {
     return {
       kids,
       patients,
+      swimmers,
+      taxiPassengers,
+      taxiDestinations,
       locals,
       cops,
       injuredCount,
@@ -1113,11 +1226,16 @@ export class HopperContentsManager {
     };
   }
 
-  public hasRelevantPassengers(jobKind: 'school' | 'hospital'): boolean {
-    const targetKind: GrabbableKind = jobKind === 'school' ? 'school_child' : 'patient';
+  public hasRelevantPassengers(
+    jobKind: 'school' | 'hospital' | 'lifeguard' | 'taxi',
+    taxiDestination?: TaxiDestinationId
+  ): boolean {
     for (let i = 0; i < this.occupants.length; i++) {
       const occ = this.occupants[i];
-      if (occ.state === 'riding' && occ.entity.kind === targetKind) {
+      if (
+        occ.state === 'riding' &&
+        this.isMatchingJobPassenger(occ, jobKind, taxiDestination)
+      ) {
         return true;
       }
     }
@@ -1146,7 +1264,8 @@ export class HopperContentsManager {
     truckVel: THREE.Vector3,
     truckQuat: THREE.Quaternion,
     hopperFill: number,
-    compactedFloor: number
+    compactedFloor: number,
+    waterSurfaceY?: number | null
   ): void {
     const stepDt = clamp(dt, 0.0005, 0.05);
     this.elapsed += stepDt;
@@ -1209,8 +1328,223 @@ export class HopperContentsManager {
     // 2. Step physical rubbish pieces inside the open hopper
     this.updateRubbishPieces(stepDt, slabSurfaceY);
 
-    // 3. Step visible people & props riding / climbing out of the hopper
+    // 3. Handle ocean submersion above hopper rim (floating rubbish pollution, underwater panic & drowning)
+    this.updateOceanSubmersion(stepDt, hopperFill, waterSurfaceY);
+
+    // 4. Step visible people & props riding / climbing out of the hopper
     this.updateOccupants(stepDt, truckQuat, hopperFill, fillSurfaceY);
+
+    // 5. Bob and drift any ocean-surface floating litter pieces
+    this.updateFloatingLitter(stepDt);
+  }
+
+  private updateOceanSubmersion(
+    dt: number,
+    hopperFill: number,
+    waterSurfaceY?: number | null
+  ): void {
+    let isHopperSubmerged = false;
+    let surfaceY = 0;
+
+    if (waterSurfaceY !== undefined && waterSurfaceY !== null) {
+      this.truckRig.root.updateMatrixWorld(true);
+      this.truckRig.bodyGroup.getWorldPosition(this.tmpWorldPos);
+      const hopperRimY = this.tmpWorldPos.y + 2.45;
+      if (waterSurfaceY > hopperRimY - 0.15) {
+        isHopperSubmerged = true;
+        surfaceY = waterSurfaceY;
+      }
+    }
+
+    if (isHopperSubmerged) {
+      // 1. Loose rubbish drifts up & pollutes the ocean surface every ~0.55s
+      this.waterPollutionTimer += dt;
+      while (this.waterPollutionTimer >= WATER_POLLUTION_INTERVAL) {
+        this.waterPollutionTimer -= WATER_POLLUTION_INTERVAL;
+        const toPop = 1 + (Math.random() < 0.5 ? 1 : 0);
+        let popped = 0;
+
+        for (let i = 0; i < this.rubbishPool.length && popped < toPop; i++) {
+          const p = this.rubbishPool[i];
+          if (!p.active) continue;
+
+          p.mesh.getWorldPosition(this.tmpVecA);
+          p.active = false;
+          p.mesh.visible = false;
+
+          this.spawnFloatingLitter(
+            this.tmpVecA.x + (Math.random() - 0.5) * 0.45,
+            surfaceY,
+            this.tmpVecA.z + (Math.random() - 0.5) * 0.45,
+            p.templateIdx,
+            p.baseScale
+          );
+          this.callbacks.onWaterPolluted?.(
+            new THREE.Vector3(this.tmpVecA.x, surfaceY, this.tmpVecA.z)
+          );
+          popped++;
+        }
+
+        // If hopper still holds compacted waste even after loose pool empties, still leak floating litter!
+        if (popped === 0 && hopperFill > 5 && this.rubbishTemplates.length > 0) {
+          this.tmpVecA.set(
+            (Math.random() - 0.5) * 1.1,
+            2.35,
+            0.4 + Math.random() * 1.6
+          );
+          this.truckRig.bodyGroup.localToWorld(this.tmpVecA);
+          const tplIdx = Math.floor(Math.random() * this.rubbishTemplates.length);
+          this.spawnFloatingLitter(
+            this.tmpVecA.x,
+            surfaceY,
+            this.tmpVecA.z,
+            tplIdx,
+            0.95 + Math.random() * 0.25
+          );
+          this.callbacks.onWaterPolluted?.(
+            new THREE.Vector3(this.tmpVecA.x, surfaceY, this.tmpVecA.z)
+          );
+        }
+      }
+
+      // 2. Conscious passengers panic underwater with garbled bubbles & eventually drown at 9.0s
+      for (let i = 0; i < this.occupants.length; i++) {
+        const occ = this.occupants[i];
+        if (!occ.isPerson) continue;
+        if (
+          occ.state !== 'riding' &&
+          occ.state !== 'slipping_back' &&
+          occ.state !== 'climbing_up'
+        ) {
+          occ.isSubmerged = false;
+          continue;
+        }
+        if (occ.health === 'incapacitated') {
+          occ.isSubmerged = true;
+          continue;
+        }
+
+        occ.isSubmerged = true;
+        occ.underwaterTimer += dt;
+        occ.underwaterSpeechCooldown -= dt;
+
+        const hasUnderwaterBubble =
+          occ.activeBubble !== null &&
+          QUOTES_UNDERWATER_GARBLED.includes(occ.activeBubble.text);
+
+        if (!hasUnderwaterBubble || occ.underwaterSpeechCooldown <= 0) {
+          occ.underwaterSpeechCooldown = 2.0 + Math.random() * 0.85;
+          this.triggerOccupantBubble(
+            occ,
+            pickRandom(QUOTES_UNDERWATER_GARBLED),
+            'panic',
+            true,
+            2.4
+          );
+        }
+
+        if (occ.underwaterTimer >= DROWN_DURATION_SECONDS) {
+          occ.health = 'incapacitated';
+          occ.activeBubble = null;
+          this.applyStatusVisual(occ);
+          this.callbacks.onPassengerDrowned?.(occ.entity);
+        }
+      }
+    } else {
+      this.waterPollutionTimer = Math.max(0, this.waterPollutionTimer - dt);
+      for (let i = 0; i < this.occupants.length; i++) {
+        const occ = this.occupants[i];
+        occ.isSubmerged = false;
+        if (occ.underwaterTimer > 0) {
+          occ.underwaterTimer = Math.max(0, occ.underwaterTimer - dt * 2.0);
+        }
+        occ.underwaterSpeechCooldown = 0;
+      }
+    }
+  }
+
+  private spawnFloatingLitter(
+    worldX: number,
+    waterSurfaceY: number,
+    worldZ: number,
+    templateIdx: number,
+    baseScale: number
+  ): void {
+    if (this.rubbishTemplates.length === 0) return;
+
+    // Recycle oldest floating piece when pool reaches cap
+    if (this.floatingLitter.length >= MAX_FLOATING_LITTER) {
+      const oldest = this.floatingLitter.shift();
+      if (oldest) {
+        oldest.mesh.removeFromParent();
+      }
+    }
+
+    const tpl = this.rubbishTemplates[templateIdx % this.rubbishTemplates.length];
+    const mesh = new THREE.Mesh(tpl.geo, tpl.mat);
+    mesh.position.set(worldX, waterSurfaceY + 0.04, worldZ);
+    mesh.rotation.set(
+      Math.random() * Math.PI * 2,
+      Math.random() * Math.PI * 2,
+      Math.random() * Math.PI * 2
+    );
+    mesh.scale.setScalar(baseScale);
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    this.scene.add(mesh);
+
+    const driftAngle = Math.random() * Math.PI * 2;
+    const driftSpeed = 0.65 + Math.random() * 1.15;
+
+    this.floatingLitter.push({
+      mesh,
+      vel: new THREE.Vector3(
+        Math.cos(driftAngle) * driftSpeed,
+        0,
+        Math.sin(driftAngle) * driftSpeed
+      ),
+      rotVel: new THREE.Vector3(
+        (Math.random() - 0.5) * 1.4,
+        (Math.random() - 0.5) * 1.8,
+        (Math.random() - 0.5) * 1.4
+      ),
+      waterY: waterSurfaceY,
+      phase: Math.random() * Math.PI * 2,
+      age: 0,
+      maxAge: 42 + Math.random() * 12,
+      baseScale,
+    });
+  }
+
+  private updateFloatingLitter(dt: number): void {
+    for (let i = this.floatingLitter.length - 1; i >= 0; i--) {
+      const f = this.floatingLitter[i];
+      f.age += dt;
+      if (f.age >= f.maxAge) {
+        f.mesh.removeFromParent();
+        this.floatingLitter.splice(i, 1);
+        continue;
+      }
+
+      // Gentle ocean surface drift with drag
+      const drag = Math.exp(-0.55 * dt);
+      f.vel.x *= drag;
+      f.vel.z *= drag;
+      f.mesh.position.x += (f.vel.x + Math.sin(this.elapsed * 0.7 + f.phase) * 0.14) * dt;
+      f.mesh.position.z += (f.vel.z + Math.cos(this.elapsed * 0.6 + f.phase) * 0.14) * dt;
+      f.mesh.position.y =
+        f.waterY + 0.03 + Math.sin(this.elapsed * 2.5 + f.phase) * 0.075;
+
+      f.mesh.rotation.x += f.rotVel.x * dt;
+      f.mesh.rotation.y += f.rotVel.y * dt;
+      f.mesh.rotation.z += f.rotVel.z * dt;
+
+      // Shrink away smoothly in the last 3 seconds
+      const timeLeft = f.maxAge - f.age;
+      if (timeLeft < 3.0) {
+        f.mesh.scale.setScalar(f.baseScale * clamp(timeLeft / 3.0, 0.02, 1));
+      }
+    }
   }
 
   private updateRubbishPieces(dt: number, slabSurfaceY: number): void {
@@ -1298,8 +1632,7 @@ export class HopperContentsManager {
 
     for (let i = 0; i < this.occupants.length; i++) {
       const occ = this.occupants[i];
-      const isNonJobPerson =
-        occ.entity.kind === 'local' || occ.entity.kind === 'police_officer';
+      const isNonJobPerson = isNonJobPersonKind(occ.entity.kind);
       if (!isNonJobPerson) continue;
       if (occ.state !== 'riding') continue;
       if (occ.health === 'incapacitated') continue;
@@ -1373,8 +1706,7 @@ export class HopperContentsManager {
         if (finished) {
           const escapedEntity = occ.entity;
           const exitWorldPos = occ.vaultWorldPos.clone();
-          const isNonJobPerson =
-            escapedEntity.kind === 'local' || escapedEntity.kind === 'police_officer';
+          const isNonJobPerson = isNonJobPersonKind(escapedEntity.kind);
 
           if (occ.statusHalo) {
             escapedEntity.mesh.remove(occ.statusHalo);
@@ -1516,8 +1848,8 @@ export class HopperContentsManager {
         occ.entity.mesh.quaternion.setFromEuler(this.tmpEuler);
       }
 
-      // Ongoing commentary while riding!
-      if (occ.health !== 'incapacitated') {
+      // Ongoing commentary while riding (suppressed when underwater so garbled panic bubbles take priority)!
+      if (occ.health !== 'incapacitated' && !occ.isSubmerged) {
         occ.speechTimer -= dt;
         if (occ.speechTimer <= 0 && this.globalSpeechCooldown <= 0) {
           occ.speechTimer = 4.5 + Math.random() * 4.5;
@@ -1556,6 +1888,12 @@ export class HopperContentsManager {
     }
     if (kind === 'patient') {
       return { text: pickRandom(QUOTES_RIDE_PATIENT), mood: 'panic', isPanic: true };
+    }
+    if (kind === 'swimmer') {
+      return { text: pickRandom(QUOTES_RIDE_SWIMMER), mood: 'cheer', isPanic: false };
+    }
+    if (kind === 'taxi_passenger') {
+      return { text: pickRandom(QUOTES_RIDE_TAXI), mood: 'annoyed', isPanic: false };
     }
     if (kind === 'police_officer') {
       return { text: pickRandom(QUOTES_RIDE_COP), mood: 'police', isPanic: false };
@@ -1711,6 +2049,22 @@ export class HopperContentsManager {
         this.triggerOccupantBubble(
           occ,
           pickRandom(QUOTES_ESCAPE_HEALTHY_PATIENT),
+          'cheer',
+          false,
+          2.6
+        );
+      } else if (occ.entity.kind === 'swimmer') {
+        this.triggerOccupantBubble(
+          occ,
+          pickRandom(QUOTES_ESCAPE_SWIMMER),
+          'cheer',
+          false,
+          2.6
+        );
+      } else if (occ.entity.kind === 'taxi_passenger') {
+        this.triggerOccupantBubble(
+          occ,
+          pickRandom(QUOTES_ESCAPE_TAXI),
           'cheer',
           false,
           2.6

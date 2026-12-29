@@ -28,6 +28,7 @@ export interface TrafficCallbacks {
   onPoliceSpeak?: (bubble: SpeechBubbleSource) => void;
   onOfficerDeploy?: (pos: THREE.Vector3, truckPos: THREE.Vector3) => string | void;
   onCouncilFine?: (amount: number, reason: string) => void;
+  onDriverPulledFromTruck?: (officerSpawnPos: THREE.Vector3) => void;
   onPlayerArrested?: (reason: string) => void;
   onPoliceSirenBroken?: (pos: THREE.Vector3) => void;
   onPolicePursuitEnded?: (reason: 'evaded' | 'disabled' | 'officers_binned') => void;
@@ -190,6 +191,8 @@ const POLICE_WHISKER_ANGLE = (35 * Math.PI) / 180;
 const POLICE_WHISKER_COS = Math.cos(POLICE_WHISKER_ANGLE);
 const POLICE_WHISKER_SIN = Math.sin(POLICE_WHISKER_ANGLE);
 const ARREST_PIN_DURATION = 3.5;
+const PULL_OUT_COOLDOWN = 6.0;
+const ON_FOOT_ARREST_DURATION = 1.35;
 
 const CAR_CENTER_Y = 0.72;
 const WHEEL_RADIUS = 0.34;
@@ -868,6 +871,7 @@ export class TrafficAndPoliceManager {
   private policeIdCounter = 0;
   private bubbleCounter = 0;
   private arrestCooldown = 0;
+  private onFootArrestTimer = 0;
   private globalHornCooldown = 0;
   private policeDispatchCooldown = 0;
   private evadeTimer = 0;
@@ -2603,7 +2607,8 @@ export class TrafficAndPoliceManager {
     truckPos: THREE.Vector3,
     truckVel: THREE.Vector3,
     truckSpeedKmh: number,
-    isMechOrArrested: boolean
+    isMechOrArrested: boolean,
+    isPlayerOnFoot: boolean
   ): void {
     for (let i = this.policeCars.length - 1; i >= 0; i--) {
       const cruiser = this.policeCars[i];
@@ -3037,9 +3042,9 @@ export class TrafficAndPoliceManager {
         this.tryDeployOfficer(cruiser, truckPos, false);
       }
 
-      // Police Pull-Out / Arrest check: pinned within 8.5m while truckSpeedKmh < 7.0 for 3.5s
-      // (disabled while player is in Mech mode or already arrested!)
-      if (isMechOrArrested) {
+      // Police Pull-Out check: pinned within 8.5m while truckSpeedKmh < 7.0 for 3.5s
+      // (disabled while player is on foot, in Mech mode, or already arrested!)
+      if (isMechOrArrested || isPlayerOnFoot) {
         cruiser.pinTimer = 0;
       } else if (
         !cruiser.disengaging &&
@@ -3052,11 +3057,46 @@ export class TrafficAndPoliceManager {
           for (let k = 0; k < this.policeCars.length; k++) {
             this.policeCars[k].pinTimer = 0;
           }
-          this.arrestCooldown = 8.0;
-          this.policeSpeak(cruiser, "OUT OF THE CAB! YOU'RE GOING TO JAIL!", 4.0, true);
-          this.callbacks.onPlayerArrested?.('Pulled out of cab by Police');
+          this.arrestCooldown = PULL_OUT_COOLDOWN;
+          this.policeSpeak(cruiser, 'OUT OF THE CAB! HANDS UP!', 4.0, true);
 
-          // Nudge cruiser back slightly
+          // Compute spawn position beside the cruiser facing the truck
+          const toTruckX = truckPos.x - body.position.x;
+          const toTruckZ = truckPos.z - body.position.z;
+          const sideDot = toTruckX * this.tmpRightXZ.x + toTruckZ * this.tmpRightXZ.z;
+          const sideSign = sideDot >= 0 ? 1 : -1;
+          const doorPos = this.computeDoorWorldPos(body, sideSign * 1.6);
+
+          // Deploy a pursuing Police Officer right beside the truck if none was recently deployed nearby
+          let hasRecentOfficerNearby = false;
+          for (let k = 0; k < this.policeCars.length; k++) {
+            const pc = this.policeCars[k];
+            if (pc.officerDeployCooldown > 10.0) {
+              const d = Math.hypot(
+                pc.body.position.x - truckPos.x,
+                pc.body.position.z - truckPos.z
+              );
+              if (d < 18.0) {
+                hasRecentOfficerNearby = true;
+                break;
+              }
+            }
+          }
+          if (!hasRecentOfficerNearby) {
+            cruiser.officerDeployCooldown = 20.0;
+            const officerId = this.callbacks.onOfficerDeploy?.(doorPos.clone(), truckPos.clone());
+            if (typeof officerId === 'string' && officerId.length > 0) {
+              cruiser.deployedOfficerIds.push(officerId);
+            }
+          }
+
+          if (this.callbacks.onDriverPulledFromTruck) {
+            this.callbacks.onDriverPulledFromTruck(doorPos.clone());
+          } else {
+            this.callbacks.onPlayerArrested?.('Pulled out of cab by Police');
+          }
+
+          // Nudge cruiser back slightly so player has space to run!
           const awayX = body.position.x - truckPos.x;
           const awayZ = body.position.z - truckPos.z;
           const awayLen = Math.hypot(awayX, awayZ) || 1;
@@ -3241,13 +3281,17 @@ export class TrafficAndPoliceManager {
     truckVel: THREE.Vector3,
     truckSpeedKmh: number,
     menace: number,
-    isMechOrArrested = false
+    isMechOrArrested = false,
+    isPlayerOnFoot = false
   ): void {
     const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
     this.lastTruckPos.copy(truckPos);
 
     if (this.arrestCooldown > 0) {
       this.arrestCooldown = Math.max(0, this.arrestCooldown - safeDt);
+    }
+    if (!isPlayerOnFoot && this.onFootArrestTimer > 0) {
+      this.onFootArrestTimer = Math.max(0, this.onFootArrestTimer - safeDt * 2.5);
     }
     if (this.globalHornCooldown > 0) {
       this.globalHornCooldown = Math.max(0, this.globalHornCooldown - safeDt);
@@ -3259,12 +3303,85 @@ export class TrafficAndPoliceManager {
     this.updateParkedCars(safeDt, truckPos);
     this.updateTrafficCars(safeDt, truckPos);
     this.updatePoliceDispatch(menace, truckPos);
-    this.updatePoliceCruisers(safeDt, truckPos, truckVel, truckSpeedKmh, isMechOrArrested);
+    this.updatePoliceCruisers(
+      safeDt,
+      truckPos,
+      truckVel,
+      truckSpeedKmh,
+      isMechOrArrested,
+      isPlayerOnFoot
+    );
     this.updatePoliceEvade(safeDt, truckPos);
     this.syncAllVehicleWheels();
     this.syncAllVehicleContactShadows();
     this.updateSmokePool(safeDt);
     this.updateSparkPool(safeDt);
+  }
+
+  public updateOnFootArrest(
+    dt: number,
+    playerPos: THREE.Vector3,
+    isHidden: boolean,
+    officerPositions: THREE.Vector3[]
+  ): void {
+    const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
+    if (isHidden) {
+      this.onFootArrestTimer = Math.max(0, this.onFootArrestTimer - safeDt * 1.8);
+      return;
+    }
+
+    let threatened = false;
+
+    // Check if any active pursuing Police Officer is within 2.1m of playerPos
+    const officerRangeSq = 2.1 * 2.1;
+    for (let i = 0; i < officerPositions.length; i++) {
+      const op = officerPositions[i];
+      const dx = op.x - playerPos.x;
+      const dz = op.z - playerPos.z;
+      const dy = Math.abs(op.y - playerPos.y);
+      if (dy < 2.2 && dx * dx + dz * dz <= officerRangeSq) {
+        threatened = true;
+        break;
+      }
+    }
+
+    // Or any active pursuing Police Cruiser is within 4.5m while moving slowly
+    if (!threatened) {
+      const cruiserRangeSq = 4.5 * 4.5;
+      for (let i = 0; i < this.policeCars.length; i++) {
+        const c = this.policeCars[i];
+        if (!this.isCruiserPursuing(c) || c.stunTimer > 0) continue;
+        const dx = c.body.position.x - playerPos.x;
+        const dz = c.body.position.z - playerPos.z;
+        if (dx * dx + dz * dz <= cruiserRangeSq) {
+          const speed = Math.hypot(c.body.velocity.x, c.body.velocity.z);
+          if (speed < 5.5) {
+            threatened = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (threatened) {
+      this.onFootArrestTimer += safeDt;
+      if (this.onFootArrestTimer >= ON_FOOT_ARREST_DURATION) {
+        this.onFootArrestTimer = 0;
+        for (let i = 0; i < this.policeCars.length; i++) {
+          this.policeCars[i].pinTimer = 0;
+        }
+        this.callbacks.onPlayerArrested?.('Tackled & Arrested on foot!');
+      }
+    } else {
+      this.onFootArrestTimer = Math.max(0, this.onFootArrestTimer - safeDt * 1.8);
+    }
+  }
+
+  public resetArrestTimers(): void {
+    this.onFootArrestTimer = 0;
+    for (let i = 0; i < this.policeCars.length; i++) {
+      this.policeCars[i].pinTimer = 0;
+    }
   }
 
   public getArrestProgress(): number {
@@ -3275,7 +3392,9 @@ export class TrafficAndPoliceManager {
         maxPin = c.pinTimer;
       }
     }
-    return THREE.MathUtils.clamp(maxPin / ARREST_PIN_DURATION, 0, 1);
+    const cruiserPinRatio = maxPin / ARREST_PIN_DURATION;
+    const onFootRatio = this.onFootArrestTimer / ON_FOOT_ARREST_DURATION;
+    return THREE.MathUtils.clamp(Math.max(cruiserPinRatio, onFootRatio), 0, 1);
   }
 
   public clearPolice(): void {
@@ -3284,6 +3403,7 @@ export class TrafficAndPoliceManager {
     }
     this.hadActivePursuit = false;
     this.evadeTimer = 0;
+    this.onFootArrestTimer = 0;
     this.arrestCooldown = 4.0;
   }
 

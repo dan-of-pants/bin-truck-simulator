@@ -21,6 +21,7 @@ export interface OnFootTelemetry {
   maxHp: number;
   isHidden: boolean;
   isCrouching: boolean;
+  isSwimming: boolean;
   canEnterTruck: boolean;
   inServoZone: boolean;
 }
@@ -63,9 +64,11 @@ const PLAYER_HALF_HEIGHT = 0.84;
 const WALK_SPEED = 5.5;
 const SPRINT_SPEED = 9.2;
 const CROUCH_SPEED = 3.0;
+const SWIM_SPEED = 4.4;
+const SWIM_SPRINT_SPEED = 5.8;
+const WADE_SPEED_MULT = 0.78;
 const JUMP_VELOCITY = 7.6;
 const COYOTE_TIME = 0.12;
-const POND_SPEED_MULT = 0.64;
 
 const PUNCH_DURATION = 0.34;
 const PUNCH_COOLDOWN = 0.42;
@@ -405,8 +408,10 @@ export class OnFootPlayerController {
 
   private yaw = 0;
   private walkPhase = 0;
+  private swimPhase = 0;
   private crouchBlend = 0;
   private isCrouching = false;
+  private swimming = false;
   private isHidden = false;
   private contactGroundTimer = 0;
   private coyoteTimer = 0;
@@ -674,8 +679,10 @@ export class OnFootPlayerController {
     this.timeSinceCamInput = 0;
     this.isRecenteringCam = false;
     this.walkPhase = 0;
+    this.swimPhase = 0;
     this.crouchBlend = 0;
     this.isCrouching = false;
+    this.swimming = false;
     this.contactGroundTimer = 0.12;
     this.coyoteTimer = COYOTE_TIME;
     this.jumpLockTimer = 0;
@@ -727,8 +734,10 @@ export class OnFootPlayerController {
     this.isDraggingCamera = false;
     this.activePointerId = null;
     this.walkPhase = 0;
+    this.swimPhase = 0;
     this.crouchBlend = 0;
     this.isCrouching = false;
+    this.swimming = false;
     this.isHidden = false;
     this.contactGroundTimer = 0.12;
     this.coyoteTimer = COYOTE_TIME;
@@ -767,6 +776,7 @@ export class OnFootPlayerController {
   public exitOnFoot(): void {
     this.active = false;
     this.isCrouching = false;
+    this.swimming = false;
     this.isHidden = false;
     this.isDraggingCamera = false;
     this.activePointerId = null;
@@ -831,6 +841,10 @@ export class OnFootPlayerController {
 
   public isActive(): boolean {
     return this.active;
+  }
+
+  public isSwimming(): boolean {
+    return this.active && this.swimming;
   }
 
   public getWorldPosition(): THREE.Vector3 {
@@ -905,6 +919,7 @@ export class OnFootPlayerController {
         maxHp: this.maxHp,
         isHidden: false,
         isCrouching: false,
+        isSwimming: false,
         canEnterTruck: false,
         inServoZone: false,
       };
@@ -950,6 +965,15 @@ export class OnFootPlayerController {
       }
     }
 
+    // --- Water Depth, Shallow Wading & Surface Swimming Check ---
+    const water = this.layout.getWaterDepthAt?.(this.body.position.x, this.body.position.z);
+    const inWater = water ? water.inWater : isInPond;
+    const isSurfaceSwimming = Boolean(water && water.inWater && water.depth > 0.85);
+    const isShallowWading = water
+      ? water.inWater && water.depth > 0.25 && water.depth <= 0.85
+      : isInPond;
+    this.swimming = isSurfaceSwimming;
+
     // --- Grounded & Coyote-Time Check ---
     if (this.contactGroundTimer > 0) {
       this.contactGroundTimer = Math.max(0, this.contactGroundTimer - safeDt);
@@ -957,16 +981,22 @@ export class OnFootPlayerController {
     if (this.jumpLockTimer > 0) {
       this.jumpLockTimer = Math.max(0, this.jumpLockTimer - safeDt);
     }
+    const effectiveFloorY = water ? water.floorY : 0;
     const nearFloor =
-      this.body.position.y <= PLAYER_HALF_HEIGHT + 0.16 && Math.abs(this.body.velocity.y) < 1.25;
-    const isGrounded = this.jumpLockTimer <= 0 && (this.contactGroundTimer > 0 || nearFloor);
+      !this.swimming &&
+      this.body.position.y <= effectiveFloorY + PLAYER_HALF_HEIGHT + 0.16 &&
+      Math.abs(this.body.velocity.y) < 1.25;
+    const isGrounded =
+      !this.swimming && this.jumpLockTimer <= 0 && (this.contactGroundTimer > 0 || nearFloor);
 
     const feetY = this.body.position.y - PLAYER_HALF_HEIGHT;
     if (isGrounded) {
-      if (!this.wasGrounded && !isInPond) {
+      if (!this.wasGrounded && !inWater) {
         this.spawnBurstDust(this.body.position.x, feetY + 0.05, this.body.position.z, 4, 1.5);
       }
       this.coyoteTimer = COYOTE_TIME;
+    } else if (this.swimming) {
+      this.coyoteTimer = 0;
     } else if (this.coyoteTimer > 0) {
       this.coyoteTimer = Math.max(0, this.coyoteTimer - safeDt);
     }
@@ -974,9 +1004,10 @@ export class OnFootPlayerController {
 
     // --- Crouch & Sprint State ---
     this.isCrouching =
-      this.keysDown.has('KeyC') ||
-      this.keysDown.has('ControlLeft') ||
-      this.keysDown.has('ControlRight');
+      !this.swimming &&
+      (this.keysDown.has('KeyC') ||
+        this.keysDown.has('ControlLeft') ||
+        this.keysDown.has('ControlRight'));
 
     const wantsSprint =
       !this.isCrouching &&
@@ -1003,17 +1034,31 @@ export class OnFootPlayerController {
       this.tmpMoveDir.set(0, 0, 0);
     }
 
-    const baseMaxSpeed = this.isCrouching
-      ? CROUCH_SPEED
-      : wantsSprint
-        ? SPRINT_SPEED
-        : WALK_SPEED;
-    const targetSpeed = baseMaxSpeed * (isInPond ? POND_SPEED_MULT : 1.0) * moveMag;
+    let targetSpeed: number;
+    if (this.swimming) {
+      const swimBaseSpeed = wantsSprint ? SWIM_SPRINT_SPEED : SWIM_SPEED;
+      targetSpeed = swimBaseSpeed * moveMag;
+    } else {
+      const baseMaxSpeed = this.isCrouching
+        ? CROUCH_SPEED
+        : wantsSprint
+          ? SPRINT_SPEED
+          : WALK_SPEED;
+      targetSpeed = baseMaxSpeed * (isShallowWading ? WADE_SPEED_MULT : 1.0) * moveMag;
+    }
 
     const targetVx = this.tmpMoveDir.x * targetSpeed;
     const targetVz = this.tmpMoveDir.z * targetSpeed;
 
-    const accelLambda = isGrounded ? (moveMag > 0.04 ? 14.5 : 12.5) : 4.5;
+    const accelLambda = this.swimming
+      ? moveMag > 0.04
+        ? 6.8
+        : 4.4
+      : isGrounded
+        ? moveMag > 0.04
+          ? 14.5
+          : 12.5
+        : 4.5;
     const velBlend = 1 - Math.exp(-accelLambda * safeDt);
     this.body.velocity.x += (targetVx - this.body.velocity.x) * velBlend;
     this.body.velocity.z += (targetVz - this.body.velocity.z) * velBlend;
@@ -1029,15 +1074,32 @@ export class OnFootPlayerController {
       }
     }
 
-    // --- Jumping (Space / armActionPressed, with 0.12s coyote-time) ---
-    const jumpAllowed = !suppressJumpForInteract || this.keysDown.has('Space');
+    // --- Buoyant Surface Floating (head & shoulders stay cleanly above water — cannot dive!) ---
+    if (this.swimming && water) {
+      const waveBob = Math.sin(this.elapsedTime * 2.8) * 0.045;
+      const targetY = water.surfaceY - 0.15 + waveBob;
+      const yError = targetY - this.body.position.y;
+      const floatAlpha = 1 - Math.exp(-8.5 * safeDt);
+      this.body.position.y += yError * floatAlpha;
+      // Damp vertical velocity and apply gentle upward counter-gravity so cannon-es step doesn't pull swimmer under
+      this.body.velocity.y =
+        this.body.velocity.y * Math.exp(-9.5 * safeDt) + yError * 5.2 + 14.5 * safeDt * 0.55;
+      const minSwimY = water.surfaceY - 0.28;
+      if (this.body.position.y < minSwimY) {
+        this.body.position.y = minSwimY;
+        if (this.body.velocity.y < 0) this.body.velocity.y = 0;
+      }
+    }
+
+    // --- Jumping (Space / armActionPressed, with 0.12s coyote-time; disabled while surface swimming) ---
+    const jumpAllowed = !this.swimming && (!suppressJumpForInteract || this.keysDown.has('Space'));
     if (input.armActionPressed && jumpAllowed && this.coyoteTimer > 0) {
       this.body.velocity.y = JUMP_VELOCITY;
       this.coyoteTimer = 0;
       this.contactGroundTimer = 0;
       this.jumpLockTimer = 0.12;
       this.wasGrounded = false;
-      if (!isInPond) {
+      if (!inWater) {
         this.spawnBurstDust(this.body.position.x, feetY + 0.05, this.body.position.z, 4, 1.85);
       }
     }
@@ -1064,10 +1126,13 @@ export class OnFootPlayerController {
       if (this.body.velocity.z < 0) this.body.velocity.z = 0;
     }
 
-    // Safety floor recovery if ever pushed below ground
-    if (this.body.position.y < PLAYER_HALF_HEIGHT - 0.15) {
-      this.body.position.y = PLAYER_HALF_HEIGHT;
-      if (this.body.velocity.y < 0) this.body.velocity.y = 0;
+    // Safety floor recovery relative to effective ground/seabed height (skipped while floating on surface)
+    if (!this.swimming) {
+      const minSafeY = effectiveFloorY + PLAYER_HALF_HEIGHT - 0.15;
+      if (this.body.position.y < minSafeY) {
+        this.body.position.y = effectiveFloorY + PLAYER_HALF_HEIGHT;
+        if (this.body.velocity.y < 0) this.body.velocity.y = 0;
+      }
     }
 
     // --- Facing Yaw & Gentle Camera Trail ---
@@ -1102,10 +1167,11 @@ export class OnFootPlayerController {
     this.rig.root.rotation.set(0, this.yaw, 0);
 
     const actualSpeed = Math.hypot(this.body.velocity.x, this.body.velocity.z);
-    const isActivelySprinting = wantsSprint && !this.isCrouching && actualSpeed > WALK_SPEED + 0.5;
+    const isActivelySprinting =
+      !this.swimming && wantsSprint && !this.isCrouching && actualSpeed > WALK_SPEED + 0.5;
 
     // Sprint footstep dust puffs behind alternating boots
-    if (isGrounded && !isInPond && isActivelySprinting) {
+    if (isGrounded && !inWater && isActivelySprinting) {
       this.sprintDustTimer -= safeDt;
       if (this.sprintDustTimer <= 0) {
         this.sprintDustTimer = 0.095;
@@ -1132,7 +1198,15 @@ export class OnFootPlayerController {
       this.sprintDustTimer = 0;
     }
 
-    this.updateCharacterAnimation(safeDt, actualSpeed, isGrounded, isInPond, isActivelySprinting);
+    this.updateCharacterAnimation(
+      safeDt,
+      actualSpeed,
+      isGrounded,
+      isShallowWading,
+      isActivelySprinting,
+      this.swimming,
+      wantsSprint,
+    );
     this.updateHurtFeedback();
 
     // --- Smooth Over-the-Shoulder Camera ---
@@ -1154,6 +1228,7 @@ export class OnFootPlayerController {
       maxHp: this.maxHp,
       isHidden: this.isHidden,
       isCrouching: this.isCrouching,
+      isSwimming: this.swimming,
       canEnterTruck,
       inServoZone,
     };
@@ -1367,11 +1442,13 @@ export class OnFootPlayerController {
     dt: number,
     actualSpeed: number,
     isGrounded: boolean,
-    isInPond: boolean,
+    isWading: boolean,
     isSprinting: boolean,
+    isSwimming: boolean,
+    wantsSprint: boolean,
   ): void {
     // Smooth crouch squat (keeps feet planted via stancePivot at y = -PLAYER_HALF_HEIGHT)
-    const targetCrouch = this.isCrouching ? 1 : 0;
+    const targetCrouch = !isSwimming && this.isCrouching ? 1 : 0;
     this.crouchBlend += (targetCrouch - this.crouchBlend) * (1 - Math.exp(-14.0 * dt));
 
     const scaleY = THREE.MathUtils.lerp(1.0, 0.72, this.crouchBlend);
@@ -1381,7 +1458,121 @@ export class OnFootPlayerController {
     // Legs ONLY swing when actually moving (actualSpeed > 0.25); standing still keeps legs cleanly at 0!
     const isMoving = actualSpeed > 0.25;
 
-    if (!isGrounded) {
+    if (isSwimming) {
+      const swimAlpha = 1 - Math.exp(-10.5 * dt);
+      if (isMoving) {
+        // Freestyle swim stroke: forward-tilted torso, alternating windmill arm strokes & flutter leg kicks
+        const strokeFreq = wantsSprint || actualSpeed > SWIM_SPEED + 0.35 ? 10.5 : 7.8;
+        this.swimPhase += dt * strokeFreq;
+
+        this.rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(
+          this.rig.torsoGroup.rotation.x,
+          0.65,
+          swimAlpha,
+        );
+        this.rig.torsoGroup.rotation.z = THREE.MathUtils.lerp(
+          this.rig.torsoGroup.rotation.z,
+          Math.sin(this.swimPhase) * 0.14,
+          swimAlpha,
+        );
+        this.rig.torsoGroup.position.y = 0.6 + Math.sin(this.swimPhase * 2.0) * 0.025;
+
+        // Freestyle alternating overhead arm strokes (negative X rotates forward & overhead in +Z facing rig)
+        this.rig.leftArmPivot.rotation.x = -this.swimPhase;
+        this.rig.rightArmPivot.rotation.x = -this.swimPhase + Math.PI;
+        this.rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(
+          this.rig.leftArmPivot.rotation.z,
+          0.26,
+          swimAlpha,
+        );
+        this.rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(
+          this.rig.rightArmPivot.rotation.z,
+          -0.26,
+          swimAlpha,
+        );
+
+        // Rapid flutter leg kicks trailing behind
+        const kick = Math.sin(this.swimPhase * 2.4) * 0.42;
+        this.rig.leftLegPivot.rotation.x = THREE.MathUtils.lerp(
+          this.rig.leftLegPivot.rotation.x,
+          0.55 + kick,
+          swimAlpha,
+        );
+        this.rig.rightLegPivot.rotation.x = THREE.MathUtils.lerp(
+          this.rig.rightLegPivot.rotation.x,
+          0.55 - kick,
+          swimAlpha,
+        );
+
+        // Keep head pitched up slightly so eyes stay clearly above the water surface
+        this.rig.headGroup.rotation.x = THREE.MathUtils.lerp(
+          this.rig.headGroup.rotation.x,
+          -0.42,
+          swimAlpha,
+        );
+        this.rig.headGroup.rotation.y = THREE.MathUtils.lerp(
+          this.rig.headGroup.rotation.y,
+          Math.sin(this.swimPhase) * 0.12,
+          swimAlpha,
+        );
+      } else {
+        // Gentle treading water while stationary
+        this.swimPhase += dt * 3.8;
+        this.rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(
+          this.rig.torsoGroup.rotation.x,
+          0.16,
+          swimAlpha,
+        );
+        this.rig.torsoGroup.rotation.z = THREE.MathUtils.lerp(
+          this.rig.torsoGroup.rotation.z,
+          0,
+          swimAlpha,
+        );
+        this.rig.torsoGroup.position.y = 0.6 + Math.sin(this.elapsedTime * 2.8) * 0.03;
+
+        // Sculling arms out to the sides
+        this.rig.leftArmPivot.rotation.x = THREE.MathUtils.lerp(
+          this.rig.leftArmPivot.rotation.x,
+          -0.38 + Math.sin(this.swimPhase) * 0.28,
+          swimAlpha,
+        );
+        this.rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(
+          this.rig.rightArmPivot.rotation.x,
+          -0.38 - Math.sin(this.swimPhase) * 0.28,
+          swimAlpha,
+        );
+        this.rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(
+          this.rig.leftArmPivot.rotation.z,
+          0.58 + Math.cos(this.swimPhase) * 0.22,
+          swimAlpha,
+        );
+        this.rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(
+          this.rig.rightArmPivot.rotation.z,
+          -0.58 - Math.cos(this.swimPhase) * 0.22,
+          swimAlpha,
+        );
+
+        // Gentle treading leg kicks
+        const treadKick = Math.sin(this.swimPhase * 1.4) * 0.34;
+        this.rig.leftLegPivot.rotation.x = THREE.MathUtils.lerp(
+          this.rig.leftLegPivot.rotation.x,
+          treadKick,
+          swimAlpha,
+        );
+        this.rig.rightLegPivot.rotation.x = THREE.MathUtils.lerp(
+          this.rig.rightLegPivot.rotation.x,
+          -treadKick,
+          swimAlpha,
+        );
+
+        this.rig.headGroup.rotation.x = THREE.MathUtils.lerp(
+          this.rig.headGroup.rotation.x,
+          -0.08,
+          swimAlpha,
+        );
+        this.rig.headGroup.rotation.y = Math.sin(this.elapsedTime * 1.1) * 0.14;
+      }
+    } else if (!isGrounded) {
       // Responsive airborne pose: hero leap while rising, landing brace while descending
       const airAlpha = 1 - Math.exp(-13.5 * dt);
       const isRising = this.body.velocity.y > 0.5;
@@ -1420,10 +1611,20 @@ export class OnFootPlayerController {
         isRising ? 0.14 : 0.06,
         airAlpha,
       );
+      this.rig.torsoGroup.rotation.z = THREE.MathUtils.lerp(
+        this.rig.torsoGroup.rotation.z,
+        0,
+        airAlpha,
+      );
+      this.rig.headGroup.rotation.x = THREE.MathUtils.lerp(
+        this.rig.headGroup.rotation.x,
+        0,
+        airAlpha,
+      );
       this.rig.torsoGroup.position.y = 0.6;
     } else if (isMoving) {
       const speedNorm = THREE.MathUtils.clamp(actualSpeed / SPRINT_SPEED, 0.15, 1.0);
-      const baseFreq = isInPond ? 5.8 : isSprinting ? 8.6 : 7.2;
+      const baseFreq = isWading ? 5.8 : isSprinting ? 8.6 : 7.2;
       const strideFreq = baseFreq + speedNorm * (isSprinting ? 8.0 : 6.0);
       this.walkPhase += dt * strideFreq;
 
@@ -1449,12 +1650,23 @@ export class OnFootPlayerController {
         : isSprinting
           ? 0.22 + speedNorm * 0.06
           : 0.06 + speedNorm * 0.09;
+      const moveAlpha = 1 - Math.exp(-13.0 * dt);
       this.rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(
         this.rig.torsoGroup.rotation.x,
         forwardLean,
-        1 - Math.exp(-13.0 * dt),
+        moveAlpha,
+      );
+      this.rig.torsoGroup.rotation.z = THREE.MathUtils.lerp(
+        this.rig.torsoGroup.rotation.z,
+        0,
+        moveAlpha,
       );
       this.rig.torsoGroup.position.y = 0.6 + bob;
+      this.rig.headGroup.rotation.x = THREE.MathUtils.lerp(
+        this.rig.headGroup.rotation.x,
+        0,
+        moveAlpha,
+      );
       this.rig.headGroup.rotation.y = THREE.MathUtils.lerp(
         this.rig.headGroup.rotation.y,
         0,
@@ -1494,7 +1706,17 @@ export class OnFootPlayerController {
         idleLean,
         idleAlpha,
       );
+      this.rig.torsoGroup.rotation.z = THREE.MathUtils.lerp(
+        this.rig.torsoGroup.rotation.z,
+        0,
+        idleAlpha,
+      );
       this.rig.torsoGroup.position.y = 0.6 + Math.sin(this.elapsedTime * 2.4) * 0.008;
+      this.rig.headGroup.rotation.x = THREE.MathUtils.lerp(
+        this.rig.headGroup.rotation.x,
+        0,
+        idleAlpha,
+      );
       this.rig.headGroup.rotation.y = Math.sin(this.elapsedTime * 1.1) * 0.14;
     }
 

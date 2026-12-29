@@ -54,6 +54,20 @@ export const UPGRADE_CATALOG: readonly UpgradeDefinition[] = [
       'Expanded hydraulic bin bay — Lv1 1.35×, Lv2 1.75×, Lv3 2.25× capacity so you haul way more bins per Tip run!',
   },
   {
+    id: 'compactorTier',
+    name: 'Super Compactor',
+    icon: '🕳️',
+    maxLevel: 3,
+    costs: [160, 360, 700],
+    levelLabels: [
+      'Hydraulic Press',
+      'Super-Crusher',
+      'Singularity Compactor (Black Hole Risk!)',
+    ],
+    description:
+      'Packs rubbish way denser so you haul more before visiting the Tip. Lv 3 compresses matter so hard repeated compactions can spawn a miniature Black Hole!',
+  },
+  {
     id: 'armTier',
     name: 'Hydraulic Grabber Arm',
     icon: '🦾',
@@ -76,6 +90,16 @@ export const UPGRADE_CATALOG: readonly UpgradeDefinition[] = [
     levelLabels: ['Bigger Nitro Tank & Fast Recharge', 'Supercharged Boost Top Speed'],
     description:
       'Bigger Nitro tank, faster recharge & higher boost top speed for outrageous suburban getaway drifts!',
+  },
+  {
+    id: 'amphibiousUnlocked',
+    name: 'Amphibious Submersible Mode',
+    icon: '🤿',
+    maxLevel: 1,
+    costs: [480],
+    levelLabels: ['Deep-Sea Submersible Bin Truck'],
+    description:
+      'Waterproofs your truck to drive along the ocean seabed & lakes! Note: cannot exit cab while >50% underwater.',
   },
   {
     id: 'mechUnlocked',
@@ -121,8 +145,10 @@ export const UPGRADE_CATALOG: readonly UpgradeDefinition[] = [
 
 export const DEFAULT_UPGRADES: UpgradeLevels = {
   hopperCapacity: 0,
+  compactorTier: 0,
   armTier: 0,
   turboTier: 0,
+  amphibiousUnlocked: 0,
   mechUnlocked: 0,
   mechJetpackUnlocked: 0,
   radioDropUnlocked: 0,
@@ -203,6 +229,17 @@ function sanitizeSaveData(raw: unknown): SaveProgressData {
   };
 }
 
+export function hasExistingSave(): boolean {
+  if (typeof localStorage === 'undefined') {
+    return false;
+  }
+  try {
+    return localStorage.getItem(SAVE_STORAGE_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
 export function loadProgress(): SaveProgressData {
   if (typeof localStorage === 'undefined') {
     return createFreshSave();
@@ -241,6 +278,10 @@ export function resetSavedProgress(): SaveProgressData {
     }
   }
   return createFreshSave();
+}
+
+export function deleteSavedProgress(): SaveProgressData {
+  return resetSavedProgress();
 }
 
 export function computeShiftPayout(

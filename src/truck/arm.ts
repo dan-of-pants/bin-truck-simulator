@@ -18,6 +18,7 @@ export interface ArmCallbacks {
   onYeet?: (entity: GrabbableEntity, launchSpeed: number) => void;
   onCompact?: (reducedFill: number, hadNonBinItem: boolean) => void;
   onCompactorMaxed?: () => void;
+  onBlackHoleFormed?: () => void;
   onHopperFull?: () => void;
   onTruckBounce?: (strength: number) => void;
   onSpawnCompactorParticles?: (worldPos: THREE.Vector3, count: number) => void;
@@ -45,6 +46,8 @@ const MAX_VERTICAL_REACH = 3.0;
 const RETICLE_Y = 0.06;
 
 const HOPPER_CAPACITY_MULTIPLIERS = [1.0, 1.35, 1.75, 2.25] as const;
+const COMPACTED_FLOOR_FRACTIONS = [0.48, 0.34, 0.22, 0.14] as const;
+const COMPACTOR_SQUISH_BY_TIER = [32, 42, 52, 64] as const;
 const ARM_REACH_RADII = [2.6, 3.6, 4.7, 6.4] as const;
 const RETICLE_X_OFFSETS = [3.2, 3.6, 4.1, 4.8] as const;
 const ARM_CYCLE_SPEED_MULTS = [1.0, 1.18, 1.35, 1.55] as const;
@@ -162,6 +165,7 @@ export class HydraulicArmSystem {
 
   // Upgrade levels & derived parameters
   private armTier = 0;
+  private compactorTier = 0;
   private hopperCapacityMultiplier = 1.0;
   private reachScanRadius: number = BASE_REACH_SCAN_RADIUS;
   private cycleSpeedMultiplier = 1.0;
@@ -204,6 +208,7 @@ export class HydraulicArmSystem {
   // Hopper & compactor state
   private hopperFill = 0;
   private compactedFloor = 0;
+  private compactedDensity = 0;
   private visualHopperFill = 0;
   private nonBinItemsInHopper = 0;
   private isCompacting = false;
@@ -790,6 +795,7 @@ export class HydraulicArmSystem {
   public applyUpgrades(upgrades: UpgradeLevels): void {
     const capTier = clamp(Math.floor(upgrades.hopperCapacity), 0, 3);
     const armTier = clamp(Math.floor(upgrades.armTier), 0, 3);
+    this.compactorTier = clamp(Math.floor(upgrades.compactorTier ?? 0), 0, 3);
 
     this.hopperCapacityMultiplier = HOPPER_CAPACITY_MULTIPLIERS[capTier];
     this.armTier = armTier;
@@ -822,6 +828,7 @@ export class HydraulicArmSystem {
   public clearHopperFill(): void {
     this.hopperFill = 0;
     this.compactedFloor = 0;
+    this.compactedDensity = 0;
     this.visualHopperFill = 0;
     this.nonBinItemsInHopper = 0;
     if (this.isCompacting) {
@@ -952,6 +959,7 @@ export class HydraulicArmSystem {
       targetedEntity: this.targetedEntity,
       hopperFill: this.hopperFill,
       compactedFloor: this.compactedFloor,
+      compactedDensity: this.compactedDensity,
       isFullyCompacted: this.hopperFill > 5 && this.hopperFill - this.compactedFloor < 2,
       isCompacting: this.isCompacting,
       reticleWorldPos: this.reticleWorldPos.clone(),
@@ -967,6 +975,7 @@ export class HydraulicArmSystem {
     const nonBinCount = this.nonBinItemsInHopper;
     this.hopperFill = 0;
     this.compactedFloor = 0;
+    this.compactedDensity = 0;
     this.nonBinItemsInHopper = 0;
     if (this.isCompacting) {
       this.compactStartFill = 0;
@@ -1399,7 +1408,11 @@ export class HydraulicArmSystem {
     const added = Math.max(0, fillAdded) / this.hopperCapacityMultiplier;
     const wasFull = this.hopperFill >= 100;
     this.hopperFill = clamp(this.hopperFill + added, 0, 100);
-    this.compactedFloor = clamp(this.compactedFloor + added * 0.48, 0, 100);
+    this.compactedFloor = clamp(
+      this.compactedFloor + added * COMPACTED_FLOOR_FRACTIONS[this.compactorTier],
+      0,
+      100,
+    );
     entity.isEmptied = true;
 
     this.hopperContents?.addRubbishVisuals(9);
@@ -1434,7 +1447,11 @@ export class HydraulicArmSystem {
     const added = Math.max(0, entity.hopperFillValue) / this.hopperCapacityMultiplier;
     const wasFull = this.hopperFill >= 100;
     this.hopperFill = clamp(this.hopperFill + added, 0, 100);
-    this.compactedFloor = clamp(this.compactedFloor + added * 0.48, 0, 100);
+    this.compactedFloor = clamp(
+      this.compactedFloor + added * COMPACTED_FLOOR_FRACTIONS[this.compactorTier],
+      0,
+      100,
+    );
     this.nonBinItemsInHopper += 1;
 
     this.heldEntity = null;
@@ -1597,7 +1614,11 @@ export class HydraulicArmSystem {
         entity.kind === 'local' ||
         entity.kind === 'police_officer' ||
         entity.kind === 'school_child' ||
-        entity.kind === 'patient'
+        entity.kind === 'patient' ||
+        entity.kind === 'swimmer' ||
+        entity.kind === 'taxi_passenger' ||
+        entity.kind === 'sunbather' ||
+        entity.kind === 'cyclist'
           ? COLLISION_GROUPS.LOCAL
           : COLLISION_GROUPS.PROP;
       entity.body.collisionFilterMask =
@@ -1964,7 +1985,13 @@ export class HydraulicArmSystem {
     const manifest = this.hopperContents?.getManifest();
     const hasPeopleInHopper =
       manifest !== undefined &&
-      manifest.kids + manifest.patients + manifest.locals + manifest.cops > 0;
+      manifest.kids +
+        manifest.patients +
+        manifest.swimmers +
+        manifest.taxiPassengers +
+        manifest.locals +
+        manifest.cops >
+        0;
 
     if (compressible < 1.5 && this.nonBinItemsInHopper === 0 && !hasPeopleInHopper) {
       // Already compacted down to solid dense waste — brief strained shudder only!
@@ -1985,7 +2012,10 @@ export class HydraulicArmSystem {
     this.compactTime = 0;
     this.hasFiredCompactCrunch = false;
     this.compactStartFill = this.hopperFill;
-    this.compactReducedAmount = Math.min(compressible, 32);
+    this.compactReducedAmount = Math.min(
+      compressible,
+      COMPACTOR_SQUISH_BY_TIER[this.compactorTier],
+    );
     this.compactTargetFill = Math.max(
       this.compactedFloor,
       this.hopperFill - this.compactReducedAmount,
@@ -2068,6 +2098,20 @@ export class HydraulicArmSystem {
       this.callbacks.onCompact?.(this.compactReducedAmount, hadNonBinItem);
       this.callbacks.onTruckBounce?.(1.1);
       this.callbacks.onSpawnCompactorParticles?.(hopperWorldPos, 10);
+
+      // Accumulate compacted waste density on real compaction steps of meaningfully filled hoppers
+      if (this.compactReducedAmount > 4 || this.compactStartFill >= 35) {
+        const densityGain = Math.min(
+          28,
+          this.compactReducedAmount * 0.65 + this.hopperFill * 0.14,
+        );
+        this.compactedDensity += densityGain;
+
+        if (this.compactorTier >= 3 && this.compactedDensity >= 100) {
+          this.compactedDensity = 0;
+          this.callbacks.onBlackHoleFormed?.();
+        }
+      }
     }
 
     if (t >= 1) {

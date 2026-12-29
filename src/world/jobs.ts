@@ -3,8 +3,11 @@ import * as CANNON from 'cannon-es';
 import {
   COLLISION_GROUPS,
   type GrabbableEntity,
+  type HousePlot,
   type SpeechBubbleSource,
   type SuburbLayout,
+  type TaxiDestinationId,
+  type TaxiZoneInfo,
 } from '../types';
 
 export interface SideJobsCallbacks {
@@ -12,8 +15,17 @@ export interface SideJobsCallbacks {
   onPassengerPickedUp?: (entity: GrabbableEntity) => void;
 }
 
-type PassengerState = 'waiting' | 'grabbed' | 'tumbled' | 'hoppered';
+type PassengerKind = 'school_child' | 'patient' | 'swimmer' | 'taxi_passenger';
+type PassengerState =
+  | 'waiting'
+  | 'grabbed'
+  | 'tumbled'
+  | 'hoppered'
+  | 'going_home'
+  | 'went_home'
+  | 'homeless_angry';
 type PatientVariant = 'bandaged' | 'queasy';
+type TaxiOutfitVariant = 'hawaiian' | 'resort' | 'gym';
 
 interface KidStyle {
   name: string;
@@ -35,6 +47,26 @@ interface PatientStyle {
   hairColor: number;
 }
 
+interface SwimmerStyle {
+  name: string;
+  rashieColor: number;
+  shortsColor: number;
+  skinColor: number;
+  hairColor: number;
+  goggleColor: number;
+}
+
+interface TaxiStyle {
+  name: string;
+  variant: TaxiOutfitVariant;
+  topColor: number;
+  accentColor: number;
+  bottomColor: number;
+  skinColor: number;
+  hairColor: number;
+  hatColor: number | null;
+}
+
 interface PassengerRig {
   root: THREE.Group;
   bodyPivot: THREE.Group;
@@ -44,6 +76,7 @@ interface PassengerRig {
   leftLegPivot: THREE.Group;
   rightLegPivot: THREE.Group;
   beaconGroup: THREE.Group;
+  splashRing?: THREE.Mesh;
 }
 
 interface SpawnSpot {
@@ -56,8 +89,10 @@ interface SpawnSpot {
 
 interface PassengerAgent {
   id: string;
-  kind: 'school_child' | 'patient';
+  kind: PassengerKind;
   variant?: PatientVariant;
+  taxiDestId?: TaxiDestinationId;
+  taxiDestLabel?: string;
   entity: GrabbableEntity;
   rig: PassengerRig;
   spot: SpawnSpot;
@@ -66,6 +101,7 @@ interface PassengerAgent {
   animTime: number;
   speechCooldown: number;
   tumbleTimer: number;
+  walkHomeTimer: number;
   activeBubble: SpeechBubbleSource | null;
 }
 
@@ -85,6 +121,8 @@ const PASSENGER_COLLISION_MASK =
 
 const TARGET_WAITING_KIDS = 3;
 const TARGET_WAITING_PATIENTS = 2;
+const TARGET_WAITING_SWIMMERS = 3;
+const TARGET_WAITING_TAXIS = 3;
 const RESPAWN_DELAY_SEC = 10.0;
 
 const KID_STYLES: KidStyle[] = [
@@ -213,6 +251,159 @@ const PATIENT_HOPPER_QUOTES = [
   'HURRY! TO THE HOSPITAL!',
   'TURN ON THE SIRENS!!',
   'THIS AMBULANCE IS VERY BUMPY!',
+];
+
+const SWIMMER_STYLES: SwimmerStyle[] = [
+  {
+    name: 'Splashy Steve (Swimmer)',
+    rashieColor: 0xff5a1f,
+    shortsColor: 0x0ea5e9,
+    skinColor: 0xf4c29f,
+    hairColor: 0x5c3a21,
+    goggleColor: 0xfacc15,
+  },
+  {
+    name: 'Wavy Wendy (Swimmer)',
+    rashieColor: 0xec4899,
+    shortsColor: 0x14b8a6,
+    skinColor: 0xffd7ba,
+    hairColor: 0x92400e,
+    goggleColor: 0x38bdf8,
+  },
+  {
+    name: 'Floaty Frank (Swimmer)',
+    rashieColor: 0x22c55e,
+    shortsColor: 0x1d4ed8,
+    skinColor: 0xe2a882,
+    hairColor: 0x1f2937,
+    goggleColor: 0xf97316,
+  },
+  {
+    name: 'Tidal Tina (Swimmer)',
+    rashieColor: 0x06b6d4,
+    shortsColor: 0xf43f5e,
+    skinColor: 0xd49a6a,
+    hairColor: 0x3b2314,
+    goggleColor: 0xfde047,
+  },
+];
+
+const TAXI_STYLES: TaxiStyle[] = [
+  {
+    name: 'Tourist Terry',
+    variant: 'hawaiian',
+    topColor: 0xff6b6b,
+    accentColor: 0xfef08a,
+    bottomColor: 0xd6bfa2,
+    skinColor: 0xf5c6a5,
+    hairColor: 0x6b4423,
+    hatColor: 0xf4d58d,
+  },
+  {
+    name: 'Resort Brenda',
+    variant: 'resort',
+    topColor: 0x06b6d4,
+    accentColor: 0xffffff,
+    bottomColor: 0x0891b2,
+    skinColor: 0xffd8be,
+    hairColor: 0xb45309,
+    hatColor: 0xfde68a,
+  },
+  {
+    name: 'Flexing Brad',
+    variant: 'gym',
+    topColor: 0x84cc16,
+    accentColor: 0x1e293b,
+    bottomColor: 0x1f2937,
+    skinColor: 0xe6ad84,
+    hairColor: 0x292524,
+    hatColor: null,
+  },
+  {
+    name: 'Holiday Helen',
+    variant: 'hawaiian',
+    topColor: 0xa855f7,
+    accentColor: 0x38bdf8,
+    bottomColor: 0xf8fafc,
+    skinColor: 0xc98a5b,
+    hairColor: 0x1c1917,
+    hatColor: 0xf472b6,
+  },
+];
+
+const SWIMMER_WAIT_QUOTES = [
+  'HELP! CRAMP!',
+  "I'M DROWNING!",
+  'SAVE ME, BIN TRUCK!',
+  'SHARK?! OH, SEAWEED!',
+];
+
+const SWIMMER_GRAB_QUOTES = [
+  'MY HERO! BIG METAL CLAW!',
+  'THANK GOODNESS! WATCH MY FLIPPERS!',
+  'BEST LIFEGUARD TRUCK EVER!',
+];
+
+const SWIMMER_HOPPER_QUOTES = [
+  'DROP ME AT THE LIFEGUARD TOWER!',
+  'I SWALLOWED SO MUCH SALTWATER!',
+  'NEVER SWIMMING AFTER A MEAT PIE AGAIN!',
+];
+
+const TAXI_GRAB_QUOTES = [
+  'OH! FANCY VALET SERVICE!',
+  "DON'T CRUSH MY SUNNIES!",
+  'FIVE STARS FOR SPEED!',
+];
+
+const TAXI_DEST_QUOTES: Record<TaxiDestinationId, readonly string[]> = {
+  hotel: [
+    'TAKE ME TO BAYSIDE GRAND HOTEL!',
+    'BAYSIDE GRAND HOTEL, STEP ON IT!',
+  ],
+  bar: [
+    'SUNSET BEACH BAR, PLEASE!',
+    'TAKE ME TO SUNSET BEACH BAR!',
+  ],
+  gym: [
+    'DROP ME AT BAYSIDE GYM!',
+    'BAYSIDE GYM — LEG DAY!',
+  ],
+  cafe: [
+    'BEACHSIDE CAFE, STEP ON IT!',
+    'TAKE ME TO BEACHSIDE CAFE!',
+  ],
+};
+
+const FALLBACK_TAXI_ZONES: TaxiZoneInfo[] = [
+  {
+    id: 'hotel',
+    label: 'Bayside Grand Hotel',
+    badge: 'H',
+    center: new THREE.Vector3(-42, 0, -42),
+    radius: 10,
+  },
+  {
+    id: 'cafe',
+    label: 'Beachside Cafe',
+    badge: 'C',
+    center: new THREE.Vector3(78, 0, -52),
+    radius: 9,
+  },
+  {
+    id: 'bar',
+    label: 'Sunset Beach Bar',
+    badge: 'B',
+    center: new THREE.Vector3(78, 0, 56),
+    radius: 9,
+  },
+  {
+    id: 'gym',
+    label: 'Bayside Gym',
+    badge: 'G',
+    center: new THREE.Vector3(-42, 0, 42),
+    radius: 10,
+  },
 ];
 
 function flatMat(
@@ -446,6 +637,315 @@ function createSchoolChildRig(style: KidStyle): PassengerRig {
   };
 }
 
+function createSwimmerRig(style: SwimmerStyle): PassengerRig {
+  const root = new THREE.Group();
+  const bodyPivot = new THREE.Group();
+  root.add(bodyPivot);
+
+  const rashieMat = flatMat(style.rashieColor, 0.65);
+  const shortsMat = flatMat(style.shortsColor, 0.72);
+  const skinMat = flatMat(style.skinColor, 0.7);
+  const hairMat = flatMat(style.hairColor, 0.8);
+  const goggleMat = flatMat(style.goggleColor, 0.3, 0.25);
+  const lensMat = flatMat(0x0ea5e9, 0.15, 0.4);
+  const darkMat = flatMat(0x1f2228, 0.8);
+  const whiteMat = flatMat(0xf8fafc, 0.65);
+
+  // Swimwear torso (adult proportions, half-height = 0.8)
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.54, 8), rashieMat);
+  torso.position.y = 0.06;
+  torso.castShadow = true;
+  bodyPivot.add(torso);
+
+  // Bright coastal stripe across rashie chest
+  const chestStripe = new THREE.Mesh(new THREE.CylinderGeometry(0.23, 0.23, 0.12, 8), whiteMat);
+  chestStripe.position.y = 0.1;
+  bodyPivot.add(chestStripe);
+
+  // Head
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.52, 0);
+
+  const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.21, 1), skinMat);
+  head.castShadow = true;
+  headGroup.add(head);
+
+  // Wet hair cap
+  const hair = new THREE.Mesh(
+    new THREE.SphereGeometry(0.218, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.5),
+    hairMat
+  );
+  hair.position.y = 0.04;
+  headGroup.add(hair);
+
+  // Swim goggles perched on forehead / eyes
+  const goggleStrap = new THREE.Mesh(new THREE.CylinderGeometry(0.215, 0.215, 0.05, 10), goggleMat);
+  goggleStrap.position.y = 0.05;
+  headGroup.add(goggleStrap);
+  for (const gx of [-0.075, 0.075]) {
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.04, 8), goggleMat);
+    rim.rotation.x = Math.PI / 2;
+    rim.position.set(gx, 0.045, 0.195);
+    const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.045, 8), lensMat);
+    lens.rotation.x = Math.PI / 2;
+    lens.position.set(gx, 0.045, 0.205);
+    headGroup.add(rim, lens);
+  }
+
+  // Panicked open mouth ("HELP!")
+  const mouth = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 0.03, 8), darkMat);
+  mouth.rotation.x = Math.PI / 2;
+  mouth.position.set(0, -0.07, 0.195);
+  headGroup.add(mouth);
+
+  bodyPivot.add(headGroup);
+
+  // Arms (bare forearms + rashie sleeves)
+  const makeArm = (sideX: number): THREE.Group => {
+    const pivot = new THREE.Group();
+    pivot.position.set(sideX * 0.28, 0.26, 0);
+    const upper = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.2, 0.12), rashieMat);
+    upper.position.y = -0.08;
+    const fore = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.24, 0.105), skinMat);
+    fore.position.y = -0.29;
+    const hand = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.1, 0.11), skinMat);
+    hand.position.y = -0.44;
+    pivot.add(upper, fore, hand);
+    return pivot;
+  };
+  const leftArmPivot = makeArm(-1);
+  const rightArmPivot = makeArm(1);
+  bodyPivot.add(leftArmPivot, rightArmPivot);
+
+  // Swim shorts + bare legs
+  const makeLeg = (sideX: number): THREE.Group => {
+    const pivot = new THREE.Group();
+    pivot.position.set(sideX * 0.12, -0.21, 0);
+    const shortSeg = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.22, 0.145), shortsMat);
+    shortSeg.position.y = -0.11;
+    const lowerLeg = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.32, 0.11), skinMat);
+    lowerLeg.position.y = -0.37;
+    pivot.add(shortSeg, lowerLeg);
+    return pivot;
+  };
+  const leftLegPivot = makeLeg(-1);
+  const rightLegPivot = makeLeg(1);
+  bodyPivot.add(leftLegPivot, rightLegPivot);
+
+  // Foamy white splash collar around swimmer when thrashing in water
+  const splashRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.32, 0.62, 14),
+    new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+    })
+  );
+  splashRing.rotation.x = -Math.PI / 2;
+  splashRing.position.y = 0.02;
+  root.add(splashRing);
+
+  // Bright pulsing ORANGE-AND-WHITE LIFEBUOY RING hovering overhead!
+  const beaconGroup = new THREE.Group();
+  beaconGroup.position.set(0, 1.55, 0);
+
+  const buoyOrangeMat = flatMat(0xff5a1f, 0.28, 0.08, 0xff4500, 0.85);
+  const buoyWhiteMat = flatMat(0xffffff, 0.25, 0.05, 0xe0f2fe, 0.55);
+
+  const ringMesh = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.095, 8, 16), buoyOrangeMat);
+  beaconGroup.add(ringMesh);
+
+  // 4 crisp white reflective bands around the lifebuoy ring
+  for (let b = 0; b < 4; b++) {
+    const angle = (b / 4) * Math.PI * 2;
+    const band = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.21, 0.21), buoyWhiteMat);
+    band.position.set(Math.cos(angle) * 0.32, Math.sin(angle) * 0.32, 0);
+    band.rotation.z = angle;
+    beaconGroup.add(band);
+  }
+  root.add(beaconGroup);
+
+  return {
+    root,
+    bodyPivot,
+    headGroup,
+    leftArmPivot,
+    rightArmPivot,
+    leftLegPivot,
+    rightLegPivot,
+    beaconGroup,
+    splashRing,
+  };
+}
+
+function createTaxiPassengerRig(style: TaxiStyle): PassengerRig {
+  const root = new THREE.Group();
+  const bodyPivot = new THREE.Group();
+  root.add(bodyPivot);
+
+  const topMat = flatMat(style.topColor, 0.8);
+  const accentMat = flatMat(style.accentColor, 0.75);
+  const bottomMat = flatMat(style.bottomColor, 0.84);
+  const skinMat = flatMat(style.skinColor, 0.75);
+  const hairMat = flatMat(style.hairColor, 0.85);
+  const shadesMat = flatMat(0x0f172a, 0.18, 0.55);
+  const shoeMat = flatMat(0x334155, 0.8);
+
+  // Stylish coastal outfit torso
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.23, 0.56, 8), topMat);
+  torso.position.y = 0.06;
+  torso.castShadow = true;
+  bodyPivot.add(torso);
+
+  if (style.variant === 'hawaiian') {
+    // Tropical Hawaiian shirt collar + bright floral accent patches
+    const collar = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.09, 0.26), accentMat);
+    collar.position.set(0, 0.31, 0.04);
+    const floral1 = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, 0.04), accentMat);
+    floral1.position.set(-0.09, 0.14, 0.215);
+    const floral2 = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.04), accentMat);
+    floral2.position.set(0.1, -0.03, 0.22);
+    bodyPivot.add(collar, floral1, floral2);
+  } else if (style.variant === 'resort') {
+    // Breezy resort dress flared skirt hem + white waist sash
+    const sash = new THREE.Mesh(new THREE.CylinderGeometry(0.235, 0.235, 0.08, 8), accentMat);
+    sash.position.y = -0.14;
+    const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.23, 0.34, 0.34, 8), bottomMat);
+    skirt.position.y = -0.32;
+    skirt.castShadow = true;
+    bodyPivot.add(sash, skirt);
+  } else {
+    // Gym singlet with bold athletic side stripe & duffle strap
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.48, 0.47), accentMat);
+    stripe.position.y = 0.06;
+    const headband = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.06, 8), topMat);
+    headband.position.y = 0.62;
+    bodyPivot.add(stripe, headband);
+  }
+
+  // Head + Sunglasses!
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.54, 0);
+
+  const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.21, 1), skinMat);
+  head.castShadow = true;
+  headGroup.add(head);
+
+  const hair = new THREE.Mesh(
+    new THREE.SphereGeometry(0.218, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.52),
+    hairMat
+  );
+  hair.position.y = 0.04;
+  headGroup.add(hair);
+
+  // Stylish dark wraparound sunglasses
+  const shadesBridge = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.065, 0.06), shadesMat);
+  shadesBridge.position.set(0, 0.04, 0.195);
+  headGroup.add(shadesBridge);
+
+  // Friendly smile
+  const smile = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.025, 0.025), flatMat(0xffffff, 0.6));
+  smile.position.set(0, -0.065, 0.198);
+  headGroup.add(smile);
+
+  if (style.hatColor !== null) {
+    const hatMat = flatMat(style.hatColor, 0.78);
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.36, 0.035, 10), hatMat);
+    brim.position.y = 0.16;
+    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.21, 0.13, 10), hatMat);
+    crown.position.y = 0.23;
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.212, 0.212, 0.04, 10), accentMat);
+    band.position.y = 0.185;
+    headGroup.add(brim, crown, band);
+  }
+
+  bodyPivot.add(headGroup);
+
+  // Arms (bare arms for gym/resort, short sleeves for Hawaiian)
+  const makeArm = (sideX: number): THREE.Group => {
+    const pivot = new THREE.Group();
+    pivot.position.set(sideX * 0.29, 0.27, 0);
+    if (style.variant === 'hawaiian') {
+      const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.18, 0.13), topMat);
+      sleeve.position.y = -0.08;
+      const fore = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.28, 0.105), skinMat);
+      fore.position.y = -0.3;
+      pivot.add(sleeve, fore);
+    } else {
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.44, 0.11), skinMat);
+      arm.position.y = -0.21;
+      pivot.add(arm);
+    }
+    return pivot;
+  };
+  const leftArmPivot = makeArm(-1);
+  const rightArmPivot = makeArm(1);
+  bodyPivot.add(leftArmPivot, rightArmPivot);
+
+  // Legs
+  const makeLeg = (sideX: number): THREE.Group => {
+    const pivot = new THREE.Group();
+    pivot.position.set(sideX * 0.125, -0.23, 0);
+    const upper = new THREE.Mesh(
+      new THREE.BoxGeometry(0.14, 0.24, 0.14),
+      style.variant === 'resort' ? skinMat : bottomMat
+    );
+    upper.position.y = -0.12;
+    const lower = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.28, 0.115), skinMat);
+    lower.position.y = -0.37;
+    const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.08, 0.22), shoeMat);
+    shoe.position.set(0, -0.54, 0.04);
+    pivot.add(upper, lower, shoe);
+    return pivot;
+  };
+  const leftLegPivot = makeLeg(-1);
+  const rightLegPivot = makeLeg(1);
+  bodyPivot.add(leftLegPivot, rightLegPivot);
+
+  // Bright pulsing YELLOW-CHECKERED TAXI DIAMOND BEACON overhead!
+  const beaconGroup = new THREE.Group();
+  beaconGroup.position.set(0, 1.56, 0);
+
+  const taxiYellowMat = flatMat(0xfacc15, 0.22, 0.18, 0xf59e0b, 1.05);
+  const checkBlackMat = flatMat(0x111827, 0.35, 0.1);
+  const checkWhiteMat = flatMat(0xffffff, 0.25, 0.05, 0xfef9c3, 0.5);
+
+  const diamond = new THREE.Mesh(new THREE.OctahedronGeometry(0.27, 0), taxiYellowMat);
+  diamond.scale.set(0.95, 1.28, 0.95);
+  beaconGroup.add(diamond);
+
+  // Checkered black-and-white TAXI band around the diamond waist
+  for (let c = 0; c < 8; c++) {
+    const angle = (c / 8) * Math.PI * 2;
+    const tile = new THREE.Mesh(
+      new THREE.BoxGeometry(0.11, 0.095, 0.06),
+      c % 2 === 0 ? checkBlackMat : checkWhiteMat
+    );
+    tile.position.set(Math.sin(angle) * 0.26, 0, Math.cos(angle) * 0.26);
+    tile.rotation.y = angle;
+    beaconGroup.add(tile);
+  }
+
+  // Mini glowing yellow roof-sign bar on top of diamond
+  const roofBar = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.1, 0.12), taxiYellowMat);
+  roofBar.position.y = 0.42;
+  beaconGroup.add(roofBar);
+
+  root.add(beaconGroup);
+
+  return {
+    root,
+    bodyPivot,
+    headGroup,
+    leftArmPivot,
+    rightArmPivot,
+    leftLegPivot,
+    rightLegPivot,
+    beaconGroup,
+  };
+}
+
 function createPatientRig(style: PatientStyle): PassengerRig {
   const root = new THREE.Group();
   const bodyPivot = new THREE.Group();
@@ -602,17 +1102,24 @@ export class SideJobsManager {
 
   private readonly busStopSpots: SpawnSpot[] = [];
   private readonly patientSpots: SpawnSpot[] = [];
+  private readonly swimmerSpots: SpawnSpot[] = [];
+  private readonly taxiSpots: SpawnSpot[] = [];
   private readonly agents: PassengerAgent[] = [];
   private readonly grabbables: GrabbableEntity[] = [];
 
   private nextBusStopCursor = 0;
   private nextPatientSpotCursor = 0;
+  private nextSwimmerSpotCursor = 0;
+  private nextTaxiSpotCursor = 0;
   private passengerCounter = 0;
   private bubbleCounter = 0;
   private elapsed = 0;
+  private lastIsEvening = false;
 
   private schoolRespawnTimer = -1;
   private hospitalRespawnTimer = -1;
+  private lifeguardRespawnTimer = -1;
+  private taxiRespawnTimer = -1;
 
   constructor(
     scene: THREE.Scene,
@@ -641,108 +1148,209 @@ export class SideJobsManager {
     };
     return (
       checkZone(this.layout.tipZone) &&
-      checkZone(this.layout.schoolZone) &&
-      checkZone(this.layout.hospitalZone)
+      (!this.layout.hasSchool || checkZone(this.layout.schoolZone)) &&
+      (!this.layout.hasHospital || checkZone(this.layout.hospitalZone)) &&
+      checkZone(this.layout.lifeguardZone) &&
+      checkZone(this.layout.servoZone)
     );
   }
 
+  private getHouseByIndex(houseIndex: number): HousePlot | undefined {
+    for (let i = 0; i < this.layout.houses.length; i++) {
+      if (this.layout.houses[i].index === houseIndex) {
+        return this.layout.houses[i];
+      }
+    }
+    return undefined;
+  }
+
   private buildCandidateSpots(): void {
-    // 1. Kerbside Bus Stop spots derived from well-spaced suburban houses
-    // Order carefully so initial 3 bus stops are spread around the main streets & easy to spot early!
-    const preferredHouseIndices = [1, 5, 17, 9, 20, 3, 12, 15, 7, 19];
-    const usedIndices = new Set<number>();
+    // 1. Kerbside Bus Stop spots (ONLY when layout.hasSchool!)
+    if (this.layout.hasSchool) {
+      const preferredHouseIndices = [1, 5, 17, 9, 20, 3, 12, 15, 7, 19];
+      const usedIndices = new Set<number>();
 
-    for (const hIdx of preferredHouseIndices) {
-      if (hIdx >= this.layout.houses.length || usedIndices.has(hIdx)) continue;
-      usedIndices.add(hIdx);
-      const house = this.layout.houses[hIdx];
+      for (const hIdx of preferredHouseIndices) {
+        if (hIdx >= this.layout.houses.length || usedIndices.has(hIdx)) continue;
+        usedIndices.add(hIdx);
+        const house = this.layout.houses[hIdx];
 
-      // Place bus stop slightly behind the house's bins along -streetTangent so claw grabs cleanly
-      const spotPos = house.kerbPos
-        .clone()
-        .addScaledVector(house.streetTangent, -4.4)
-        .addScaledVector(house.lotNormal, 0.2);
+        // Place bus stop slightly behind the house's bins along -streetTangent so claw grabs cleanly
+        const spotPos = house.kerbPos
+          .clone()
+          .addScaledVector(house.streetTangent, -4.4)
+          .addScaledVector(house.lotNormal, 0.2);
 
-      if (!this.isClearOfZones(spotPos.x, spotPos.z)) continue;
+        if (!this.isClearOfZones(spotPos.x, spotPos.z)) continue;
 
-      const roadNormal = house.lotNormal.clone().negate().normalize();
-      const yaw = Math.atan2(roadNormal.x, roadNormal.z);
+        const roadNormal = house.lotNormal.clone().negate().normalize();
+        const yaw = Math.atan2(roadNormal.x, roadNormal.z);
 
-      // Build colorful yellow Bus Stop pole positioned slightly behind waiting kid (+lotNormal)
-      const pole = createBusStopPoleMesh();
-      const polePos = spotPos.clone().addScaledVector(house.lotNormal, 1.05);
-      pole.position.set(polePos.x, 0, polePos.z);
-      pole.rotation.y = yaw;
-      pole.visible = false;
-      this.scene.add(pole);
+        // Build colorful yellow Bus Stop pole positioned slightly behind waiting kid (+lotNormal)
+        const pole = createBusStopPoleMesh();
+        const polePos = spotPos.clone().addScaledVector(house.lotNormal, 1.05);
+        pole.position.set(polePos.x, 0, polePos.z);
+        pole.rotation.y = yaw;
+        pole.visible = false;
+        this.scene.add(pole);
 
-      this.busStopSpots.push({
-        pos: spotPos,
-        roadNormal,
-        yaw,
-        houseIndex: house.index,
-        busStopPole: pole,
-      });
+        this.busStopSpots.push({
+          pos: spotPos,
+          roadNormal,
+          yaw,
+          houseIndex: house.index,
+          busStopPole: pole,
+        });
+      }
+
+      // Fallback in case layout has fewer houses
+      if (this.busStopSpots.length === 0 && this.layout.houses.length > 0) {
+        const h = this.layout.houses[0];
+        const spotPos = h.kerbPos.clone().addScaledVector(h.streetTangent, -4.2);
+        const roadNormal = h.lotNormal.clone().negate().normalize();
+        const yaw = Math.atan2(roadNormal.x, roadNormal.z);
+        const pole = createBusStopPoleMesh();
+        pole.position.set(spotPos.x + h.lotNormal.x, 0, spotPos.z + h.lotNormal.z);
+        pole.rotation.y = yaw;
+        this.scene.add(pole);
+        this.busStopSpots.push({
+          pos: spotPos,
+          roadNormal,
+          yaw,
+          houseIndex: h.index,
+          busStopPole: pole,
+        });
+      }
     }
 
-    // Fallback in case layout has fewer houses
-    if (this.busStopSpots.length === 0 && this.layout.houses.length > 0) {
-      const h = this.layout.houses[0];
-      const spotPos = h.kerbPos.clone().addScaledVector(h.streetTangent, -4.2);
-      const roadNormal = h.lotNormal.clone().negate().normalize();
-      const yaw = Math.atan2(roadNormal.x, roadNormal.z);
-      const pole = createBusStopPoleMesh();
-      pole.position.set(spotPos.x + h.lotNormal.x, 0, spotPos.z + h.lotNormal.z);
-      pole.rotation.y = yaw;
-      this.scene.add(pole);
-      this.busStopSpots.push({
-        pos: spotPos,
-        roadNormal,
-        yaw,
-        houseIndex: h.index,
-        busStopPole: pole,
-      });
+    // 2. Injured / Ill Patient kerbside verge spots (ONLY when layout.hasHospital!)
+    if (this.layout.hasHospital) {
+      const rawPatientSpots: Array<{ x: number; z: number; nx: number; nz: number }> = [
+        { x: -28, z: -6.75, nx: 0, nz: 1 },
+        { x: -6.75, z: 26, nx: 1, nz: 0 },
+        { x: -6.75, z: -24, nx: 1, nz: 0 },
+        { x: -46, z: 6.75, nx: 0, nz: -1 },
+        { x: 26, z: 6.75, nx: 0, nz: -1 },
+        { x: 6.75, z: -38, nx: -1, nz: 0 },
+        { x: -69.25, z: -28, nx: -1, nz: 0 },
+        { x: -69.25, z: 24, nx: -1, nz: 0 },
+      ];
+
+      for (const spec of rawPatientSpots) {
+        if (!this.isClearOfZones(spec.x, spec.z)) continue;
+        const roadNormal = new THREE.Vector3(spec.nx, 0, spec.nz).normalize();
+        this.patientSpots.push({
+          pos: new THREE.Vector3(spec.x, 0, spec.z),
+          roadNormal,
+          yaw: Math.atan2(roadNormal.x, roadNormal.z),
+          houseIndex: -1,
+        });
+      }
     }
 
-    // 2. Injured / Ill Patient kerbside verge spots along Sunny Park, Corner Shops & main avenues
-    const rawPatientSpots: Array<{ x: number; z: number; nx: number; nz: number }> = [
-      // Sunny Park South verge along Mid St (drive +X -> park verge on left or drive -X -> verge on +X!)
-      { x: -28, z: -6.75, nx: 0, nz: 1 },
-      // Corner Shops Plaza East verge along Central Ave (drive +Z -> shops verge on +X!)
-      { x: -6.75, z: 26, nx: 1, nz: 0 },
-      // Sunny Park East verge along Central Ave (drive +Z -> park verge on +X!)
-      { x: -6.75, z: -24, nx: 1, nz: 0 },
-      // Corner Shops North verge along Mid St (drive +X -> shops verge on +X!)
-      { x: -46, z: 6.75, nx: 0, nz: -1 },
-      // Mid St South verge near SE residential block (drive +X -> verge on +X!)
-      { x: 26, z: 6.75, nx: 0, nz: -1 },
-      // Central Ave East verge near NE residential block (drive -Z -> verge on +X!)
-      { x: 6.75, z: -38, nx: -1, nz: 0 },
-      // Sunny Park West verge along West Ave (drive -Z -> verge on +X!)
-      { x: -69.25, z: -28, nx: -1, nz: 0 },
-      // Corner Shops West verge along West Ave
-      { x: -69.25, z: 24, nx: -1, nz: 0 },
-    ];
+    // 3. Bayside Heights Exclusive Side Jobs: Swimmers + Taxi Passengers!
+    if (this.layout.neighborhoodId === 'bayside') {
+      const waterY = this.layout.ocean?.waterSurfaceY ?? 0.1;
 
-    for (const spec of rawPatientSpots) {
-      if (!this.isClearOfZones(spec.x, spec.z)) continue;
-      const roadNormal = new THREE.Vector3(spec.nx, 0, spec.nz).normalize();
-      this.patientSpots.push({
-        pos: new THREE.Vector3(spec.x, 0, spec.z),
-        roadNormal,
-        yaw: Math.atan2(roadNormal.x, roadNormal.z),
-        houseIndex: -1,
-      });
+      // 3A. Struggling Swimmers in shallow Bayside ocean (x ≈ 118..123, z ≈ -32, +8, +46 first!)
+      const rawSwimmerCoords: ReadonlyArray<[number, number]> = [
+        [120.0, -32],
+        [119.5, 8],
+        [122.0, 46],
+        [119.0, -12],
+        [121.5, 28],
+        [120.5, -50],
+      ];
+      for (const [sx, sz] of rawSwimmerCoords) {
+        const roadNormal = new THREE.Vector3(-1, 0, 0); // face back toward the sandy beach
+        this.swimmerSpots.push({
+          pos: new THREE.Vector3(sx, waterY, sz),
+          roadNormal,
+          yaw: Math.atan2(roadNormal.x, roadNormal.z),
+          houseIndex: -1,
+        });
+      }
+
+      // 3B. Kerbside Taxi Fare spots spread around Bayside Heights
+      const rawTaxiSpots: Array<{ x: number; z: number; nx: number; nz: number }> = [
+        // East Ave coastal boardwalk verge (super visible near spawn!)
+        { x: 82.6, z: -18, nx: -1, nz: 0 },
+        // Mid St south verge near central crossing
+        { x: 24, z: 6.75, nx: 0, nz: -1 },
+        // West Ave verge near coastal shops/blocks
+        { x: -69.25, z: -14, nx: -1, nz: 0 },
+        // Central Ave verge south
+        { x: -6.75, z: 30, nx: 1, nz: 0 },
+        // East Ave boardwalk verge north
+        { x: 82.6, z: -48, nx: -1, nz: 0 },
+        // Mid St west verge
+        { x: -26, z: -6.75, nx: 0, nz: 1 },
+        // East Ave boardwalk verge south
+        { x: 82.6, z: 26, nx: -1, nz: 0 },
+        // Central Ave verge north
+        { x: 6.75, z: -26, nx: -1, nz: 0 },
+        // South St verge
+        { x: -22, z: 69.25, nx: 0, nz: 1 },
+        // West Ave south verge
+        { x: -69.25, z: 22, nx: -1, nz: 0 },
+      ];
+
+      for (const spec of rawTaxiSpots) {
+        if (!this.isClearOfZones(spec.x, spec.z)) continue;
+        const roadNormal = new THREE.Vector3(spec.nx, 0, spec.nz).normalize();
+        this.taxiSpots.push({
+          pos: new THREE.Vector3(spec.x, 0, spec.z),
+          roadNormal,
+          yaw: Math.atan2(roadNormal.x, roadNormal.z),
+          houseIndex: -1,
+        });
+      }
+
+      // Fallback from house kerbs if needed
+      if (this.taxiSpots.length < 4) {
+        for (let i = 0; i < this.layout.houses.length; i += 3) {
+          const h = this.layout.houses[i];
+          const pos = h.kerbPos.clone().addScaledVector(h.streetTangent, -4.0);
+          if (!this.isClearOfZones(pos.x, pos.z)) continue;
+          const roadNormal = h.lotNormal.clone().negate().normalize();
+          this.taxiSpots.push({
+            pos,
+            roadNormal,
+            yaw: Math.atan2(roadNormal.x, roadNormal.z),
+            houseIndex: h.index,
+          });
+        }
+      }
     }
   }
 
   private spawnInitialPassengers(): void {
-    this.ensureWaitingCount('school_child', TARGET_WAITING_KIDS);
-    this.ensureWaitingCount('patient', TARGET_WAITING_PATIENTS);
+    if (this.layout.hasSchool && this.busStopSpots.length > 0) {
+      this.ensureWaitingCount('school_child', TARGET_WAITING_KIDS);
+    }
+    if (this.layout.hasHospital && this.patientSpots.length > 0) {
+      this.ensureWaitingCount('patient', TARGET_WAITING_PATIENTS);
+    }
+    if (this.layout.neighborhoodId === 'bayside') {
+      if (this.swimmerSpots.length > 0) {
+        this.ensureWaitingCount('swimmer', TARGET_WAITING_SWIMMERS);
+      }
+      if (this.taxiSpots.length > 0) {
+        this.ensureWaitingCount('taxi_passenger', TARGET_WAITING_TAXIS);
+      }
+    }
   }
 
-  private pickUnusedSpot(kind: 'school_child' | 'patient'): SpawnSpot {
-    const list = kind === 'school_child' ? this.busStopSpots : this.patientSpots;
+  private pickUnusedSpot(kind: PassengerKind): SpawnSpot {
+    const list =
+      kind === 'school_child'
+        ? this.busStopSpots
+        : kind === 'patient'
+          ? this.patientSpots
+          : kind === 'swimmer'
+            ? this.swimmerSpots
+            : this.taxiSpots;
+
     const occupiedSpots = new Set<SpawnSpot>();
     for (let i = 0; i < this.agents.length; i++) {
       const a = this.agents[i];
@@ -752,29 +1360,56 @@ export class SideJobsManager {
     }
 
     const startCursor =
-      kind === 'school_child' ? this.nextBusStopCursor : this.nextPatientSpotCursor;
+      kind === 'school_child'
+        ? this.nextBusStopCursor
+        : kind === 'patient'
+          ? this.nextPatientSpotCursor
+          : kind === 'swimmer'
+            ? this.nextSwimmerSpotCursor
+            : this.nextTaxiSpotCursor;
+
+    const setCursor = (next: number): void => {
+      if (kind === 'school_child') this.nextBusStopCursor = next;
+      else if (kind === 'patient') this.nextPatientSpotCursor = next;
+      else if (kind === 'swimmer') this.nextSwimmerSpotCursor = next;
+      else this.nextTaxiSpotCursor = next;
+    };
+
     for (let offset = 0; offset < list.length; offset++) {
       const idx = (startCursor + offset) % list.length;
       if (!occupiedSpots.has(list[idx])) {
-        if (kind === 'school_child') {
-          this.nextBusStopCursor = (idx + 1) % list.length;
-        } else {
-          this.nextPatientSpotCursor = (idx + 1) % list.length;
-        }
+        setCursor((idx + 1) % list.length);
         return list[idx];
       }
     }
 
     const fallback = list[startCursor % list.length];
-    if (kind === 'school_child') {
-      this.nextBusStopCursor = (startCursor + 1) % list.length;
-    } else {
-      this.nextPatientSpotCursor = (startCursor + 1) % list.length;
-    }
+    setCursor((startCursor + 1) % list.length);
     return fallback;
   }
 
-  private ensureWaitingCount(kind: 'school_child' | 'patient', targetCount: number): void {
+  private pickFarTaxiDestination(fromPos: THREE.Vector3): TaxiZoneInfo {
+    const zones =
+      this.layout.taxiZones && this.layout.taxiZones.length > 0
+        ? this.layout.taxiZones
+        : FALLBACK_TAXI_ZONES;
+
+    const ranked = zones
+      .map((z) => ({
+        zone: z,
+        distSq:
+          (z.center.x - fromPos.x) * (z.center.x - fromPos.x) +
+          (z.center.z - fromPos.z) * (z.center.z - fromPos.z),
+      }))
+      .sort((a, b) => b.distSq - a.distSq);
+
+    // Prefer destinations at least 55m away; otherwise pick from the top 2 farthest
+    const far = ranked.filter((r) => r.distSq >= 55 * 55);
+    const pool = far.length > 0 ? far : ranked.slice(0, Math.min(2, ranked.length));
+    return pool[Math.floor(Math.random() * pool.length)].zone;
+  }
+
+  private ensureWaitingCount(kind: PassengerKind, targetCount: number): void {
     let activeWaiting = 0;
     for (let i = 0; i < this.agents.length; i++) {
       const a = this.agents[i];
@@ -794,7 +1429,7 @@ export class SideJobsManager {
     const activeBusStops = new Set<SpawnSpot>();
     for (let i = 0; i < this.agents.length; i++) {
       const a = this.agents[i];
-      if (a.kind === 'school_child' && a.state !== 'hoppered') {
+      if (a.kind === 'school_child' && (a.state === 'waiting' || a.state === 'tumbled')) {
         activeBusStops.add(a.spot);
       }
     }
@@ -806,41 +1441,60 @@ export class SideJobsManager {
     }
   }
 
-  private spawnPassenger(kind: 'school_child' | 'patient'): PassengerAgent {
+  private spawnPassenger(kind: PassengerKind): PassengerAgent {
     const idx = this.passengerCounter++;
     const spot = this.pickUnusedSpot(kind);
 
     const isChild = kind === 'school_child';
-    const halfH = isChild ? 0.62 : 0.85;
-    const spawnY = halfH + 0.02;
+    const isSwimmer = kind === 'swimmer';
+    const isTaxi = kind === 'taxi_passenger';
+
+    const halfH = isChild ? 0.62 : isSwimmer ? 0.8 : 0.85;
+    const spawnY = isSwimmer ? (this.layout.ocean?.waterSurfaceY ?? 0.1) : halfH + 0.02;
 
     let label: string;
     let rig: PassengerRig;
     let variant: PatientVariant | undefined;
+    let taxiDestId: TaxiDestinationId | undefined;
+    let taxiDestLabel: string | undefined;
 
     if (isChild) {
       const style = KID_STYLES[idx % KID_STYLES.length];
       label = style.name;
       rig = createSchoolChildRig(style);
-    } else {
+    } else if (kind === 'patient') {
       const style = PATIENT_STYLES[idx % PATIENT_STYLES.length];
       label = style.name;
       variant = style.variant;
       rig = createPatientRig(style);
+    } else if (isSwimmer) {
+      const style = SWIMMER_STYLES[idx % SWIMMER_STYLES.length];
+      label = style.name;
+      rig = createSwimmerRig(style);
+    } else {
+      const style = TAXI_STYLES[idx % TAXI_STYLES.length];
+      const dest = this.pickFarTaxiDestination(spot.pos);
+      taxiDestId = dest.id;
+      taxiDestLabel = dest.label;
+      label = `Taxi Fare (→ ${dest.label})`;
+      rig = createTaxiPassengerRig(style);
+      rig.root.userData.taxiDestination = dest.id;
+      rig.root.userData.taxiDestinationLabel = dest.label;
     }
 
     rig.root.position.set(spot.pos.x, spawnY, spot.pos.z);
     rig.root.rotation.y = spot.yaw;
     this.scene.add(rig.root);
 
+    const mass = isChild ? 36 : isSwimmer ? 58 : isTaxi ? 62 : 60;
     const body = new CANNON.Body({
-      mass: isChild ? 36 : 60,
+      mass,
       material: this.propMaterial,
       shape: new CANNON.Box(
         isChild ? new CANNON.Vec3(0.24, halfH, 0.22) : new CANNON.Vec3(0.3, halfH, 0.24)
       ),
       position: new CANNON.Vec3(spot.pos.x, spawnY, spot.pos.z),
-      linearDamping: 0.32,
+      linearDamping: isSwimmer ? 0.45 : 0.32,
       angularDamping: 0.45,
       collisionFilterGroup: COLLISION_GROUPS.LOCAL,
       collisionFilterMask: PASSENGER_COLLISION_MASK,
@@ -856,23 +1510,25 @@ export class SideJobsManager {
       label,
       body,
       mesh: rig.root,
-      mass: isChild ? 36 : 60,
-      hopperFillValue: isChild ? 10 : 14,
-      cashValue: isChild ? 45 : 65,
-      menaceValue: isChild ? 6 : 4,
+      mass,
+      hopperFillValue: isChild ? 10 : isSwimmer ? 12 : isTaxi ? 12 : 14,
+      cashValue: isChild ? 45 : isSwimmer ? 80 : isTaxi ? 75 : 65,
+      menaceValue: isChild ? 6 : isSwimmer ? 0 : 4,
       isBin: false,
       isEmptied: false,
       isTipped: false,
       isInHopper: false,
       isGrabbed: false,
       homeHouseIndex: spot.houseIndex,
-      grabOffsetY: isChild ? 0.08 : 0.1,
+      grabOffsetY: isChild ? 0.08 : isSwimmer ? 0.22 : 0.1,
     };
 
     const agent: PassengerAgent = {
       id,
       kind,
       variant,
+      taxiDestId,
+      taxiDestLabel,
       entity,
       rig,
       spot,
@@ -881,12 +1537,19 @@ export class SideJobsManager {
       animTime: idx * 1.1,
       speechCooldown: 1.5 + Math.random() * 2.5,
       tumbleTimer: 0,
+      walkHomeTimer: 0,
       activeBubble: null,
     };
 
     // Ragdoll tumble if bumped by the truck, then recover upright so they stay scoopable!
     body.addEventListener('collide', (ev: CollideEventLike) => {
-      if (agent.state === 'grabbed' || agent.state === 'hoppered') return;
+      if (
+        agent.state === 'grabbed' ||
+        agent.state === 'hoppered' ||
+        agent.state === 'went_home'
+      ) {
+        return;
+      }
       const hitByTruck = (ev.body.collisionFilterGroup & COLLISION_GROUPS.TRUCK) !== 0;
       if (!hitByTruck) return;
       const impact = Math.abs(ev.contact.getImpactVelocityAlongNormal());
@@ -894,14 +1557,14 @@ export class SideJobsManager {
         agent.state = 'tumbled';
         agent.tumbleTimer = 0;
         body.angularFactor.set(1, 1, 1);
-        this.speak(
-          agent,
-          isChild ? 'WHOA! WATCH OUT BUS!' : 'OW!! MY OTHER LEG!!',
-          'panic',
-          true,
-          2.6,
-          true
-        );
+        const bumpQuote = isChild
+          ? 'WHOA! WATCH OUT BUS!'
+          : isSwimmer
+            ? 'BLUB! WATCH THE BUMPER!'
+            : isTaxi
+              ? 'HEY! SLOW DOWN CABBIE!'
+              : 'OW!! MY OTHER LEG!!';
+        this.speak(agent, bumpQuote, 'panic', true, 2.6, true);
       }
     });
 
@@ -909,13 +1572,22 @@ export class SideJobsManager {
       entity.isGrabbed = true;
       agent.state = 'grabbed';
       rig.beaconGroup.visible = false;
+      if (rig.splashRing) rig.splashRing.visible = false;
+      body.collisionFilterMask = PASSENGER_COLLISION_MASK;
       body.wakeUp();
       body.angularFactor.set(1, 1, 1);
+      const grabQuote = isChild
+        ? pickRandom(KID_GRAB_QUOTES)
+        : isSwimmer
+          ? pickRandom(SWIMMER_GRAB_QUOTES)
+          : isTaxi
+            ? pickRandom(TAXI_GRAB_QUOTES)
+            : pickRandom(PATIENT_GRAB_QUOTES);
       this.speak(
         agent,
-        isChild ? pickRandom(KID_GRAB_QUOTES) : pickRandom(PATIENT_GRAB_QUOTES),
-        isChild ? 'cheer' : 'panic',
-        true,
+        grabQuote,
+        isChild || isTaxi ? 'cheer' : 'panic',
+        !isTaxi,
         2.5,
         true
       );
@@ -924,20 +1596,20 @@ export class SideJobsManager {
 
     entity.onGrabEnd = (wasYeeted: boolean) => {
       entity.isGrabbed = false;
-      if (agent.state === 'hoppered') return;
+      if (agent.state === 'hoppered' || agent.state === 'went_home') return;
       agent.state = 'tumbled';
       agent.tumbleTimer = 0;
       body.wakeUp();
       body.angularFactor.set(1, 1, 1);
       if (wasYeeted) {
-        this.speak(
-          agent,
-          isChild ? 'WEEEEEEE!!' : 'NOT THIS WAY TO THE HOSPITAL!!',
-          'panic',
-          true,
-          2.6,
-          true
-        );
+        const yeetQuote = isChild
+          ? 'WEEEEEEE!!'
+          : isSwimmer
+            ? 'NOT BACK INTO THE OCEAN!!'
+            : isTaxi
+              ? 'ONE STAR REVIEW!!'
+              : 'NOT THIS WAY TO THE HOSPITAL!!';
+        this.speak(agent, yeetQuote, 'panic', true, 2.6, true);
       }
     };
 
@@ -946,12 +1618,20 @@ export class SideJobsManager {
       entity.isGrabbed = false;
       agent.state = 'hoppered';
       rig.beaconGroup.visible = false;
+      if (rig.splashRing) rig.splashRing.visible = false;
       this.syncBusStopPoleVisibility();
+      const hopperQuote = isChild
+        ? pickRandom(KID_HOPPER_QUOTES)
+        : isSwimmer
+          ? pickRandom(SWIMMER_HOPPER_QUOTES)
+          : isTaxi
+            ? `TO ${(taxiDestLabel ?? 'TOWN').toUpperCase()}!`
+            : pickRandom(PATIENT_HOPPER_QUOTES);
       this.speak(
         agent,
-        isChild ? pickRandom(KID_HOPPER_QUOTES) : pickRandom(PATIENT_HOPPER_QUOTES),
-        isChild ? 'cheer' : 'panic',
-        !isChild,
+        hopperQuote,
+        isChild || isTaxi ? 'cheer' : 'panic',
+        !isChild && !isTaxi,
         3.2,
         true
       );
@@ -1005,11 +1685,16 @@ export class SideJobsManager {
   public getWaitingMinimapMarkers(): Array<{
     x: number;
     z: number;
-    kind: 'school_child' | 'patient';
+    kind: 'school_child' | 'patient' | 'swimmer' | 'taxi_passenger';
   }> {
-    const markers: Array<{ x: number; z: number; kind: 'school_child' | 'patient' }> = [];
+    const markers: Array<{
+      x: number;
+      z: number;
+      kind: 'school_child' | 'patient' | 'swimmer' | 'taxi_passenger';
+    }> = [];
     for (let i = 0; i < this.agents.length; i++) {
       const a = this.agents[i];
+      if (a.kind === 'school_child' && this.lastIsEvening) continue;
       if (a.state === 'waiting' || a.state === 'tumbled') {
         markers.push({
           x: a.entity.body.position.x,
@@ -1032,11 +1717,23 @@ export class SideJobsManager {
     return out;
   }
 
-  public scheduleRespawn(jobKind: 'school' | 'hospital'): void {
+  public scheduleRespawn(jobKind: 'school' | 'hospital' | 'lifeguard' | 'taxi'): void {
     if (jobKind === 'school') {
-      this.schoolRespawnTimer = RESPAWN_DELAY_SEC;
-    } else {
-      this.hospitalRespawnTimer = RESPAWN_DELAY_SEC;
+      if (this.layout.hasSchool && !this.lastIsEvening) {
+        this.schoolRespawnTimer = RESPAWN_DELAY_SEC;
+      }
+    } else if (jobKind === 'hospital') {
+      if (this.layout.hasHospital) {
+        this.hospitalRespawnTimer = RESPAWN_DELAY_SEC;
+      }
+    } else if (jobKind === 'lifeguard') {
+      if (this.layout.neighborhoodId === 'bayside') {
+        this.lifeguardRespawnTimer = RESPAWN_DELAY_SEC;
+      }
+    } else if (jobKind === 'taxi') {
+      if (this.layout.neighborhoodId === 'bayside') {
+        this.taxiRespawnTimer = RESPAWN_DELAY_SEC;
+      }
     }
   }
 
@@ -1044,7 +1741,7 @@ export class SideJobsManager {
     for (let i = this.agents.length - 1; i >= 0; i--) {
       const a = this.agents[i];
       if (
-        a.state === 'hoppered' &&
+        (a.state === 'hoppered' || a.state === 'went_home') &&
         !a.entity.mesh.visible &&
         a.entity.mesh.parent === null &&
         a.activeBubble === null
@@ -1059,12 +1756,40 @@ export class SideJobsManager {
     }
   }
 
-  public update(dt: number, truckPos: THREE.Vector3): void {
+  public update(
+    dt: number,
+    truckPos: THREE.Vector3,
+    isEvening = false,
+    isHouseIntact?: (houseIndex: number) => boolean
+  ): void {
     const stepDt = Math.min(Math.max(dt, 0.001), 0.05);
     this.elapsed += stepDt;
+    this.lastIsEvening = isEvening;
+
+    // 0. School Bus Evening Curfew (in Sunnyvale when layout.hasSchool)
+    if (isEvening && this.layout.hasSchool) {
+      // Cancel/pause any pending school bus respawns!
+      this.schoolRespawnTimer = -1;
+      let sentAnyHome = false;
+      for (let i = 0; i < this.agents.length; i++) {
+        const a = this.agents[i];
+        if (a.kind === 'school_child' && a.state === 'waiting') {
+          a.state = 'going_home';
+          a.walkHomeTimer = 0;
+          a.rig.beaconGroup.visible = false;
+          // Keep ground + truck collisions while walking home so fences don't trap them
+          a.entity.body.collisionFilterMask = COLLISION_GROUPS.GROUND | COLLISION_GROUPS.TRUCK;
+          this.speak(a, "SCHOOL'S OVER! GOING HOME!", 'cheer', false, 3.6, true);
+          sentAnyHome = true;
+        }
+      }
+      if (sentAnyHome) {
+        this.syncBusStopPoleVisibility();
+      }
+    }
 
     // 1. Step respawn timers for fresh endless moonlighting runs
-    if (this.schoolRespawnTimer > 0) {
+    if (this.schoolRespawnTimer > 0 && !isEvening && this.layout.hasSchool) {
       this.schoolRespawnTimer -= stepDt;
       if (this.schoolRespawnTimer <= 0) {
         this.schoolRespawnTimer = -1;
@@ -1072,12 +1797,28 @@ export class SideJobsManager {
         this.ensureWaitingCount('school_child', TARGET_WAITING_KIDS);
       }
     }
-    if (this.hospitalRespawnTimer > 0) {
+    if (this.hospitalRespawnTimer > 0 && this.layout.hasHospital) {
       this.hospitalRespawnTimer -= stepDt;
       if (this.hospitalRespawnTimer <= 0) {
         this.hospitalRespawnTimer = -1;
         this.pruneFinishedAgents();
         this.ensureWaitingCount('patient', TARGET_WAITING_PATIENTS);
+      }
+    }
+    if (this.lifeguardRespawnTimer > 0 && this.layout.neighborhoodId === 'bayside') {
+      this.lifeguardRespawnTimer -= stepDt;
+      if (this.lifeguardRespawnTimer <= 0) {
+        this.lifeguardRespawnTimer = -1;
+        this.pruneFinishedAgents();
+        this.ensureWaitingCount('swimmer', TARGET_WAITING_SWIMMERS);
+      }
+    }
+    if (this.taxiRespawnTimer > 0 && this.layout.neighborhoodId === 'bayside') {
+      this.taxiRespawnTimer -= stepDt;
+      if (this.taxiRespawnTimer <= 0) {
+        this.taxiRespawnTimer = -1;
+        this.pruneFinishedAgents();
+        this.ensureWaitingCount('taxi_passenger', TARGET_WAITING_TAXIS);
       }
     }
 
@@ -1094,17 +1835,24 @@ export class SideJobsManager {
 
       if (agent.state === 'waiting') {
         this.updateWaiting(agent, stepDt, truckPos);
+      } else if (agent.state === 'going_home') {
+        this.updateGoingHome(agent, stepDt, isHouseIntact);
+      } else if (agent.state === 'homeless_angry') {
+        this.updateHomelessAngry(agent, stepDt, truckPos);
       } else if (agent.state === 'grabbed') {
         this.updateGrabbed(agent);
       } else if (agent.state === 'tumbled') {
-        this.updateTumbled(agent, stepDt);
+        this.updateTumbled(agent, stepDt, isEvening);
       } else if (agent.state === 'hoppered') {
         this.updateHoppered(agent);
+      } else if (agent.state === 'went_home') {
+        rig.root.visible = false;
+        rig.beaconGroup.visible = false;
       }
 
-      // Sync physics -> visual mesh ONLY when NOT riding inside the hopper
+      // Sync physics -> visual mesh ONLY when NOT riding inside the hopper or gone home
       // (HopperContentsManager directly owns mesh transform while hoppered!)
-      if (agent.state !== 'hoppered' && !agent.entity.isInHopper) {
+      if (agent.state !== 'hoppered' && agent.state !== 'went_home' && !agent.entity.isInHopper) {
         rig.root.position.set(body.position.x, body.position.y, body.position.z);
         rig.root.quaternion.set(
           body.quaternion.x,
@@ -1124,7 +1872,7 @@ export class SideJobsManager {
           if (agent.state === 'hoppered') {
             rig.root.getWorldPosition(agent.activeBubble.worldPos);
             agent.activeBubble.worldPos.y += headOffsetY;
-          } else {
+          } else if (agent.state !== 'went_home') {
             agent.activeBubble.worldPos.set(
               body.position.x,
               body.position.y + headOffsetY,
@@ -1133,6 +1881,123 @@ export class SideJobsManager {
           }
         }
       }
+    }
+  }
+
+  private updateGoingHome(
+    agent: PassengerAgent,
+    dt: number,
+    isHouseIntact?: (houseIndex: number) => boolean
+  ): void {
+    const { body } = agent.entity;
+    const { rig } = agent;
+    rig.beaconGroup.visible = false;
+    agent.walkHomeTimer += dt;
+
+    const homeHouse = this.getHouseByIndex(agent.spot.houseIndex);
+    const targetPos = homeHouse ? homeHouse.housePos : agent.spot.pos;
+
+    const dx = targetPos.x - body.position.x;
+    const dz = targetPos.z - body.position.z;
+    const dist = Math.hypot(dx, dz);
+
+    if (dist <= 4.5 || agent.walkHomeTimer > 22) {
+      const hIdx = homeHouse ? homeHouse.index : agent.spot.houseIndex;
+      const intact = isHouseIntact ? isHouseIntact(hIdx) : true;
+      if (intact) {
+        agent.state = 'went_home';
+        rig.root.visible = false;
+        rig.beaconGroup.visible = false;
+        agent.entity.isInHopper = true;
+        body.position.set(body.position.x, -60, body.position.z);
+        body.velocity.set(0, 0, 0);
+        body.angularVelocity.set(0, 0, 0);
+        body.collisionFilterMask = 0;
+        body.type = CANNON.Body.STATIC;
+        body.mass = 0;
+        body.updateMassProperties();
+      } else {
+        agent.state = 'homeless_angry';
+        body.velocity.set(0, 0, 0);
+        body.angularVelocity.set(0, 0, 0);
+        body.collisionFilterMask = PASSENGER_COLLISION_MASK;
+        this.speak(agent, 'HEY! WHO WRECKED MY HOUSE?!', 'furious', true, 4.5, true);
+      }
+      return;
+    }
+
+    const dirX = dx / dist;
+    const dirZ = dz / dist;
+    const desiredYaw = Math.atan2(dirX, dirZ);
+    agent.yaw += shortestAngleDiff(agent.yaw, desiredYaw) * Math.min(1, dt * 7);
+
+    body.wakeUp();
+    body.angularFactor.set(0, 1, 0);
+    body.angularVelocity.set(0, 0, 0);
+    body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), agent.yaw);
+
+    const walkSpeed = 2.6;
+    body.velocity.x += (dirX * walkSpeed - body.velocity.x) * Math.min(1, dt * 6);
+    body.velocity.z += (dirZ * walkSpeed - body.velocity.z) * Math.min(1, dt * 6);
+
+    // Smooth walking cycle
+    const stride = Math.sin(agent.animTime * 9.5);
+    rig.bodyPivot.position.y = Math.abs(stride) * 0.05;
+    rig.bodyPivot.rotation.set(0.06, 0, 0);
+    rig.leftLegPivot.rotation.x = stride * 0.65;
+    rig.rightLegPivot.rotation.x = -stride * 0.65;
+    rig.leftArmPivot.rotation.x = -stride * 0.55;
+    rig.rightArmPivot.rotation.x = stride * 0.55;
+    rig.leftArmPivot.rotation.z = -0.1;
+    rig.rightArmPivot.rotation.z = 0.1;
+    rig.headGroup.rotation.set(0, Math.sin(agent.animTime * 3.0) * 0.12, 0);
+  }
+
+  private updateHomelessAngry(
+    agent: PassengerAgent,
+    dt: number,
+    truckPos: THREE.Vector3
+  ): void {
+    const { body } = agent.entity;
+    const { rig } = agent;
+    rig.beaconGroup.visible = false;
+
+    body.angularFactor.set(0, 1, 0);
+    body.angularVelocity.set(0, 0, 0);
+    body.velocity.x *= 0.72;
+    body.velocity.z *= 0.72;
+
+    // Face the truck if nearby, otherwise glare at the ruined house
+    const homeHouse = this.getHouseByIndex(agent.spot.houseIndex);
+    const dxTruck = truckPos.x - body.position.x;
+    const dzTruck = truckPos.z - body.position.z;
+    const distTruck = Math.hypot(dxTruck, dzTruck);
+    let desiredYaw = agent.yaw;
+    if (distTruck < 26) {
+      desiredYaw = Math.atan2(dxTruck, dzTruck);
+    } else if (homeHouse) {
+      desiredYaw = Math.atan2(
+        homeHouse.housePos.x - body.position.x,
+        homeHouse.housePos.z - body.position.z
+      );
+    }
+    agent.yaw += shortestAngleDiff(agent.yaw, desiredYaw) * Math.min(1, dt * 6);
+    body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), agent.yaw);
+
+    // Furious arms waving in the air & stomping!
+    const t = agent.animTime * 13;
+    rig.bodyPivot.position.y = Math.abs(Math.sin(t * 0.5)) * 0.08;
+    rig.bodyPivot.rotation.set(-0.06, 0, Math.sin(t * 0.5) * 0.08);
+    rig.leftArmPivot.rotation.x = -2.65 + Math.sin(t) * 0.5;
+    rig.rightArmPivot.rotation.x = -2.65 + Math.cos(t * 1.05) * 0.5;
+    rig.leftArmPivot.rotation.z = -0.45;
+    rig.rightArmPivot.rotation.z = 0.45;
+    rig.leftLegPivot.rotation.x = 0;
+    rig.rightLegPivot.rotation.x = 0;
+    rig.headGroup.rotation.set(0, Math.sin(t * 0.7) * 0.3, 0);
+
+    if (distTruck < 22 && agent.speechCooldown <= 0) {
+      this.speak(agent, 'HEY! WHO WRECKED MY HOUSE?!', 'furious', false, 3.6, false);
     }
   }
 
@@ -1148,18 +2013,19 @@ export class SideJobsManager {
     const dz = truckPos.z - body.position.z;
     const dist = Math.hypot(dx, dz);
 
-    // Face the approaching truck when within 24m, else face the road
+    // Face the approaching truck when within 24m, else face the road / shore
     const desiredYaw = dist < 24 ? Math.atan2(dx, dz) : agent.spot.yaw;
     agent.yaw += shortestAngleDiff(agent.yaw, desiredYaw) * Math.min(1, dt * 6);
     body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), agent.yaw);
 
     // Bob & rotate floating overhead beacon
     rig.beaconGroup.visible = true;
-    const baseBeaconY = agent.kind === 'school_child' ? 1.32 : 1.48;
+    const baseBeaconY =
+      agent.kind === 'school_child' ? 1.32 : agent.kind === 'patient' ? 1.48 : 1.56;
     rig.beaconGroup.position.y = baseBeaconY + Math.sin(this.elapsed * 3.8 + agent.animTime) * 0.14;
-    rig.beaconGroup.rotation.y += dt * (agent.kind === 'school_child' ? 2.4 : 2.0);
-    if (agent.kind === 'patient') {
-      const pulse = 1 + Math.sin(this.elapsed * 6.5) * 0.14;
+    rig.beaconGroup.rotation.y += dt * (agent.kind === 'school_child' ? 2.4 : 2.2);
+    if (agent.kind === 'patient' || agent.kind === 'swimmer' || agent.kind === 'taxi_passenger') {
+      const pulse = 1 + Math.sin(this.elapsed * 6.5 + agent.animTime) * 0.14;
       rig.beaconGroup.scale.setScalar(pulse);
     }
 
@@ -1172,7 +2038,8 @@ export class SideJobsManager {
       // Animated excited waving arm!
       const waveRate = excited ? 12 : 4.5;
       rig.rightArmPivot.rotation.x = excited ? -2.75 : -1.9;
-      rig.rightArmPivot.rotation.z = 0.35 + Math.sin(agent.animTime * waveRate) * (excited ? 0.55 : 0.25);
+      rig.rightArmPivot.rotation.z =
+        0.35 + Math.sin(agent.animTime * waveRate) * (excited ? 0.55 : 0.25);
       rig.leftArmPivot.rotation.x = excited ? -0.5 + Math.cos(agent.animTime * waveRate) * 0.35 : 0;
       rig.leftArmPivot.rotation.z = -0.15;
       rig.leftLegPivot.rotation.x = 0;
@@ -1182,6 +2049,66 @@ export class SideJobsManager {
       if (dist < 18 && agent.speechCooldown <= 0) {
         this.speak(agent, pickRandom(KID_APPROACH_QUOTES), 'cheer', false, 3.0, false);
       }
+    } else if (agent.kind === 'swimmer') {
+      // Struggling swimmer bobbing right at the Bayside ocean surface (y ≈ 0.1)
+      const surfaceY = this.layout.ocean?.waterSurfaceY ?? 0.1;
+      const waveBob = Math.sin(this.elapsed * 3.8 + agent.animTime * 1.4) * 0.13;
+      const targetY = surfaceY + waveBob;
+      body.wakeUp();
+      body.velocity.y = (targetY - body.position.y) * 9.5;
+      // Gently tether near spawn spot so waves/bumps don't wash them into deep ocean
+      body.velocity.x += (agent.spot.pos.x - body.position.x) * 1.5 * dt;
+      body.velocity.z += (agent.spot.pos.z - body.position.z) * 1.5 * dt;
+
+      rig.bodyPivot.position.y = 0;
+      rig.bodyPivot.rotation.set(
+        Math.sin(agent.animTime * 5.2) * 0.14,
+        0,
+        Math.cos(agent.animTime * 4.4) * 0.16
+      );
+
+      // Frantic raised arms waving & splashing for rescue!
+      const panicRate = dist < 26 ? 15.5 : 10.5;
+      rig.leftArmPivot.rotation.x = -2.6 + Math.sin(agent.animTime * panicRate) * 0.72;
+      rig.rightArmPivot.rotation.x = -2.6 + Math.cos(agent.animTime * panicRate * 1.07) * 0.72;
+      rig.leftArmPivot.rotation.z = -0.52 + Math.sin(agent.animTime * panicRate * 0.5) * 0.25;
+      rig.rightArmPivot.rotation.z = 0.52 - Math.cos(agent.animTime * panicRate * 0.5) * 0.25;
+      rig.leftLegPivot.rotation.x = Math.sin(agent.animTime * 12) * 0.75;
+      rig.rightLegPivot.rotation.x = -Math.sin(agent.animTime * 12) * 0.75;
+      rig.headGroup.rotation.y = Math.sin(agent.animTime * 6.0) * 0.32;
+
+      if (rig.splashRing) {
+        rig.splashRing.visible = true;
+        const sPulse = 0.88 + Math.sin(agent.animTime * 11.0) * 0.22;
+        rig.splashRing.scale.set(sPulse, sPulse, 1);
+      }
+
+      if (dist < 28 && agent.speechCooldown <= 0) {
+        this.speak(agent, pickRandom(SWIMMER_WAIT_QUOTES), 'panic', true, 3.2, false);
+      }
+    } else if (agent.kind === 'taxi_passenger') {
+      // Stylish coastal tourist hailing a cab!
+      const eager = dist < 24;
+      rig.bodyPivot.position.y = eager ? Math.abs(Math.sin(agent.animTime * 7.5)) * 0.05 : 0;
+      rig.bodyPivot.rotation.set(0, 0, Math.sin(agent.animTime * 2.2) * 0.04);
+
+      const waveRate = eager ? 11.5 : 5.5;
+      rig.rightArmPivot.rotation.x = -2.55;
+      rig.rightArmPivot.rotation.z =
+        0.38 + Math.sin(agent.animTime * waveRate) * (eager ? 0.5 : 0.25);
+      rig.leftArmPivot.rotation.x = -0.25;
+      rig.leftArmPivot.rotation.z = -0.24;
+      rig.leftLegPivot.rotation.x = 0;
+      rig.rightLegPivot.rotation.x = 0;
+      rig.headGroup.rotation.y = Math.sin(agent.animTime * 2.4) * 0.22;
+
+      if (dist < 24 && agent.speechCooldown <= 0) {
+        const destQuotes = agent.taxiDestId ? TAXI_DEST_QUOTES[agent.taxiDestId] : undefined;
+        const quote = destQuotes
+          ? pickRandom(destQuotes)
+          : `TAKE ME TO ${(agent.taxiDestLabel ?? 'THE BEACH').toUpperCase()}!`;
+        this.speak(agent, quote, 'cheer', false, 3.4, false);
+      }
     } else {
       // Patient waiting animations (Bandaged hunched wince vs Queasy clutching stomach sway)
       rig.bodyPivot.position.y = 0;
@@ -1189,7 +2116,8 @@ export class SideJobsManager {
         rig.bodyPivot.rotation.x = 0.24 + Math.sin(agent.animTime * 2.8) * 0.05;
         rig.bodyPivot.rotation.z = Math.sin(agent.animTime * 2.1) * 0.09;
         // Healthy left arm waves weakly for help; cast right arm stays cradled in sling
-        rig.leftArmPivot.rotation.x = dist < 22 ? -2.2 + Math.sin(agent.animTime * 5.5) * 0.35 : -0.4;
+        rig.leftArmPivot.rotation.x =
+          dist < 22 ? -2.2 + Math.sin(agent.animTime * 5.5) * 0.35 : -0.4;
         rig.leftArmPivot.rotation.z = -0.35;
         rig.rightArmPivot.rotation.x = -0.2;
         rig.rightArmPivot.rotation.z = 0.08;
@@ -1217,6 +2145,7 @@ export class SideJobsManager {
   private updateGrabbed(agent: PassengerAgent): void {
     const { rig } = agent;
     rig.beaconGroup.visible = false;
+    if (rig.splashRing) rig.splashRing.visible = false;
     rig.bodyPivot.position.y = 0;
     rig.bodyPivot.rotation.set(0, 0, 0);
 
@@ -1229,11 +2158,12 @@ export class SideJobsManager {
     rig.rightLegPivot.rotation.x = -Math.sin(t * 1.05) * 0.85;
   }
 
-  private updateTumbled(agent: PassengerAgent, dt: number): void {
+  private updateTumbled(agent: PassengerAgent, dt: number, isEvening: boolean): void {
     const { body } = agent.entity;
     const { rig } = agent;
     agent.tumbleTimer += dt;
-    rig.beaconGroup.visible = true;
+    rig.beaconGroup.visible = !(agent.kind === 'school_child' && isEvening);
+    if (rig.splashRing) rig.splashRing.visible = false;
     rig.bodyPivot.position.y = 0;
     rig.bodyPivot.rotation.set(0, 0, 0);
 
@@ -1245,11 +2175,23 @@ export class SideJobsManager {
 
     // Stand back up once settled so player can still pick them up!
     if (agent.tumbleTimer > 1.7 && body.velocity.lengthSquared() < 0.8 && body.position.y < 1.5) {
-      agent.state = 'waiting';
+      if (agent.kind === 'school_child' && isEvening) {
+        agent.state = 'going_home';
+        agent.walkHomeTimer = 0;
+        rig.beaconGroup.visible = false;
+        body.collisionFilterMask = COLLISION_GROUPS.GROUND | COLLISION_GROUPS.TRUCK;
+      } else {
+        agent.state = 'waiting';
+      }
       body.angularFactor.set(0, 1, 0);
       body.angularVelocity.set(0, 0, 0);
       body.velocity.set(0, 1.2, 0);
-      const halfH = agent.kind === 'school_child' ? 0.64 : 0.87;
+      const halfH =
+        agent.kind === 'school_child'
+          ? 0.64
+          : agent.kind === 'swimmer'
+            ? (this.layout.ocean?.waterSurfaceY ?? 0.1)
+            : 0.87;
       body.position.y = Math.max(body.position.y, halfH);
       body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), agent.yaw);
     }
@@ -1258,6 +2200,7 @@ export class SideJobsManager {
   private updateHoppered(agent: PassengerAgent): void {
     const { rig } = agent;
     rig.beaconGroup.visible = false;
+    if (rig.splashRing) rig.splashRing.visible = false;
     rig.bodyPivot.position.y = 0;
     rig.bodyPivot.rotation.set(0, 0, 0);
 
@@ -1274,14 +2217,20 @@ export class SideJobsManager {
 
     const speed = health === 'injured' ? 6 : 12;
     const t = agent.animTime * speed;
-    if (agent.kind === 'school_child') {
+    if (agent.kind === 'school_child' || agent.kind === 'taxi_passenger') {
       rig.leftArmPivot.rotation.x = -2.5 + Math.sin(t) * 0.45;
       rig.rightArmPivot.rotation.x = -2.5 + Math.cos(t) * 0.45;
       rig.leftArmPivot.rotation.z = -0.35;
       rig.rightArmPivot.rotation.z = 0.35;
+    } else if (agent.kind === 'swimmer') {
+      rig.leftArmPivot.rotation.x = -2.0 + Math.sin(t) * 0.5;
+      rig.rightArmPivot.rotation.x = -2.0 + Math.cos(t) * 0.5;
+      rig.leftArmPivot.rotation.z = -0.4;
+      rig.rightArmPivot.rotation.z = 0.4;
     } else {
       rig.leftArmPivot.rotation.x = -1.7 + Math.sin(t) * 0.35;
-      rig.rightArmPivot.rotation.x = agent.variant === 'bandaged' ? -0.3 : -1.5 + Math.cos(t) * 0.3;
+      rig.rightArmPivot.rotation.x =
+        agent.variant === 'bandaged' ? -0.3 : -1.5 + Math.cos(t) * 0.3;
       rig.leftArmPivot.rotation.z = -0.25;
       rig.rightArmPivot.rotation.z = 0.25;
     }

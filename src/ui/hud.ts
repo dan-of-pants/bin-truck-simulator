@@ -694,6 +694,43 @@ const HUD_CSS = `
   display: inline-flex;
 }
 
+/* Active Black Hole Countdown Banner */
+.bts-blackhole-banner {
+  display: none;
+  pointer-events: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 20px;
+  border-radius: 999px;
+  border: 3.5px solid #1b1f2a;
+  color: #ffffff;
+  font-size: 14.5px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  text-align: center;
+  text-shadow: 2px 2px 0 #090414;
+  white-space: nowrap;
+  animation: bts-blackhole-flash 0.42s ease-in-out infinite;
+}
+
+.bts-blackhole-banner.visible {
+  display: inline-flex;
+}
+
+@keyframes bts-blackhole-flash {
+  0%, 100% {
+    background: linear-gradient(90deg, #581c87 0%, #9333ea 50%, #dc2626 100%);
+    box-shadow: 4px 4px 0 #1b1f2a, 0 0 20px rgba(168, 85, 247, 0.95);
+    transform: scale(1.03);
+  }
+  50% {
+    background: linear-gradient(90deg, #dc2626 0%, #d946ef 50%, #4c1d95 100%);
+    box-shadow: 4px 4px 0 #1b1f2a, 0 0 24px rgba(239, 68, 68, 0.95);
+    transform: scale(0.99);
+  }
+}
+
 /* Flashing Red/Blue Arrest Pull-Out Progress Bar */
 .bts-arrest-card {
   display: none;
@@ -1260,6 +1297,31 @@ const HUD_CSS = `
   font-size: 13.5px;
 }
 
+.bts-context-prompt.mode-lifeguard {
+  background: linear-gradient(135deg, #fb923c 0%, #f97316 52%, #22d3ee 100%);
+  color: #ffffff;
+  text-shadow: 1.5px 1.5px 0 #1b1f2a;
+  animation: bts-pulse-prompt 1.05s ease-in-out infinite;
+}
+
+.bts-context-prompt.mode-lifeguard-hint {
+  background: rgba(255, 247, 237, 0.96);
+  color: #9a3412;
+  font-size: 13.5px;
+}
+
+.bts-context-prompt.mode-taxi {
+  background: linear-gradient(135deg, #fde047 0%, #f59e0b 100%);
+  color: #1b1f2a;
+  animation: bts-pulse-prompt 1.05s ease-in-out infinite;
+}
+
+.bts-context-prompt.mode-taxi-hint {
+  background: rgba(254, 249, 195, 0.96);
+  color: #713f12;
+  font-size: 13.5px;
+}
+
 .bts-context-prompt.mode-yeet {
   background: #fb923c;
   color: #1b1f2a;
@@ -1453,6 +1515,21 @@ const HUD_CSS = `
   animation: bts-mech-glow 0.95s ease-in-out infinite;
 }
 
+.bts-badge-submerged {
+  background: linear-gradient(135deg, #0369a1 0%, #06b6d4 100%);
+  color: #ffffff;
+  text-shadow: 1px 1px 0 #082f49;
+  white-space: nowrap;
+  box-shadow: 0 0 10px rgba(6, 182, 212, 0.8);
+}
+
+.bts-badge-swimming {
+  background: linear-gradient(135deg, #0ea5e9 0%, #38bdf8 100%);
+  color: #082f49;
+  white-space: nowrap;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.8);
+}
+
 @keyframes bts-mech-glow {
   0%, 100% {
     box-shadow: 0 0 8px rgba(168, 85, 247, 0.85), 0 0 14px rgba(249, 115, 22, 0.55);
@@ -1503,6 +1580,14 @@ const HUD_CSS = `
 
 .bts-manifest-item.kind-cops {
   color: #93c5fd;
+}
+
+.bts-manifest-item.kind-swimmers {
+  color: #fb923c;
+}
+
+.bts-manifest-item.kind-taxi {
+  color: #fde047;
 }
 
 .bts-manifest-warn {
@@ -1654,6 +1739,97 @@ const HUD_CSS = `
 
 .bts-compact-alert.visible {
   display: block;
+}
+
+/* Super Compactor Density Sub-Bar & Singularity Warnings */
+.bts-density-wrap {
+  display: none;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 2px dashed rgba(27, 31, 42, 0.16);
+}
+
+.bts-density-wrap.visible {
+  display: block;
+}
+
+.bts-density-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #4c1d95;
+}
+
+.bts-density-track {
+  position: relative;
+  height: 11px;
+  width: 100%;
+  border-radius: 999px;
+  border: 2px solid #1b1f2a;
+  background: #0f172a;
+  overflow: hidden;
+}
+
+.bts-density-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #06b6d4 0%, #22d3ee 100%);
+  transition: width 0.16s ease-out, background 0.2s ease;
+}
+
+.bts-density-fill.tier-violet {
+  background: linear-gradient(90deg, #6366f1 0%, #a855f7 100%);
+  box-shadow: 0 0 8px rgba(168, 85, 247, 0.8);
+}
+
+.bts-density-fill.tier-magenta {
+  background: linear-gradient(90deg, #a855f7 0%, #d946ef 55%, #f43f5e 100%);
+  animation: bts-density-pulse 0.55s ease-in-out infinite;
+}
+
+@keyframes bts-density-pulse {
+  0%, 100% {
+    filter: brightness(1);
+    box-shadow: 0 0 8px rgba(217, 70, 239, 0.8);
+  }
+  50% {
+    filter: brightness(1.35);
+    box-shadow: 0 0 16px rgba(244, 63, 94, 0.98);
+  }
+}
+
+.bts-singularity-warn {
+  display: none;
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 2px solid #1b1f2a;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  text-align: center;
+}
+
+.bts-singularity-warn.visible {
+  display: block;
+}
+
+.bts-singularity-warn.level-high {
+  background: linear-gradient(90deg, #6d28d9 0%, #9333ea 100%);
+  color: #f5f3ff;
+  box-shadow: 0 0 12px rgba(168, 85, 247, 0.85);
+}
+
+.bts-singularity-warn.level-critical {
+  color: #ffffff;
+  text-shadow: 1px 1px 0 #1b1f2a;
+  animation: bts-blackhole-flash 0.45s ease-in-out infinite;
 }
 
 /* End-of-Shift Summary Modal */
@@ -2383,6 +2559,7 @@ export class HudOverlay {
 
   // Top-center elements
   private readonly audioBannerEl: HTMLDivElement;
+  private readonly blackHoleBannerEl: HTMLDivElement;
   private readonly policeBannerEl: HTMLDivElement;
   private readonly arrestCardEl: HTMLDivElement;
   private readonly arrestFillEl: HTMLDivElement;
@@ -2414,6 +2591,8 @@ export class HudOverlay {
   private readonly revBadgeEl: HTMLSpanElement;
   private readonly armCamBadgeEl: HTMLSpanElement;
   private readonly mechBadgeEl: HTMLSpanElement;
+  private readonly submergedBadgeEl: HTMLSpanElement;
+  private readonly swimmingBadgeEl: HTMLSpanElement;
   private readonly boostCardEl: HTMLDivElement;
   private readonly boostLabelEl: HTMLSpanElement;
   private readonly boostPctEl: HTMLSpanElement;
@@ -2426,6 +2605,10 @@ export class HudOverlay {
   private readonly hopperPctEl: HTMLSpanElement;
   private readonly hopperFillEl: HTMLDivElement;
   private readonly hopperFloorEl: HTMLDivElement;
+  private readonly densityWrapEl: HTMLDivElement;
+  private readonly densityValEl: HTMLSpanElement;
+  private readonly densityFillEl: HTMLDivElement;
+  private readonly singularityWarnEl: HTMLDivElement;
   private readonly compactAlertEl: HTMLDivElement;
 
   // End-of-shift modal elements
@@ -2495,6 +2678,8 @@ export class HudOverlay {
   private lastIsReversing = false;
   private lastCameraMode: 'follow' | 'arm' | null = null;
   private lastIsMechMode = false;
+  private lastIsSubmerged = false;
+  private lastIsSwimming = false;
   private lastBoostLevel = -1;
   private lastIsBoosting = false;
   private lastJetpackSig = '';
@@ -2502,6 +2687,9 @@ export class HudOverlay {
   private lastArrestSig = '';
   private lastHopperFill = -1;
   private lastCompactedFloor = -1;
+  private lastDensitySig = '';
+  private lastSingularitySig = '';
+  private lastBlackHoleSig = '';
   private lastCompactAlertMode = '';
   private lastComboCount = 0;
   private lastComboTimerPct = -1;
@@ -2659,6 +2847,9 @@ export class HudOverlay {
     this.audioBannerEl.className = 'bts-audio-banner';
     this.audioBannerEl.textContent = 'Click or press any key to start engine audio';
 
+    this.blackHoleBannerEl = document.createElement('div');
+    this.blackHoleBannerEl.className = 'bts-blackhole-banner';
+
     this.policeBannerEl = document.createElement('div');
     this.policeBannerEl.className = 'bts-police-banner';
 
@@ -2700,6 +2891,7 @@ export class HudOverlay {
 
     topCenter.append(
       this.audioBannerEl,
+      this.blackHoleBannerEl,
       this.policeBannerEl,
       this.arrestCardEl,
       this.comboCardEl,
@@ -2813,7 +3005,19 @@ export class HudOverlay {
     this.mechBadgeEl = document.createElement('span');
     this.mechBadgeEl.className = 'bts-badge bts-badge-mech';
     this.mechBadgeEl.textContent = '🤖 MECH MODE [M]';
-    speedBadges.append(this.revBadgeEl, this.armCamBadgeEl, this.mechBadgeEl);
+    this.submergedBadgeEl = document.createElement('span');
+    this.submergedBadgeEl.className = 'bts-badge bts-badge-submerged';
+    this.submergedBadgeEl.textContent = '🤿 SUBMERGED';
+    this.swimmingBadgeEl = document.createElement('span');
+    this.swimmingBadgeEl.className = 'bts-badge bts-badge-swimming';
+    this.swimmingBadgeEl.textContent = '🏊 SWIMMING';
+    speedBadges.append(
+      this.revBadgeEl,
+      this.armCamBadgeEl,
+      this.mechBadgeEl,
+      this.submergedBadgeEl,
+      this.swimmingBadgeEl,
+    );
 
     speedCard.append(speedReadout, speedBadges);
 
@@ -2878,11 +3082,30 @@ export class HudOverlay {
     this.hopperFloorEl.className = 'bts-hopper-floor empty';
     hopperTrack.append(this.hopperFillEl, this.hopperFloorEl);
 
+    this.densityWrapEl = document.createElement('div');
+    this.densityWrapEl.className = 'bts-density-wrap';
+    const densityHeader = document.createElement('div');
+    densityHeader.className = 'bts-density-header';
+    const densityTitle = document.createElement('span');
+    densityTitle.textContent = '🕳️ Compactor Density';
+    this.densityValEl = document.createElement('span');
+    this.densityValEl.className = 'bts-hopper-pct';
+    this.densityValEl.textContent = 'Density: 0%';
+    densityHeader.append(densityTitle, this.densityValEl);
+    const densityTrack = document.createElement('div');
+    densityTrack.className = 'bts-density-track';
+    this.densityFillEl = document.createElement('div');
+    this.densityFillEl.className = 'bts-density-fill';
+    densityTrack.appendChild(this.densityFillEl);
+    this.singularityWarnEl = document.createElement('div');
+    this.singularityWarnEl.className = 'bts-singularity-warn';
+    this.densityWrapEl.append(densityHeader, densityTrack, this.singularityWarnEl);
+
     this.compactAlertEl = document.createElement('div');
     this.compactAlertEl.className = 'bts-compact-alert';
     this.compactAlertEl.textContent = 'PRESS R TO COMPACT!';
 
-    hopperCard.append(hopperHeader, hopperTrack, this.compactAlertEl);
+    hopperCard.append(hopperHeader, hopperTrack, this.densityWrapEl, this.compactAlertEl);
     bottomRight.append(speedBoostRow, this.jetpackCardEl, this.manifestPillEl, hopperCard);
     this.container.appendChild(bottomRight);
 
@@ -3312,6 +3535,15 @@ export class HudOverlay {
       this.lastIsMechMode = state.isMechMode;
       this.mechBadgeEl.classList.toggle('visible', state.isMechMode);
     }
+    if (state.isSubmerged !== this.lastIsSubmerged) {
+      this.lastIsSubmerged = state.isSubmerged;
+      this.submergedBadgeEl.classList.toggle('visible', state.isSubmerged);
+    }
+    const showSwimming = state.isOnFoot && state.isSwimming;
+    if (showSwimming !== this.lastIsSwimming) {
+      this.lastIsSwimming = showSwimming;
+      this.swimmingBadgeEl.classList.toggle('visible', showSwimming);
+    }
 
     const boostRounded = Math.max(0, Math.min(100, Math.round(state.boostLevel)));
     if (boostRounded !== this.lastBoostLevel) {
@@ -3378,6 +3610,63 @@ export class HudOverlay {
       this.lastCompactedFloor = floorClamped;
       this.hopperFloorEl.style.width = `${floorClamped}%`;
       this.hopperFloorEl.classList.toggle('empty', floorClamped <= 0);
+    }
+
+    // 5b. Super Compactor Density Sub-Bar & Black Hole Singularity Warnings
+    const showDensity = state.compactorTier >= 1;
+    const densityRounded = Math.max(0, Math.round(state.compactedDensity));
+    const densityWidth = Math.max(0, Math.min(100, densityRounded));
+    const densityTier =
+      densityRounded >= 75 ? 'magenta' : densityRounded >= 40 ? 'violet' : 'cyan';
+    const densitySig = showDensity ? `1|${densityRounded}|${densityTier}` : '0';
+    if (densitySig !== this.lastDensitySig) {
+      this.lastDensitySig = densitySig;
+      this.densityWrapEl.classList.toggle('visible', showDensity);
+      if (showDensity) {
+        this.densityValEl.textContent = `Density: ${densityRounded}%`;
+        this.densityFillEl.style.width = `${densityWidth}%`;
+        this.densityFillEl.className =
+          densityTier === 'cyan'
+            ? 'bts-density-fill'
+            : `bts-density-fill tier-${densityTier}`;
+      }
+    }
+
+    let singularityMode: 'none' | 'high' | 'critical' = 'none';
+    if (state.compactorTier >= 3) {
+      if (state.compactedDensity >= 85) {
+        singularityMode = 'critical';
+      } else if (state.compactedDensity >= 65) {
+        singularityMode = 'high';
+      }
+    }
+    if (singularityMode !== this.lastSingularitySig) {
+      this.lastSingularitySig = singularityMode;
+      if (singularityMode === 'critical') {
+        this.singularityWarnEl.textContent =
+          '🕳️ CRITICAL DENSITY! Next Compact = BLACK HOLE!';
+        this.singularityWarnEl.className = 'bts-singularity-warn visible level-critical';
+      } else if (singularityMode === 'high') {
+        this.singularityWarnEl.textContent =
+          '⚠️ HIGH DENSITY — Approaching Singularity!';
+        this.singularityWarnEl.className = 'bts-singularity-warn visible level-high';
+      } else {
+        this.singularityWarnEl.className = 'bts-singularity-warn';
+      }
+    }
+
+    // 5c. Active Black Hole Countdown Banner (Top-Center)
+    const showBlackHoleBanner = state.blackHoleInHopper;
+    const bhCountdownText = Math.max(0, state.blackHoleCountdown).toFixed(1);
+    const bhSig = showBlackHoleBanner ? `1|${bhCountdownText}` : '0';
+    if (bhSig !== this.lastBlackHoleSig) {
+      this.lastBlackHoleSig = bhSig;
+      if (showBlackHoleBanner) {
+        this.blackHoleBannerEl.textContent = `🕳️ BLACK HOLE IN HOPPER! PRESS [Q] / [X] TO EJECT! (${bhCountdownText}s)`;
+        this.blackHoleBannerEl.classList.add('visible');
+      } else {
+        this.blackHoleBannerEl.classList.remove('visible');
+      }
     }
 
     let compactAlertMode = 'none';
@@ -3897,7 +4186,12 @@ export class HudOverlay {
     ctx.restore();
 
     // 3b. Sunnyvale Primary School bright yellow square badge (SCH)
-    if (Number.isFinite(minimap.schoolX) && Number.isFinite(minimap.schoolZ)) {
+    if (
+      minimap.schoolX !== undefined &&
+      minimap.schoolZ !== undefined &&
+      Number.isFinite(minimap.schoolX) &&
+      Number.isFinite(minimap.schoolZ)
+    ) {
       const schX = toMapX(minimap.schoolX);
       const schY = toMapY(minimap.schoolZ);
 
@@ -3923,7 +4217,12 @@ export class HudOverlay {
     }
 
     // 3c. Suburb Hospital crisp white square with bold RED CROSS (+)
-    if (Number.isFinite(minimap.hospitalX) && Number.isFinite(minimap.hospitalZ)) {
+    if (
+      minimap.hospitalX !== undefined &&
+      minimap.hospitalZ !== undefined &&
+      Number.isFinite(minimap.hospitalX) &&
+      Number.isFinite(minimap.hospitalZ)
+    ) {
       const hospX = toMapX(minimap.hospitalX);
       const hospY = toMapY(minimap.hospitalZ);
 
@@ -3983,6 +4282,77 @@ export class HudOverlay {
       ctx.restore();
     }
 
+    // 3e. Bayside Lifeguard Safe Beach (🛟)
+    if (
+      minimap.lifeguardX !== undefined &&
+      minimap.lifeguardZ !== undefined &&
+      Number.isFinite(minimap.lifeguardX) &&
+      Number.isFinite(minimap.lifeguardZ)
+    ) {
+      const lgX = toMapX(minimap.lifeguardX);
+      const lgY = toMapY(minimap.lifeguardZ);
+
+      ctx.save();
+      ctx.translate(lgX, lgY);
+      ctx.beginPath();
+      ctx.arc(0, 0, 8.6 + pulse * 2.2, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(251, 146, 60, ${(0.26 + pulse * 0.2).toFixed(2)})`;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, 7.4, 0, Math.PI * 2);
+      ctx.fillStyle = '#fff7ed';
+      ctx.fill();
+      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = '#ea580c';
+      ctx.stroke();
+
+      ctx.font = '900 8.5px "Segoe UI Emoji", "Trebuchet MS", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('🛟', 0, 0.5);
+      ctx.restore();
+    }
+
+    // 3f. Bayside Taxi Destinations (🏨 / ☕ / 🍹 / 💪), pulsing gold when highlighted
+    if (minimap.taxiZones && minimap.taxiZones.length > 0) {
+      for (const tz of minimap.taxiZones) {
+        const tzX = toMapX(tz.x);
+        const tzY = toMapY(tz.z);
+        ctx.save();
+        ctx.translate(tzX, tzY);
+
+        if (tz.highlighted) {
+          ctx.beginPath();
+          ctx.arc(0, 0, 9.5 + pulse * 3.0, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(250, 204, 21, ${(0.32 + pulse * 0.28).toFixed(2)})`;
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(0, 0, 7.8 + pulse * 0.8, 0, Math.PI * 2);
+          ctx.fillStyle = '#facc15';
+          ctx.fill();
+          ctx.lineWidth = 1.8;
+          ctx.strokeStyle = '#1b1f2a';
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.arc(0, 0, 6.4, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+          ctx.fill();
+          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = '#f59e0b';
+          ctx.stroke();
+        }
+
+        ctx.font = '900 8px "Segoe UI Emoji", "Trebuchet MS", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tz.badge, 0, 0.5);
+        ctx.restore();
+      }
+    }
+
     // 4. Wheelie bins (emptied faded, remaining bright orange)
     for (const bin of minimap.bins) {
       const bx = toMapX(bin.x);
@@ -4002,7 +4372,7 @@ export class HudOverlay {
       }
     }
 
-    // 5. Waiting Side-Job Passengers (pulsing school children & hospital patients)
+    // 5. Waiting Side-Job Passengers (school children, patients, swimmers, taxi passengers)
     if (minimap.passengers && minimap.passengers.length > 0) {
       const paxPulse = 0.5 + 0.5 * Math.sin(nowMs * 0.01);
       for (const pax of minimap.passengers) {
@@ -4023,6 +4393,34 @@ export class HudOverlay {
           ctx.lineWidth = 1.3;
           ctx.strokeStyle = '#1b1f2a';
           ctx.stroke();
+        } else if (pax.kind === 'swimmer') {
+          // Pulsing orange/white swimmer beacon
+          ctx.beginPath();
+          ctx.arc(px, py, 4.8 + paxPulse * 2.4, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(251, 146, 60, ${(0.28 + paxPulse * 0.26).toFixed(2)})`;
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(px, py, 3.2 + paxPulse * 0.5, 0, Math.PI * 2);
+          ctx.fillStyle = paxPulse > 0.5 ? '#fb923c' : '#ffffff';
+          ctx.fill();
+          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = paxPulse > 0.5 ? '#ffffff' : '#ea580c';
+          ctx.stroke();
+        } else if (pax.kind === 'taxi_passenger') {
+          // Bright yellow taxi passenger dot
+          ctx.beginPath();
+          ctx.arc(px, py, 4.8 + paxPulse * 2.3, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(253, 224, 71, ${(0.3 + paxPulse * 0.26).toFixed(2)})`;
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(px, py, 3.3 + paxPulse * 0.4, 0, Math.PI * 2);
+          ctx.fillStyle = '#facc15';
+          ctx.fill();
+          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = '#1b1f2a';
+          ctx.stroke();
         } else {
           // Pulsing red/white dot for hospital patient
           ctx.beginPath();
@@ -4039,6 +4437,41 @@ export class HudOverlay {
           ctx.stroke();
         }
       }
+    }
+
+    // 5b. Active Black Hole swirling purple vortex dot
+    if (minimap.blackHole) {
+      const bhX = toMapX(minimap.blackHole.x);
+      const bhY = toMapY(minimap.blackHole.z);
+      const swirl = nowMs * 0.008;
+
+      ctx.save();
+      ctx.translate(bhX, bhY);
+
+      ctx.beginPath();
+      ctx.arc(0, 0, 9.5 + pulse * 3.0, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(168, 85, 247, ${(0.32 + pulse * 0.25).toFixed(2)})`;
+      ctx.fill();
+
+      // Rotating purple/magenta vortex arms
+      ctx.strokeStyle = '#e879f9';
+      ctx.lineWidth = 1.8;
+      for (let i = 0; i < 3; i++) {
+        const a = swirl + (i * Math.PI * 2) / 3;
+        ctx.beginPath();
+        ctx.arc(0, 0, 6.2, a, a + 1.15);
+        ctx.stroke();
+      }
+
+      // Pitch-black event horizon core
+      ctx.beginPath();
+      ctx.arc(0, 0, 3.8, 0, Math.PI * 2);
+      ctx.fillStyle = '#090414';
+      ctx.fill();
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = '#d946ef';
+      ctx.stroke();
+      ctx.restore();
     }
 
     // 6. Active Police Cruisers (flashing red / blue)
@@ -4126,15 +4559,18 @@ export class HudOverlay {
   private updateHopperManifest(manifest?: HopperManifest): void {
     const kids = manifest ? Math.max(0, Math.floor(manifest.kids)) : 0;
     const patients = manifest ? Math.max(0, Math.floor(manifest.patients)) : 0;
+    const swimmers = manifest ? Math.max(0, Math.floor(manifest.swimmers)) : 0;
+    const taxiPassengers = manifest ? Math.max(0, Math.floor(manifest.taxiPassengers)) : 0;
+    const taxiDestinations = manifest?.taxiDestinations ?? [];
     const locals = manifest ? Math.max(0, Math.floor(manifest.locals)) : 0;
     const cops = manifest ? Math.max(0, Math.floor(manifest.cops)) : 0;
     const injured = manifest ? Math.max(0, Math.floor(manifest.injuredCount)) : 0;
     const squished = manifest ? Math.max(0, Math.floor(manifest.incapacitatedCount)) : 0;
 
-    const totalRiders = kids + patients + locals + cops;
+    const totalRiders = kids + patients + swimmers + taxiPassengers + locals + cops;
     const sig =
       totalRiders > 0
-        ? `${kids}|${patients}|${locals}|${cops}|${injured}|${squished}`
+        ? `${kids}|${patients}|${swimmers}|${taxiPassengers}:${taxiDestinations.join(',')}|${locals}|${cops}|${injured}|${squished}`
         : '';
 
     if (sig === this.lastManifestSig) {
@@ -4162,6 +4598,14 @@ export class HudOverlay {
     }
     if (patients > 0) {
       addItem('kind-patients', `🏥 ${patients} ${patients === 1 ? 'Patient' : 'Patients'}`);
+    }
+    if (swimmers > 0) {
+      addItem('kind-swimmers', `🛟 ${swimmers} ${swimmers === 1 ? 'Swimmer' : 'Swimmers'}`);
+    }
+    if (taxiPassengers > 0) {
+      const destText =
+        taxiDestinations.length > 0 ? ` (→ ${taxiDestinations.join(', ')})` : '';
+      addItem('kind-taxi', `🚕 ${taxiPassengers} Taxi${destText}`);
     }
     if (locals > 0) {
       addItem('kind-locals', `😠 ${locals} ${locals === 1 ? 'Local' : 'Locals'}`);
@@ -4195,6 +4639,8 @@ export class HudOverlay {
     const hornKey = state.gamepadConnected ? 'RB' : 'H';
     const kidsInHopper = state.hopperManifest?.kids ?? 0;
     const patientsInHopper = state.hopperManifest?.patients ?? 0;
+    const swimmersInHopper = state.hopperManifest?.swimmers ?? 0;
+    const taxiInHopper = state.hopperManifest?.taxiPassengers ?? 0;
 
     if (state.jailPrompt) {
       text = state.jailPrompt;
@@ -4215,6 +4661,16 @@ export class HudOverlay {
     } else if (!state.isOnFoot && state.inHospitalZone && patientsInHopper > 0) {
       text = `STOP & HONK [${hornKey}] TO UNLOAD PATIENTS AT HOSPITAL!`;
       modeClass = 'mode-hospital';
+    } else if (!state.isOnFoot && state.inLifeguardZone && swimmersInHopper > 0) {
+      text = '🛟 STOP & HONK [H]/[RB] TO DROP OFF SWIMMERS ON BEACH!';
+      modeClass = 'mode-lifeguard';
+    } else if (
+      !state.isOnFoot &&
+      state.inTaxiZoneLabel &&
+      (taxiInHopper > 0 || !state.hopperManifest)
+    ) {
+      text = `🚕 STOP & HONK [H]/[RB] TO DROP OFF TAXI PASSENGER AT ${state.inTaxiZoneLabel}!`;
+      modeClass = 'mode-taxi';
     } else if (!state.isOnFoot && state.heldLabel) {
       text = `[${yeetKey}] YEET ${state.heldLabel}!`;
       modeClass = 'mode-yeet';
@@ -4227,6 +4683,12 @@ export class HudOverlay {
     } else if (!state.isOnFoot && state.inHospitalZone) {
       text = '🏥 HOSPITAL ER BAY — Bring Patients Here!';
       modeClass = 'mode-hospital-hint';
+    } else if (!state.isOnFoot && state.inLifeguardZone) {
+      text = '🛟 LIFEGUARD SAFE BEACH — Bring Rescued Swimmers Here!';
+      modeClass = 'mode-lifeguard-hint';
+    } else if (!state.isOnFoot && state.inTaxiZoneLabel) {
+      text = `🚕 TAXI DROP-OFF — ${state.inTaxiZoneLabel}`;
+      modeClass = 'mode-taxi-hint';
     }
 
     const sig = `${text}|${modeClass}`;
@@ -4458,7 +4920,7 @@ export class HudOverlay {
     const wasHidden = this.lastShopModalSig === '';
     const u = modal.upgrades;
     const unlockedSig = (modal.unlockedNeighborhoods ?? ['sunnyvale']).join(',');
-    const sig = `${Math.round(modal.bankCash)}|${modal.shiftNumber}|${Math.round(modal.lastShiftEarnings)}|${modal.lastShiftBins}/${modal.lastShiftTotalBins}|${u.hopperCapacity},${u.armTier},${u.turboTier},${u.mechUnlocked},${u.mechJetpackUnlocked},${u.radioDropUnlocked},${u.vestTier}|${unlockedSig}|${modal.selectedNeighborhood}|${modal.newlyUnlockedNeighborhood ?? ''}|${modal.wasArrested ? 1 : 0}|${modal.savedFlash ? 1 : 0}`;
+    const sig = `${Math.round(modal.bankCash)}|${modal.shiftNumber}|${Math.round(modal.lastShiftEarnings)}|${modal.lastShiftBins}/${modal.lastShiftTotalBins}|${u.hopperCapacity},${u.compactorTier},${u.armTier},${u.turboTier},${u.amphibiousUnlocked},${u.mechUnlocked},${u.mechJetpackUnlocked},${u.radioDropUnlocked},${u.vestTier}|${unlockedSig}|${modal.selectedNeighborhood}|${modal.newlyUnlockedNeighborhood ?? ''}|${modal.wasArrested ? 1 : 0}|${modal.savedFlash ? 1 : 0}`;
     if (sig === this.lastShopModalSig) {
       return;
     }

@@ -17,6 +17,8 @@ export interface SpecialsCallbacks {
   onDuckQuack?: (pos: THREE.Vector3) => void;
   onDuckHoppered?: (entity: GrabbableEntity) => void;
   onWaterSplash?: (pos: THREE.Vector3) => void;
+  onShallowLimitHit?: () => void;
+  onSandTrapSlow?: () => void;
 }
 
 const PROP_COLLISION_MASK =
@@ -60,11 +62,50 @@ interface WaterDroplet {
   matIdx: number;
   instanceIdx: number;
   active: boolean;
+  isBubble: boolean;
+  bubbleSurfaceY: number;
   pos: THREE.Vector3;
   scale: number;
   vel: THREE.Vector3;
   age: number;
   maxAge: number;
+}
+
+interface SandPuff {
+  instanceIdx: number;
+  active: boolean;
+  pos: THREE.Vector3;
+  rot: THREE.Euler;
+  scale: number;
+  vel: THREE.Vector3;
+  age: number;
+  maxAge: number;
+  startScale: number;
+  endScale: number;
+}
+
+// --- 7. Bayside Beach Sunbathers & Surfboards ---
+type SunbatherState = 'lounging' | 'grabbed' | 'tumbled' | 'hoppered';
+
+interface SunbatherRig {
+  root: THREE.Group;
+  bodyGroup: THREE.Group;
+  headGroup: THREE.Group;
+  leftArmPivot: THREE.Group;
+  rightArmPivot: THREE.Group;
+  leftLegPivot: THREE.Group;
+  rightLegPivot: THREE.Group;
+}
+
+interface SunbatherRecord {
+  entity: GrabbableEntity;
+  rig: SunbatherRig;
+  state: SunbatherState;
+  animTime: number;
+}
+
+interface SurfboardRecord {
+  entity: GrabbableEntity;
 }
 
 // --- 2. Trampolines ---
@@ -209,8 +250,19 @@ export class SuburbanSpecialsManager {
   private readonly dropletActiveCounts: number[] = [0, 0];
   private readonly dropletDirty: boolean[] = [false, false];
   private nextDropletIndex = 0;
+  private nextWhiteDropletIndex = 1;
   private pondSplashCooldown = 0;
   private pondDropletAccum = 0;
+  private shallowLimitCooldown = 0;
+  private bubbleAccum = 0;
+  private sandTrapCooldown = 0;
+  private sandPuffAccum = 0;
+
+  private readonly sandPuffs: SandPuff[] = [];
+  private sandPuffInstancedMesh!: THREE.InstancedMesh;
+  private sandPuffActiveCount = 0;
+  private sandPuffDirty = false;
+  private nextSandPuffIndex = 0;
 
   private readonly trampolines: TrampolineRecord[] = [];
   private readonly trampolineBodyCooldowns = new Map<number, number>();
@@ -228,6 +280,8 @@ export class SuburbanSpecialsManager {
 
   private readonly ibises: IbisRecord[] = [];
   private readonly ducks: DuckRecord[] = [];
+  private readonly sunbathers: SunbatherRecord[] = [];
+  private readonly surfboards: SurfboardRecord[] = [];
 
   private elapsed = 0;
 
@@ -262,6 +316,10 @@ export class SuburbanSpecialsManager {
     this.spawnGasBbqs(layout);
     this.spawnBinChickens();
     this.spawnPondDucks();
+    if (layout.neighborhoodId === 'bayside') {
+      this.spawnBeachSunbathers();
+      this.spawnBeachSurfboards();
+    }
   }
 
   public getGrabbables(): GrabbableEntity[] {
@@ -311,6 +369,8 @@ export class SuburbanSpecialsManager {
         matIdx,
         instanceIdx,
         active: false,
+        isBubble: false,
+        bubbleSurfaceY: 0.1,
         pos: new THREE.Vector3(),
         scale: 1,
         vel: new THREE.Vector3(),
@@ -318,6 +378,40 @@ export class SuburbanSpecialsManager {
         maxAge: 1,
       });
     }
+
+    // Golden beach sand spray pool (for Bayside soft sand traps!)
+    const sandGeo = new THREE.DodecahedronGeometry(0.32, 0);
+    const sandMat = new THREE.MeshStandardMaterial({
+      color: 0xeac97a,
+      roughness: 0.92,
+      metalness: 0.0,
+      flatShading: true,
+      transparent: true,
+      opacity: 0.76,
+    });
+    const sandCount = 28;
+    this.sandPuffInstancedMesh = new THREE.InstancedMesh(sandGeo, sandMat, sandCount);
+    this.sandPuffInstancedMesh.castShadow = false;
+    this.sandPuffInstancedMesh.receiveShadow = false;
+    this.sandPuffInstancedMesh.frustumCulled = false;
+    this.sandPuffInstancedMesh.visible = false;
+    for (let j = 0; j < sandCount; j++) {
+      this.sandPuffInstancedMesh.setMatrixAt(j, this.zeroMat4);
+      this.sandPuffs.push({
+        instanceIdx: j,
+        active: false,
+        pos: new THREE.Vector3(),
+        rot: new THREE.Euler(),
+        scale: 0.4,
+        vel: new THREE.Vector3(),
+        age: 0,
+        maxAge: 0.7,
+        startScale: 0.4,
+        endScale: 1.4,
+      });
+    }
+    this.sandPuffInstancedMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.sandPuffInstancedMesh);
 
     // Cartoon fireball pool (4 simultaneous explosions)
     const coreGeo = new THREE.IcosahedronGeometry(0.95, 0);
@@ -482,6 +576,7 @@ export class SuburbanSpecialsManager {
       this.dropletActiveCounts[d.matIdx]++;
     }
     d.active = true;
+    d.isBubble = false;
     d.age = 0;
     d.maxAge = 0.9 + Math.random() * 0.65;
 
@@ -515,12 +610,80 @@ export class SuburbanSpecialsManager {
       this.dropletActiveCounts[d.matIdx]++;
     }
     d.active = true;
+    d.isBubble = false;
     d.age = 0;
     d.maxAge = 0.55 + Math.random() * 0.4;
     d.pos.set(x, y, z);
     d.vel.set(vx, vy, vz);
     d.scale = scale * (0.75 + Math.random() * 0.55);
     this.writeDropletMatrix(d);
+  }
+
+  private spawnUnderwaterBubble(
+    x: number,
+    y: number,
+    z: number,
+    surfaceY: number
+  ): void {
+    // Pick odd indices so bubbles always use the bright white droplet material (matIdx === 1)!
+    const idx = this.nextWhiteDropletIndex;
+    this.nextWhiteDropletIndex = (this.nextWhiteDropletIndex + 2) % this.waterDroplets.length;
+    const d = this.waterDroplets[idx];
+
+    if (!d.active) {
+      this.dropletActiveCounts[d.matIdx]++;
+    }
+    d.active = true;
+    d.isBubble = true;
+    d.bubbleSurfaceY = surfaceY;
+    d.age = 0;
+    d.maxAge = 1.2 + Math.random() * 0.9;
+    d.pos.set(
+      x + (Math.random() - 0.5) * 0.45,
+      y + (Math.random() - 0.5) * 0.25,
+      z + (Math.random() - 0.5) * 0.45
+    );
+    d.vel.set(
+      (Math.random() - 0.5) * 0.65,
+      1.8 + Math.random() * 1.4,
+      (Math.random() - 0.5) * 0.65
+    );
+    d.scale = 0.36 + Math.random() * 0.34;
+    this.writeDropletMatrix(d);
+  }
+
+  private writeSandPuffMatrix(p: SandPuff): void {
+    this.tmpQuat.setFromEuler(p.rot);
+    this.tmpScale.setScalar(p.scale);
+    this.tmpMat4.compose(p.pos, this.tmpQuat, this.tmpScale);
+    this.sandPuffInstancedMesh.setMatrixAt(p.instanceIdx, this.tmpMat4);
+    this.sandPuffDirty = true;
+  }
+
+  private flushSandPuffInstances(): void {
+    if (this.sandPuffDirty) {
+      this.sandPuffInstancedMesh.instanceMatrix.needsUpdate = true;
+      this.sandPuffDirty = false;
+    }
+    this.sandPuffInstancedMesh.visible = this.sandPuffActiveCount > 0;
+  }
+
+  private spawnSandPuff(x: number, y: number, z: number, vx: number, vy: number, vz: number): void {
+    const p = this.sandPuffs[this.nextSandPuffIndex];
+    this.nextSandPuffIndex = (this.nextSandPuffIndex + 1) % this.sandPuffs.length;
+    if (!p.active) {
+      this.sandPuffActiveCount++;
+    }
+    p.active = true;
+    p.age = 0;
+    p.maxAge = 0.55 + Math.random() * 0.35;
+    p.startScale = 0.45 + Math.random() * 0.25;
+    p.endScale = 1.35 + Math.random() * 0.55;
+    p.pos.set(x, y, z);
+    p.vel.set(vx, vy, vz);
+    p.rot.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+    p.scale = p.startScale;
+    this.writeSandPuffMatrix(p);
   }
 
   private spawnSmokePuff(
@@ -866,28 +1029,37 @@ export class SuburbanSpecialsManager {
       }
     }
 
-    // Update pooled water droplets (instanced)
+    // Update pooled water droplets & underwater bubbles (instanced)
     for (let i = 0; i < this.waterDroplets.length; i++) {
       const d = this.waterDroplets[i];
       if (!d.active) continue;
       d.age += dt;
-      if (d.age >= d.maxAge) {
+      if (d.age >= d.maxAge || (d.isBubble && d.pos.y >= d.bubbleSurfaceY)) {
         d.active = false;
         this.dropletActiveCounts[d.matIdx] = Math.max(0, this.dropletActiveCounts[d.matIdx] - 1);
         this.dropletInstancedMeshes[d.matIdx].setMatrixAt(d.instanceIdx, this.zeroMat4);
         this.dropletDirty[d.matIdx] = true;
         continue;
       }
-      d.vel.y -= 15.5 * dt;
-      d.pos.addScaledVector(d.vel, dt);
-      if (d.pos.y <= 0.08) {
-        d.pos.y = 0.08;
-        d.vel.y = Math.abs(d.vel.y) * 0.25;
-        d.vel.x *= 0.6;
-        d.vel.z *= 0.6;
+      if (d.isBubble) {
+        d.vel.y = Math.min(3.4, d.vel.y + 1.4 * dt);
+        d.pos.x += (d.vel.x + Math.sin(this.elapsed * 8 + i) * 0.35) * dt;
+        d.pos.y += d.vel.y * dt;
+        d.pos.z += (d.vel.z + Math.cos(this.elapsed * 7 + i) * 0.35) * dt;
+        const lifeRatio = d.age / d.maxAge;
+        d.scale = Math.max(0.14, (0.45 + lifeRatio * 0.25) * (1 - lifeRatio * 0.35));
+      } else {
+        d.vel.y -= 15.5 * dt;
+        d.pos.addScaledVector(d.vel, dt);
+        if (d.pos.y <= 0.08) {
+          d.pos.y = 0.08;
+          d.vel.y = Math.abs(d.vel.y) * 0.25;
+          d.vel.x *= 0.6;
+          d.vel.z *= 0.6;
+        }
+        const shrink = 1 - d.age / d.maxAge;
+        d.scale = Math.max(0.05, shrink * 1.1);
       }
-      const shrink = 1 - d.age / d.maxAge;
-      d.scale = Math.max(0.05, shrink * 1.1);
       this.writeDropletMatrix(d);
     }
     this.flushDropletInstances();
@@ -1977,31 +2149,105 @@ export class SuburbanSpecialsManager {
   }
 
   // =========================================================================
-  // 6. Real Pond Water Physics & 4 Grabbable Fleeing Pond Ducks
+  // 6. Real Ocean & Pond Water Physics, Sand Traps & 4 Fleeing Pond Ducks
   // =========================================================================
+
+  private computeOceanShoreLimitX(z: number, currentX: number): number {
+    const getDepth = this.layout.getWaterDepthAt;
+    const shoreStart = this.layout.ocean?.shoreX ?? 114;
+    if (!getDepth) return shoreStart + 9;
+    let lo = shoreStart;
+    let hi = Math.max(shoreStart + 1, currentX);
+    for (let iter = 0; iter < 7; iter++) {
+      const mid = (lo + hi) * 0.5;
+      const sample = getDepth(mid, z);
+      if (sample.isOcean && sample.depth > 1.52) {
+        hi = mid;
+      } else {
+        lo = mid;
+      }
+    }
+    return lo;
+  }
 
   private updatePondWater(
     dt: number,
     truckBody: CANNON.Body,
-    truckPos: THREE.Vector3
+    truckPos: THREE.Vector3,
+    amphibiousUnlocked: boolean
   ): void {
     if (this.pondSplashCooldown > 0) {
       this.pondSplashCooldown = Math.max(0, this.pondSplashCooldown - dt);
     }
+    if (this.shallowLimitCooldown > 0) {
+      this.shallowLimitCooldown = Math.max(0, this.shallowLimitCooldown - dt);
+    }
 
-    // 1. Truck wading through NW Park Duck Pond
-    if (this.layout.isInPond(truckPos.x, truckPos.z) && truckPos.y < 2.2) {
-      const drag = Math.exp(-2.4 * dt);
+    // 1. Truck wading / driving through Ocean or NW Park Duck Pond
+    const w = this.layout.getWaterDepthAt
+      ? this.layout.getWaterDepthAt(truckPos.x, truckPos.z)
+      : this.layout.isInPond(truckPos.x, truckPos.z)
+        ? {
+            inWater: true,
+            depth: 0.7,
+            surfaceY: this.layout.pondZone.waterLevel,
+            floorY: -0.5,
+            isOcean: false,
+          }
+        : undefined;
+
+    if (w?.inWater && truckPos.y < w.surfaceY + 2.2) {
+      const dragRate = w.isOcean ? 2.1 : 2.4;
+      const drag = Math.exp(-dragRate * dt);
       truckBody.velocity.x *= drag;
       truckBody.velocity.z *= drag;
 
-      // Subtle buoyancy / wade lift feel
-      if (truckBody.position.y < 0.92) {
+      // Subtle pond buoyancy / wade lift feel
+      if (!w.isOcean && truckBody.position.y < 0.92) {
         truckBody.velocity.y += (0.92 - truckBody.position.y) * 5.0 * dt;
       }
 
+      // Shallow Depth Cap when NOT amphibious (can wade halfway in to rescue swimmers, but blocked deeper!)
+      if (!amphibiousUnlocked && w.isOcean && w.depth > 1.52) {
+        const shoreLimitX = this.computeOceanShoreLimitX(truckPos.z, truckPos.x);
+        truckBody.wakeUp();
+        truckBody.velocity.x = Math.min(truckBody.velocity.x, -4.5);
+        if (truckBody.position.x > shoreLimitX) {
+          truckBody.position.x = shoreLimitX;
+        }
+        if (this.shallowLimitCooldown <= 0) {
+          this.shallowLimitCooldown = 4.0;
+          this.callbacks.onShallowLimitHit?.();
+        }
+      }
+
+      // Full Submersible Ocean Driving when amphibiousUnlocked: continuous rising white bubbles!
+      if (amphibiousUnlocked && w.isOcean && w.depth > 1.8) {
+        this.tmpQuat.set(
+          truckBody.quaternion.x,
+          truckBody.quaternion.y,
+          truckBody.quaternion.z,
+          truckBody.quaternion.w
+        );
+        this.bubbleAccum += dt * 20;
+        while (this.bubbleAccum >= 1) {
+          this.bubbleAccum -= 1;
+          const fromExhaust = Math.random() < 0.55;
+          this.tmpVecA
+            .set(fromExhaust ? -1.05 : 0, fromExhaust ? 2.3 : 2.1, fromExhaust ? -0.45 : -1.55)
+            .applyQuaternion(this.tmpQuat);
+          this.spawnUnderwaterBubble(
+            truckBody.position.x + this.tmpVecA.x,
+            truckBody.position.y + this.tmpVecA.y,
+            truckBody.position.z + this.tmpVecA.z,
+            w.surfaceY
+          );
+        }
+      }
+
+      // Wheel splash droplets & splash SFX when moving through surface water
       const speed = Math.hypot(truckBody.velocity.x, truckBody.velocity.z);
-      if (speed > 1.8) {
+      if (speed > 1.8 && (!w.isOcean || w.depth < 2.2)) {
         this.tmpQuat.set(
           truckBody.quaternion.x,
           truckBody.quaternion.y,
@@ -2020,7 +2266,7 @@ export class SuburbanSpecialsManager {
           const [wx, wz] = wheelOffsets[(Math.random() * wheelOffsets.length) | 0];
           this.tmpVecA.set(wx, 0.22, wz).applyQuaternion(this.tmpQuat);
           const sx = truckBody.position.x + this.tmpVecA.x;
-          const sy = Math.max(this.layout.pondZone.waterLevel + 0.08, 0.24);
+          const sy = Math.max(w.surfaceY + 0.08, 0.24);
           const sz = truckBody.position.z + this.tmpVecA.z;
 
           const outAngle = Math.random() * Math.PI * 2;
@@ -2043,7 +2289,7 @@ export class SuburbanSpecialsManager {
       }
     }
 
-    // 2. Buoyancy & water damping for dynamic bodies (bins, props, locals, ducks, on-foot player)
+    // 2. Buoyancy & water damping for light dynamic bodies in BOTH the pond AND Bayside ocean
     const bodies = this.world.bodies;
     const horizDamp = Math.exp(-2.6 * dt);
     const vertDamp = Math.exp(-3.4 * dt);
@@ -2055,16 +2301,32 @@ export class SuburbanSpecialsManager {
         body === truckBody ||
         body.mass <= 0 ||
         body.mass >= 1500 ||
-        body.position.y < -5 ||
-        body.position.y > 1.8
+        body.position.y < -12 ||
+        body.position.y > 2.2
       ) {
         continue;
       }
-      if (!this.layout.isInPond(body.position.x, body.position.z)) continue;
 
-      if (body.position.y < 0.75) {
+      const bw = this.layout.getWaterDepthAt
+        ? this.layout.getWaterDepthAt(body.position.x, body.position.z)
+        : this.layout.isInPond(body.position.x, body.position.z)
+          ? {
+              inWater: true,
+              depth: 0.7,
+              surfaceY: this.layout.pondZone.waterLevel,
+              floorY: -0.5,
+              isOcean: false,
+            }
+          : undefined;
+
+      if (!bw?.inWater) continue;
+
+      const waveBob = bw.isOcean ? Math.sin(this.elapsed * 2.8 + body.id * 0.7) * 0.08 : 0;
+      const floatY = bw.isOcean ? bw.surfaceY + 0.18 + waveBob : 0.75;
+
+      if (body.position.y < floatY) {
         body.wakeUp();
-        body.velocity.y += (0.75 - body.position.y) * 24 * dt;
+        body.velocity.y += (floatY - body.position.y) * 24 * dt;
         body.velocity.x *= horizDamp;
         body.velocity.z *= horizDamp;
         body.velocity.y *= vertDamp;
@@ -2073,6 +2335,78 @@ export class SuburbanSpecialsManager {
         body.angularVelocity.z *= angDamp;
       }
     }
+  }
+
+  private updateSandTraps(
+    dt: number,
+    truckBody: CANNON.Body,
+    truckPos: THREE.Vector3
+  ): void {
+    if (this.sandTrapCooldown > 0) {
+      this.sandTrapCooldown = Math.max(0, this.sandTrapCooldown - dt);
+    }
+
+    if (this.layout.isInSandTrap?.(truckPos.x, truckPos.z) && truckPos.y < 1.8) {
+      const speed = Math.hypot(truckBody.velocity.x, truckBody.velocity.z);
+      if (speed > 2.5) {
+        const sandDrag = Math.exp(-2.6 * dt);
+        truckBody.velocity.x *= sandDrag;
+        truckBody.velocity.z *= sandDrag;
+
+        // Golden sand spray puffs kicking up behind rear tyres!
+        this.tmpQuat.set(
+          truckBody.quaternion.x,
+          truckBody.quaternion.y,
+          truckBody.quaternion.z,
+          truckBody.quaternion.w
+        );
+        this.sandPuffAccum += dt * Math.min(26, 8 + speed * 1.8);
+        while (this.sandPuffAccum >= 1) {
+          this.sandPuffAccum -= 1;
+          const sideX = Math.random() < 0.5 ? -1.2 : 1.2;
+          this.tmpVecA.set(sideX, 0.25, 2.0).applyQuaternion(this.tmpQuat);
+          this.spawnSandPuff(
+            truckBody.position.x + this.tmpVecA.x + (Math.random() - 0.5) * 0.4,
+            0.22,
+            truckBody.position.z + this.tmpVecA.z + (Math.random() - 0.5) * 0.4,
+            -truckBody.velocity.x * 0.25 + (Math.random() - 0.5) * 2.2,
+            1.6 + Math.random() * 1.9,
+            -truckBody.velocity.z * 0.25 + (Math.random() - 0.5) * 2.2
+          );
+        }
+
+        if (this.sandTrapCooldown <= 0) {
+          this.sandTrapCooldown = 2.5;
+          this.callbacks.onSandTrapSlow?.();
+        }
+      }
+    }
+
+    // Update golden sand puffs (instanced)
+    for (let i = 0; i < this.sandPuffs.length; i++) {
+      const p = this.sandPuffs[i];
+      if (!p.active) continue;
+      p.age += dt;
+      const t = p.age / p.maxAge;
+      if (t >= 1) {
+        p.active = false;
+        this.sandPuffActiveCount = Math.max(0, this.sandPuffActiveCount - 1);
+        this.sandPuffInstancedMesh.setMatrixAt(p.instanceIdx, this.zeroMat4);
+        this.sandPuffDirty = true;
+        continue;
+      }
+      p.vel.y -= 5.2 * dt;
+      p.vel.x *= Math.exp(-2.2 * dt);
+      p.vel.z *= Math.exp(-2.2 * dt);
+      p.pos.addScaledVector(p.vel, dt);
+      if (p.pos.y < 0.12) p.pos.y = 0.12;
+      p.rot.y += dt * 1.6;
+      const baseScale = p.startScale + (p.endScale - p.startScale) * t;
+      const fade = t > 0.65 ? Math.max(0.02, (1 - t) / 0.35) : 1;
+      p.scale = baseScale * fade;
+      this.writeSandPuffMatrix(p);
+    }
+    this.flushSandPuffInstances();
   }
 
   private createDuckRig(): DuckRig {
@@ -2470,22 +2804,464 @@ export class SuburbanSpecialsManager {
   }
 
   // =========================================================================
+  // 7. Bayside Beach Sunbathers (6) & Surfboards (6)
+  // =========================================================================
+
+  private isNearLifeguardZone(x: number, z: number): boolean {
+    const lg = this.layout.lifeguardZone;
+    if (!lg) return false;
+    const dx = x - lg.center.x;
+    const dz = z - lg.center.z;
+    const minDist = lg.radius + 3.5;
+    return dx * dx + dz * dz < minDist * minDist;
+  }
+
+  private createBeachTowelMesh(primaryColor: number, stripeColor: number): THREE.Group {
+    const g = new THREE.Group();
+    const baseMat = flatMat(primaryColor, 0.9, 0.02);
+    const stripeMat = flatMat(stripeColor, 0.9, 0.02);
+
+    const towel = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.03, 2.2), baseMat);
+    towel.position.y = 0.02;
+    g.add(towel);
+
+    for (const sz of [-0.72, 0, 0.72]) {
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.034, 0.24), stripeMat);
+      stripe.position.set(0, 0.022, sz);
+      g.add(stripe);
+    }
+
+    mergeStaticChildren(g, { castShadow: false, receiveShadow: true });
+    return g;
+  }
+
+  private createSunbatherRig(
+    swimColor: number,
+    skinColor: number,
+    hairColor: number
+  ): SunbatherRig {
+    const root = new THREE.Group();
+    const bodyGroup = new THREE.Group();
+    // Lounging horizontally on their back along local Z (head at -Z, feet at +Z)
+    bodyGroup.rotation.x = -Math.PI / 2;
+    root.add(bodyGroup);
+
+    const swimMat = flatMat(swimColor, 0.72, 0.05);
+    const skinMat = flatMat(skinColor, 0.74, 0.04);
+    const hairMat = flatMat(hairColor, 0.85, 0.04);
+    const shadesMat = flatMat(0x0f172a, 0.18, 0.55);
+
+    // Swimwear torso
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.54, 0.22), swimMat);
+    torso.position.y = 0.08;
+    torso.castShadow = true;
+    bodyGroup.add(torso);
+
+    const midSkin = new THREE.Mesh(new THREE.BoxGeometry(0.37, 0.16, 0.225), skinMat);
+    midSkin.position.y = 0.04;
+    bodyGroup.add(midSkin);
+
+    // Head + dark sunglasses
+    const headGroup = new THREE.Group();
+    headGroup.position.set(0, 0.52, 0.02);
+    const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.19, 1), skinMat);
+    head.castShadow = true;
+    const hair = new THREE.Mesh(
+      new THREE.SphereGeometry(0.2, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.55),
+      hairMat
+    );
+    hair.position.set(0, 0.03, -0.02);
+    const shades = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.065, 0.06), shadesMat);
+    shades.position.set(0, 0.03, 0.18);
+    headGroup.add(head, hair, shades);
+    bodyGroup.add(headGroup);
+
+    // Arms
+    const makeArm = (sideX: number): THREE.Group => {
+      const pivot = new THREE.Group();
+      pivot.position.set(sideX * 0.26, 0.28, 0);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.48, 0.11), skinMat);
+      arm.position.y = -0.22;
+      arm.castShadow = true;
+      pivot.add(arm);
+      return pivot;
+    };
+    const leftArmPivot = makeArm(-1);
+    const rightArmPivot = makeArm(1);
+    bodyGroup.add(leftArmPivot, rightArmPivot);
+
+    // Legs (swim shorts + sun-tanned legs)
+    const makeLeg = (sideX: number): THREE.Group => {
+      const pivot = new THREE.Group();
+      pivot.position.set(sideX * 0.12, -0.2, 0);
+      const shortSeg = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.18, 0.15), swimMat);
+      shortSeg.position.y = -0.08;
+      const lower = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.42, 0.115), skinMat);
+      lower.position.y = -0.36;
+      lower.castShadow = true;
+      pivot.add(shortSeg, lower);
+      return pivot;
+    };
+    const leftLegPivot = makeLeg(-1);
+    const rightLegPivot = makeLeg(1);
+    bodyGroup.add(leftLegPivot, rightLegPivot);
+
+    return {
+      root,
+      bodyGroup,
+      headGroup,
+      leftArmPivot,
+      rightArmPivot,
+      leftLegPivot,
+      rightLegPivot,
+    };
+  }
+
+  private spawnBeachSunbathers(): void {
+    const spots: ReadonlyArray<{
+      x: number;
+      z: number;
+      yaw: number;
+      towelA: number;
+      towelB: number;
+      swim: number;
+      skin: number;
+      hair: number;
+    }> = [
+      { x: 99.5, z: -52, yaw: 0.15, towelA: 0xff595e, towelB: 0xffffff, swim: 0x06b6d4, skin: 0xf4c29f, hair: 0x5c3a21 },
+      { x: 103.5, z: -30, yaw: -0.2, towelA: 0x06b6d4, towelB: 0xfef08a, swim: 0xec4899, skin: 0xffd7ba, hair: 0xb45309 },
+      { x: 98.0, z: -12, yaw: 0.08, towelA: 0xfacc15, towelB: 0xf97316, swim: 0x2563eb, skin: 0xe2a882, hair: 0x1f2937 },
+      { x: 104.0, z: 14, yaw: -0.14, towelA: 0xa855f7, towelB: 0xf8fafc, swim: 0x22c55e, skin: 0xd49a6a, hair: 0x2b2118 },
+      { x: 100.5, z: 34, yaw: 0.22, towelA: 0x10b981, towelB: 0xfde047, swim: 0xf43f5e, skin: 0xf5cba7, hair: 0x8d5524 },
+      { x: 97.5, z: 54, yaw: -0.12, towelA: 0x3b8ea5, towelB: 0xff924c, swim: 0xfacc15, skin: 0xffd8be, hair: 0x3b2314 },
+    ];
+
+    for (let i = 0; i < spots.length; i++) {
+      const s = spots[i];
+      let sx = s.x;
+      let sz = s.z;
+      if (this.isNearLifeguardZone(sx, sz)) {
+        sz += sz >= 0 ? 11 : -11;
+      }
+
+      // Lay colorful beach towel on the golden sand underneath
+      const towel = this.createBeachTowelMesh(s.towelA, s.towelB);
+      towel.position.set(sx, 0, sz);
+      towel.rotation.y = s.yaw;
+      this.scene.add(towel);
+
+      const rig = this.createSunbatherRig(s.swim, s.skin, s.hair);
+      rig.root.position.set(sx, 0.22, sz);
+      rig.root.rotation.y = s.yaw;
+      this.scene.add(rig.root);
+
+      const body = new CANNON.Body({
+        mass: 56,
+        material: this.propMaterial,
+        shape: new CANNON.Box(new CANNON.Vec3(0.32, 0.2, 0.78)),
+        position: new CANNON.Vec3(sx, 0.22, sz),
+        linearDamping: 0.35,
+        angularDamping: 0.45,
+        allowSleep: true,
+        sleepSpeedLimit: 0.15,
+        sleepTimeLimit: 0.6,
+        collisionFilterGroup: COLLISION_GROUPS.LOCAL,
+        collisionFilterMask: PROP_COLLISION_MASK,
+      });
+      body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), s.yaw);
+      body.sleep();
+      this.world.addBody(body);
+
+      const entity: GrabbableEntity = {
+        id: `sunbather_${i}`,
+        kind: 'sunbather',
+        label: 'Beach Sunbather',
+        body,
+        mesh: rig.root,
+        mass: 56,
+        hopperFillValue: 12,
+        cashValue: 45,
+        menaceValue: 18,
+        isBin: false,
+        isEmptied: false,
+        isTipped: false,
+        isInHopper: false,
+        isGrabbed: false,
+        homeHouseIndex: -1,
+        grabOffsetY: 0.08,
+      };
+
+      const record: SunbatherRecord = {
+        entity,
+        rig,
+        state: 'lounging',
+        animTime: i * 1.15,
+      };
+
+      entity.onGrabStart = () => {
+        entity.isGrabbed = true;
+        record.state = 'grabbed';
+        body.wakeUp();
+      };
+
+      entity.onGrabEnd = () => {
+        entity.isGrabbed = false;
+        if (record.state === 'hoppered') return;
+        record.state = 'tumbled';
+        body.wakeUp();
+      };
+
+      entity.onHoppered = () => {
+        entity.isInHopper = true;
+        entity.isGrabbed = false;
+        record.state = 'hoppered';
+      };
+
+      body.addEventListener('collide', (ev: CollideEventLike) => {
+        if (record.state !== 'lounging') return;
+        const hitByTruck = (ev.body.collisionFilterGroup & COLLISION_GROUPS.TRUCK) !== 0;
+        if (!hitByTruck) return;
+        const impact = Math.abs(ev.contact.getImpactVelocityAlongNormal());
+        if (impact > 2.2) {
+          record.state = 'tumbled';
+        }
+      });
+
+      this.sunbathers.push(record);
+      this.grabbables.push(entity);
+    }
+  }
+
+  private createSurfboardMesh(
+    baseColor: number,
+    stripeColor: number,
+    finColor: number
+  ): THREE.Group {
+    const root = new THREE.Group();
+    const baseMat = flatMat(baseColor, 0.35, 0.14);
+    const stripeMat = flatMat(stripeColor, 0.35, 0.14);
+    const finMat = flatMat(finColor, 0.4, 0.16);
+
+    // Tall sleek low-poly surfboard stuck upright (bottom at y ≈ -1.0, nose at y ≈ +1.05)
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(0.52, 1.5, 0.09), baseMat);
+    deck.position.y = -0.1;
+    root.add(deck);
+
+    // Pointed tapered surfboard nose at top
+    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.62, 4), baseMat);
+    nose.rotation.y = Math.PI / 4;
+    nose.scale.set(1.25, 1, 0.24);
+    nose.position.y = 0.94;
+    root.add(nose);
+
+    // Tapered tail block at bottom
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.24, 0.085), baseMat);
+    tail.position.y = -0.94;
+    root.add(tail);
+
+    // Racing center stripe + dual cross bands
+    const centerStripe = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.72, 0.102), stripeMat);
+    centerStripe.position.y = 0.02;
+    root.add(centerStripe);
+
+    const bandTop = new THREE.Mesh(new THREE.BoxGeometry(0.53, 0.14, 0.104), stripeMat);
+    bandTop.position.y = 0.36;
+    root.add(bandTop);
+
+    const bandBot = new THREE.Mesh(new THREE.BoxGeometry(0.51, 0.12, 0.104), stripeMat);
+    bandBot.position.y = -0.42;
+    root.add(bandBot);
+
+    // Shark fin protruding from rear face near tail (-Z)
+    const fin = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.28, 3), finMat);
+    fin.rotation.x = -Math.PI * 0.42;
+    fin.scale.set(0.25, 1, 1);
+    fin.position.set(0, -0.68, -0.14);
+    root.add(fin);
+
+    mergeStaticChildren(root, { castShadow: true, receiveShadow: true });
+    return root;
+  }
+
+  private spawnBeachSurfboards(): void {
+    const specs: ReadonlyArray<{
+      x: number;
+      z: number;
+      yaw: number;
+      tiltZ: number;
+      base: number;
+      stripe: number;
+      fin: number;
+    }> = [
+      { x: 105.5, z: -44, yaw: 0.4, tiltZ: 0.12, base: 0x06b6d4, stripe: 0xfacc15, fin: 0x0f172a },
+      { x: 98.5, z: -22, yaw: -0.5, tiltZ: -0.1, base: 0xff595e, stripe: 0xffffff, fin: 0x1d4ed8 },
+      { x: 106.0, z: 2, yaw: 0.25, tiltZ: 0.14, base: 0xf97316, stripe: 0xfef08a, fin: 0x111827 },
+      { x: 99.0, z: 24, yaw: -0.35, tiltZ: -0.12, base: 0x84cc16, stripe: 0x1e3a8a, fin: 0xf43f5e },
+      { x: 105.0, z: 44, yaw: 0.6, tiltZ: 0.1, base: 0x38bdf8, stripe: 0xff6b6b, fin: 0x0f172a },
+      { x: 102.0, z: -60, yaw: -0.25, tiltZ: 0.11, base: 0xec4899, stripe: 0xfde047, fin: 0x1f2937 },
+    ];
+
+    for (let i = 0; i < specs.length; i++) {
+      const s = specs[i];
+      let sx = s.x;
+      let sz = s.z;
+      if (this.isNearLifeguardZone(sx, sz)) {
+        sz += sz >= 0 ? 11 : -11;
+      }
+
+      const mesh = this.createSurfboardMesh(s.base, s.stripe, s.fin);
+      const euler = new THREE.Euler(0, s.yaw, s.tiltZ, 'YXZ');
+      const quat = new THREE.Quaternion().setFromEuler(euler);
+      mesh.position.set(sx, 0.96, sz);
+      mesh.quaternion.copy(quat);
+      this.scene.add(mesh);
+
+      const body = new CANNON.Body({
+        mass: 16,
+        material: this.propMaterial,
+        shape: new CANNON.Box(new CANNON.Vec3(0.28, 0.98, 0.08)),
+        position: new CANNON.Vec3(sx, 0.96, sz),
+        linearDamping: 0.18,
+        angularDamping: 0.3,
+        allowSleep: true,
+        sleepSpeedLimit: 0.15,
+        sleepTimeLimit: 0.6,
+        collisionFilterGroup: COLLISION_GROUPS.PROP,
+        collisionFilterMask: PROP_COLLISION_MASK,
+      });
+      body.quaternion.set(quat.x, quat.y, quat.z, quat.w);
+      body.sleep();
+      this.world.addBody(body);
+
+      const entity: GrabbableEntity = {
+        id: `surfboard_${i}`,
+        kind: 'surfboard',
+        label: 'Surfboard',
+        body,
+        mesh,
+        mass: 16,
+        hopperFillValue: 9,
+        cashValue: 35,
+        menaceValue: 10,
+        isBin: false,
+        isEmptied: false,
+        isTipped: false,
+        isInHopper: false,
+        isGrabbed: false,
+        homeHouseIndex: -1,
+        grabOffsetY: 0.1,
+      };
+
+      entity.onGrabStart = () => {
+        entity.isGrabbed = true;
+        body.wakeUp();
+      };
+      entity.onGrabEnd = () => {
+        entity.isGrabbed = false;
+        body.wakeUp();
+      };
+      entity.onHoppered = () => {
+        entity.isInHopper = true;
+        entity.isGrabbed = false;
+      };
+
+      this.surfboards.push({ entity });
+      this.grabbables.push(entity);
+    }
+  }
+
+  private updateBeachExtras(dt: number): void {
+    for (let i = 0; i < this.sunbathers.length; i++) {
+      const sb = this.sunbathers[i];
+      const { entity, rig } = sb;
+      if (sb.state === 'hoppered' || entity.isInHopper) continue;
+
+      sb.animTime += dt;
+
+      if (sb.state === 'grabbed') {
+        // Flail arms & legs frantically while hoisted by the hydraulic claw!
+        const t = sb.animTime * 22;
+        rig.bodyGroup.rotation.x = 0;
+        rig.leftArmPivot.rotation.x = -2.3 + Math.sin(t) * 0.95;
+        rig.rightArmPivot.rotation.x = -2.3 + Math.cos(t * 1.08) * 0.95;
+        rig.leftArmPivot.rotation.z = -0.6;
+        rig.rightArmPivot.rotation.z = 0.6;
+        rig.leftLegPivot.rotation.x = Math.sin(t * 1.1) * 0.9;
+        rig.rightLegPivot.rotation.x = -Math.sin(t * 1.1) * 0.9;
+        rig.headGroup.rotation.y = Math.sin(t * 0.7) * 0.35;
+      } else if (sb.state === 'tumbled') {
+        const t = sb.animTime * 11;
+        rig.bodyGroup.rotation.x = -Math.PI / 2;
+        rig.leftArmPivot.rotation.x = -0.8 + Math.sin(t) * 0.55;
+        rig.rightArmPivot.rotation.x = -0.8 + Math.cos(t) * 0.55;
+        rig.leftArmPivot.rotation.z = -0.4;
+        rig.rightArmPivot.rotation.z = 0.4;
+        rig.leftLegPivot.rotation.x = Math.sin(t) * 0.45;
+        rig.rightLegPivot.rotation.x = -Math.sin(t) * 0.45;
+      } else {
+        // Calm lounging pose on the sunny beach towel
+        rig.bodyGroup.rotation.x = -Math.PI / 2;
+        rig.leftArmPivot.rotation.x = -2.7;
+        rig.rightArmPivot.rotation.x = -2.7;
+        rig.leftArmPivot.rotation.z = -0.35;
+        rig.rightArmPivot.rotation.z = 0.35;
+        rig.leftLegPivot.rotation.x = Math.sin(sb.animTime * 1.4) * 0.08;
+        rig.rightLegPivot.rotation.x = -Math.sin(sb.animTime * 1.4) * 0.08;
+        rig.headGroup.rotation.y = Math.sin(sb.animTime * 0.9) * 0.14;
+      }
+
+      rig.root.position.set(
+        entity.body.position.x,
+        entity.body.position.y,
+        entity.body.position.z
+      );
+      rig.root.quaternion.set(
+        entity.body.quaternion.x,
+        entity.body.quaternion.y,
+        entity.body.quaternion.z,
+        entity.body.quaternion.w
+      );
+    }
+
+    for (let i = 0; i < this.surfboards.length; i++) {
+      const entity = this.surfboards[i].entity;
+      if (entity.isInHopper) continue;
+      entity.mesh.position.set(
+        entity.body.position.x,
+        entity.body.position.y,
+        entity.body.position.z
+      );
+      entity.mesh.quaternion.set(
+        entity.body.quaternion.x,
+        entity.body.quaternion.y,
+        entity.body.quaternion.z,
+        entity.body.quaternion.w
+      );
+    }
+  }
+
+  // =========================================================================
   // Master Update Loop
   // =========================================================================
 
   public update(
     dt: number,
     truckBody: CANNON.Body,
-    truckPos: THREE.Vector3
+    truckPos: THREE.Vector3,
+    amphibiousUnlocked = false
   ): void {
     const clampedDt = Math.min(Math.max(dt, 0.001), 0.05);
     this.elapsed += clampedDt;
 
-    this.updatePondWater(clampedDt, truckBody, truckPos);
+    this.updatePondWater(clampedDt, truckBody, truckPos, amphibiousUnlocked);
+    this.updateSandTraps(clampedDt, truckBody, truckPos);
     this.updatePondDucks(clampedDt, truckBody, truckPos);
     this.updateHydrants(clampedDt, truckBody, truckPos);
     this.updateTrampolines(clampedDt, truckBody, truckPos);
     this.updateBbqs(clampedDt, truckBody);
     this.updateBinChickens(clampedDt, truckBody, truckPos);
+    if (this.sunbathers.length > 0 || this.surfboards.length > 0) {
+      this.updateBeachExtras(clampedDt);
+    }
   }
 }

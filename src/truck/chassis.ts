@@ -178,6 +178,12 @@ export class TruckController {
   private boostDrainRate = BOOST_DRAIN_RATE;
   private boostRechargeRate = BOOST_RECHARGE_RATE;
 
+  // Amphibious snorkel upgrade state & attached visual assembly
+  private amphibiousUnlocked = false;
+  private readonly snorkelGroup = new THREE.Group();
+  private readonly snorkelGeometries: THREE.BufferGeometry[] = [];
+  private readonly snorkelMaterials: THREE.Material[] = [];
+
   // Airtime stunt state
   private isAirborne = false;
   private airTimeSeconds = 0;
@@ -270,6 +276,12 @@ export class TruckController {
     if (rig.root.parent !== scene) {
       scene.add(rig.root);
     }
+
+    // Build chunky black-and-yellow Amphibious Snorkel Pipe along the cab +X A-pillar
+    // (toggled visible via setAmphibiousMode(unlocked))
+    this.buildAmphibiousSnorkel();
+    this.snorkelGroup.visible = false;
+    this.rig.bodyGroup.add(this.snorkelGroup);
 
     // Initialize lean 28-piece pooled rear wheel particle emitter with 4 shared materials
     // (lawn clods, dirt & drift smoke; shadows disabled on all particles)
@@ -939,8 +951,152 @@ export class TruckController {
     }
   }
 
-  public updateIdle(dt: number): TruckTelemetry {
-    return this.update(dt, NEUTRAL_TRUCK_INPUT, undefined, true);
+  public setAmphibiousMode(unlocked: boolean): void {
+    this.amphibiousUnlocked = unlocked;
+    this.snorkelGroup.visible = unlocked;
+  }
+
+  public isAmphibiousUnlocked(): boolean {
+    return this.amphibiousUnlocked;
+  }
+
+  public getSubmersionRatio(waterSurfaceY: number | null): number {
+    if (waterSurfaceY === null) return 0;
+    const truckBaseY = this.body.position.y - BODY_CENTER_Y;
+    return THREE.MathUtils.clamp((waterSurfaceY - truckBaseY) / 3.0, 0, 1);
+  }
+
+  private buildAmphibiousSnorkel(): void {
+    this.snorkelGroup.name = 'AmphibiousSnorkel';
+
+    const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
+      this.snorkelGeometries.push(g);
+      return g;
+    };
+    const trackMat = <T extends THREE.Material>(m: T): T => {
+      this.snorkelMaterials.push(m);
+      return m;
+    };
+
+    const matteBlackMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x1d2229,
+        roughness: 0.78,
+        metalness: 0.14,
+        flatShading: true,
+      }),
+    );
+    const intakeYellowMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xffcf1f,
+        roughness: 0.42,
+        metalness: 0.08,
+        flatShading: true,
+      }),
+    );
+    const grilleDarkMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x0e1217,
+        roughness: 0.9,
+        metalness: 0.1,
+        flatShading: true,
+      }),
+    );
+    const diveLightMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x67f2ff,
+        emissive: 0x22d3ee,
+        emissiveIntensity: 2.1,
+        roughness: 0.18,
+        metalness: 0.1,
+        flatShading: true,
+      }),
+    );
+
+    const sx = 1.17;
+    const sz = -2.93;
+
+    // 1. Lower fender intake duct connecting cab side into the vertical snorkel riser
+    const fenderElbow = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.24, 0.2, 0.44)), matteBlackMat);
+    fenderElbow.position.set(sx - 0.06, 1.5, sz + 0.18);
+    fenderElbow.castShadow = true;
+    this.snorkelGroup.add(fenderElbow);
+
+    // Lower elbow joint
+    const lowerJoint = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.115, 0.115, 0.22, 8)),
+      matteBlackMat,
+    );
+    lowerJoint.position.set(sx, 1.52, sz);
+    lowerJoint.castShadow = true;
+    this.snorkelGroup.add(lowerJoint);
+
+    // 2. Chunky vertical black A-pillar snorkel pipe rising above cab roof
+    const riserPipe = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.088, 0.098, 1.68, 8)),
+      matteBlackMat,
+    );
+    riserPipe.position.set(sx, 2.36, sz + 0.02);
+    riserPipe.rotation.x = -0.03;
+    riserPipe.castShadow = true;
+    this.snorkelGroup.add(riserPipe);
+
+    // Twin yellow mounting clamps + A-pillar tie brackets
+    const clampGeo = trackGeo(new THREE.CylinderGeometry(0.112, 0.112, 0.09, 8));
+    const bracketGeo = trackGeo(new THREE.BoxGeometry(0.16, 0.07, 0.09));
+    for (const cy of [1.98, 2.66]) {
+      const clamp = new THREE.Mesh(clampGeo, intakeYellowMat);
+      clamp.position.set(sx, cy, sz + 0.02);
+      this.snorkelGroup.add(clamp);
+
+      const bracket = new THREE.Mesh(bracketGeo, matteBlackMat);
+      bracket.position.set(sx - 0.1, cy, sz + 0.04);
+      this.snorkelGroup.add(bracket);
+    }
+
+    // 3. Cute chunky yellow air-ram intake cap at top (y ~ 3.28, cleanly above cab roof)
+    const neckCollar = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.11, 0.095, 0.14, 8)),
+      intakeYellowMat,
+    );
+    neckCollar.position.set(sx, 3.16, sz + 0.04);
+    neckCollar.castShadow = true;
+    this.snorkelGroup.add(neckCollar);
+
+    const intakeHead = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.26, 0.22, 0.3)), intakeYellowMat);
+    intakeHead.position.set(sx, 3.3, sz - 0.01);
+    intakeHead.castShadow = true;
+    this.snorkelGroup.add(intakeHead);
+
+    const capDome = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.1, 0.13, 0.07, 8)),
+      matteBlackMat,
+    );
+    capDome.position.set(sx, 3.44, sz + 0.01);
+    this.snorkelGroup.add(capDome);
+
+    const intakeGrille = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.2, 0.15, 0.05)), grilleDarkMat);
+    intakeGrille.position.set(sx, 3.3, sz - 0.15);
+    this.snorkelGroup.add(intakeGrille);
+
+    // 4. Waterproof glowing dive-light ring mounted at the upper snorkel head facing forward
+    const lightBezel = new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(0.115, 0.032, 6, 12)),
+      matteBlackMat,
+    );
+    lightBezel.position.set(sx, 2.94, sz - 0.09);
+    this.snorkelGroup.add(lightBezel);
+
+    const diveLightRing = new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(0.088, 0.024, 6, 12)),
+      diveLightMat,
+    );
+    diveLightRing.position.set(sx, 2.94, sz - 0.105);
+    this.snorkelGroup.add(diveLightRing);
+  }
+
+  public updateIdle(dt: number, groundFloorY = 0): TruckTelemetry {
+    return this.update(dt, NEUTRAL_TRUCK_INPUT, undefined, true, groundFloorY);
   }
 
   public update(
@@ -948,6 +1104,7 @@ export class TruckController {
     input: TruckInputState,
     camera?: THREE.PerspectiveCamera,
     skipCameraUpdate = false,
+    groundFloorY = 0,
   ): TruckTelemetry {
     const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
     this.elapsedTime += safeDt;
@@ -987,8 +1144,9 @@ export class TruckController {
     let forwardSpeed = vx * this.tmpForwardXZ.x + vz * this.tmpForwardXZ.z;
     let lateralSpeed = vx * this.tmpRightXZ.x + vz * this.tmpRightXZ.z;
 
-    // Grounded heuristic (wheels touch y = 0 when body center is around BODY_CENTER_Y)
-    const isGrounded = this.body.position.y < BODY_CENTER_Y + 0.55 && this.tmpUp.y > 0.45;
+    // Grounded heuristic (wheels touch groundFloorY — works on y = 0 roads AND sloped y < 0 Bayside seabed!)
+    const isGrounded =
+      this.body.position.y < groundFloorY + BODY_CENTER_Y + 0.65 && this.tmpUp.y > 0.45;
 
     // --- Turbo Diesel Nitro Boost ---
     const wantsBoost = input.boost && input.throttle >= -0.05 && !input.brake;
@@ -1107,7 +1265,7 @@ export class TruckController {
     this.syncVisualRigRoot();
 
     // --- Airtime Stunt Detection ---
-    if (!isGrounded && (this.isAirborne || this.body.position.y > BODY_CENTER_Y + 0.65)) {
+    if (!isGrounded && (this.isAirborne || this.body.position.y > groundFloorY + BODY_CENTER_Y + 0.65)) {
       this.isAirborne = true;
       this.airTimeSeconds += safeDt;
     } else if (isGrounded && this.isAirborne) {
@@ -1199,8 +1357,8 @@ export class TruckController {
 
     // --- Rear Wheel Dust / Lawn Grass Clod / Drift Smoke Emitter & Skid Marks ---
     const horizontalSpeed = Math.hypot(this.body.velocity.x, this.body.velocity.z);
-    this.updateWheelParticles(safeDt, isGrounded, horizontalSpeed, lateralSpeed, input.brake);
-    this.updateSkidMarks(safeDt, isGrounded, forwardSpeed, horizontalSpeed, lateralSpeed, input.brake);
+    this.updateWheelParticles(safeDt, isGrounded, horizontalSpeed, lateralSpeed, input.brake, groundFloorY);
+    this.updateSkidMarks(safeDt, isGrounded, forwardSpeed, horizontalSpeed, lateralSpeed, input.brake, groundFloorY);
 
     // --- Wheel Spin, Front Steering, Beacon & Lights ---
     // Forward is -Z => top of wheel moves toward -Z => negative rotation.x
@@ -1231,7 +1389,7 @@ export class TruckController {
 
     // --- Smooth Damped Follow / Arm Camera (with Mouse & Right-Stick Orbit) ---
     if (camera && !skipCameraUpdate) {
-      this.updateCamera(safeDt, camera, forwardSpeed, input);
+      this.updateCamera(safeDt, camera, forwardSpeed, input, groundFloorY);
     } else if (camera && skipCameraUpdate) {
       this.camPos.copy(camera.position);
     }
@@ -1260,6 +1418,7 @@ export class TruckController {
     horizontalSpeed: number,
     lateralSpeed: number,
     isHandbraking: boolean,
+    groundFloorY = 0,
   ): void {
     // Emit from rear wheels (RL, RR) when kicking up lawn or drifting / handbraking / boosting
     if (isGrounded) {
@@ -1316,8 +1475,9 @@ export class TruckController {
       }
 
       p.mesh.position.addScaledVector(p.vel, dt);
-      if (p.mesh.position.y < 0.06) {
-        p.mesh.position.y = 0.06;
+      const minParticleY = groundFloorY + 0.06;
+      if (p.mesh.position.y < minParticleY) {
+        p.mesh.position.y = minParticleY;
         if (p.vel.y < 0) p.vel.y *= -0.25;
       }
       p.mesh.rotation.x += p.rotVel.x * dt;
@@ -1396,6 +1556,7 @@ export class TruckController {
     horizontalSpeed: number,
     lateralSpeed: number,
     isHandbraking: boolean,
+    groundFloorY = 0,
   ): void {
     if (!isGrounded) {
       this.skidDistAccum = 0;
@@ -1418,11 +1579,11 @@ export class TruckController {
     this.skidDistAccum += horizontalSpeed * dt;
     if (this.skidDistAccum >= SKID_EMIT_DISTANCE) {
       this.skidDistAccum %= SKID_EMIT_DISTANCE;
-      this.emitSkidPair(shouldLawnRut ? SKID_LAWN_COLOR : SKID_ROAD_COLOR);
+      this.emitSkidPair(shouldLawnRut ? SKID_LAWN_COLOR : SKID_ROAD_COLOR, groundFloorY);
     }
   }
 
-  private emitSkidPair(color: THREE.Color): void {
+  private emitSkidPair(color: THREE.Color, groundFloorY = 0): void {
     const truckPos = this.rig.root.position;
     const yaw = Math.atan2(-this.tmpForwardXZ.x, -this.tmpForwardXZ.z);
     this.tmpSkidQuat.setFromAxisAngle(WORLD_UP, yaw);
@@ -1434,7 +1595,7 @@ export class TruckController {
 
       this.tmpSkidPos.set(
         truckPos.x + this.tmpRightXZ.x * (side * 1.18) - this.tmpForwardXZ.x * 1.75,
-        SKID_Y,
+        groundFloorY + SKID_Y,
         truckPos.z + this.tmpRightXZ.z * (side * 1.18) - this.tmpForwardXZ.z * 1.75,
       );
       this.tmpSkidMat4.compose(this.tmpSkidPos, this.tmpSkidQuat, this.oneScale);
@@ -1470,6 +1631,7 @@ export class TruckController {
     camera: THREE.PerspectiveCamera,
     forwardSpeed: number,
     input: TruckInputState,
+    groundFloorY = 0,
   ): void {
     const truckPos = this.rig.root.position;
 
@@ -1545,7 +1707,7 @@ export class TruckController {
         .copy(this.tmpCamPivot)
         .addScaledVector(this.tmpCamHorizDir, Math.cos(pitch) * radius)
         .addScaledVector(WORLD_UP, Math.sin(pitch) * radius);
-      this.tmpDesiredCamPos.y = Math.max(0.65, this.tmpDesiredCamPos.y);
+      this.tmpDesiredCamPos.y = Math.max(groundFloorY + 0.65, this.tmpDesiredCamPos.y);
 
       // Look slightly ahead when centered behind the truck, blending to truck center while orbiting
       const forwardLead = 2.8 * Math.max(0, Math.cos(this.userCamYawOffset));
@@ -1578,7 +1740,7 @@ export class TruckController {
         .copy(this.tmpCamPivot)
         .addScaledVector(this.tmpCamHorizDir, Math.cos(pitch) * radius)
         .addScaledVector(WORLD_UP, Math.sin(pitch) * radius);
-      this.tmpDesiredCamPos.y = Math.max(0.65, this.tmpDesiredCamPos.y);
+      this.tmpDesiredCamPos.y = Math.max(groundFloorY + 0.65, this.tmpDesiredCamPos.y);
 
       this.tmpDesiredLook.copy(this.tmpCamPivot);
     }
@@ -1626,7 +1788,7 @@ export class TruckController {
       const shakeZ = (Math.sin(t * 47.9 + 1.4) * 0.5 + Math.cos(t * 73.1) * 0.5) * amp * 0.5;
       camera.position.set(
         this.camPos.x + shakeX,
-        Math.max(0.45, this.camPos.y + shakeY),
+        Math.max(groundFloorY + 0.45, this.camPos.y + shakeY),
         this.camPos.z + shakeZ,
       );
     } else {
@@ -1663,5 +1825,12 @@ export class TruckController {
     this.scene.remove(this.skidMesh);
     this.skidGeo.dispose();
     this.skidMat.dispose();
+    this.rig.bodyGroup.remove(this.snorkelGroup);
+    for (let i = 0; i < this.snorkelGeometries.length; i++) {
+      this.snorkelGeometries[i].dispose();
+    }
+    for (let i = 0; i < this.snorkelMaterials.length; i++) {
+      this.snorkelMaterials[i].dispose();
+    }
   }
 }

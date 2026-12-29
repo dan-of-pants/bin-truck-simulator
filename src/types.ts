@@ -38,6 +38,10 @@ export type GrabbableKind =
   | 'police_officer'
   | 'school_child'
   | 'patient'
+  | 'swimmer'
+  | 'taxi_passenger'
+  | 'sunbather'
+  | 'surfboard'
   | 'cyclist'
   | 'ibis'
   | 'duck'
@@ -174,6 +178,8 @@ export interface ArmTelemetry {
   hopperFill: number; // 0..100
   /** Permanent compacted waste floor (0..100); compacting cannot reduce hopperFill below this */
   compactedFloor: number;
+  /** Compacted density level (0..100+); shown once compactor upgrade is purchased; >=100 at tier 3 spawns a Black Hole */
+  compactedDensity: number;
   /** True when hopperFill is basically equal to compactedFloor (no loose air left to squish) */
   isFullyCompacted: boolean;
   isCompacting: boolean;
@@ -262,9 +268,34 @@ export interface PoliceStationInfo {
   cellBounds: { minX: number; maxX: number; minZ: number; maxZ: number };
 }
 
+export type TaxiDestinationId = 'hotel' | 'cafe' | 'bar' | 'gym';
+
+export interface TaxiZoneInfo extends TipZoneInfo {
+  id: TaxiDestinationId;
+  label: string;
+  badge: string;
+}
+
+export interface OceanInfo {
+  enabled: boolean;
+  shoreX: number;
+  deepStartX: number;
+  maxDepth: number;
+  waterSurfaceY: number;
+}
+
+export interface SandTrapZone {
+  x: number;
+  z: number;
+  radiusX: number;
+  radiusZ: number;
+}
+
 export interface SuburbLayout {
   neighborhoodId: NeighborhoodId;
   neighborhoodName: string;
+  hasSchool: boolean;
+  hasHospital: boolean;
   houses: HousePlot[];
   tipZone: TipZoneInfo;
   schoolZone: TipZoneInfo;
@@ -272,6 +303,14 @@ export interface SuburbLayout {
   servoZone: TipZoneInfo;
   pondZone: PondZoneInfo;
   policeStation: PoliceStationInfo;
+  /** Bayside lifeguard safe drop-off zone on the beach */
+  lifeguardZone?: TipZoneInfo;
+  /** Bayside taxi destination zones (Hotel, Cafe, Bar, Gym) */
+  taxiZones?: TaxiZoneInfo[];
+  /** Sloped drivable ocean info (enabled in Bayside Heights) */
+  ocean?: OceanInfo;
+  /** Soft beach sand traps in Bayside Heights */
+  sandTraps?: SandTrapZone[];
   truckSpawnPos: THREE.Vector3;
   truckSpawnYaw: number;
   /** Total playable half-extent (world runs approx -worldHalfExtent..+worldHalfExtent) */
@@ -296,6 +335,10 @@ export interface SuburbLayout {
   isInServoZone(x: number, z: number): boolean;
   /** Checks whether a world XZ point is inside the NW Park Duck Pond water */
   isInPond(x: number, z: number): boolean;
+  /** Returns water surface height & depth (>0 means inside pond or ocean water) */
+  getWaterDepthAt?(x: number, z: number): { inWater: boolean; depth: number; surfaceY: number; floorY: number; isOcean: boolean };
+  /** Checks if XZ is inside a Bayside soft sand trap */
+  isInSandTrap?(x: number, z: number): boolean;
 }
 
 export interface SpeechBubbleSource {
@@ -323,22 +366,28 @@ export interface MinimapState {
   truckYaw: number;
   tipX: number;
   tipZ: number;
-  schoolX: number;
-  schoolZ: number;
-  hospitalX: number;
-  hospitalZ: number;
+  schoolX?: number;
+  schoolZ?: number;
+  hospitalX?: number;
+  hospitalZ?: number;
+  lifeguardX?: number;
+  lifeguardZ?: number;
+  taxiZones?: Array<{ x: number; z: number; badge: string; highlighted: boolean }>;
   servoX?: number;
   servoZ?: number;
   roadSegments: RoadSegment[];
   bins: Array<{ x: number; z: number; emptied: boolean }>;
   police: Array<{ x: number; z: number }>;
-  passengers?: Array<{ x: number; z: number; kind: 'school_child' | 'patient' }>;
+  blackHole?: { x: number; z: number } | null;
+  passengers?: Array<{ x: number; z: number; kind: 'school_child' | 'patient' | 'swimmer' | 'taxi_passenger' }>;
 }
 
 export type UpgradeId =
   | 'hopperCapacity'
+  | 'compactorTier'
   | 'armTier'
   | 'turboTier'
+  | 'amphibiousUnlocked'
   | 'mechUnlocked'
   | 'mechJetpackUnlocked'
   | 'radioDropUnlocked'
@@ -346,8 +395,10 @@ export type UpgradeId =
 
 export interface UpgradeLevels {
   hopperCapacity: number; // 0..3
+  compactorTier: number; // 0..3 (3 = Singularity Black Hole Compactor!)
   armTier: number; // 0..3 (3 = Doc-Ock tentacle arm!)
   turboTier: number; // 0..2
+  amphibiousUnlocked: number; // 0..1
   mechUnlocked: number; // 0..1
   mechJetpackUnlocked: number; // 0..1
   radioDropUnlocked: number; // 0..1
@@ -396,6 +447,9 @@ export type HopperPassengerHealth = 'healthy' | 'injured' | 'incapacitated';
 export interface HopperManifest {
   kids: number;
   patients: number;
+  swimmers: number;
+  taxiPassengers: number;
+  taxiDestinations: string[];
   locals: number;
   cops: number;
   injuredCount: number;
@@ -416,6 +470,10 @@ export interface WorldPopupSource {
 export interface GameHudState {
   hopperFill: number; // 0..100
   compactedFloor: number; // 0..100
+  compactedDensity: number; // 0..100+
+  compactorTier: number; // 0..3
+  blackHoleInHopper: boolean;
+  blackHoleCountdown: number; // seconds left before truck is swallowed
   isFullyCompacted: boolean;
   hopperManifest?: HopperManifest;
   cash: number;
@@ -436,8 +494,13 @@ export interface GameHudState {
   inTipZone: boolean;
   inSchoolZone: boolean;
   inHospitalZone: boolean;
+  inLifeguardZone: boolean;
+  inTaxiZoneLabel: string | null;
   inServoZone: boolean;
   isOnFoot: boolean;
+  isSwimming: boolean;
+  isSubmerged: boolean;
+  amphibiousUnlocked: boolean;
   isHidden: boolean;
   inJail: boolean;
   jailPrompt: string | null;
@@ -456,7 +519,7 @@ export interface GameHudState {
   neighborhoodName: string;
   policeActive: boolean;
   policeCount: number;
-  policeArrestProgress: number; // 0..1 when being pulled from truck!
+  policeArrestProgress: number; // 0..1 when being pulled from truck or tackled!
   gamepadConnected: boolean;
   audioMuted: boolean;
   bloomEnabled: boolean;
@@ -513,6 +576,11 @@ export interface AudioSynth {
   playMechTransform(toMech: boolean): void;
   playMechStomp(): void;
   playHealGulp(): void;
+  setBlackHoleHum(intensity: number): void;
+  playBlackHoleSpawn(): void;
+  playBlackHoleEject(): void;
+  playUnderwaterBubbles(): void;
+  playTaxiBell(): void;
   playCashRegister(): void;
   playTipDumpFanfare(): void;
 }
