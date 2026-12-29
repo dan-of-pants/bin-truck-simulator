@@ -899,6 +899,23 @@ export class CyclistsManager {
       const body = agent.entity.body;
       const pack = this.packs[agent.packIndex];
 
+      if (agent.rig.root.userData.blackHoleAbsorbed) {
+        agent.activeBubble = null;
+        continue;
+      }
+
+      if (agent.rig.root.userData.blackHolePulled) {
+        agent.rig.root.userData.blackHolePulled = false;
+        agent.rig.root.position.set(body.position.x, body.position.y, body.position.z);
+        agent.rig.root.quaternion.set(
+          body.quaternion.x,
+          body.quaternion.y,
+          body.quaternion.z,
+          body.quaternion.w
+        );
+        continue;
+      }
+
       if (agent.hitCooldown > 0) {
         agent.hitCooldown = Math.max(0, agent.hitCooldown - safeDt);
       }

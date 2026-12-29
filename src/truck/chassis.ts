@@ -82,6 +82,7 @@ const NEUTRAL_TRUCK_INPUT: TruckInputState = {
   toggleMechPressed: false,
   punchPressed: false,
   radioDropPressed: false,
+  pausePressed: false,
   uiNavX: 0,
   uiNavY: 0,
   uiConfirmPressed: false,
@@ -94,7 +95,7 @@ interface GamepadButtonSnapshot {
   compact: boolean;
   camera: boolean;
   reset: boolean;
-  checklist: boolean;
+  pause: boolean;
   recenter: boolean;
   toggleOnFoot: boolean;
   toggleMech: boolean;
@@ -124,6 +125,7 @@ export class TruckController {
     toggleMech: false,
     punch: false,
     radioDrop: false,
+    pause: false,
     uiConfirm: false,
     uiCancel: false,
     uiNavX: 0,
@@ -139,7 +141,7 @@ export class TruckController {
     compact: false,
     camera: false,
     reset: false,
-    checklist: false,
+    pause: false,
     recenter: false,
     toggleOnFoot: false,
     toggleMech: false,
@@ -469,7 +471,10 @@ export class TruckController {
       if (code === 'KeyG') this.pendingEdges.toggleOnFoot = true;
       if (code === 'KeyM') this.pendingEdges.toggleMech = true;
       if (code === 'Enter' || code === 'NumpadEnter') this.pendingEdges.uiConfirm = true;
-      if (code === 'Escape') this.pendingEdges.uiCancel = true;
+      if (code === 'Escape') {
+        this.pendingEdges.uiCancel = true;
+        this.pendingEdges.pause = true;
+      }
       if (code === 'ArrowLeft') this.pendingEdges.uiNavX = -1;
       if (code === 'ArrowRight') this.pendingEdges.uiNavX = 1;
       if (code === 'ArrowUp') this.pendingEdges.uiNavY = -1;
@@ -631,6 +636,7 @@ export class TruckController {
     let toggleMechPressed = this.pendingEdges.toggleMech;
     let punchPressed = this.pendingEdges.punch;
     let radioDropPressed = this.pendingEdges.radioDrop;
+    let pausePressed = this.pendingEdges.pause;
     let uiConfirmPressed = this.pendingEdges.uiConfirm;
     let uiCancelPressed = this.pendingEdges.uiCancel;
     const pendingArrowX = this.pendingEdges.uiNavX;
@@ -648,6 +654,7 @@ export class TruckController {
     this.pendingEdges.toggleMech = false;
     this.pendingEdges.punch = false;
     this.pendingEdges.radioDrop = false;
+    this.pendingEdges.pause = false;
     this.pendingEdges.uiConfirm = false;
     this.pendingEdges.uiCancel = false;
     this.pendingEdges.uiNavX = 0;
@@ -718,7 +725,7 @@ export class TruckController {
       const currYeet = Boolean(pad.buttons[2]?.pressed);
       const currCamera = Boolean(pad.buttons[3]?.pressed);
       const currReset = Boolean(pad.buttons[8]?.pressed);
-      const currChecklist = Boolean(pad.buttons[9]?.pressed);
+      const currPause = Boolean(pad.buttons[9]?.pressed);
       const currRecenter = Boolean(pad.buttons[11]?.pressed);
       const currToggleOnFoot = Boolean(pad.buttons[12]?.pressed);
       const currToggleMech = Boolean(pad.buttons[13]?.pressed);
@@ -738,7 +745,7 @@ export class TruckController {
       }
       if (currCamera && !this.prevGamepadButtons.camera) cameraTogglePressed = true;
       if (currReset && !this.prevGamepadButtons.reset) resetPressed = true;
-      if (currChecklist && !this.prevGamepadButtons.checklist) checklistTogglePressed = true;
+      if (currPause && !this.prevGamepadButtons.pause) pausePressed = true;
       if (currRecenter && !this.prevGamepadButtons.recenter) camRecenterPressed = true;
       if (currToggleOnFoot && !this.prevGamepadButtons.toggleOnFoot) toggleOnFootPressed = true;
       if (currToggleMech && !this.prevGamepadButtons.toggleMech) toggleMechPressed = true;
@@ -749,7 +756,7 @@ export class TruckController {
         compact: currCompact,
         camera: currCamera,
         reset: currReset,
-        checklist: currChecklist,
+        pause: currPause,
         recenter: currRecenter,
         toggleOnFoot: currToggleOnFoot,
         toggleMech: currToggleMech,
@@ -761,7 +768,7 @@ export class TruckController {
         compact: false,
         camera: false,
         reset: false,
-        checklist: false,
+        pause: false,
         recenter: false,
         toggleOnFoot: false,
         toggleMech: false,
@@ -826,6 +833,7 @@ export class TruckController {
       toggleMechPressed,
       punchPressed,
       radioDropPressed,
+      pausePressed,
       uiNavX,
       uiNavY,
       uiConfirmPressed,

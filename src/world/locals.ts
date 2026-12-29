@@ -1435,6 +1435,29 @@ export class LocalsManager {
       const { body } = agent.entity;
       const { rig } = agent;
 
+      if (rig.root.userData.blackHoleAbsorbed) {
+        agent.activeBubble = null;
+        continue;
+      }
+
+      if (rig.root.userData.blackHolePulled) {
+        rig.root.userData.blackHolePulled = false;
+        agent.animTime += clampedDt;
+        const flail = Math.sin(agent.animTime * 22);
+        rig.leftArmPivot.rotation.set(-2.6 + flail * 0.5, 0, -0.5);
+        rig.rightArmPivot.rotation.set(-2.6 - flail * 0.5, 0, 0.5);
+        rig.leftLegPivot.rotation.x = flail * 0.8;
+        rig.rightLegPivot.rotation.x = -flail * 0.8;
+        rig.root.position.set(body.position.x, body.position.y, body.position.z);
+        rig.root.quaternion.set(
+          body.quaternion.x,
+          body.quaternion.y,
+          body.quaternion.z,
+          body.quaternion.w
+        );
+        continue;
+      }
+
       // Measure true horizontal ground speed from position delta (fixes walking-in-place!)
       const rawMovedSpeed =
         Math.hypot(body.position.x - agent.prevPosX, body.position.z - agent.prevPosZ) / clampedDt;

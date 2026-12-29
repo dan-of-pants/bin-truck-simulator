@@ -10,6 +10,20 @@ import {
 } from '../types';
 import { mergeStaticChildren } from '../utils/optimize';
 
+export interface HijackableVehicleHandle {
+  id: string;
+  label: string;
+  isPolice: boolean;
+  body: CANNON.Body;
+  rigRoot: THREE.Group;
+  wheelMounts: Array<{ x: number; y: number; z: number; isFront: boolean }>;
+  redBeaconMat?: THREE.MeshStandardMaterial;
+  blueBeaconMat?: THREE.MeshStandardMaterial;
+  sirenLight?: THREE.PointLight;
+  sirenBroken?: boolean;
+  maxSpeedMs: number;
+}
+
 export interface TrafficCallbacks {
   onVehicleCrash?: (
     pos: THREE.Vector3,
@@ -70,6 +84,7 @@ interface VehicleVisualRig {
 
 interface ParkedCarEntity {
   id: string;
+  style: ParkedCarStyle;
   body: CANNON.Body;
   rig: VehicleVisualRig;
   grabbable: GrabbableEntity;
@@ -81,6 +96,7 @@ interface ParkedCarEntity {
   smokeTimer: number;
   smokeSpawnAccum: number;
   wheelSpin: number;
+  currentSteer: number;
 }
 
 interface TrafficCarEntity {
@@ -876,6 +892,7 @@ export class TrafficAndPoliceManager {
   private policeDispatchCooldown = 0;
   private evadeTimer = 0;
   private hadActivePursuit = false;
+  private playerControlledVehicleId: string | null = null;
   private readonly lastTruckPos = new THREE.Vector3();
 
   // Scratch vectors & quaternions to avoid per-frame allocations
@@ -1078,8 +1095,15 @@ export class TrafficAndPoliceManager {
 
   private syncAllVehicleContactShadows(): void {
     let idx = 0;
-    const writeShadow = (body: CANNON.Body, rig: VehicleVisualRig): void => {
+    const writeShadow = (
+      body: CANNON.Body,
+      rig: VehicleVisualRig,
+      grabbable: GrabbableEntity
+    ): void => {
       if (idx >= this.maxShadowInstances) return;
+      if (grabbable.mesh.userData.blackHoleAbsorbed || !rig.root.visible || body.position.y < -10) {
+        return;
+      }
       this.tmpQuat.set(
         body.quaternion.x,
         body.quaternion.y,
@@ -1103,15 +1127,15 @@ export class TrafficAndPoliceManager {
 
     for (let i = 0; i < this.parkedCars.length; i++) {
       const c = this.parkedCars[i];
-      writeShadow(c.body, c.rig);
+      writeShadow(c.body, c.rig, c.grabbable);
     }
     for (let i = 0; i < this.trafficCars.length; i++) {
       const c = this.trafficCars[i];
-      writeShadow(c.body, c.rig);
+      writeShadow(c.body, c.rig, c.grabbable);
     }
     for (let i = 0; i < this.policeCars.length; i++) {
       const c = this.policeCars[i];
-      writeShadow(c.body, c.rig);
+      writeShadow(c.body, c.rig, c.grabbable);
     }
 
     this.shadowInstancedMesh.count = idx;
@@ -1137,10 +1161,15 @@ export class TrafficAndPoliceManager {
     let idx = 0;
     const writeVehicle = (
       body: CANNON.Body,
-      mounts: WheelMount[],
+      rig: VehicleVisualRig,
+      grabbable: GrabbableEntity,
       steer: number,
       wheelSpin: number
     ): void => {
+      if (grabbable.mesh.userData.blackHoleAbsorbed || !rig.root.visible || body.position.y < -10) {
+        return;
+      }
+      const mounts = rig.wheelMounts;
       this.tmpQuat.set(
         body.quaternion.x,
         body.quaternion.y,
@@ -1166,15 +1195,15 @@ export class TrafficAndPoliceManager {
 
     for (let i = 0; i < this.parkedCars.length; i++) {
       const c = this.parkedCars[i];
-      writeVehicle(c.body, c.rig.wheelMounts, 0, c.wheelSpin);
+      writeVehicle(c.body, c.rig, c.grabbable, c.currentSteer, c.wheelSpin);
     }
     for (let i = 0; i < this.trafficCars.length; i++) {
       const c = this.trafficCars[i];
-      writeVehicle(c.body, c.rig.wheelMounts, c.currentSteer, c.wheelSpin);
+      writeVehicle(c.body, c.rig, c.grabbable, c.currentSteer, c.wheelSpin);
     }
     for (let i = 0; i < this.policeCars.length; i++) {
       const c = this.policeCars[i];
-      writeVehicle(c.body, c.rig.wheelMounts, c.currentSteer, c.wheelSpin);
+      writeVehicle(c.body, c.rig, c.grabbable, c.currentSteer, c.wheelSpin);
     }
 
     this.wheelInstancedMesh.count = idx;
@@ -1444,6 +1473,7 @@ export class TrafficAndPoliceManager {
 
       const entity: ParkedCarEntity = {
         id: `parked_car_${i}`,
+        style,
         body,
         rig,
         grabbable,
@@ -1455,6 +1485,7 @@ export class TrafficAndPoliceManager {
         smokeTimer: 0,
         smokeSpawnAccum: 0,
         wheelSpin: 0,
+        currentSteer: 0,
       };
 
       grabbable.onGrabStart = () => {
@@ -1487,6 +1518,33 @@ export class TrafficAndPoliceManager {
     for (let i = 0; i < this.parkedCars.length; i++) {
       const car = this.parkedCars[i];
       const { body, rig } = car;
+
+      if (car.grabbable.mesh.userData.blackHoleAbsorbed) continue;
+
+      if (car.id === this.playerControlledVehicleId) {
+        car.pendingImpacts.length = 0;
+        car.prevVel.set(body.velocity.x, body.velocity.y, body.velocity.z);
+        this.extractBasis(body);
+        const fwdSpeed =
+          body.velocity.x * this.tmpForwardXZ.x + body.velocity.z * this.tmpForwardXZ.z;
+        car.wheelSpin += (fwdSpeed / WHEEL_RADIUS) * dt;
+        const targetSteer = THREE.MathUtils.clamp(
+          body.angularVelocity.y * 0.22 * (fwdSpeed >= -0.2 ? 1 : -1),
+          -0.46,
+          0.46
+        );
+        car.currentSteer += (targetSteer - car.currentSteer) * (1 - Math.exp(-12 * dt));
+        continue;
+      }
+
+      if (car.grabbable.mesh.userData.blackHolePulled) {
+        car.grabbable.mesh.userData.blackHolePulled = false;
+        body.wakeUp();
+        car.pendingImpacts.length = 0;
+        car.prevVel.set(body.velocity.x, body.velocity.y, body.velocity.z);
+        this.syncMeshToBody(rig.root, body);
+        continue;
+      }
 
       if (car.crashCooldown > 0) car.crashCooldown = Math.max(0, car.crashCooldown - dt);
 
@@ -1794,6 +1852,33 @@ export class TrafficAndPoliceManager {
     for (let i = 0; i < this.trafficCars.length; i++) {
       const car = this.trafficCars[i];
       const { body, rig } = car;
+
+      if (car.grabbable.mesh.userData.blackHoleAbsorbed) continue;
+
+      if (car.id === this.playerControlledVehicleId) {
+        car.pendingImpacts.length = 0;
+        car.prevVel.set(body.velocity.x, body.velocity.y, body.velocity.z);
+        this.extractBasis(body);
+        const fwdSpeed =
+          body.velocity.x * this.tmpForwardXZ.x + body.velocity.z * this.tmpForwardXZ.z;
+        car.wheelSpin += (fwdSpeed / WHEEL_RADIUS) * dt;
+        const targetSteer = THREE.MathUtils.clamp(
+          body.angularVelocity.y * 0.22 * (fwdSpeed >= -0.2 ? 1 : -1),
+          -0.46,
+          0.46
+        );
+        car.currentSteer += (targetSteer - car.currentSteer) * (1 - Math.exp(-12 * dt));
+        continue;
+      }
+
+      if (car.grabbable.mesh.userData.blackHolePulled) {
+        car.grabbable.mesh.userData.blackHolePulled = false;
+        body.wakeUp();
+        car.pendingImpacts.length = 0;
+        car.prevVel.set(body.velocity.x, body.velocity.y, body.velocity.z);
+        this.syncMeshToBody(rig.root, body);
+        continue;
+      }
 
       if (car.spawnGraceTimer > 0) car.spawnGraceTimer = Math.max(0, car.spawnGraceTimer - dt);
       if (car.crashCooldown > 0) car.crashCooldown = Math.max(0, car.crashCooldown - dt);
@@ -2246,7 +2331,13 @@ export class TrafficAndPoliceManager {
   // 3. Police Cruisers at High Menace Level
   // =========================================================================
   private isCruiserPursuing(cruiser: PoliceCruiserEntity): boolean {
-    return !cruiser.disabled && !cruiser.driverless && !cruiser.disengaging;
+    return (
+      !cruiser.disabled &&
+      !cruiser.driverless &&
+      !cruiser.disengaging &&
+      cruiser.id !== this.playerControlledVehicleId &&
+      !cruiser.grabbable.mesh.userData.blackHoleAbsorbed
+    );
   }
 
   private turnOffCruiserSirenVisuals(cruiser: PoliceCruiserEntity): void {
@@ -2613,6 +2704,38 @@ export class TrafficAndPoliceManager {
     for (let i = this.policeCars.length - 1; i >= 0; i--) {
       const cruiser = this.policeCars[i];
       const { body, rig } = cruiser;
+
+      if (cruiser.grabbable.mesh.userData.blackHoleAbsorbed) {
+        cruiser.pinTimer = 0;
+        continue;
+      }
+
+      if (cruiser.id === this.playerControlledVehicleId) {
+        cruiser.pendingImpacts.length = 0;
+        cruiser.pinTimer = 0;
+        cruiser.prevVel.set(body.velocity.x, body.velocity.y, body.velocity.z);
+        this.extractBasis(body);
+        const fwdSpeed =
+          body.velocity.x * this.tmpForwardXZ.x + body.velocity.z * this.tmpForwardXZ.z;
+        cruiser.wheelSpin += (fwdSpeed / WHEEL_RADIUS) * dt;
+        const targetSteer = THREE.MathUtils.clamp(
+          body.angularVelocity.y * 0.22 * (fwdSpeed >= -0.2 ? 1 : -1),
+          -0.48,
+          0.48
+        );
+        cruiser.currentSteer += (targetSteer - cruiser.currentSteer) * (1 - Math.exp(-12 * dt));
+        continue;
+      }
+
+      if (cruiser.grabbable.mesh.userData.blackHolePulled) {
+        cruiser.grabbable.mesh.userData.blackHolePulled = false;
+        body.wakeUp();
+        cruiser.pendingImpacts.length = 0;
+        cruiser.pinTimer = 0;
+        cruiser.prevVel.set(body.velocity.x, body.velocity.y, body.velocity.z);
+        this.syncMeshToBody(rig.root, body);
+        continue;
+      }
 
       if (cruiser.spawnGraceTimer > 0) {
         cruiser.spawnGraceTimer = Math.max(0, cruiser.spawnGraceTimer - dt);
@@ -3399,6 +3522,9 @@ export class TrafficAndPoliceManager {
 
   public clearPolice(): void {
     for (let i = this.policeCars.length - 1; i >= 0; i--) {
+      if (this.policeCars[i].id === this.playerControlledVehicleId) {
+        this.playerControlledVehicleId = null;
+      }
       this.despawnPoliceCruiser(i);
     }
     this.hadActivePursuit = false;
@@ -3547,5 +3673,233 @@ export class TrafficAndPoliceManager {
       list.push(this.policeCars[i].grabbable);
     }
     return list;
+  }
+
+  // =========================================================================
+  // Hijackable & Drivable Neighbourhood Vehicles API
+  // =========================================================================
+
+  private getParkedCarLabel(style: ParkedCarStyle): string {
+    switch (style) {
+      case 'hatchback':
+        return 'Parked Hatchback';
+      case 'ute':
+        return 'Council Ute';
+      case 'sedan':
+      default:
+        return 'Parked Sedan';
+    }
+  }
+
+  private getTrafficCarLabel(style: CivilianCarStyle): string {
+    switch (style) {
+      case 'hatchback':
+        return 'Suburban Hatchback';
+      case 'wagon':
+        return 'Family Wagon';
+      case 'ute':
+        return 'Council Ute';
+      case 'van':
+        return 'Delivery Van';
+      case 'sedan':
+      default:
+        return 'Suburban Sedan';
+    }
+  }
+
+  private makeParkedHandle(car: ParkedCarEntity): HijackableVehicleHandle {
+    return {
+      id: car.id,
+      label: this.getParkedCarLabel(car.style),
+      isPolice: false,
+      body: car.body,
+      rigRoot: car.rig.root,
+      wheelMounts: car.rig.wheelMounts,
+      maxSpeedMs: 19.0,
+    };
+  }
+
+  private makeTrafficHandle(car: TrafficCarEntity): HijackableVehicleHandle {
+    return {
+      id: car.id,
+      label: this.getTrafficCarLabel(car.style),
+      isPolice: false,
+      body: car.body,
+      rigRoot: car.rig.root,
+      wheelMounts: car.rig.wheelMounts,
+      maxSpeedMs: car.style === 'van' ? 18.0 : 19.5,
+    };
+  }
+
+  private makePoliceHandle(cruiser: PoliceCruiserEntity): HijackableVehicleHandle {
+    return {
+      id: cruiser.id,
+      label: 'Police Cruiser',
+      isPolice: true,
+      body: cruiser.body,
+      rigRoot: cruiser.rig.root,
+      wheelMounts: cruiser.rig.wheelMounts,
+      redBeaconMat: cruiser.rig.redBeaconMat,
+      blueBeaconMat: cruiser.rig.blueBeaconMat,
+      sirenLight: cruiser.rig.sirenLight,
+      sirenBroken: cruiser.sirenBroken,
+      maxSpeedMs: 23.0,
+    };
+  }
+
+  public findNearestDriveableVehicle(
+    worldPos: THREE.Vector3,
+    maxDist = 4.8
+  ): HijackableVehicleHandle | null {
+    const maxDistSq = maxDist * maxDist;
+    let bestDistSq = maxDistSq;
+    let bestHandle: HijackableVehicleHandle | null = null;
+
+    const isEligible = (g: GrabbableEntity, body: CANNON.Body, id: string): boolean => {
+      if (id === this.playerControlledVehicleId) return false;
+      if (g.isGrabbed || g.isInHopper) return false;
+      if (g.mesh.userData.blackHoleAbsorbed) return false;
+      if (!g.mesh.visible || body.position.y <= -10) return false;
+      return true;
+    };
+
+    for (let i = 0; i < this.parkedCars.length; i++) {
+      const car = this.parkedCars[i];
+      if (!isEligible(car.grabbable, car.body, car.id)) continue;
+      const dx = car.body.position.x - worldPos.x;
+      const dz = car.body.position.z - worldPos.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestHandle = this.makeParkedHandle(car);
+      }
+    }
+
+    for (let i = 0; i < this.trafficCars.length; i++) {
+      const car = this.trafficCars[i];
+      if (car.state === 'wrecked') continue;
+      if (!isEligible(car.grabbable, car.body, car.id)) continue;
+      const dx = car.body.position.x - worldPos.x;
+      const dz = car.body.position.z - worldPos.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestHandle = this.makeTrafficHandle(car);
+      }
+    }
+
+    for (let i = 0; i < this.policeCars.length; i++) {
+      const cruiser = this.policeCars[i];
+      if (cruiser.disabled) continue;
+      if (!isEligible(cruiser.grabbable, cruiser.body, cruiser.id)) continue;
+      const dx = cruiser.body.position.x - worldPos.x;
+      const dz = cruiser.body.position.z - worldPos.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestHandle = this.makePoliceHandle(cruiser);
+      }
+    }
+
+    return bestHandle;
+  }
+
+  public claimVehicleForPlayer(
+    vehicleId: string,
+    playerPos: THREE.Vector3
+  ): HijackableVehicleHandle | null {
+    for (let i = 0; i < this.parkedCars.length; i++) {
+      const car = this.parkedCars[i];
+      if (car.id === vehicleId) {
+        this.playerControlledVehicleId = vehicleId;
+        car.body.wakeUp();
+        car.alarmTimer = 0;
+        for (const m of car.rig.hazardMats) {
+          m.emissiveIntensity = 0;
+        }
+        return this.makeParkedHandle(car);
+      }
+    }
+
+    for (let i = 0; i < this.trafficCars.length; i++) {
+      const car = this.trafficCars[i];
+      if (car.id === vehicleId) {
+        this.playerControlledVehicleId = vehicleId;
+        car.body.wakeUp();
+        if (!car.driverEjected) {
+          car.driverEjected = true;
+          const doorPos = this.computeDoorWorldPos(car.body, -1.55);
+          this.callbacks.onDriverEject?.(
+            doorPos,
+            pickRandom(DRIVER_LABELS),
+            "HEY! THAT'S MY CAR!! GET BACK HERE!",
+            playerPos.clone()
+          );
+        }
+        return this.makeTrafficHandle(car);
+      }
+    }
+
+    for (let i = 0; i < this.policeCars.length; i++) {
+      const cruiser = this.policeCars[i];
+      if (cruiser.id === vehicleId) {
+        this.playerControlledVehicleId = vehicleId;
+        cruiser.body.wakeUp();
+        cruiser.driverless = true;
+        cruiser.pinTimer = 0;
+        cruiser.stunTimer = 0;
+        cruiser.disengaging = false;
+        return this.makePoliceHandle(cruiser);
+      }
+    }
+
+    return null;
+  }
+
+  public releasePlayerVehicle(): void {
+    const vehicleId = this.playerControlledVehicleId;
+    if (!vehicleId) return;
+
+    this.playerControlledVehicleId = null;
+
+    for (let i = 0; i < this.parkedCars.length; i++) {
+      const car = this.parkedCars[i];
+      if (car.id === vehicleId) {
+        car.body.velocity.x *= 0.25;
+        car.body.velocity.z *= 0.25;
+        car.body.angularVelocity.set(0, 0, 0);
+        car.currentSteer = 0;
+        return;
+      }
+    }
+
+    for (let i = 0; i < this.trafficCars.length; i++) {
+      const car = this.trafficCars[i];
+      if (car.id === vehicleId) {
+        car.body.velocity.x *= 0.25;
+        car.body.velocity.z *= 0.25;
+        car.body.angularVelocity.set(0, 0, 0);
+        car.currentSteer = 0;
+        car.state = 'wrecked';
+        car.wreckTimer = 20.0;
+        car.respawnTimer = 35.0;
+        return;
+      }
+    }
+
+    for (let i = 0; i < this.policeCars.length; i++) {
+      const cruiser = this.policeCars[i];
+      if (cruiser.id === vehicleId) {
+        cruiser.body.velocity.x *= 0.25;
+        cruiser.body.velocity.z *= 0.25;
+        cruiser.body.angularVelocity.set(0, 0, 0);
+        cruiser.currentSteer = 0;
+        cruiser.driverless = true;
+        cruiser.pinTimer = 0;
+        cruiser.wreckCleanupTimer = Math.max(cruiser.wreckCleanupTimer, 30.0);
+        this.turnOffCruiserSirenVisuals(cruiser);
+        return;
+      }
+    }
   }
 }

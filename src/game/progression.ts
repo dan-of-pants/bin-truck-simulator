@@ -71,15 +71,16 @@ export const UPGRADE_CATALOG: readonly UpgradeDefinition[] = [
     id: 'armTier',
     name: 'Hydraulic Grabber Arm',
     icon: '🦾',
-    maxLevel: 3,
-    costs: [150, 340, 650],
+    maxLevel: 4,
+    costs: [150, 340, 650, 1100],
     levelLabels: [
       'Extended Reach',
       'Heavy-Duty (Lift Cars!)',
       'Doc-Ock Tentacle Arm (Lift Cars & Houses!)',
+      'Dual Doc-Ock Arms (Left + Right Sides!)',
     ],
     description:
-      'Lv1 Extended Reach, Lv2 Heavy-Duty (Lift Cars!), Lv3 Doc-Ock Tentacle Arm (Lift Cars & Entire Houses!).',
+      'Lv1 Extended Reach, Lv2 Heavy-Duty (Lift Cars!), Lv3 Doc-Ock Tentacle Arm (Lift Cars & Houses!), Lv4 Dual Doc-Ock Arms (adds a second articulated arm on the left side of the truck so you can grab from BOTH sides of the street!).',
   },
   {
     id: 'turboTier',

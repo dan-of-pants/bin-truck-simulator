@@ -48,10 +48,10 @@ const RETICLE_Y = 0.06;
 const HOPPER_CAPACITY_MULTIPLIERS = [1.0, 1.35, 1.75, 2.25] as const;
 const COMPACTED_FLOOR_FRACTIONS = [0.48, 0.34, 0.22, 0.14] as const;
 const COMPACTOR_SQUISH_BY_TIER = [32, 42, 52, 64] as const;
-const ARM_REACH_RADII = [2.6, 3.6, 4.7, 6.4] as const;
-const RETICLE_X_OFFSETS = [3.2, 3.6, 4.1, 4.8] as const;
-const ARM_CYCLE_SPEED_MULTS = [1.0, 1.18, 1.35, 1.55] as const;
-const ARM_MAX_EXT_X_BY_TIER = [1.45, 2.45, 3.65, 6.6] as const;
+const ARM_REACH_RADII = [2.6, 3.6, 4.7, 6.4, 6.8] as const;
+const RETICLE_X_OFFSETS = [3.2, 3.6, 4.1, 4.8, 4.9] as const;
+const ARM_CYCLE_SPEED_MULTS = [1.0, 1.18, 1.35, 1.55, 1.72] as const;
+const ARM_MAX_EXT_X_BY_TIER = [1.45, 2.45, 3.65, 6.6, 7.0] as const;
 const DOC_OCK_SEGMENTS = 6;
 
 const BOOM_LENGTH = 1.85;
@@ -146,7 +146,7 @@ export class HydraulicArmSystem {
   // Standard yellow arm visual meshes (hidden in Doc-Ock tier 3)
   private readonly standardArmMeshes: THREE.Object3D[] = [];
 
-  // Doc-Ock Tier 3 Metallic Articulated Tentacle Arm
+  // Doc-Ock Tier 3 Metallic Articulated Tentacle Arm (Right +X Side)
   private readonly docOckGroup: THREE.Group;
   private readonly docOckSegments: THREE.Group[] = [];
   private readonly docOckRingMats: THREE.MeshStandardMaterial[] = [];
@@ -154,6 +154,56 @@ export class HydraulicArmSystem {
   private readonly docOckProngs: THREE.Group[] = [];
   private readonly docOckEyeMat: THREE.MeshStandardMaterial;
   private docOckIdleBlend = 1;
+
+  // Dual Doc-Ock Tier 4 Left-Side (-X) Tentacle Arm & Independent State Machine
+  private readonly leftBaseGroup: THREE.Group;
+  private readonly leftDocOckSegments: THREE.Group[] = [];
+  private readonly leftDocOckRingMats: THREE.MeshStandardMaterial[] = [];
+  private readonly leftClawPivot: THREE.Group;
+  private readonly leftClawLeft: THREE.Group;
+  private readonly leftClawRight: THREE.Group;
+  private readonly leftGrabAnchor: THREE.Object3D;
+  private readonly leftEyeMat: THREE.MeshStandardMaterial;
+  private leftDocOckIdleBlend = 1;
+
+  // Left-side (-X) kerb ground reach reticle (visible only when armTier >= 4)
+  private readonly leftReticleGroup: THREE.Group;
+  private readonly leftReticleOuterMat: THREE.MeshBasicMaterial;
+  private readonly leftReticleInnerMat: THREE.MeshBasicMaterial;
+  private readonly leftReticleTicksGroup: THREE.Group;
+  private readonly leftLockRingGroup: THREE.Group;
+  private readonly leftLockRingMat: THREE.MeshBasicMaterial;
+  private readonly leftReticleWorldPos = new THREE.Vector3();
+
+  // Left arm independent grab cycle state
+  private leftPhase: ArmPhase = 'idle';
+  private leftPhaseTime = 0;
+  private leftPhaseDuration = 0.01;
+  private leftPhaseSpeedBoost = 1;
+  private readonly leftTipPos = new THREE.Vector3(-1.12, 1.68, 0.24);
+  private readonly leftStartTipPos = new THREE.Vector3(-1.12, 1.68, 0.24);
+  private readonly leftTargetTipPos = new THREE.Vector3(-1.12, 1.68, 0.24);
+  private readonly leftSetDownTipPos = new THREE.Vector3(-2.25, -0.62, 0.0);
+  private leftClawOpen = 0.16;
+  private leftStartClawOpen = 0.16;
+  private leftWristTilt = 0;
+  private leftStartWristTilt = 0;
+  private leftTipYaw = 0;
+  private leftStartTipYaw = 0;
+  private leftTargetTipYaw = 0;
+  private leftTargetedEntity: GrabbableEntity | null = null;
+  private leftPendingTarget: GrabbableEntity | null = null;
+  private leftHeldEntity: GrabbableEntity | null = null;
+  private leftOriginalFilter: SavedCollisionFilter | null = null;
+  private leftHeldLocalYaw = 0;
+  private leftHasDumpedThisCycle = false;
+  private leftDumpingAsBinShake = false;
+  private leftDumpingAsSuperHeavyFling = false;
+  private leftHasReleasedOnReturn = false;
+  private leftIsWhiffExtend = false;
+  private readonly leftPrevGrabWorldPos = new THREE.Vector3();
+  private readonly leftGrabWorldVel = new THREE.Vector3();
+  private leftHasPrevGrabPos = false;
 
   // Kerbside ground reach reticle (added to scene)
   private readonly reticleGroup: THREE.Group;
@@ -506,6 +556,27 @@ export class HydraulicArmSystem {
     this.docOckGroup.visible = false;
     this.baseGroup.add(this.docOckGroup);
 
+    // Build Tier 4 Mirrored Left-Side (-X) Doc-Ock Tentacle Arm (hidden until armTier >= 4)
+    this.leftBaseGroup = new THREE.Group();
+    this.leftBaseGroup.name = 'leftDocOckArmBase';
+    this.leftBaseGroup.position.set(
+      -this.truckRig.armMount.position.x,
+      this.truckRig.armMount.position.y,
+      this.truckRig.armMount.position.z,
+    );
+    this.leftBaseGroup.visible = false;
+    this.truckRig.bodyGroup.add(this.leftBaseGroup);
+
+    const leftBuilt = this.buildLeftDocOckTentacle();
+    this.leftDocOckSegments = leftBuilt.segments;
+    this.leftDocOckRingMats = leftBuilt.ringMats;
+    this.leftClawPivot = leftBuilt.clawPivot;
+    this.leftClawLeft = leftBuilt.clawLeft;
+    this.leftClawRight = leftBuilt.clawRight;
+    this.leftGrabAnchor = leftBuilt.grabAnchor;
+    this.leftEyeMat = leftBuilt.eyeMat;
+    this.leftBaseGroup.add(leftBuilt.group);
+
     // Build kerbside ground reach reticle
     this.reticleGroup = new THREE.Group();
     this.reticleGroup.name = 'kerbsideReachReticle';
@@ -579,6 +650,78 @@ export class HydraulicArmSystem {
     lockInner.rotation.x = -Math.PI / 2;
     lockInner.position.y = 0.005;
     this.lockRingGroup.add(lockInner);
+
+    // Build Left-Side (-X) Kerb Reach Reticle & Lock-On Ring (visible when armTier >= 4)
+    this.leftReticleGroup = new THREE.Group();
+    this.leftReticleGroup.name = 'leftKerbsideReachReticle';
+    this.leftReticleGroup.visible = false;
+    this.scene.add(this.leftReticleGroup);
+
+    this.leftReticleOuterMat = new THREE.MeshBasicMaterial({
+      color: COLOR_CYAN.clone(),
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const leftOuterRing = new THREE.Mesh(
+      new THREE.RingGeometry(RETICLE_VISUAL_RADIUS - 0.13, RETICLE_VISUAL_RADIUS, 40),
+      this.leftReticleOuterMat,
+    );
+    leftOuterRing.rotation.x = -Math.PI / 2;
+    this.leftReticleGroup.add(leftOuterRing);
+
+    this.leftReticleInnerMat = new THREE.MeshBasicMaterial({
+      color: COLOR_CYAN.clone(),
+      transparent: true,
+      opacity: 0.14,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const leftInnerDisc = new THREE.Mesh(
+      new THREE.CircleGeometry(RETICLE_VISUAL_RADIUS - 0.13, 36),
+      this.leftReticleInnerMat,
+    );
+    leftInnerDisc.rotation.x = -Math.PI / 2;
+    this.leftReticleGroup.add(leftInnerDisc);
+
+    this.leftReticleTicksGroup = new THREE.Group();
+    this.leftReticleGroup.add(this.leftReticleTicksGroup);
+    for (let i = 0; i < 8; i++) {
+      const angle = (i / 8) * Math.PI * 2;
+      const tick = new THREE.Mesh(tickGeo, this.leftReticleOuterMat);
+      tick.rotation.x = -Math.PI / 2;
+      tick.rotation.z = -angle;
+      tick.position.set(
+        Math.cos(angle) * (RETICLE_VISUAL_RADIUS + 0.18),
+        0.005,
+        Math.sin(angle) * (RETICLE_VISUAL_RADIUS + 0.18),
+      );
+      this.leftReticleTicksGroup.add(tick);
+    }
+
+    this.leftLockRingGroup = new THREE.Group();
+    this.leftLockRingGroup.visible = false;
+    this.scene.add(this.leftLockRingGroup);
+
+    this.leftLockRingMat = new THREE.MeshBasicMaterial({
+      color: COLOR_GOLD.clone(),
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const leftLockRing = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.62, 24), this.leftLockRingMat);
+    leftLockRing.rotation.x = -Math.PI / 2;
+    this.leftLockRingGroup.add(leftLockRing);
+
+    const leftLockInner = new THREE.Mesh(
+      new THREE.RingGeometry(0.24, 0.31, 16),
+      this.leftLockRingMat,
+    );
+    leftLockInner.rotation.x = -Math.PI / 2;
+    leftLockInner.position.y = 0.005;
+    this.leftLockRingGroup.add(leftLockInner);
 
     // Initialize arm in idle pose & hopper fill visuals
     this.applyPose(this.currentPose);
@@ -792,9 +935,233 @@ export class HydraulicArmSystem {
     return { group, segments, ringMats, head, prongs, eyeMat };
   }
 
+  private buildLeftDocOckTentacle(): {
+    group: THREE.Group;
+    segments: THREE.Group[];
+    ringMats: THREE.MeshStandardMaterial[];
+    clawPivot: THREE.Group;
+    clawLeft: THREE.Group;
+    clawRight: THREE.Group;
+    grabAnchor: THREE.Object3D;
+    eyeMat: THREE.MeshStandardMaterial;
+  } {
+    const group = new THREE.Group();
+    group.name = 'leftDocOckTentacleArm';
+
+    const titaniumMat = new THREE.MeshStandardMaterial({
+      color: 0x202733,
+      roughness: 0.32,
+      metalness: 0.84,
+      flatShading: true,
+    });
+    const silverPlateMat = new THREE.MeshStandardMaterial({
+      color: 0xcbd5e1,
+      roughness: 0.2,
+      metalness: 0.9,
+      flatShading: true,
+    });
+    const darkJointMat = new THREE.MeshStandardMaterial({
+      color: 0x11151c,
+      roughness: 0.45,
+      metalness: 0.68,
+      flatShading: true,
+    });
+
+    // Heavy left-side (-X) metallic shoulder socket bolted to the driver side of the truck
+    const socketBase = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.28, 0.34, 0.24, 10),
+      titaniumMat,
+    );
+    socketBase.rotation.z = Math.PI / 2;
+    socketBase.position.set(-0.02, 0.08, 0.15);
+    socketBase.castShadow = true;
+    group.add(socketBase);
+
+    const socketGlowMat = new THREE.MeshStandardMaterial({
+      color: 0x22d3ee,
+      emissive: 0x06b6d4,
+      emissiveIntensity: 1.65,
+      roughness: 0.2,
+      metalness: 0.2,
+    });
+    const socketRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.27, 0.036, 8, 16),
+      socketGlowMat,
+    );
+    socketRing.rotation.y = Math.PI / 2;
+    socketRing.position.set(-0.13, 0.08, 0.15);
+    group.add(socketRing);
+
+    // 6-segment articulated dark-titanium spine with alternating neon-cyan & amber power rings
+    const segments: THREE.Group[] = [];
+    const ringMats: THREE.MeshStandardMaterial[] = [socketGlowMat];
+
+    for (let i = 0; i < DOC_OCK_SEGMENTS; i++) {
+      const seg = new THREE.Group();
+      const taper = 1 - (i / DOC_OCK_SEGMENTS) * 0.28;
+      const r = 0.16 * taper;
+
+      const vertebra = new THREE.Mesh(
+        new THREE.CylinderGeometry(r * 0.92, r * 1.06, 0.84, 8),
+        titaniumMat,
+      );
+      vertebra.rotation.x = Math.PI / 2;
+      vertebra.castShadow = true;
+      seg.add(vertebra);
+
+      const topPlate = new THREE.Mesh(
+        new THREE.BoxGeometry(r * 1.25, r * 0.48, 0.66),
+        silverPlateMat,
+      );
+      topPlate.position.set(0, r * 0.86, 0);
+      topPlate.castShadow = true;
+      seg.add(topPlate);
+
+      const botPlate = new THREE.Mesh(
+        new THREE.BoxGeometry(r * 1.1, r * 0.36, 0.62),
+        silverPlateMat,
+      );
+      botPlate.position.set(0, -r * 0.84, 0);
+      seg.add(botPlate);
+
+      for (const side of [-1, 1]) {
+        const rib = new THREE.Mesh(
+          new THREE.BoxGeometry(r * 0.34, r * 0.62, 0.72),
+          titaniumMat,
+        );
+        rib.position.set(side * r * 0.92, 0, 0);
+        seg.add(rib);
+      }
+
+      // Alternating glowing neon-cyan and amber power rings
+      const isCyan = i % 2 === 0;
+      const ringMat = new THREE.MeshStandardMaterial({
+        color: isCyan ? 0x38bdf8 : 0xfbbf24,
+        emissive: isCyan ? 0x06b6d4 : 0xf59e0b,
+        emissiveIntensity: 1.7,
+        roughness: 0.2,
+        metalness: 0.2,
+      });
+      ringMats.push(ringMat);
+      const powerRing = new THREE.Mesh(
+        new THREE.TorusGeometry(r * 1.02, 0.028 * taper, 8, 16),
+        ringMat,
+      );
+      powerRing.position.set(0, 0, 0.45);
+      seg.add(powerRing);
+
+      group.add(seg);
+      segments.push(seg);
+    }
+
+    // Left-side twin glowing pincer claw head (extends outward along local -X)
+    const clawPivot = new THREE.Group();
+    clawPivot.name = 'leftDocOckClawPivot';
+
+    const collar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.18, 0.14, 0.24, 10),
+      titaniumMat,
+    );
+    collar.rotation.z = Math.PI / 2;
+    collar.position.set(0.02, 0, 0);
+    collar.castShadow = true;
+    clawPivot.add(collar);
+
+    const headHousing = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.22, 0.2, 0.22, 8),
+      silverPlateMat,
+    );
+    headHousing.rotation.z = Math.PI / 2;
+    headHousing.position.set(-0.13, 0, 0);
+    headHousing.castShadow = true;
+    clawPivot.add(headHousing);
+
+    const eyeSocket = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.12, 0.14, 0.08, 10),
+      darkJointMat,
+    );
+    eyeSocket.rotation.z = Math.PI / 2;
+    eyeSocket.position.set(-0.24, 0, 0);
+    clawPivot.add(eyeSocket);
+
+    const eyeMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x06b6d4,
+      emissiveIntensity: 2.35,
+      roughness: 0.15,
+      metalness: 0.1,
+    });
+    const eyeCore = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 10), eyeMat);
+    eyeCore.position.set(-0.27, 0, 0);
+    clawPivot.add(eyeCore);
+
+    const buildLeftPincerJaw = (sideSign: -1 | 1): THREE.Group => {
+      const jaw = new THREE.Group();
+      const knuckle = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.06, 0.06, 0.24, 8),
+        darkJointMat,
+      );
+      jaw.add(knuckle);
+
+      // Proximal jaw arm angled outward (-X, sideSign * Z)
+      const seg1 = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.14, 0.08), silverPlateMat);
+      seg1.position.set(-0.15, 0, sideSign * 0.1);
+      seg1.rotation.y = sideSign * 0.42;
+      seg1.castShadow = true;
+      jaw.add(seg1);
+
+      // Distal curved talon hooking inward toward grabAnchor
+      const seg2 = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.13, 0.075), titaniumMat);
+      seg2.position.set(-0.4, 0, sideSign * 0.13);
+      seg2.rotation.y = -sideSign * 0.42;
+      seg2.castShadow = true;
+      jaw.add(seg2);
+
+      // Glowing neon-cyan/amber energy edge strip along inner jaw face
+      const glowStrip = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.07, 0.03), eyeMat);
+      glowStrip.position.set(-0.39, 0, sideSign * 0.09);
+      glowStrip.rotation.y = -sideSign * 0.42;
+      jaw.add(glowStrip);
+
+      // Sharp tip
+      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.18, 4), silverPlateMat);
+      tip.position.set(-0.56, 0, sideSign * 0.03);
+      tip.rotation.z = Math.PI / 2;
+      tip.rotation.y = -sideSign * 0.52;
+      jaw.add(tip);
+
+      return jaw;
+    };
+
+    const clawLeft = buildLeftPincerJaw(-1);
+    clawLeft.position.set(-0.14, 0, -0.17);
+    clawPivot.add(clawLeft);
+
+    const clawRight = buildLeftPincerJaw(1);
+    clawRight.position.set(-0.14, 0, 0.17);
+    clawPivot.add(clawRight);
+
+    const grabAnchor = new THREE.Object3D();
+    grabAnchor.position.set(-GRAB_ANCHOR_X, 0, 0);
+    clawPivot.add(grabAnchor);
+
+    group.add(clawPivot);
+
+    return {
+      group,
+      segments,
+      ringMats,
+      clawPivot,
+      clawLeft,
+      clawRight,
+      grabAnchor,
+      eyeMat,
+    };
+  }
+
   public applyUpgrades(upgrades: UpgradeLevels): void {
     const capTier = clamp(Math.floor(upgrades.hopperCapacity), 0, 3);
-    const armTier = clamp(Math.floor(upgrades.armTier), 0, 3);
+    const armTier = clamp(Math.floor(upgrades.armTier), 0, 4);
     this.compactorTier = clamp(Math.floor(upgrades.compactorTier ?? 0), 0, 3);
 
     this.hopperCapacityMultiplier = HOPPER_CAPACITY_MULTIPLIERS[capTier];
@@ -806,13 +1173,27 @@ export class HydraulicArmSystem {
     this.targetReticleScale = this.reachScanRadius / BASE_REACH_SCAN_RADIUS;
 
     const isDocOck = armTier >= 3;
+    const isDualDocOck = armTier >= 4;
     for (let i = 0; i < this.standardArmMeshes.length; i++) {
       this.standardArmMeshes[i].visible = !isDocOck;
     }
     this.docOckGroup.visible = isDocOck;
+    this.leftBaseGroup.visible = this.isVisible && isDualDocOck;
+    this.leftReticleGroup.visible = this.isVisible && isDualDocOck;
+    if (!isDualDocOck) {
+      this.leftLockRingGroup.visible = false;
+      this.leftTargetedEntity = null;
+      if (this.leftHeldEntity !== null || this.leftPhase !== 'idle') {
+        this.forceReleaseLeftArm();
+      }
+    }
     if (isDocOck) {
       this.truckRig.root.updateMatrixWorld(true);
       this.updateDocOckTentacle(0);
+    }
+    if (isDualDocOck) {
+      this.truckRig.root.updateMatrixWorld(true);
+      this.updateLeftDocOckTentacle(0);
     }
   }
 
@@ -820,8 +1201,12 @@ export class HydraulicArmSystem {
     this.isVisible = visible;
     this.baseGroup.visible = visible;
     this.reticleGroup.visible = visible;
+    const showLeft = visible && this.armTier >= 4;
+    this.leftBaseGroup.visible = showLeft;
+    this.leftReticleGroup.visible = showLeft;
     if (!visible) {
       this.lockRingGroup.visible = false;
+      this.leftLockRingGroup.visible = false;
     }
   }
 
@@ -896,29 +1281,60 @@ export class HydraulicArmSystem {
     const stepDt = Math.min(Math.max(dt, 0.0001), 0.05);
     this.elapsed += stepDt;
 
-    // 1. Update kerbside reticle position in world space
+    // 1. Update kerbside reticle position(s) in world space
     this.updateReticlePosition(stepDt);
 
-    // 2. Scan for best eligible grabbable entity in reach
-    this.targetedEntity = this.findBestTarget(grabbables);
+    // 2. Scan for best eligible grabbable entity in reach (both sides when armTier >= 4)
+    this.targetedEntity = this.findBestTarget(
+      grabbables,
+      this.reticleWorldPos,
+      this.leftHeldEntity,
+    );
+    if (this.armTier >= 4) {
+      this.leftTargetedEntity = this.findBestTarget(
+        grabbables,
+        this.leftReticleWorldPos,
+        this.targetedEntity ?? this.heldEntity,
+      );
+      if (this.leftTargetedEntity !== null && this.leftTargetedEntity === this.targetedEntity) {
+        this.leftTargetedEntity = null;
+      }
+    } else {
+      this.leftTargetedEntity = null;
+    }
 
     // 3. Handle compactor button (R / Gamepad B)
     if (input.compactPressed && !this.isCompacting) {
       this.startCompactor();
     }
 
-    // 4. Handle early release / YEET (Q / Gamepad X)
-    if (input.yeetPressed && this.heldEntity !== null) {
-      this.yeetHeldEntity();
+    // 4. Handle early release / YEET (Q / Gamepad X) for right AND/OR left arms!
+    if (input.yeetPressed) {
+      if (this.heldEntity !== null) {
+        this.yeetHeldEntity();
+      }
+      if (this.leftHeldEntity !== null) {
+        this.yeetLeftHeldEntity();
+      }
     }
 
     // 5. Handle primary arm button (Space / E / Gamepad A)
     if (input.armActionPressed) {
+      let triggeredHopperFull = false;
+      const dualEnabled = this.armTier >= 4;
+      const rightHasTarget = this.targetedEntity !== null;
+      const leftHasTarget = dualEnabled && this.leftTargetedEntity !== null;
+
+      // Right arm action
       if (this.phase === 'idle') {
-        if (this.hopperFill >= 99.5 && !this.isSuperHeavy(this.targetedEntity)) {
-          this.callbacks.onHopperFull?.();
-        } else {
-          this.startExtend();
+        const shouldUseRight = !dualEnabled || rightHasTarget || !leftHasTarget;
+        if (shouldUseRight) {
+          if (this.hopperFill >= 99.5 && !this.isSuperHeavy(this.targetedEntity)) {
+            this.callbacks.onHopperFull?.();
+            triggeredHopperFull = true;
+          } else {
+            this.startExtend();
+          }
         }
       } else if (
         (this.phase === 'lifting' || this.phase === 'dumping') &&
@@ -927,36 +1343,68 @@ export class HydraulicArmSystem {
         // Gently accelerate current phase
         this.phaseSpeedBoost = Math.min(2.1, this.phaseSpeedBoost + 0.55);
       }
+
+      // Left arm simultaneous action (Tier 4 Dual Doc-Ock!)
+      if (dualEnabled) {
+        if (this.leftPhase === 'idle' && leftHasTarget) {
+          if (this.hopperFill >= 99.5 && !this.isSuperHeavy(this.leftTargetedEntity)) {
+            if (!triggeredHopperFull) {
+              this.callbacks.onHopperFull?.();
+            }
+          } else {
+            this.startLeftExtend();
+          }
+        } else if (
+          (this.leftPhase === 'lifting' || this.leftPhase === 'dumping') &&
+          this.leftHeldEntity !== null
+        ) {
+          this.leftPhaseSpeedBoost = Math.min(2.1, this.leftPhaseSpeedBoost + 0.55);
+        }
+      }
     }
 
-    // 6. Step arm state machine & apply pose to meshes
+    // 6. Step right & left arm state machines & apply poses to meshes
     this.stepStateMachine(stepDt);
     this.applyPose(this.currentPose);
+    if (this.armTier >= 4) {
+      this.stepLeftStateMachine(stepDt);
+    }
 
-    // 7. Refresh world matrices so claw grabAnchor is exact for this frame
+    // 7. Refresh world matrices so claw grabAnchors are exact for this frame
     this.truckRig.root.updateMatrixWorld(true);
     if (this.docOckGroup.visible) {
       this.updateDocOckTentacle(stepDt);
     }
+    if (this.armTier >= 4) {
+      this.updateLeftDocOckTentacle(stepDt);
+      this.leftBaseGroup.updateMatrixWorld(true);
+      this.updateLeftGrabVelocity(stepDt);
+    }
     this.updateGrabVelocity(stepDt);
 
-    // 8. Sync held entity to claw grabAnchor
+    // 8. Sync held entities to right & left claw grabAnchors
     if (this.heldEntity !== null) {
       this.syncHeldEntityToClaw();
+    }
+    if (this.leftHeldEntity !== null) {
+      this.syncLeftHeldEntityToClaw();
     }
 
     // 9. Update compactor paddle & hopper fill visual heap
     this.updateCompactor(stepDt);
     this.updateHopperFillVisual(stepDt);
 
-    // 10. Animate reticle & target lock-on ring visuals
+    // 10. Animate right & left reticle + target lock-on ring visuals
     this.updateReticleVisuals(stepDt);
+    this.updateLeftReticleVisuals(stepDt);
 
     return {
-      phase: this.phase,
-      isMoving: this.phase !== 'idle',
+      phase: this.phase !== 'idle' ? this.phase : this.leftPhase,
+      isMoving: this.phase !== 'idle' || this.leftPhase !== 'idle',
       heldEntity: this.heldEntity,
       targetedEntity: this.targetedEntity,
+      leftHeldEntity: this.leftHeldEntity,
+      leftTargetedEntity: this.leftTargetedEntity,
       hopperFill: this.hopperFill,
       compactedFloor: this.compactedFloor,
       compactedDensity: this.compactedDensity,
@@ -1008,6 +1456,36 @@ export class HydraulicArmSystem {
     this.hasReleasedOnReturn = false;
     this.currentPose = clonePose(IDLE_POSE);
     this.applyPose(this.currentPose);
+
+    this.forceReleaseLeftArm();
+  }
+
+  private forceReleaseLeftArm(): void {
+    if (this.leftHeldEntity !== null) {
+      const entity = this.leftHeldEntity;
+      this.restoreEntityPhysics(entity, this.leftOriginalFilter);
+      entity.isGrabbed = false;
+      entity.body.velocity.set(0, 0, 0);
+      entity.body.angularVelocity.set(0, 0, 0);
+      entity.onGrabEnd?.(false);
+      this.leftHeldEntity = null;
+      this.leftOriginalFilter = null;
+    }
+
+    this.leftPendingTarget = null;
+    this.leftPhase = 'idle';
+    this.leftPhaseTime = 0;
+    this.leftPhaseSpeedBoost = 1;
+    this.leftHasDumpedThisCycle = false;
+    this.leftDumpingAsBinShake = false;
+    this.leftDumpingAsSuperHeavyFling = false;
+    this.leftHasReleasedOnReturn = false;
+    this.leftTipPos.set(-1.12, 1.68, 0.24);
+    this.leftClawOpen = 0.16;
+    this.leftWristTilt = 0;
+    this.leftTipYaw = 0;
+    this.leftDocOckIdleBlend = 1;
+    this.leftHasPrevGrabPos = false;
   }
 
   private isSuperHeavy(entity: GrabbableEntity | null): boolean {
@@ -1032,29 +1510,44 @@ export class HydraulicArmSystem {
       this.truckBody.position.z + this.tmpVecA.z,
     );
     this.reticleGroup.position.copy(this.reticleWorldPos);
+
+    // Mirrored left-side (-X) kerb reticle
+    this.tmpVecB
+      .set(-this.currentReticleOffsetX, 0, BASE_RETICLE_LOCAL_OFFSET.z)
+      .applyQuaternion(this.tmpQuatA);
+    this.leftReticleWorldPos.set(
+      this.truckBody.position.x + this.tmpVecB.x,
+      RETICLE_Y,
+      this.truckBody.position.z + this.tmpVecB.z,
+    );
+    this.leftReticleGroup.position.copy(this.leftReticleWorldPos);
   }
 
-  private findBestTarget(grabbables: GrabbableEntity[]): GrabbableEntity | null {
+  private findBestTarget(
+    grabbables: GrabbableEntity[],
+    reticlePos: THREE.Vector3 = this.reticleWorldPos,
+    excludeEntity: GrabbableEntity | null = null,
+  ): GrabbableEntity | null {
     let best: GrabbableEntity | null = null;
     let bestScore = Infinity;
 
     for (let i = 0; i < grabbables.length; i++) {
       const entity = grabbables[i];
-      if (entity.isInHopper || entity.isGrabbed) continue;
+      if (entity.isInHopper || entity.isGrabbed || entity === excludeEntity) continue;
 
       // Strength gating by arm upgrade tier
       if (entity.kind === 'vehicle' && this.armTier < 2) continue;
       if (entity.kind === 'house_chunk' && this.armTier < 3) continue;
 
-      const dx = entity.body.position.x - this.reticleWorldPos.x;
-      const dz = entity.body.position.z - this.reticleWorldPos.z;
+      const dx = entity.body.position.x - reticlePos.x;
+      const dz = entity.body.position.z - reticlePos.z;
       const horizDist = Math.hypot(dx, dz);
       if (horizDist > this.reachScanRadius) continue;
 
       const maxVert = this.isSuperHeavy(entity)
         ? 6.0
         : MAX_VERTICAL_REACH + this.armTier * 0.45;
-      const vertDist = Math.abs(entity.body.position.y - this.reticleWorldPos.y);
+      const vertDist = Math.abs(entity.body.position.y - reticlePos.y);
       if (vertDist >= maxVert) continue;
 
       // Slight preference for non-emptied wheelie bins when distances are close
@@ -1605,10 +2098,13 @@ export class HydraulicArmSystem {
     this.enterReturning();
   }
 
-  private restoreEntityPhysics(entity: GrabbableEntity): void {
-    if (this.heldOriginalFilter !== null) {
-      entity.body.collisionFilterGroup = this.heldOriginalFilter.group;
-      entity.body.collisionFilterMask = this.heldOriginalFilter.mask;
+  private restoreEntityPhysics(
+    entity: GrabbableEntity,
+    savedFilter: SavedCollisionFilter | null = this.heldOriginalFilter,
+  ): void {
+    if (savedFilter !== null) {
+      entity.body.collisionFilterGroup = savedFilter.group;
+      entity.body.collisionFilterMask = savedFilter.mask;
     } else {
       entity.body.collisionFilterGroup =
         entity.kind === 'local' ||
@@ -2225,5 +2721,751 @@ export class HydraulicArmSystem {
     out.copy(this.truckRig.hopperDropLocal);
     this.truckRig.bodyGroup.localToWorld(out);
     return out;
+  }
+
+  // =========================================================================
+  // Tier 4 Dual Doc-Ock: Independent Left-Side (-X) Arm State Machine & Kinematics
+  // =========================================================================
+
+  private computeLeftLocalTargetForEntity(entity: GrabbableEntity, outPos: THREE.Vector3): number {
+    this.truckRig.root.updateMatrixWorld(true);
+    outPos.set(
+      entity.body.position.x,
+      entity.body.position.y + (entity.grabOffsetY ?? 0),
+      entity.body.position.z,
+    );
+    this.leftBaseGroup.worldToLocal(outPos);
+    // Offset slightly inward (+X) so leftGrabAnchor (-GRAB_ANCHOR_X) lands dead-center on entity
+    outPos.x = Math.min(-0.55, outPos.x + GRAB_ANCHOR_X * 0.85);
+    outPos.y = clamp(outPos.y, -1.35, 3.2);
+    const tx = Math.max(0.45, -outPos.x);
+    return clamp(Math.atan2(outPos.z, tx), -MAX_TURRET_YAW, MAX_TURRET_YAW);
+  }
+
+  private getLeftHopperDumpTarget(outPos: THREE.Vector3): void {
+    outPos.copy(this.truckRig.hopperDropLocal).sub(this.leftBaseGroup.position);
+    outPos.x -= 0.18; // Slightly left (-X) so inward tilt swings bin mouth dead-center over hopper
+    outPos.y = Math.max(2.05, outPos.y + 0.56);
+  }
+
+  private getLeftIdleTipPos(outPos: THREE.Vector3): void {
+    const t = this.elapsed;
+    outPos.set(
+      -1.12 - Math.sin(t * 1.9 + 1.1) * 0.22,
+      1.68 + Math.cos(t * 2.3 + 0.7) * 0.24,
+      0.24 + Math.sin(t * 1.35 + 1.4) * 0.34,
+    );
+  }
+
+  private startLeftExtend(): void {
+    this.leftPhase = 'extending';
+    this.leftPhaseTime = 0;
+    this.leftPhaseDuration = 0.32;
+    this.leftPhaseSpeedBoost = 1;
+    this.leftHasDumpedThisCycle = false;
+    this.leftDumpingAsBinShake = false;
+    this.leftDumpingAsSuperHeavyFling = false;
+    this.leftHasReleasedOnReturn = false;
+
+    this.leftStartTipPos.copy(this.leftTipPos);
+    this.leftStartClawOpen = this.leftClawOpen;
+    this.leftStartWristTilt = this.leftWristTilt;
+    this.leftStartTipYaw = this.leftTipYaw;
+
+    if (this.leftTargetedEntity !== null) {
+      this.leftPendingTarget = this.leftTargetedEntity;
+      this.leftIsWhiffExtend = false;
+      this.leftTargetTipYaw = this.computeLeftLocalTargetForEntity(
+        this.leftPendingTarget,
+        this.leftTargetTipPos,
+      );
+    } else {
+      this.leftPendingTarget = null;
+      this.leftIsWhiffExtend = true;
+      this.truckRig.root.updateMatrixWorld(true);
+      this.leftTargetTipPos.set(this.leftReticleWorldPos.x, 0.65, this.leftReticleWorldPos.z);
+      this.leftBaseGroup.worldToLocal(this.leftTargetTipPos);
+      this.leftTargetTipYaw = 0;
+    }
+  }
+
+  private stepLeftStateMachine(dt: number): void {
+    if (this.leftPhase === 'idle') {
+      this.getLeftIdleTipPos(this.tmpVecA);
+      this.leftTipPos.lerp(this.tmpVecA, Math.min(1, dt * 10));
+      this.leftClawOpen = lerp(this.leftClawOpen, 0.16, Math.min(1, dt * 10));
+      this.leftWristTilt = lerp(this.leftWristTilt, 0, Math.min(1, dt * 10));
+      this.leftTipYaw = lerp(this.leftTipYaw, 0, Math.min(1, dt * 10));
+      return;
+    }
+
+    this.leftPhaseTime += dt * this.leftPhaseSpeedBoost * this.cycleSpeedMultiplier;
+    const rawT = clamp(this.leftPhaseTime / this.leftPhaseDuration, 0, 1);
+
+    switch (this.leftPhase) {
+      case 'extending': {
+        if (!this.leftIsWhiffExtend && this.leftPendingTarget !== null) {
+          if (this.leftPendingTarget.isInHopper || this.leftPendingTarget.isGrabbed) {
+            this.leftPendingTarget = null;
+            this.leftIsWhiffExtend = true;
+          } else {
+            const dx = this.leftPendingTarget.body.position.x - this.leftReticleWorldPos.x;
+            const dz = this.leftPendingTarget.body.position.z - this.leftReticleWorldPos.z;
+            if (Math.hypot(dx, dz) <= this.reachScanRadius + 1.15) {
+              this.leftTargetTipYaw = this.computeLeftLocalTargetForEntity(
+                this.leftPendingTarget,
+                this.leftTargetTipPos,
+              );
+            }
+          }
+        }
+
+        const ease = easeOutCubic(rawT);
+        this.leftTipPos.lerpVectors(this.leftStartTipPos, this.leftTargetTipPos, ease);
+        this.leftTipYaw = lerp(this.leftStartTipYaw, this.leftTargetTipYaw, ease);
+        this.leftWristTilt = lerp(this.leftStartWristTilt, 0, ease);
+        this.leftClawOpen = lerp(this.leftStartClawOpen, 1.0, clamp(rawT * 1.6, 0, 1));
+
+        if (rawT >= 1) {
+          this.enterLeftClamping();
+        }
+        break;
+      }
+
+      case 'clamping': {
+        const ease = smoothstep(rawT);
+        this.leftClawOpen = lerp(1.0, 0.08, ease);
+
+        if (rawT >= 1) {
+          if (this.leftHeldEntity !== null) {
+            this.enterLeftLifting();
+          } else {
+            this.enterLeftReturning();
+          }
+        }
+        break;
+      }
+
+      case 'lifting': {
+        const ease = smoothstep(rawT);
+        this.leftTipPos.lerpVectors(this.leftStartTipPos, this.leftTargetTipPos, ease);
+        // Generous lift arc so held objects clear the left hopper wall cleanly
+        this.leftTipPos.y += Math.sin(rawT * Math.PI) * 0.72;
+        this.leftTipYaw = lerp(this.leftStartTipYaw, this.leftTargetTipYaw, ease);
+        this.leftWristTilt = lerp(this.leftStartWristTilt, 0, ease);
+        this.leftClawOpen = 0.08;
+
+        if (rawT >= 1) {
+          this.enterLeftDumping();
+        }
+        break;
+      }
+
+      case 'dumping': {
+        if (this.leftHeldEntity === null) {
+          this.enterLeftReturning();
+          break;
+        }
+
+        if (this.leftDumpingAsBinShake) {
+          const tipIn = smoothstep(clamp(rawT / 0.3, 0, 1));
+          const tipOut = rawT > 0.8 ? smoothstep((rawT - 0.8) / 0.2) : 0;
+          const shakeEnv =
+            rawT > 0.26 && rawT < 0.82 ? Math.sin(((rawT - 0.26) / 0.56) * Math.PI) : 0;
+          const shake = Math.sin(rawT * Math.PI * 10) * 0.14 * shakeEnv;
+
+          this.leftTipPos.copy(this.leftTargetTipPos);
+          this.leftTipPos.y += shake;
+          this.leftTipYaw = 0;
+          // Mirror of right arm (+2.53): -2.53 rad tips left claw inward (+X) over hopper!
+          this.leftWristTilt = lerp(-2.53 * tipIn, 0.0, tipOut);
+          this.leftClawOpen = 0.08;
+
+          if (!this.leftHasDumpedThisCycle && rawT >= 0.36) {
+            this.leftHasDumpedThisCycle = true;
+            this.performBinDump(this.leftHeldEntity);
+          }
+
+          if (rawT >= 1) {
+            this.enterLeftReturning();
+          }
+        } else if (this.leftDumpingAsSuperHeavyFling) {
+          const windUpT = smoothstep(clamp(rawT / 0.4, 0, 1));
+          const whipT = rawT > 0.4 ? easeOutCubic((rawT - 0.4) / 0.6) : 0;
+
+          this.leftTipPos.set(
+            lerp(this.leftTargetTipPos.x, -2.5, whipT),
+            this.leftTargetTipPos.y + 0.55 * windUpT - 0.45 * whipT,
+            this.leftTargetTipPos.z - 0.65 * whipT,
+          );
+          this.leftTipYaw = lerp(0, -0.35, whipT);
+          this.leftWristTilt = lerp(0.25 * windUpT, -0.7, whipT);
+          this.leftClawOpen =
+            rawT > 0.44 ? lerp(0.08, 1.0, smoothstep((rawT - 0.44) / 0.22)) : 0.08;
+
+          if (!this.leftHasDumpedThisCycle && rawT >= 0.46) {
+            this.leftHasDumpedThisCycle = true;
+            this.performLeftSuperHeavyFling(this.leftHeldEntity, false);
+          }
+
+          if (rawT >= 1) {
+            this.enterLeftReturning();
+          }
+        } else {
+          // Non-bin or already-emptied bin: tilt inward over hopper, open claws, drop straight in
+          const tipT = smoothstep(clamp(rawT / 0.5, 0, 1));
+          this.leftTipPos.copy(this.leftTargetTipPos);
+          this.leftTipYaw = 0;
+          this.leftWristTilt = lerp(0, -1.35, tipT);
+          this.leftClawOpen =
+            rawT > 0.4 ? lerp(0.08, 1.0, smoothstep((rawT - 0.4) / 0.35)) : 0.08;
+
+          if (!this.leftHasDumpedThisCycle && rawT >= 0.48) {
+            this.leftHasDumpedThisCycle = true;
+            this.performLeftHopperDrop(this.leftHeldEntity);
+          }
+
+          if (rawT >= 1) {
+            this.enterLeftReturning();
+          }
+        }
+        break;
+      }
+
+      case 'returning': {
+        this.getLeftIdleTipPos(this.tmpVecA);
+        if (this.leftHeldEntity !== null || this.leftHasReleasedOnReturn) {
+          const split = 0.64;
+          if (rawT < split) {
+            const subT = smoothstep(rawT / split);
+            this.leftTipPos.lerpVectors(this.leftStartTipPos, this.leftSetDownTipPos, subT);
+            this.leftTipPos.y += Math.sin(subT * Math.PI) * 0.65;
+            this.leftWristTilt = lerp(this.leftStartWristTilt, 0, subT);
+            this.leftTipYaw = lerp(this.leftStartTipYaw, 0, subT);
+            this.leftClawOpen = 0.08;
+          } else {
+            if (!this.leftHasReleasedOnReturn && this.leftHeldEntity !== null) {
+              this.leftHasReleasedOnReturn = true;
+              this.releaseEmptiedBinOnLeftKerb(this.leftHeldEntity);
+            }
+            const subT = smoothstep((rawT - split) / (1 - split));
+            this.leftTipPos.lerpVectors(this.leftSetDownTipPos, this.tmpVecA, subT);
+            this.leftWristTilt = 0;
+            this.leftTipYaw = 0;
+            const jawOpenPeak = Math.sin(clamp(subT * 1.4, 0, 1) * Math.PI);
+            this.leftClawOpen = lerp(0.16, 0.9, jawOpenPeak * (1 - subT * 0.5));
+          }
+        } else {
+          const ease = smoothstep(rawT);
+          this.leftTipPos.lerpVectors(this.leftStartTipPos, this.tmpVecA, ease);
+          this.leftWristTilt = lerp(this.leftStartWristTilt, 0, ease);
+          this.leftTipYaw = lerp(this.leftStartTipYaw, 0, ease);
+          this.leftClawOpen = lerp(this.leftStartClawOpen, 0.16, ease);
+        }
+
+        if (rawT >= 1) {
+          this.leftPhase = 'idle';
+          this.leftPhaseTime = 0;
+          this.leftPhaseSpeedBoost = 1;
+          this.leftHasReleasedOnReturn = false;
+          this.leftWristTilt = 0;
+          this.leftTipYaw = 0;
+          this.leftClawOpen = 0.16;
+        }
+        break;
+      }
+    }
+  }
+
+  private enterLeftClamping(): void {
+    this.leftPhase = 'clamping';
+    this.leftPhaseTime = 0;
+    this.leftPhaseDuration = 0.18;
+    this.leftPhaseSpeedBoost = 1;
+
+    if (!this.leftIsWhiffExtend && this.leftPendingTarget !== null) {
+      const entity = this.leftPendingTarget;
+      if (!entity.isInHopper && !entity.isGrabbed) {
+        // Ensure leftClawPivot is synced before checking grabAnchor distance
+        this.updateLeftDocOckTentacle(0);
+        this.truckRig.root.updateMatrixWorld(true);
+        this.leftGrabAnchor.getWorldPosition(this.tmpVecA);
+        const grabY = entity.body.position.y + (entity.grabOffsetY ?? 0);
+        const dist = Math.hypot(
+          entity.body.position.x - this.tmpVecA.x,
+          grabY - this.tmpVecA.y,
+          entity.body.position.z - this.tmpVecA.z,
+        );
+        const grabTol = this.isSuperHeavy(entity)
+          ? 3.8
+          : 1.55 + this.armTier * 0.55;
+        if (dist <= grabTol) {
+          this.grabLeftEntity(entity);
+        }
+      }
+    }
+    this.leftPendingTarget = null;
+  }
+
+  private grabLeftEntity(entity: GrabbableEntity): void {
+    this.leftHeldEntity = entity;
+    this.leftOriginalFilter = {
+      group: entity.body.collisionFilterGroup,
+      mask: entity.body.collisionFilterMask,
+    };
+
+    this.tmpQuatA.set(
+      entity.body.quaternion.x,
+      entity.body.quaternion.y,
+      entity.body.quaternion.z,
+      entity.body.quaternion.w,
+    );
+    this.tmpEuler.setFromQuaternion(this.tmpQuatA, 'YXZ');
+    const entityYaw = this.tmpEuler.y;
+
+    this.leftGrabAnchor.getWorldQuaternion(this.tmpQuatB);
+    this.tmpEuler.setFromQuaternion(this.tmpQuatB, 'YXZ');
+    const clawYaw = this.tmpEuler.y;
+    this.leftHeldLocalYaw = entityYaw - clawYaw;
+
+    entity.isGrabbed = true;
+    entity.body.collisionFilterGroup = COLLISION_GROUPS.GRABBED;
+    entity.body.collisionFilterMask = 0;
+    entity.body.velocity.set(0, 0, 0);
+    entity.body.angularVelocity.set(0, 0, 0);
+    entity.body.force.set(0, 0, 0);
+    entity.body.torque.set(0, 0, 0);
+    entity.body.sleep();
+
+    entity.onGrabStart?.();
+    this.callbacks.onGrab?.(entity);
+
+    this.leftGrabAnchor.getWorldPosition(this.leftPrevGrabWorldPos);
+    this.leftGrabWorldVel.set(0, 0, 0);
+    this.leftHasPrevGrabPos = true;
+  }
+
+  private enterLeftLifting(): void {
+    this.leftPhase = 'lifting';
+    this.leftPhaseTime = 0;
+    this.leftPhaseDuration = this.isSuperHeavy(this.leftHeldEntity) ? 0.74 : 0.68;
+    this.leftPhaseSpeedBoost = 1;
+    this.leftStartTipPos.copy(this.leftTipPos);
+    this.leftStartTipYaw = this.leftTipYaw;
+    this.leftStartWristTilt = this.leftWristTilt;
+    this.leftTargetTipYaw = 0;
+
+    if (this.isSuperHeavy(this.leftHeldEntity)) {
+      this.leftTargetTipPos.set(-0.55, 3.05, -0.15);
+    } else {
+      this.getLeftHopperDumpTarget(this.leftTargetTipPos);
+    }
+  }
+
+  private enterLeftDumping(): void {
+    this.leftPhase = 'dumping';
+    this.leftPhaseTime = 0;
+    this.leftPhaseSpeedBoost = 1;
+    this.leftHasDumpedThisCycle = false;
+
+    this.leftDumpingAsSuperHeavyFling = this.isSuperHeavy(this.leftHeldEntity);
+    this.leftDumpingAsBinShake =
+      !this.leftDumpingAsSuperHeavyFling &&
+      this.leftHeldEntity !== null &&
+      this.leftHeldEntity.isBin &&
+      !this.leftHeldEntity.isEmptied;
+
+    if (this.leftDumpingAsSuperHeavyFling) {
+      this.leftPhaseDuration = 0.58;
+    } else {
+      this.leftPhaseDuration = this.leftDumpingAsBinShake ? 0.78 : 0.36;
+    }
+  }
+
+  private enterLeftReturning(): void {
+    this.leftPhase = 'returning';
+    this.leftPhaseTime = 0;
+    this.leftPhaseSpeedBoost = 1;
+    this.leftHasReleasedOnReturn = false;
+    this.leftStartTipPos.copy(this.leftTipPos);
+    this.leftStartTipYaw = this.leftTipYaw;
+    this.leftStartWristTilt = this.leftWristTilt;
+    this.leftStartClawOpen = this.leftClawOpen;
+
+    if (this.leftHeldEntity !== null) {
+      this.leftPhaseDuration = 0.96;
+      this.leftSetDownTipPos.set(-2.25, -0.62, 0.0);
+    } else {
+      this.leftPhaseDuration = 0.46;
+    }
+  }
+
+  private performLeftHopperDrop(entity: GrabbableEntity): void {
+    entity.isInHopper = true;
+    entity.isGrabbed = false;
+
+    entity.body.collisionFilterGroup = COLLISION_GROUPS.GRABBED;
+    entity.body.collisionFilterMask = 0;
+    entity.body.velocity.set(0, 0, 0);
+    entity.body.angularVelocity.set(0, 0, 0);
+    entity.body.position.set(0, -60, 0);
+    entity.body.sleep();
+
+    if (this.hopperContents) {
+      this.hopperContents.addEntity(
+        entity,
+        entity.kind === 'patient' ? 'injured' : 'healthy',
+      );
+    } else {
+      entity.mesh.visible = false;
+    }
+
+    const added = Math.max(0, entity.hopperFillValue) / this.hopperCapacityMultiplier;
+    const wasFull = this.hopperFill >= 100;
+    this.hopperFill = clamp(this.hopperFill + added, 0, 100);
+    this.compactedFloor = clamp(
+      this.compactedFloor + added * COMPACTED_FLOOR_FRACTIONS[this.compactorTier],
+      0,
+      100,
+    );
+    this.nonBinItemsInHopper += 1;
+
+    this.leftHeldEntity = null;
+    this.leftOriginalFilter = null;
+
+    entity.onHoppered?.();
+    this.callbacks.onEntityHoppered?.(entity);
+    this.callbacks.onTruckBounce?.(0.9);
+
+    if (!wasFull && this.hopperFill >= 100) {
+      this.callbacks.onHopperFull?.();
+    }
+  }
+
+  private releaseEmptiedBinOnLeftKerb(entity: GrabbableEntity): void {
+    this.restoreEntityPhysics(entity, this.leftOriginalFilter);
+    entity.isGrabbed = false;
+
+    const safeY = Math.max(entity.body.position.y, 0.56);
+    entity.body.position.set(entity.body.position.x, safeY, entity.body.position.z);
+
+    this.tmpQuatA.set(
+      entity.body.quaternion.x,
+      entity.body.quaternion.y,
+      entity.body.quaternion.z,
+      entity.body.quaternion.w,
+    );
+    this.tmpEuler.setFromQuaternion(this.tmpQuatA, 'YXZ');
+    this.tmpQuatB.setFromEuler(new THREE.Euler(0, this.tmpEuler.y, 0, 'YXZ'));
+    entity.body.quaternion.set(this.tmpQuatB.x, this.tmpQuatB.y, this.tmpQuatB.z, this.tmpQuatB.w);
+    entity.mesh.position.set(entity.body.position.x, entity.body.position.y, entity.body.position.z);
+    entity.mesh.quaternion.copy(this.tmpQuatB);
+
+    entity.body.velocity.set(
+      this.truckBody.velocity.x * 0.25,
+      -0.35,
+      this.truckBody.velocity.z * 0.25,
+    );
+    entity.body.angularVelocity.set(0, 0, 0);
+
+    this.leftHeldEntity = null;
+    this.leftOriginalFilter = null;
+    entity.onGrabEnd?.(false);
+  }
+
+  private performLeftSuperHeavyFling(entity: GrabbableEntity, isManualYeet: boolean): void {
+    this.restoreEntityPhysics(entity, this.leftOriginalFilter);
+    entity.isGrabbed = false;
+
+    this.tmpQuatA.set(
+      this.truckBody.quaternion.x,
+      this.truckBody.quaternion.y,
+      this.truckBody.quaternion.z,
+      this.truckBody.quaternion.w,
+    );
+    // Outward left side (-X) & forward (-Z)
+    const leftDir = this.tmpVecA.set(-1, 0, 0).applyQuaternion(this.tmpQuatA).normalize();
+    const forwardDir = this.tmpVecB.set(0, 0, -1).applyQuaternion(this.tmpQuatA).normalize();
+
+    const impulseMag = isManualYeet
+      ? 28.0 + Math.random() * 6.0
+      : 22.0 + Math.random() * 5.0;
+
+    const launchDir = new THREE.Vector3()
+      .addScaledVector(leftDir, isManualYeet ? 0.68 : 0.72)
+      .addScaledVector(forwardDir, isManualYeet ? 0.36 : 0.24)
+      .add(new THREE.Vector3(0, isManualYeet ? 0.66 : 0.64, 0))
+      .normalize();
+
+    const vx = this.truckBody.velocity.x + launchDir.x * impulseMag;
+    const vy = Math.max(10.5, this.truckBody.velocity.y + launchDir.y * impulseMag);
+    const vz = this.truckBody.velocity.z + launchDir.z * impulseMag;
+
+    entity.body.velocity.set(vx, vy, vz);
+    entity.body.angularVelocity.set(
+      (Math.random() - 0.5) * 14 + (Math.random() > 0.5 ? 4 : -4),
+      (Math.random() - 0.5) * 12,
+      (Math.random() - 0.5) * 14 + (Math.random() > 0.5 ? 4 : -4),
+    );
+
+    const launchSpeed = Math.hypot(vx, vy, vz);
+
+    this.leftHeldEntity = null;
+    this.leftOriginalFilter = null;
+    this.leftClawOpen = 1.0;
+
+    entity.onGrabEnd?.(true);
+    this.callbacks.onYeet?.(entity, launchSpeed);
+    this.callbacks.onTruckBounce?.(1.4);
+  }
+
+  private yeetLeftHeldEntity(): void {
+    const entity = this.leftHeldEntity;
+    if (entity === null) return;
+
+    if (this.isSuperHeavy(entity)) {
+      this.performLeftSuperHeavyFling(entity, true);
+      this.enterLeftReturning();
+      return;
+    }
+
+    this.restoreEntityPhysics(entity, this.leftOriginalFilter);
+    entity.isGrabbed = false;
+
+    // Outward left-kerb (-X) & slightly forward (-Z) direction in world space
+    this.tmpQuatA.set(
+      this.truckBody.quaternion.x,
+      this.truckBody.quaternion.y,
+      this.truckBody.quaternion.z,
+      this.truckBody.quaternion.w,
+    );
+    const leftDir = this.tmpVecA.set(-1, 0, 0).applyQuaternion(this.tmpQuatA).normalize();
+    const forwardDir = this.tmpVecB.set(0, 0, -1).applyQuaternion(this.tmpQuatA).normalize();
+
+    const swingClamped = this.tmpVecC.copy(this.leftGrabWorldVel);
+    if (swingClamped.length() > 10) {
+      swingClamped.setLength(10);
+    }
+
+    const impulseMag = 15.0 + Math.random() * 3.0;
+    const launchDir = new THREE.Vector3()
+      .addScaledVector(leftDir, 0.78)
+      .addScaledVector(forwardDir, 0.16)
+      .add(new THREE.Vector3(0, 0.62, 0))
+      .normalize();
+
+    const vx = this.truckBody.velocity.x + swingClamped.x * 0.55 + launchDir.x * impulseMag;
+    const vy = Math.max(
+      4.5,
+      this.truckBody.velocity.y + swingClamped.y * 0.45 + launchDir.y * impulseMag,
+    );
+    const vz = this.truckBody.velocity.z + swingClamped.z * 0.55 + launchDir.z * impulseMag;
+
+    entity.body.velocity.set(vx, vy, vz);
+    entity.body.angularVelocity.set(
+      (Math.random() - 0.5) * 20 + (Math.random() > 0.5 ? 5 : -5),
+      (Math.random() - 0.5) * 18,
+      (Math.random() - 0.5) * 20 + (Math.random() > 0.5 ? 5 : -5),
+    );
+
+    const launchSpeed = Math.hypot(vx, vy, vz);
+
+    this.leftHeldEntity = null;
+    this.leftOriginalFilter = null;
+    this.leftClawOpen = 1.0;
+
+    entity.onGrabEnd?.(true);
+    this.callbacks.onYeet?.(entity, launchSpeed);
+    this.callbacks.onTruckBounce?.(0.45);
+
+    this.enterLeftReturning();
+  }
+
+  private syncLeftHeldEntityToClaw(): void {
+    const entity = this.leftHeldEntity;
+    if (entity === null) return;
+
+    this.leftGrabAnchor.getWorldPosition(this.tmpVecA);
+    this.leftGrabAnchor.getWorldQuaternion(this.tmpQuatA);
+
+    this.tmpQuatB.setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.leftHeldLocalYaw);
+    this.tmpQuatA.multiply(this.tmpQuatB);
+
+    const offsetY = entity.grabOffsetY ?? 0;
+    if (offsetY !== 0) {
+      this.tmpVecB.set(0, -offsetY, 0).applyQuaternion(this.tmpQuatA);
+      this.tmpVecA.add(this.tmpVecB);
+    }
+
+    entity.body.position.set(this.tmpVecA.x, this.tmpVecA.y, this.tmpVecA.z);
+    entity.body.quaternion.set(this.tmpQuatA.x, this.tmpQuatA.y, this.tmpQuatA.z, this.tmpQuatA.w);
+    entity.body.velocity.set(0, 0, 0);
+    entity.body.angularVelocity.set(0, 0, 0);
+
+    entity.mesh.position.copy(this.tmpVecA);
+    entity.mesh.quaternion.copy(this.tmpQuatA);
+  }
+
+  private updateLeftGrabVelocity(dt: number): void {
+    this.leftGrabAnchor.getWorldPosition(this.tmpVecA);
+    if (this.leftHasPrevGrabPos) {
+      const invDt = 1 / Math.max(dt, 0.001);
+      const instVx = (this.tmpVecA.x - this.leftPrevGrabWorldPos.x) * invDt;
+      const instVy = (this.tmpVecA.y - this.leftPrevGrabWorldPos.y) * invDt;
+      const instVz = (this.tmpVecA.z - this.leftPrevGrabWorldPos.z) * invDt;
+      const alpha = 0.45;
+      this.leftGrabWorldVel.set(
+        lerp(this.leftGrabWorldVel.x, instVx, alpha),
+        lerp(this.leftGrabWorldVel.y, instVy, alpha),
+        lerp(this.leftGrabWorldVel.z, instVz, alpha),
+      );
+    } else {
+      this.leftHasPrevGrabPos = true;
+    }
+    this.leftPrevGrabWorldPos.copy(this.tmpVecA);
+  }
+
+  private updateLeftDocOckTentacle(dt: number): void {
+    const targetIdle = this.leftPhase === 'idle' ? 1 : 0;
+    const blendRate = dt > 0 ? Math.min(1, dt * 8) : 1;
+    this.leftDocOckIdleBlend = lerp(this.leftDocOckIdleBlend, targetIdle, blendRate);
+
+    // Shoulder mount origin in leftBaseGroup local space (mirror of right side)
+    const p0 = this.tmpVecA.set(-0.14, 0.08, 0.15);
+
+    const t = this.elapsed;
+    const idleTip = this.tmpVecC;
+    this.getLeftIdleTipPos(idleTip);
+
+    const p3 = this.tmpVecD.lerpVectors(this.leftTipPos, idleTip, this.leftDocOckIdleBlend);
+
+    // Mirrored cubic Bezier S-curve arching high on the -X side of the truck
+    const span = p0.distanceTo(p3);
+    const archLift = Math.max(0.85, Math.min(2.6, span * 0.48));
+    const swayZ = Math.sin(t * 2.4 + 1.3) * (0.18 + 0.22 * this.leftDocOckIdleBlend);
+    const swayY = Math.cos(t * 2.9 + 0.9) * (0.12 + 0.16 * this.leftDocOckIdleBlend);
+
+    const p1 = this.tmpVecE.set(
+      lerp(p0.x, p3.x, 0.28) - 0.18,
+      Math.max(p0.y, p3.y) + archLift + swayY,
+      lerp(p0.z, p3.z, 0.25) - 0.35 + swayZ,
+    );
+
+    const p2 = this.tmpVecF.set(
+      lerp(p0.x, p3.x, 0.72) - 0.24,
+      lerp(p0.y, p3.y, 0.65) + archLift * 0.65 - swayY * 0.8,
+      lerp(p0.z, p3.z, 0.75) + 0.32 - swayZ,
+    );
+
+    const segStart = this.tmpSegStart;
+    const segEnd = this.tmpSegEnd;
+    const segMid = this.tmpVecG;
+    const segDir = this.tmpSegDir;
+    const zAxis = this.tmpZAxis;
+
+    for (let i = 0; i < DOC_OCK_SEGMENTS; i++) {
+      const u0 = i / DOC_OCK_SEGMENTS;
+      const u1 = (i + 1) / DOC_OCK_SEGMENTS;
+      this.evalCubicBezier(p0, p1, p2, p3, u0, segStart);
+      this.evalCubicBezier(p0, p1, p2, p3, u1, segEnd);
+
+      segMid.addVectors(segStart, segEnd).multiplyScalar(0.5);
+      segDir.subVectors(segEnd, segStart);
+      const segLen = Math.max(0.12, segDir.length());
+      segDir.multiplyScalar(1 / segLen);
+
+      const seg = this.leftDocOckSegments[i];
+      seg.position.copy(segMid);
+      this.tmpQuatA.setFromUnitVectors(zAxis, segDir);
+      seg.quaternion.copy(this.tmpQuatA);
+      seg.scale.set(1, 1, segLen / 0.86);
+    }
+
+    // Position and orient left twin glowing pincer claw pivot
+    this.leftClawPivot.position.copy(p3);
+
+    const activeEuler = this.tmpEuler.set(0, this.leftTipYaw, this.leftWristTilt, 'YXZ');
+    this.tmpQuatA.setFromEuler(activeEuler);
+
+    const idleEuler = this.tmpEuler.set(
+      Math.sin(t * 1.6 + 0.9) * 0.18,
+      Math.cos(t * 1.4 + 0.5) * 0.28,
+      0.42 + Math.sin(t * 2.1 + 1.1) * 0.14,
+      'YXZ',
+    );
+    this.tmpQuatB.setFromEuler(idleEuler);
+    this.leftClawPivot.quaternion
+      .copy(this.tmpQuatA)
+      .slerp(this.tmpQuatB, this.leftDocOckIdleBlend);
+
+    // Animate twin pincer jaws symmetrically
+    const idleFlex = 0.24 + 0.16 * Math.sin(t * 3.1 + 1.2);
+    const effectiveOpen = lerp(this.leftClawOpen, idleFlex, this.leftDocOckIdleBlend);
+    const jawAngle = 0.62 * effectiveOpen;
+    this.leftClawLeft.rotation.y = -jawAngle;
+    this.leftClawRight.rotation.y = jawAngle;
+
+    // Pulse neon-cyan central eye core & cyan/amber power rings
+    const eyePulse = 0.5 + 0.5 * Math.sin(t * 6.0 + 1.4);
+    const alertBoost = this.leftHeldEntity !== null || this.leftTargetedEntity !== null ? 0.8 : 0;
+    this.leftEyeMat.emissiveIntensity = 1.75 + eyePulse * 0.95 + alertBoost;
+
+    for (let r = 0; r < this.leftDocOckRingMats.length; r++) {
+      const wave = 0.5 + 0.5 * Math.sin(t * 5.2 - r * 0.75 + 1.2);
+      this.leftDocOckRingMats[r].emissiveIntensity = 1.2 + wave * 0.85 + alertBoost * 0.45;
+    }
+  }
+
+  private updateLeftReticleVisuals(_dt: number): void {
+    const show = this.isVisible && this.armTier >= 4;
+    this.leftReticleGroup.visible = show;
+    if (!show) {
+      this.leftLockRingGroup.visible = false;
+      return;
+    }
+
+    const pulse = 0.5 + 0.5 * Math.sin(this.elapsed * 5.2 + 0.8);
+    const isFull = this.hopperFill >= 99.5 && !this.isSuperHeavy(this.leftTargetedEntity);
+    const hasTarget = this.leftTargetedEntity !== null;
+
+    if (isFull) {
+      this.tmpColor.copy(COLOR_ORANGE).lerp(COLOR_RED, pulse);
+      this.leftReticleOuterMat.opacity = 0.72 + 0.22 * pulse;
+      this.leftReticleInnerMat.opacity = 0.16 + 0.08 * pulse;
+    } else if (hasTarget) {
+      this.tmpColor.copy(COLOR_LIME).lerp(COLOR_GOLD, pulse);
+      this.leftReticleOuterMat.opacity = 0.8 + 0.18 * pulse;
+      this.leftReticleInnerMat.opacity = 0.18 + 0.08 * pulse;
+    } else {
+      this.tmpColor.copy(COLOR_CYAN);
+      this.leftReticleOuterMat.opacity = 0.55 + 0.15 * pulse;
+      this.leftReticleInnerMat.opacity = 0.1 + 0.04 * pulse;
+    }
+
+    this.leftReticleOuterMat.color.copy(this.tmpColor);
+    this.leftReticleInnerMat.color.copy(this.tmpColor);
+
+    const scalePulse = hasTarget
+      ? 1 + 0.03 * Math.sin(this.elapsed * 7 + 0.6)
+      : 1 + 0.015 * Math.sin(this.elapsed * 3 + 0.6);
+    const finalScale = this.currentReticleScale * scalePulse;
+    this.leftReticleGroup.scale.set(finalScale, 1, finalScale);
+    this.leftReticleTicksGroup.rotation.y = -this.elapsed * (hasTarget ? 1.15 : 0.45);
+
+    if (this.leftTargetedEntity !== null && this.leftHeldEntity === null) {
+      this.leftLockRingGroup.visible = true;
+      this.leftLockRingGroup.position.set(
+        this.leftTargetedEntity.body.position.x,
+        RETICLE_Y + 0.02,
+        this.leftTargetedEntity.body.position.z,
+      );
+      const lockBase = this.isSuperHeavy(this.leftTargetedEntity) ? 2.2 : 1.0;
+      const lockPulse = lockBase * (1 + 0.1 * Math.sin(this.elapsed * 9 + 0.5));
+      this.leftLockRingGroup.scale.set(lockPulse, 1, lockPulse);
+      this.leftLockRingGroup.rotation.y = this.elapsed * 2.2;
+      this.leftLockRingMat.color.copy(isFull ? COLOR_RED : this.tmpColor);
+    } else {
+      this.leftLockRingGroup.visible = false;
+    }
   }
 }

@@ -171,9 +171,9 @@ function flatMat(
 }
 
 function buildMergedWindowPanesGeometry(
-  panes: Array<{ x: number; y: number; z: number; rotY: number }>
+  panes: Array<{ x: number; y: number; z: number; rotY: number; w?: number; h?: number }>
 ): THREE.BufferGeometry {
-  const baseGeo = new THREE.BoxGeometry(1.35, 1.05, 0.19);
+  const baseGeo = new THREE.BoxGeometry(1, 1, 0.19);
   const srcGeo = baseGeo.index ? baseGeo.toNonIndexed() : baseGeo;
   const srcPos = srcGeo.getAttribute('position');
   const srcNorm = srcGeo.getAttribute('normal');
@@ -190,10 +190,15 @@ function buildMergedWindowPanesGeometry(
   let out = 0;
   for (let p = 0; p < panes.length; p++) {
     const def = panes[p];
+    const paneW = def.w ?? 1.35;
+    const paneH = def.h ?? 1.05;
     rotQuat.setFromAxisAngle(yAxis, def.rotY);
 
     for (let v = 0; v < vertsPerPane; v++) {
-      posTmp.fromBufferAttribute(srcPos, v).applyQuaternion(rotQuat);
+      posTmp.fromBufferAttribute(srcPos, v);
+      posTmp.x *= paneW;
+      posTmp.y *= paneH;
+      posTmp.applyQuaternion(rotQuat);
       positions[out] = posTmp.x + def.x;
       positions[out + 1] = posTmp.y + def.y;
       positions[out + 2] = posTmp.z + def.z;
@@ -256,6 +261,7 @@ export class DestructiblesManager {
   private readonly world: CANNON.World;
   private readonly propMaterial: CANNON.Material;
   private readonly callbacks: DestructiblesCallbacks;
+  private readonly isBayside: boolean;
 
   private readonly fences: FenceRecord[] = [];
   private readonly lamps: LampRecord[] = [];
@@ -274,6 +280,8 @@ export class DestructiblesManager {
 
   private destroyedCount = 0;
   private nextLampEntityId = 0;
+  private nextTreeEntityId = 0;
+  private bhPullTimer = 0;
 
   // Shared night-time lighting materials & geometry
   private readonly houseWindowDayColor = new THREE.Color(0x6ca8c9);
@@ -329,6 +337,7 @@ export class DestructiblesManager {
     this.world = world;
     this.propMaterial = propMaterial;
     this.callbacks = callbacks ?? {};
+    this.isBayside = layout.neighborhoodId === 'bayside';
 
     this.initDebrisPool();
     this.initParticlePool();
@@ -516,22 +525,58 @@ export class DestructiblesManager {
   private spawnFence(spawn: DestructibleSpawn): void {
     const length = spawn.width ?? 6.8;
     const g = new THREE.Group();
-    const mat = flatMat(0xfaf8f5, 0.85);
 
-    const rail1 = new THREE.Mesh(new THREE.BoxGeometry(length, 0.08, 0.06), mat);
-    rail1.position.y = 0.35;
-    const rail2 = new THREE.Mesh(new THREE.BoxGeometry(length, 0.08, 0.06), mat);
-    rail2.position.y = 0.78;
-    g.add(rail1, rail2);
+    if (this.isBayside) {
+      // Crisp whitewashed coastal beach-picket fence with pastel teal/sand post caps
+      const beachWhiteMat = flatMat(0xf7f4eb, 0.82);
+      const capColor = (Math.round(Math.abs(spawn.x + spawn.z)) % 2 === 0) ? 0x4ecdc4 : 0xe9c46a;
+      const capMat = flatMat(capColor, 0.72);
 
-    const count = Math.max(4, Math.floor(length / 0.48));
-    const picketGeo = new THREE.BoxGeometry(0.14, 0.98, 0.08);
-    for (let i = 0; i <= count; i++) {
-      const t = -length / 2 + (i / count) * length;
-      const picket = new THREE.Mesh(picketGeo, mat);
-      picket.position.set(t, 0.49, 0);
-      picket.castShadow = false;
-      g.add(picket);
+      const rail1 = new THREE.Mesh(new THREE.BoxGeometry(length, 0.09, 0.07), beachWhiteMat);
+      rail1.position.y = 0.34;
+      const rail2 = new THREE.Mesh(new THREE.BoxGeometry(length, 0.09, 0.07), beachWhiteMat);
+      rail2.position.y = 0.76;
+      g.add(rail1, rail2);
+
+      const count = Math.max(4, Math.floor(length / 0.46));
+      const picketGeo = new THREE.BoxGeometry(0.15, 0.94, 0.07);
+      for (let i = 0; i <= count; i++) {
+        const t = -length / 2 + (i / count) * length;
+        const picket = new THREE.Mesh(picketGeo, beachWhiteMat);
+        picket.position.set(t, 0.47, 0);
+        picket.castShadow = false;
+        g.add(picket);
+      }
+
+      // Coastal corner & center timber posts with pastel caps
+      const postPositions = length >= 5.2 ? [-length / 2, 0, length / 2] : [-length / 2, length / 2];
+      for (const px of postPositions) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.2, 1.06, 0.2), beachWhiteMat);
+        post.position.set(px, 0.53, 0);
+        g.add(post);
+
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.09, 0.26), capMat);
+        cap.position.set(px, 1.09, 0);
+        g.add(cap);
+      }
+    } else {
+      const mat = flatMat(0xfaf8f5, 0.85);
+
+      const rail1 = new THREE.Mesh(new THREE.BoxGeometry(length, 0.08, 0.06), mat);
+      rail1.position.y = 0.35;
+      const rail2 = new THREE.Mesh(new THREE.BoxGeometry(length, 0.08, 0.06), mat);
+      rail2.position.y = 0.78;
+      g.add(rail1, rail2);
+
+      const count = Math.max(4, Math.floor(length / 0.48));
+      const picketGeo = new THREE.BoxGeometry(0.14, 0.98, 0.08);
+      for (let i = 0; i <= count; i++) {
+        const t = -length / 2 + (i / count) * length;
+        const picket = new THREE.Mesh(picketGeo, mat);
+        picket.position.set(t, 0.49, 0);
+        picket.castShadow = false;
+        g.add(picket);
+      }
     }
 
     mergeStaticChildren(g, { castShadow: false, receiveShadow: true });
@@ -582,45 +627,101 @@ export class DestructiblesManager {
     root.position.set(spawn.x, 0.02, spawn.z);
     root.rotation.y = spawn.yaw;
 
-    const poleMat = flatMat(0x455a64, 0.6, 0.35);
-
-    // Base stump remains anchored at the kerb after snapping
-    const stumpMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.25, 0.58, 6), poleMat);
-    stumpMesh.position.y = 0.29;
-    stumpMesh.castShadow = false;
-    stumpMesh.receiveShadow = true;
-    root.add(stumpMesh);
-
-    // Upper pole group (centered vertically around its own origin for dynamic physics swap!)
-    // Center of upper pole sits at y = 3.15 relative to ground (spanning y = 0.55..5.75)
+    let stumpMesh: THREE.Mesh;
     const poleGroup = new THREE.Group();
     poleGroup.position.set(0, 3.15, 0);
+    let bulbMesh: THREE.Mesh;
+    let coneMesh: THREE.Mesh;
 
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.125, 5.1, 6), poleMat);
-    pole.position.y = 0;
-    pole.castShadow = false;
-    poleGroup.add(pole);
+    if (this.isBayside) {
+      // Bayside Art-Deco Coastal White & Teal Globe Lantern Post
+      const coastalWhiteMat = flatMat(0xf8fafc, 0.45, 0.15);
+      const coastalTealMat = flatMat(0x14b8a6, 0.5, 0.25);
 
-    const arm = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.1, 0.1), poleMat);
-    arm.position.set(0.48, 2.5, 0);
-    arm.castShadow = false;
-    poleGroup.add(arm);
+      stumpMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.3, 0.62, 8), coastalTealMat);
+      stumpMesh.position.y = 0.31;
+      stumpMesh.castShadow = false;
+      stumpMesh.receiveShadow = true;
+      root.add(stumpMesh);
 
-    const hood = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.25, 6), poleMat);
-    hood.position.set(0.98, 2.45, 0);
-    poleGroup.add(hood);
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.135, 4.75, 8), coastalWhiteMat);
+      pole.position.y = -0.1;
+      pole.castShadow = false;
+      poleGroup.add(pole);
 
-    const bulbMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), this.lampBulbMat);
-    bulbMesh.position.set(0.98, 2.26, 0);
-    poleGroup.add(bulbMesh);
+      // Decorative Art-Deco teal bands & flared lantern gallery
+      const midBand = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.14, 0.22, 8), coastalTealMat);
+      midBand.position.y = 0.65;
+      poleGroup.add(midBand);
 
-    // Volumetric light cone hanging beneath lantern head (hidden in daylight for zero overdraw)
-    const coneMesh = new THREE.Mesh(this.lampConeGeo, this.lampConeMat);
-    coneMesh.position.set(0.98, 2.26 - 2.6, 0);
-    coneMesh.castShadow = false;
-    coneMesh.receiveShadow = false;
-    coneMesh.visible = false;
-    poleGroup.add(coneMesh);
+      const topCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.11, 0.26, 8), coastalTealMat);
+      topCollar.position.y = 2.25;
+      poleGroup.add(topCollar);
+
+      const cradle = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.16, 0.16, 8), coastalWhiteMat);
+      cradle.position.y = 2.42;
+      poleGroup.add(cradle);
+
+      // Twin decorative art-deco side fins
+      for (const side of [-1, 1]) {
+        const fin = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.08, 0.06), coastalTealMat);
+        fin.position.set(side * 0.22, 2.32, 0);
+        fin.rotation.z = side * 0.35;
+        poleGroup.add(fin);
+      }
+
+      // Glowing coastal globe lantern top
+      bulbMesh = new THREE.Mesh(new THREE.IcosahedronGeometry(0.32, 1), this.lampBulbMat);
+      bulbMesh.position.set(0, 2.74, 0);
+      poleGroup.add(bulbMesh);
+
+      // Sleek art-deco cap finial on top of globe
+      const capFinial = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.18, 8), coastalTealMat);
+      capFinial.position.set(0, 3.08, 0);
+      poleGroup.add(capFinial);
+
+      coneMesh = new THREE.Mesh(this.lampConeGeo, this.lampConeMat);
+      coneMesh.position.set(0, 2.66 - 2.6, 0);
+      coneMesh.castShadow = false;
+      coneMesh.receiveShadow = false;
+      coneMesh.visible = false;
+      poleGroup.add(coneMesh);
+    } else {
+      const poleMat = flatMat(0x455a64, 0.6, 0.35);
+
+      // Base stump remains anchored at the kerb after snapping
+      stumpMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.25, 0.58, 6), poleMat);
+      stumpMesh.position.y = 0.29;
+      stumpMesh.castShadow = false;
+      stumpMesh.receiveShadow = true;
+      root.add(stumpMesh);
+
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.125, 5.1, 6), poleMat);
+      pole.position.y = 0;
+      pole.castShadow = false;
+      poleGroup.add(pole);
+
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.1, 0.1), poleMat);
+      arm.position.set(0.48, 2.5, 0);
+      arm.castShadow = false;
+      poleGroup.add(arm);
+
+      const hood = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.25, 6), poleMat);
+      hood.position.set(0.98, 2.45, 0);
+      poleGroup.add(hood);
+
+      bulbMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), this.lampBulbMat);
+      bulbMesh.position.set(0.98, 2.26, 0);
+      poleGroup.add(bulbMesh);
+
+      // Volumetric light cone hanging beneath lantern head (hidden in daylight for zero overdraw)
+      coneMesh = new THREE.Mesh(this.lampConeGeo, this.lampConeMat);
+      coneMesh.position.set(0.98, 2.26 - 2.6, 0);
+      coneMesh.castShadow = false;
+      coneMesh.receiveShadow = false;
+      coneMesh.visible = false;
+      poleGroup.add(coneMesh);
+    }
 
     mergeStaticChildren(poleGroup, {
       castShadow: false,
@@ -674,13 +775,20 @@ export class DestructiblesManager {
     const variant = spawn.treeVariant ?? 'deciduous';
     const scale = 0.92 + ((seedIndex * 37) % 10) * 0.036;
 
-    const trunkMat = flatMat(0x7c5338, 0.92);
+    const isPalm = variant === 'palm';
+    const trunkMat = flatMat(isPalm ? 0xb08968 : 0x7c5338, 0.92);
+    const palmRingMat = flatMat(0x8c6747, 0.92);
     const cutTopMat = flatMat(0xdcb98a, 0.9);
 
     // Cute little tree stump that stays behind after the tree snaps!
     const stumpMesh = new THREE.Group();
     const stumpCyl = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.29 * scale, 0.39 * scale, 0.58 * scale, 6),
+      new THREE.CylinderGeometry(
+        (isPalm ? 0.25 : 0.29) * scale,
+        (isPalm ? 0.35 : 0.39) * scale,
+        0.58 * scale,
+        isPalm ? 7 : 6
+      ),
       trunkMat
     );
     stumpCyl.position.y = 0.29 * scale;
@@ -688,8 +796,17 @@ export class DestructiblesManager {
     stumpCyl.receiveShadow = true;
     stumpMesh.add(stumpCyl);
 
+    if (isPalm) {
+      const stumpRing = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.31 * scale, 0.33 * scale, 0.1 * scale, 7),
+        palmRingMat
+      );
+      stumpRing.position.y = 0.22 * scale;
+      stumpMesh.add(stumpRing);
+    }
+
     const stumpTop = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.26 * scale, 0.26 * scale, 0.04, 6),
+      new THREE.CylinderGeometry((isPalm ? 0.23 : 0.26) * scale, (isPalm ? 0.23 : 0.26) * scale, 0.04, 6),
       cutTopMat
     );
     stumpTop.position.y = 0.58 * scale;
@@ -700,73 +817,171 @@ export class DestructiblesManager {
     stumpMesh.rotation.y = spawn.yaw;
     this.scene.add(stumpMesh);
 
-    // Upper trunk + canopy group (origin at center of mass y = 2.6 * scale so tumbling looks natural!)
-    const upperCenterY = 2.6 * scale;
+    // Upper trunk + canopy group (origin at center of mass so tumbling looks natural!)
+    const upperCenterY = (isPalm ? 2.9 : 2.6) * scale;
     const upperGroup = new THREE.Group();
     upperGroup.position.set(spawn.x, upperCenterY, spawn.z);
     upperGroup.rotation.y = spawn.yaw;
 
-    const trunkH = (variant === 'pine' ? 2.0 : 2.3) * scale;
-    const trunk = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.2 * scale, 0.3 * scale, trunkH, 6),
-      trunkMat
-    );
-    trunk.position.y = 0.55 * scale + trunkH / 2 - upperCenterY;
-    trunk.castShadow = true;
-    trunk.receiveShadow = true;
-    upperGroup.add(trunk);
-
     let canopyColor = 0x58a547;
-    if (variant === 'pine') {
-      canopyColor = 0x2d7d46;
-      const foliageMat = flatMat(canopyColor, 0.88);
-      const layers = [
-        { y: 2.4, r: 1.8, h: 2.3 },
-        { y: 3.7, r: 1.4, h: 2.0 },
-        { y: 4.8, r: 0.9, h: 1.6 },
-      ];
-      for (const l of layers) {
-        const cone = new THREE.Mesh(
-          new THREE.ConeGeometry(l.r * scale, l.h * scale, 7),
-          foliageMat
+    if (isPalm) {
+      // Gently curved, tapered, ringed sandy-tan coastal palm trunk (5 angled segments)
+      const segCount = 5;
+      const segLen = 0.96 * scale;
+      const tilts = [0.07, 0.16, 0.24, 0.28, 0.22];
+      let cx = 0;
+      let cy = 0.54 * scale;
+
+      for (let s = 0; s < segCount; s++) {
+        const tilt = tilts[s];
+        const rBot = (0.245 - s * 0.022) * scale;
+        const rTop = (0.245 - (s + 1) * 0.022) * scale;
+        const midX = cx + Math.sin(tilt) * segLen * 0.5;
+        const midY = cy + Math.cos(tilt) * segLen * 0.5;
+
+        const seg = new THREE.Mesh(
+          new THREE.CylinderGeometry(rTop, rBot, segLen * 1.08, 7),
+          trunkMat
         );
-        cone.position.y = l.y * scale - upperCenterY;
-        cone.castShadow = true;
-        cone.receiveShadow = true;
-        upperGroup.add(cone);
+        seg.position.set(midX, midY - upperCenterY, 0);
+        seg.rotation.z = -tilt;
+        seg.castShadow = true;
+        seg.receiveShadow = true;
+        upperGroup.add(seg);
+
+        // Ringed bark collar at each segment joint
+        const ring = new THREE.Mesh(
+          new THREE.CylinderGeometry(rBot * 1.09, rBot * 1.07, 0.1 * scale, 7),
+          palmRingMat
+        );
+        ring.position.set(cx, cy - upperCenterY + 0.04 * scale, 0);
+        ring.rotation.z = -tilt;
+        upperGroup.add(ring);
+
+        cx += Math.sin(tilt) * segLen;
+        cy += Math.cos(tilt) * segLen;
+      }
+
+      // Cluster of 3 brown coconuts tucked beneath the crown
+      const coconutMat = flatMat(0x5c3a21, 0.88);
+      for (let c = 0; c < 3; c++) {
+        const cAngle = (c / 3) * Math.PI * 2 + 0.4;
+        const coco = new THREE.Mesh(new THREE.DodecahedronGeometry(0.18 * scale, 0), coconutMat);
+        coco.position.set(
+          cx + Math.cos(cAngle) * 0.22 * scale,
+          cy - 0.18 * scale - upperCenterY,
+          Math.sin(cAngle) * 0.22 * scale
+        );
+        coco.castShadow = true;
+        upperGroup.add(coco);
+      }
+
+      // 7 radiating, slightly drooping arched bright tropical-green palm fronds
+      canopyColor = [0x38b000, 0x4cc936, 0x2d9f3c][seedIndex % 3];
+      const frondMat = flatMat(canopyColor, 0.82);
+      const frondTipMat = flatMat(0x65d43f, 0.82);
+
+      const frondCount = 7;
+      for (let f = 0; f < frondCount; f++) {
+        const azimuth = (f / frondCount) * Math.PI * 2 + (seedIndex % 5) * 0.23;
+        const frondGroup = new THREE.Group();
+        frondGroup.position.set(cx, cy - upperCenterY, 0);
+        frondGroup.rotation.y = azimuth;
+
+        // Inner rising frond segment
+        const innerBlade = new THREE.Mesh(
+          new THREE.BoxGeometry(0.95 * scale, 0.06 * scale, 0.46 * scale),
+          frondMat
+        );
+        innerBlade.position.set(0.45 * scale, 0.14 * scale, 0);
+        innerBlade.rotation.z = 0.28;
+        innerBlade.castShadow = true;
+        frondGroup.add(innerBlade);
+
+        // Middle arching frond segment
+        const midBlade = new THREE.Mesh(
+          new THREE.BoxGeometry(1.05 * scale, 0.055 * scale, 0.56 * scale),
+          frondMat
+        );
+        midBlade.position.set(1.36 * scale, 0.16 * scale, 0);
+        midBlade.rotation.z = -0.22;
+        midBlade.castShadow = true;
+        frondGroup.add(midBlade);
+
+        // Outer drooping tapered tip segment
+        const tipBlade = new THREE.Mesh(
+          new THREE.BoxGeometry(0.85 * scale, 0.045 * scale, 0.3 * scale),
+          frondTipMat
+        );
+        tipBlade.position.set(2.14 * scale, -0.22 * scale, 0);
+        tipBlade.rotation.z = -0.74;
+        tipBlade.castShadow = true;
+        frondGroup.add(tipBlade);
+
+        upperGroup.add(frondGroup);
       }
     } else {
-      canopyColor =
-        variant === 'jacaranda'
-          ? 0x9b72cf
-          : [0x58a547, 0x4b9440, 0x6ab547][seedIndex % 3];
-      const canopyMat = flatMat(canopyColor, 0.88);
-
-      const main = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(1.75 * scale, 0),
-        canopyMat
+      const trunkH = (variant === 'pine' ? 2.0 : 2.3) * scale;
+      const trunk = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.2 * scale, 0.3 * scale, trunkH, 6),
+        trunkMat
       );
-      main.position.set(0, 3.6 * scale - upperCenterY, 0);
-      main.scale.set(1.15, 0.92, 1.1);
-      main.castShadow = true;
-      main.receiveShadow = true;
-      upperGroup.add(main);
+      trunk.position.y = 0.55 * scale + trunkH / 2 - upperCenterY;
+      trunk.castShadow = true;
+      trunk.receiveShadow = true;
+      upperGroup.add(trunk);
 
-      const puff1 = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(1.15 * scale, 0),
-        canopyMat
-      );
-      puff1.position.set(0.95 * scale, 3.2 * scale - upperCenterY, 0.6 * scale);
-      puff1.castShadow = true;
-      upperGroup.add(puff1);
+      if (variant === 'pine') {
+        canopyColor = 0x2d7d46;
+        const foliageMat = flatMat(canopyColor, 0.88);
+        const layers = [
+          { y: 2.4, r: 1.8, h: 2.3 },
+          { y: 3.7, r: 1.4, h: 2.0 },
+          { y: 4.8, r: 0.9, h: 1.6 },
+        ];
+        for (const l of layers) {
+          const cone = new THREE.Mesh(
+            new THREE.ConeGeometry(l.r * scale, l.h * scale, 7),
+            foliageMat
+          );
+          cone.position.y = l.y * scale - upperCenterY;
+          cone.castShadow = true;
+          cone.receiveShadow = true;
+          upperGroup.add(cone);
+        }
+      } else {
+        canopyColor =
+          variant === 'jacaranda'
+            ? 0x9b72cf
+            : [0x58a547, 0x4b9440, 0x6ab547][seedIndex % 3];
+        const canopyMat = flatMat(canopyColor, 0.88);
 
-      const puff2 = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(1.05 * scale, 0),
-        canopyMat
-      );
-      puff2.position.set(-0.9 * scale, 3.3 * scale - upperCenterY, -0.5 * scale);
-      puff2.castShadow = true;
-      upperGroup.add(puff2);
+        const main = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(1.75 * scale, 0),
+          canopyMat
+        );
+        main.position.set(0, 3.6 * scale - upperCenterY, 0);
+        main.scale.set(1.15, 0.92, 1.1);
+        main.castShadow = true;
+        main.receiveShadow = true;
+        upperGroup.add(main);
+
+        const puff1 = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(1.15 * scale, 0),
+          canopyMat
+        );
+        puff1.position.set(0.95 * scale, 3.2 * scale - upperCenterY, 0.6 * scale);
+        puff1.castShadow = true;
+        upperGroup.add(puff1);
+
+        const puff2 = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(1.05 * scale, 0),
+          canopyMat
+        );
+        puff2.position.set(-0.9 * scale, 3.3 * scale - upperCenterY, -0.5 * scale);
+        puff2.castShadow = true;
+        upperGroup.add(puff2);
+      }
     }
 
     mergeStaticChildren(upperGroup, { castShadow: true, receiveShadow: true });
@@ -838,158 +1053,423 @@ export class DestructiblesManager {
     // Walls subgroup (crunches downward on collapse)
     const wallsGroup = new THREE.Group();
 
-    const mainBox = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), wallMat);
-    mainBox.position.y = height / 2;
-    mainBox.castShadow = true;
-    mainBox.receiveShadow = true;
-    wallsGroup.add(mainBox);
-
-    const plinth = new THREE.Mesh(
-      new THREE.BoxGeometry(width + 0.24, 0.38, depth + 0.24),
-      flatMat(0x8d99ae, 0.86)
-    );
-    plinth.position.y = 0.19;
-    plinth.receiveShadow = true;
-    wallsGroup.add(plinth);
-
     const frontZ = -depth / 2;
 
-    const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(1.36, 2.38, 0.16), trimMat);
-    doorFrame.position.set(-0.6, 1.45, frontZ - 0.04);
-    wallsGroup.add(doorFrame);
-
-    const door = new THREE.Mesh(new THREE.BoxGeometry(1.12, 2.18, 0.18), accentMat);
-    door.position.set(-0.6, 1.4, frontZ - 0.08);
-    wallsGroup.add(door);
-
-    const garageDoor = new THREE.Mesh(new THREE.BoxGeometry(3.0, 2.4, 0.18), trimMat);
-    garageDoor.position.set(width / 2 - 2.1, 1.38, frontZ - 0.06);
-    wallsGroup.add(garageDoor);
-
-    const windowPaneDefs: Array<{ x: number; y: number; z: number; rotY: number }> = [];
-    const addWindow = (wx: number, wy: number, wz: number, rotY = 0) => {
-      const frame = new THREE.Mesh(new THREE.BoxGeometry(1.65, 1.35, 0.16), trimMat);
-      frame.position.set(wx, wy, wz);
-      frame.rotation.y = rotY;
-      wallsGroup.add(frame);
-      windowPaneDefs.push({ x: wx, y: wy, z: wz, rotY });
-    };
-
-    addWindow(-width / 2 + 1.8, 2.45, frontZ - 0.04);
-    addWindow(-width / 2 - 0.04, 2.45, -1.2, Math.PI / 2);
-    addWindow(-width / 2 - 0.04, 2.45, 1.8, Math.PI / 2);
-    addWindow(width / 2 + 0.04, 2.45, 1.4, Math.PI / 2);
-
-    // Single merged window-pane mesh per house sharing houseWindowMat for cozy sunset/night glow
-    const windowMesh = new THREE.Mesh(
-      buildMergedWindowPanesGeometry(windowPaneDefs),
-      this.houseWindowMat
-    );
-    windowMesh.userData.isHouseWindow = true;
-    windowMesh.castShadow = false;
-    windowMesh.receiveShadow = false;
-    wallsGroup.add(windowMesh);
-
-    // Damage crack panels (hidden until Hit 1 / Hit 2)
-    const crackMat = flatMat(0x2a2726, 0.95);
+    let windowMesh: THREE.Mesh;
     const crackMeshes: THREE.Mesh[] = [];
-    const crackDefs: [number, number, number, number, number, number][] = [
-      [-width * 0.22, height * 0.56, frontZ - 0.1, 0, 0, 0.42],
-      [width * 0.14, height * 0.62, frontZ - 0.1, 0, 0, -0.55],
-      [-width / 2 - 0.1, height * 0.52, 0.2, 0, Math.PI / 2, 0.35],
-      [width / 2 + 0.1, height * 0.52, -0.5, 0, Math.PI / 2, -0.4],
-    ];
-    for (const [cx, cy, cz, rx, ry, rz] of crackDefs) {
-      const crack = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.1, 0.06), crackMat);
-      crack.position.set(cx, cy, cz);
-      crack.rotation.set(rx, ry, rz);
-      crack.visible = false;
-      wallsGroup.add(crack);
-      crackMeshes.push(crack);
-    }
-
-    mergeStaticChildren(wallsGroup, {
-      receiveShadow: true,
-      skip: (o) => !o.visible || Boolean(o.userData.isHouseWindow),
-    });
-    root.add(wallsGroup);
-
-    // Roof subgroup (pivots at y = height so tilting/sliding looks awesome!)
     const roofGroup = new THREE.Group();
     roofGroup.position.y = height;
-
-    if (hasGable) {
-      const roofH = 2.6;
-      const roofShape = new THREE.Shape();
-      roofShape.moveTo(-width / 2 - 0.55, 0);
-      roofShape.lineTo(width / 2 + 0.55, 0);
-      roofShape.lineTo(0, roofH);
-      roofShape.closePath();
-
-      const roofGeo = new THREE.ExtrudeGeometry(roofShape, {
-        depth: depth + 1.0,
-        bevelEnabled: false,
-      });
-      roofGeo.translate(0, 0, -(depth + 1.0) / 2);
-      const roof = new THREE.Mesh(roofGeo, roofMat);
-      roof.castShadow = true;
-      roof.receiveShadow = true;
-      roofGroup.add(roof);
-    } else {
-      const pyramidR = Math.max(width, depth) * 0.78;
-      const roof = new THREE.Mesh(new THREE.ConeGeometry(pyramidR, 2.7, 4), roofMat);
-      roof.rotation.y = Math.PI / 4;
-      roof.scale.set(width / (pyramidR * 1.32), 1, depth / (pyramidR * 1.32));
-      roof.position.y = 1.35;
-      roof.castShadow = true;
-      roof.receiveShadow = true;
-      roofGroup.add(roof);
-    }
-
-    if (hasSolar) {
-      const solarMat = flatMat(0x1d3557, 0.35, 0.45);
-      const panel = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.12, 1.5), solarMat);
-      panel.position.set(-width * 0.18, 1.45, -depth * 0.18);
-      panel.rotation.x = -0.35;
-      roofGroup.add(panel);
-    }
-
-    mergeStaticChildren(roofGroup, {
-      receiveShadow: true,
-      skip: (o) => !o.visible,
-    });
-    root.add(roofGroup);
-
-    // Chimney
-    const chimneyMesh = new THREE.Mesh(new THREE.BoxGeometry(0.95, 2.4, 0.95), brickMat);
-    chimneyMesh.position.set(width * 0.28, height + 1.5, depth * 0.15);
-    chimneyMesh.castShadow = true;
-    root.add(chimneyMesh);
-
-    // Front Porch subgroup
+    let chimneyMesh: THREE.Mesh;
     const porchGroup = new THREE.Group();
-    const porchFloor = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.32, 1.6), trimMat);
-    porchFloor.position.set(-0.6, 0.16, frontZ - 0.8);
-    porchFloor.receiveShadow = true;
-    porchGroup.add(porchFloor);
 
-    const porchRoof = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.18, 1.8), roofMat);
-    porchRoof.position.set(-0.6, 2.85, frontZ - 0.85);
-    porchRoof.castShadow = true;
-    porchGroup.add(porchRoof);
+    if (this.isBayside) {
+      // --- Bayside Modern Australian Coastal / Mediterranean Flat-Roof Villa ---
+      const coastalBandPalette = [0x2ec4b6, 0xf4a261, 0xff7b6b, 0x38bdf8, 0xe9c46a, 0x2a9d8f];
+      const coastalBandMat = flatMat(coastalBandPalette[houseIndex % coastalBandPalette.length], 0.72);
+      const sandstoneMat = flatMat(0xe6d5b8, 0.84);
+      const cedarMat = flatMat(0xb07d50, 0.82);
+      const crispWhiteMat = flatMat(0xfdfcfb, 0.76);
+      const poolWaterMat = flatMat(0x22d3ee, 0.2, 0.15);
+      const planterBushMat = flatMat(0x38b000, 0.86);
+      const glassRailMat = new THREE.MeshStandardMaterial({
+        color: 0x7dd3fc,
+        roughness: 0.15,
+        metalness: 0.25,
+        transparent: true,
+        opacity: 0.45,
+        flatShading: true,
+      });
 
-    for (const px of [-2.05, 0.85]) {
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.55, 0.16), trimMat);
-      post.position.set(px, 1.52, frontZ - 1.5);
-      post.castShadow = true;
-      porchGroup.add(post);
+      // Lower crisp stucco volume + contrasting horizontal architectural accent band
+      const mainBox = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), wallMat);
+      mainBox.position.y = height / 2;
+      mainBox.castShadow = true;
+      mainBox.receiveShadow = true;
+      wallsGroup.add(mainBox);
+
+      // Warm sandstone coastal plinth
+      const plinth = new THREE.Mesh(
+        new THREE.BoxGeometry(width + 0.34, 0.34, depth + 0.34),
+        sandstoneMat
+      );
+      plinth.position.y = 0.17;
+      plinth.receiveShadow = true;
+      wallsGroup.add(plinth);
+
+      // Horizontal architectural accent band wrapping around upper facade
+      const accentBand = new THREE.Mesh(
+        new THREE.BoxGeometry(width + 0.18, 0.56, depth + 0.18),
+        coastalBandMat
+      );
+      accentBand.position.y = height * 0.72;
+      accentBand.castShadow = true;
+      wallsGroup.add(accentBand);
+
+      // Sleek cantilevered mid-slab cornice & vertical timber feature louvre fin
+      const midSlab = new THREE.Mesh(
+        new THREE.BoxGeometry(width + 0.55, 0.22, depth + 0.65),
+        crispWhiteMat
+      );
+      midSlab.position.set(0, height * 0.56, -0.18);
+      midSlab.castShadow = true;
+      wallsGroup.add(midSlab);
+
+      const featureWall = new THREE.Mesh(
+        new THREE.BoxGeometry(1.35, height + 0.1, 0.26),
+        cedarMat
+      );
+      featureWall.position.set(width * 0.34, height / 2, frontZ - 0.12);
+      featureWall.castShadow = true;
+      wallsGroup.add(featureWall);
+
+      // Sleek coastal timber entry door
+      const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(1.42, 2.52, 0.16), crispWhiteMat);
+      doorFrame.position.set(width * 0.16, 1.48, frontZ - 0.04);
+      wallsGroup.add(doorFrame);
+
+      const door = new THREE.Mesh(new THREE.BoxGeometry(1.18, 2.34, 0.18), cedarMat);
+      door.position.set(width * 0.16, 1.44, frontZ - 0.08);
+      wallsGroup.add(door);
+
+      // Wide modern floor-to-ceiling coastal sliding glass doors & panoramic windows
+      const windowPaneDefs: Array<{ x: number; y: number; z: number; rotY: number; w?: number; h?: number }> = [];
+      const addCoastalWindow = (wx: number, wy: number, wz: number, pw: number, ph: number, rotY = 0) => {
+        const frame = new THREE.Mesh(new THREE.BoxGeometry(pw + 0.22, ph + 0.22, 0.16), crispWhiteMat);
+        frame.position.set(wx, wy, wz);
+        frame.rotation.y = rotY;
+        wallsGroup.add(frame);
+        windowPaneDefs.push({ x: wx, y: wy, z: wz, rotY, w: pw, h: ph });
+      };
+
+      // Front floor-to-ceiling sliding glass patio door (left-front) + upper panoramic glass
+      addCoastalWindow(-width * 0.22, 1.52, frontZ - 0.04, 3.0, 2.45, 0);
+      addCoastalWindow(-width * 0.12, height * 0.78, frontZ - 0.05, 3.6, 1.18, 0);
+      // Side coastal picture windows
+      addCoastalWindow(-width / 2 - 0.04, 2.25, -0.6, 2.4, 1.85, Math.PI / 2);
+      addCoastalWindow(width / 2 + 0.04, 2.25, 0.8, 2.4, 1.85, Math.PI / 2);
+
+      windowMesh = new THREE.Mesh(
+        buildMergedWindowPanesGeometry(windowPaneDefs),
+        this.houseWindowMat
+      );
+      windowMesh.userData.isHouseWindow = true;
+      windowMesh.castShadow = false;
+      windowMesh.receiveShadow = false;
+      wallsGroup.add(windowMesh);
+
+      // Damage crack panels (hidden until Hit 1 / Hit 2)
+      const crackMat = flatMat(0x2a2726, 0.95);
+      const crackDefs: [number, number, number, number, number, number][] = [
+        [-width * 0.22, height * 0.56, frontZ - 0.12, 0, 0, 0.42],
+        [width * 0.14, height * 0.62, frontZ - 0.12, 0, 0, -0.55],
+        [-width / 2 - 0.1, height * 0.52, 0.2, 0, Math.PI / 2, 0.35],
+        [width / 2 + 0.1, height * 0.52, -0.5, 0, Math.PI / 2, -0.4],
+      ];
+      for (const [cx, cy, cz, rx, ry, rz] of crackDefs) {
+        const crack = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.1, 0.06), crackMat);
+        crack.position.set(cx, cy, cz);
+        crack.rotation.set(rx, ry, rz);
+        crack.visible = false;
+        wallsGroup.add(crack);
+        crackMeshes.push(crack);
+      }
+
+      mergeStaticChildren(wallsGroup, {
+        receiveShadow: true,
+        skip: (o) => !o.visible || Boolean(o.userData.isHouseWindow),
+      });
+      root.add(wallsGroup);
+
+      // Flat Terraced Roof with crisp white parapet rim + cedar pergola + glass balustrade balcony!
+      const roofDeck = new THREE.Mesh(
+        new THREE.BoxGeometry(width + 0.4, 0.28, depth + 0.4),
+        sandstoneMat
+      );
+      roofDeck.position.y = 0.14;
+      roofDeck.castShadow = true;
+      roofDeck.receiveShadow = true;
+      roofGroup.add(roofDeck);
+
+      // Raised crisp white parapet rim (left, right, back, and lower front lip for glass balcony)
+      const parapetH = 0.62;
+      const backParapet = new THREE.Mesh(new THREE.BoxGeometry(width + 0.46, parapetH, 0.3), crispWhiteMat);
+      backParapet.position.set(0, 0.28 + parapetH / 2, depth / 2 + 0.08);
+      backParapet.castShadow = true;
+      roofGroup.add(backParapet);
+
+      for (const side of [-1, 1]) {
+        const sideParapet = new THREE.Mesh(new THREE.BoxGeometry(0.3, parapetH, depth + 0.44), crispWhiteMat);
+        sideParapet.position.set(side * (width / 2 + 0.08), 0.28 + parapetH / 2, 0);
+        sideParapet.castShadow = true;
+        roofGroup.add(sideParapet);
+      }
+
+      const frontLip = new THREE.Mesh(new THREE.BoxGeometry(width + 0.46, 0.26, 0.34), crispWhiteMat);
+      frontLip.position.set(0, 0.35, -depth / 2 - 0.08);
+      frontLip.castShadow = true;
+      roofGroup.add(frontLip);
+
+      // Upper timber pergola beams shading the terrace
+      const pergolaW = width * 0.56;
+      const pergolaD = depth * 0.58;
+      const pergolaX = -width * 0.14;
+      const pergolaZ = 0.1;
+      const pergolaH = 1.45;
+      for (const [px, pz] of [
+        [-pergolaW / 2, -pergolaD / 2],
+        [pergolaW / 2, -pergolaD / 2],
+        [-pergolaW / 2, pergolaD / 2],
+        [pergolaW / 2, pergolaD / 2],
+      ]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.16, pergolaH, 0.16), cedarMat);
+        post.position.set(pergolaX + px, 0.28 + pergolaH / 2, pergolaZ + pz);
+        post.castShadow = true;
+        roofGroup.add(post);
+      }
+      for (const sideZ of [-pergolaD / 2, pergolaD / 2]) {
+        const header = new THREE.Mesh(new THREE.BoxGeometry(pergolaW + 0.3, 0.16, 0.16), cedarMat);
+        header.position.set(pergolaX, 0.28 + pergolaH, pergolaZ + sideZ);
+        header.castShadow = true;
+        roofGroup.add(header);
+      }
+      const beamCount = 6;
+      for (let b = 0; b < beamCount; b++) {
+        const bx = pergolaX - pergolaW / 2 + (b / (beamCount - 1)) * pergolaW;
+        const beam = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.14, pergolaD + 0.4), cedarMat);
+        beam.position.set(bx, 0.28 + pergolaH + 0.12, pergolaZ);
+        beam.castShadow = true;
+        roofGroup.add(beam);
+      }
+
+      // Glowing glass balustrade balcony along front rooftop edge
+      const balconyGlass = new THREE.Mesh(
+        new THREE.BoxGeometry(width - 0.1, 0.72, 0.08),
+        glassRailMat
+      );
+      balconyGlass.position.set(0, 0.84, -depth / 2 - 0.12);
+      roofGroup.add(balconyGlass);
+
+      const balconyTopRail = new THREE.Mesh(
+        new THREE.BoxGeometry(width + 0.1, 0.07, 0.12),
+        crispWhiteMat
+      );
+      balconyTopRail.position.set(0, 1.22, -depth / 2 - 0.12);
+      roofGroup.add(balconyTopRail);
+
+      for (let bp = -2; bp <= 2; bp++) {
+        const railPost = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.78, 0.1), crispWhiteMat);
+        railPost.position.set((bp / 2) * (width * 0.46), 0.84, -depth / 2 - 0.12);
+        roofGroup.add(railPost);
+      }
+
+      if (hasSolar) {
+        const solarMat = flatMat(0x1d3557, 0.35, 0.45);
+        const panel = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.1, 1.4), solarMat);
+        panel.position.set(width * 0.24, 0.52, depth * 0.14);
+        panel.rotation.x = -0.22;
+        roofGroup.add(panel);
+      }
+
+      mergeStaticChildren(roofGroup, {
+        receiveShadow: true,
+        skip: (o) => !o.visible,
+      });
+      root.add(roofGroup);
+
+      // Modern coastal architectural rooftop vent/feature flue (preserves chimneyMesh field!)
+      chimneyMesh = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.45, 0.95), coastalBandMat);
+      chimneyMesh.position.set(width * 0.3, height + 0.95, depth * 0.2);
+      chimneyMesh.castShadow = true;
+      root.add(chimneyMesh);
+
+      // Front Coastal Deck Steps + Turquoise Mini Plunge-Pool Patio + Planter Boxes
+      const deckFloor = new THREE.Mesh(new THREE.BoxGeometry(width * 0.62, 0.24, 1.85), cedarMat);
+      deckFloor.position.set(width * 0.1, 0.12, frontZ - 0.95);
+      deckFloor.receiveShadow = true;
+      porchGroup.add(deckFloor);
+
+      const deckStep = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.14, 0.6), sandstoneMat);
+      deckStep.position.set(width * 0.16, 0.07, frontZ - 2.08);
+      deckStep.receiveShadow = true;
+      porchGroup.add(deckStep);
+
+      // Turquoise mini plunge pool with sandstone coping on the front-left patio
+      const poolCoping = new THREE.Mesh(new THREE.BoxGeometry(2.85, 0.28, 1.95), sandstoneMat);
+      poolCoping.position.set(-width * 0.28, 0.14, frontZ - 1.05);
+      poolCoping.receiveShadow = true;
+      porchGroup.add(poolCoping);
+
+      const poolWater = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.08, 1.48), poolWaterMat);
+      poolWater.position.set(-width * 0.28, 0.27, frontZ - 1.05);
+      porchGroup.add(poolWater);
+
+      // Coastal stucco planter boxes with tropical greenery flanking the steps
+      for (const px of [width * 0.38, -width * 0.06]) {
+        const planter = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.48, 0.56), crispWhiteMat);
+        planter.position.set(px, 0.36, frontZ - 1.72);
+        planter.castShadow = true;
+        porchGroup.add(planter);
+
+        const bush = new THREE.Mesh(new THREE.DodecahedronGeometry(0.32, 0), planterBushMat);
+        bush.position.set(px, 0.72, frontZ - 1.72);
+        bush.scale.set(1.25, 0.78, 0.9);
+        bush.castShadow = true;
+        porchGroup.add(bush);
+      }
+
+      mergeStaticChildren(porchGroup, {
+        castShadow: true,
+        receiveShadow: true,
+        skip: (o) => !o.visible,
+      });
+      root.add(porchGroup);
+    } else {
+      // --- Classic Sunnyvale Pitched-Roof Suburban Bungalow ---
+      const mainBox = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), wallMat);
+      mainBox.position.y = height / 2;
+      mainBox.castShadow = true;
+      mainBox.receiveShadow = true;
+      wallsGroup.add(mainBox);
+
+      const plinth = new THREE.Mesh(
+        new THREE.BoxGeometry(width + 0.24, 0.38, depth + 0.24),
+        flatMat(0x8d99ae, 0.86)
+      );
+      plinth.position.y = 0.19;
+      plinth.receiveShadow = true;
+      wallsGroup.add(plinth);
+
+      const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(1.36, 2.38, 0.16), trimMat);
+      doorFrame.position.set(-0.6, 1.45, frontZ - 0.04);
+      wallsGroup.add(doorFrame);
+
+      const door = new THREE.Mesh(new THREE.BoxGeometry(1.12, 2.18, 0.18), accentMat);
+      door.position.set(-0.6, 1.4, frontZ - 0.08);
+      wallsGroup.add(door);
+
+      const garageDoor = new THREE.Mesh(new THREE.BoxGeometry(3.0, 2.4, 0.18), trimMat);
+      garageDoor.position.set(width / 2 - 2.1, 1.38, frontZ - 0.06);
+      wallsGroup.add(garageDoor);
+
+      const windowPaneDefs: Array<{ x: number; y: number; z: number; rotY: number }> = [];
+      const addWindow = (wx: number, wy: number, wz: number, rotY = 0) => {
+        const frame = new THREE.Mesh(new THREE.BoxGeometry(1.65, 1.35, 0.16), trimMat);
+        frame.position.set(wx, wy, wz);
+        frame.rotation.y = rotY;
+        wallsGroup.add(frame);
+        windowPaneDefs.push({ x: wx, y: wy, z: wz, rotY });
+      };
+
+      addWindow(-width / 2 + 1.8, 2.45, frontZ - 0.04);
+      addWindow(-width / 2 - 0.04, 2.45, -1.2, Math.PI / 2);
+      addWindow(-width / 2 - 0.04, 2.45, 1.8, Math.PI / 2);
+      addWindow(width / 2 + 0.04, 2.45, 1.4, Math.PI / 2);
+
+      // Single merged window-pane mesh per house sharing houseWindowMat for cozy sunset/night glow
+      windowMesh = new THREE.Mesh(
+        buildMergedWindowPanesGeometry(windowPaneDefs),
+        this.houseWindowMat
+      );
+      windowMesh.userData.isHouseWindow = true;
+      windowMesh.castShadow = false;
+      windowMesh.receiveShadow = false;
+      wallsGroup.add(windowMesh);
+
+      // Damage crack panels (hidden until Hit 1 / Hit 2)
+      const crackMat = flatMat(0x2a2726, 0.95);
+      const crackDefs: [number, number, number, number, number, number][] = [
+        [-width * 0.22, height * 0.56, frontZ - 0.1, 0, 0, 0.42],
+        [width * 0.14, height * 0.62, frontZ - 0.1, 0, 0, -0.55],
+        [-width / 2 - 0.1, height * 0.52, 0.2, 0, Math.PI / 2, 0.35],
+        [width / 2 + 0.1, height * 0.52, -0.5, 0, Math.PI / 2, -0.4],
+      ];
+      for (const [cx, cy, cz, rx, ry, rz] of crackDefs) {
+        const crack = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.1, 0.06), crackMat);
+        crack.position.set(cx, cy, cz);
+        crack.rotation.set(rx, ry, rz);
+        crack.visible = false;
+        wallsGroup.add(crack);
+        crackMeshes.push(crack);
+      }
+
+      mergeStaticChildren(wallsGroup, {
+        receiveShadow: true,
+        skip: (o) => !o.visible || Boolean(o.userData.isHouseWindow),
+      });
+      root.add(wallsGroup);
+
+      if (hasGable) {
+        const roofH = 2.6;
+        const roofShape = new THREE.Shape();
+        roofShape.moveTo(-width / 2 - 0.55, 0);
+        roofShape.lineTo(width / 2 + 0.55, 0);
+        roofShape.lineTo(0, roofH);
+        roofShape.closePath();
+
+        const roofGeo = new THREE.ExtrudeGeometry(roofShape, {
+          depth: depth + 1.0,
+          bevelEnabled: false,
+        });
+        roofGeo.translate(0, 0, -(depth + 1.0) / 2);
+        const roof = new THREE.Mesh(roofGeo, roofMat);
+        roof.castShadow = true;
+        roof.receiveShadow = true;
+        roofGroup.add(roof);
+      } else {
+        const pyramidR = Math.max(width, depth) * 0.78;
+        const roof = new THREE.Mesh(new THREE.ConeGeometry(pyramidR, 2.7, 4), roofMat);
+        roof.rotation.y = Math.PI / 4;
+        roof.scale.set(width / (pyramidR * 1.32), 1, depth / (pyramidR * 1.32));
+        roof.position.y = 1.35;
+        roof.castShadow = true;
+        roof.receiveShadow = true;
+        roofGroup.add(roof);
+      }
+
+      if (hasSolar) {
+        const solarMat = flatMat(0x1d3557, 0.35, 0.45);
+        const panel = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.12, 1.5), solarMat);
+        panel.position.set(-width * 0.18, 1.45, -depth * 0.18);
+        panel.rotation.x = -0.35;
+        roofGroup.add(panel);
+      }
+
+      mergeStaticChildren(roofGroup, {
+        receiveShadow: true,
+        skip: (o) => !o.visible,
+      });
+      root.add(roofGroup);
+
+      // Chimney
+      chimneyMesh = new THREE.Mesh(new THREE.BoxGeometry(0.95, 2.4, 0.95), brickMat);
+      chimneyMesh.position.set(width * 0.28, height + 1.5, depth * 0.15);
+      chimneyMesh.castShadow = true;
+      root.add(chimneyMesh);
+
+      // Front Porch subgroup
+      const porchFloor = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.32, 1.6), trimMat);
+      porchFloor.position.set(-0.6, 0.16, frontZ - 0.8);
+      porchFloor.receiveShadow = true;
+      porchGroup.add(porchFloor);
+
+      const porchRoof = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.18, 1.8), roofMat);
+      porchRoof.position.set(-0.6, 2.85, frontZ - 0.85);
+      porchRoof.castShadow = true;
+      porchGroup.add(porchRoof);
+
+      for (const px of [-2.05, 0.85]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.55, 0.16), trimMat);
+        post.position.set(px, 1.52, frontZ - 1.5);
+        post.castShadow = true;
+        porchGroup.add(post);
+      }
+      mergeStaticChildren(porchGroup, {
+        castShadow: true,
+        receiveShadow: true,
+        skip: (o) => !o.visible,
+      });
+      root.add(porchGroup);
     }
-    mergeStaticChildren(porchGroup, {
-      castShadow: true,
-      receiveShadow: true,
-      skip: (o) => !o.visible,
-    });
-    root.add(porchGroup);
 
     // Compact living-room interior (hidden until Hit 2 or Collapse / Doc-Ock roof rip!)
     const interiorGroup = this.buildHouseInteriorGroup(width, depth, houseIndex);
@@ -1039,7 +1519,7 @@ export class DestructiblesManager {
     const grabbableEntity: GrabbableEntity = {
       id: `house_chunk_${houseIndex}`,
       kind: 'house_chunk',
-      label: 'Suburban House',
+      label: this.isBayside ? 'Coastal Villa' : 'Suburban House',
       body: proxyBody,
       mesh: chunkMesh,
       mass: 850,
@@ -1378,53 +1858,77 @@ export class DestructiblesManager {
     trimBand.position.y = upperWallH * 0.28;
     chunk.add(trimBand);
 
-    // Full colorful roof cap (gable or pyramid)
+    // Full colorful roof cap (coastal flat terrace or suburban gable/pyramid)
     const roofBaseY = upperWallH * 0.32;
-    if (hasGable) {
-      const roofH = 2.5 * scale;
-      const roofShape = new THREE.Shape();
-      roofShape.moveTo(-w / 2 - 0.32, 0);
-      roofShape.lineTo(w / 2 + 0.32, 0);
-      roofShape.lineTo(0, roofH);
-      roofShape.closePath();
+    if (this.isBayside) {
+      const cedarMat = flatMat(0xb07d50, 0.82, 0.05);
+      const terraceSlab = new THREE.Mesh(new THREE.BoxGeometry(w + 0.22, 0.18, d + 0.22), trimMat);
+      terraceSlab.position.y = roofBaseY + 0.09;
+      chunk.add(terraceSlab);
 
-      const roofGeo = new THREE.ExtrudeGeometry(roofShape, {
-        depth: d + 0.55,
-        bevelEnabled: false,
-      });
-      roofGeo.translate(0, roofBaseY, -(d + 0.55) / 2);
-      chunk.add(new THREE.Mesh(roofGeo, roofMat));
-    } else {
-      const pyramidR = Math.max(w, d) * 0.78;
-      const roof = new THREE.Mesh(
-        new THREE.ConeGeometry(pyramidR, 2.6 * scale, 4),
+      const parapet = new THREE.Mesh(new THREE.BoxGeometry(w + 0.24, 0.34, d + 0.24), trimMat);
+      parapet.position.y = roofBaseY + 0.32;
+      chunk.add(parapet);
+
+      for (let b = -2; b <= 2; b++) {
+        const beam = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.09, d * 0.72), cedarMat);
+        beam.position.set(b * (w * 0.16), roofBaseY + 0.82, 0);
+        chunk.add(beam);
+      }
+
+      const coastalVent = new THREE.Mesh(
+        new THREE.BoxGeometry(0.8 * scale, 1.15 * scale, 0.8 * scale),
         roofMat
       );
-      roof.rotation.y = Math.PI / 4;
-      roof.scale.set(w / (pyramidR * 1.32), 1, d / (pyramidR * 1.32));
-      roof.position.y = roofBaseY + 1.3 * scale;
-      chunk.add(roof);
-    }
+      coastalVent.position.set(w * 0.28, roofBaseY + 0.75 * scale, d * 0.18);
+      chunk.add(coastalVent);
+    } else {
+      if (hasGable) {
+        const roofH = 2.5 * scale;
+        const roofShape = new THREE.Shape();
+        roofShape.moveTo(-w / 2 - 0.32, 0);
+        roofShape.lineTo(w / 2 + 0.32, 0);
+        roofShape.lineTo(0, roofH);
+        roofShape.closePath();
 
-    if (hasSolar) {
-      const solarMat = flatMat(0x1d3557, 0.45, 0.3);
-      const panel = new THREE.Mesh(
-        new THREE.BoxGeometry(2.6 * scale, 0.1, 1.4 * scale),
-        solarMat
+        const roofGeo = new THREE.ExtrudeGeometry(roofShape, {
+          depth: d + 0.55,
+          bevelEnabled: false,
+        });
+        roofGeo.translate(0, roofBaseY, -(d + 0.55) / 2);
+        chunk.add(new THREE.Mesh(roofGeo, roofMat));
+      } else {
+        const pyramidR = Math.max(w, d) * 0.78;
+        const roof = new THREE.Mesh(
+          new THREE.ConeGeometry(pyramidR, 2.6 * scale, 4),
+          roofMat
+        );
+        roof.rotation.y = Math.PI / 4;
+        roof.scale.set(w / (pyramidR * 1.32), 1, d / (pyramidR * 1.32));
+        roof.position.y = roofBaseY + 1.3 * scale;
+        chunk.add(roof);
+      }
+
+      if (hasSolar) {
+        const solarMat = flatMat(0x1d3557, 0.45, 0.3);
+        const panel = new THREE.Mesh(
+          new THREE.BoxGeometry(2.6 * scale, 0.1, 1.4 * scale),
+          solarMat
+        );
+        panel.position.set(-w * 0.18, roofBaseY + 1.35 * scale, -d * 0.18);
+        panel.rotation.x = -0.35;
+        chunk.add(panel);
+      }
+
+      // Brick chimney still clinging to the torn-off roof!
+      const chimney = new THREE.Mesh(
+        new THREE.BoxGeometry(0.9 * scale, 2.1 * scale, 0.9 * scale),
+        brickMat
       );
-      panel.position.set(-w * 0.18, roofBaseY + 1.35 * scale, -d * 0.18);
-      panel.rotation.x = -0.35;
-      chunk.add(panel);
+      chimney.position.set(w * 0.28, roofBaseY + 1.3 * scale, d * 0.15);
+      chimney.rotation.z = 0.14;
+      chunk.add(chimney);
     }
-
-    // Brick chimney still clinging to the torn-off roof!
-    const chimney = new THREE.Mesh(
-      new THREE.BoxGeometry(0.9 * scale, 2.1 * scale, 0.9 * scale),
-      brickMat
-    );
-    chimney.position.set(w * 0.28, roofBaseY + 1.3 * scale, d * 0.15);
-    chimney.rotation.z = 0.14;
-    chunk.add(chimney);
 
     mergeStaticChildren(chunk, { castShadow: true, receiveShadow: true });
     return chunk;
@@ -1481,249 +1985,447 @@ export class DestructiblesManager {
     const causedByPlayer = otherGroup === COLLISION_GROUPS.TRUCK;
 
     if (record.kind === 'fence') {
-      if (record.destroyed) return;
-      record.destroyed = true;
-      this.destroyedCount++;
-
-      this.world.removeBody(record.body);
-      record.mesh.visible = false;
-
-      const pos = new THREE.Vector3(record.spawn.x, 0.55, record.spawn.z);
-      const tangentX = Math.cos(record.spawn.yaw);
-      const tangentZ = -Math.sin(record.spawn.yaw);
-      const length = record.spawn.width ?? 6.8;
-
-      // Shatter into 4 flying white wooden plank debris chunks
-      for (let i = 0; i < 4; i++) {
-        const offset = ((i + 0.5) / 4 - 0.5) * length * 0.85;
-        const cPos = new THREE.Vector3(
-          pos.x + tangentX * offset,
-          0.55 + Math.random() * 0.35,
-          pos.z + tangentZ * offset
-        );
-        const speedBoost = Math.min(11, Math.max(4.5, impactSpeed * 0.72));
-        const cVel = new THREE.Vector3(
-          impactDir.x * speedBoost + (Math.random() - 0.5) * 4.2,
-          3.4 + Math.random() * 3.2,
-          impactDir.z * speedBoost + (Math.random() - 0.5) * 4.2
-        );
-        this.spawnDebrisChunk(cPos, cVel, 0xfaf8f5, 1.15, 0.6, 0.7);
-      }
-
-      // Wood splinters
-      this.spawnParticles(pos, 7, 0xf3e8d2, 5.2, 4.2, 0.75, 1.1);
-
-      const intensity = THREE.MathUtils.clamp(impactSpeed / 12, 0.35, 1.0);
-      this.callbacks.onCrashImpact?.('wood', intensity);
-      this.callbacks.onDestroyed?.('fence', pos, record.spawn.houseIndex, causedByPlayer);
+      this.breakFence(record, impactSpeed, impactDir, causedByPlayer);
       return;
     }
 
     if (record.kind === 'lamp') {
-      if (record.destroyed) return;
-      record.destroyed = true;
-      this.destroyedCount++;
-
-      this.world.removeBody(record.staticBody);
-
-      // Preserve some follow-through momentum if truck just snapped the pole
-      this.applyBreakFollowThrough(otherBody, impactDir, impactSpeed, 0.72);
-
-      // Dim lantern, kill light cone & bend stump slightly
-      record.bulbMesh.material = this.deadLampBulbMat;
-      record.coneMesh.visible = false;
-      record.stumpMesh.rotation.z = 0.28;
-
-      // Detach upper poleGroup into scene root so its transform syncs directly to dynamicBody
-      record.root.updateMatrixWorld(true);
-      const worldPos = new THREE.Vector3();
-      const worldQuat = new THREE.Quaternion();
-      record.poleGroup.getWorldPosition(worldPos);
-      record.poleGroup.getWorldQuaternion(worldQuat);
-      this.scene.attach(record.poleGroup);
-      record.poleGroup.position.copy(worldPos);
-      record.poleGroup.quaternion.copy(worldQuat);
-
-      const dynBody = new CANNON.Body({
-        mass: 26,
-        material: this.propMaterial,
-        shape: new CANNON.Box(new CANNON.Vec3(0.18, 2.55, 0.18)),
-        position: new CANNON.Vec3(worldPos.x, worldPos.y, worldPos.z),
-        linearDamping: 0.2,
-        angularDamping: 0.24,
-        allowSleep: true,
-        sleepSpeedLimit: 0.22,
-        sleepTimeLimit: 0.8,
-        collisionFilterGroup: COLLISION_GROUPS.PROP,
-        collisionFilterMask: GRABBABLE_LAMP_MASK,
-      });
-      dynBody.quaternion.set(worldQuat.x, worldQuat.y, worldQuat.z, worldQuat.w);
-
-      const launchSpd = Math.min(13, Math.max(5.5, impactSpeed * 0.85));
-      dynBody.velocity.set(
-        impactDir.x * launchSpd,
-        3.0 + Math.min(3.0, impactSpeed * 0.2),
-        impactDir.z * launchSpd
-      );
-      // Realistic topple torque around perpendicular horizontal axis
-      dynBody.angularVelocity.set(
-        impactDir.z * 3.8 + (Math.random() - 0.5) * 1.5,
-        (Math.random() - 0.5) * 2.5,
-        -impactDir.x * 3.8 + (Math.random() - 0.5) * 1.5
-      );
-      this.world.addBody(dynBody);
-      record.dynamicBody = dynBody;
-
-      // Register snapped lamp as a grabbable chaos prop!
-      const lampEntity: GrabbableEntity = {
-        id: `snapped_lamp_${this.nextLampEntityId++}`,
-        kind: 'debris',
-        label: 'Snapped Streetlamp',
-        body: dynBody,
-        mesh: record.poleGroup,
-        mass: 26,
-        hopperFillValue: 12,
-        cashValue: 0,
-        menaceValue: 16,
-        isBin: false,
-        isEmptied: false,
-        isTipped: true,
-        isInHopper: false,
-        isGrabbed: false,
-        homeHouseIndex: -1,
-        grabOffsetY: 0,
-        onGrabStart: () => {
-          lampEntity.isGrabbed = true;
-          dynBody.wakeUp();
-        },
-        onGrabEnd: () => {
-          lampEntity.isGrabbed = false;
-          dynBody.wakeUp();
-        },
-        onHoppered: () => {
-          lampEntity.isInHopper = true;
-        },
-      };
-      this.grabbableDebris.push(lampEntity);
-
-      // Bright electric spark burst at the snap point!
-      const snapPos = new THREE.Vector3(record.spawn.x, 0.75, record.spawn.z);
-      this.spawnParticles(snapPos, 12, 0xffea70, 7.5, 5.2, 0.6, 0.85, -16, 0xffaa00);
-
-      const intensity = THREE.MathUtils.clamp(impactSpeed / 12, 0.45, 1.0);
-      this.callbacks.onCrashImpact?.('metal', intensity);
-      this.callbacks.onDestroyed?.('lamp', snapPos, undefined, causedByPlayer);
+      this.breakLamp(record, impactSpeed, impactDir, otherBody, causedByPlayer);
       return;
     }
 
     if (record.kind === 'tree') {
-      if (record.destroyed) return;
-      record.destroyed = true;
-      this.destroyedCount++;
-
-      this.world.removeBody(record.staticBody);
-      this.applyBreakFollowThrough(otherBody, impactDir, impactSpeed, 0.55);
-
-      const pos = record.upperGroup.position.clone();
-      const quat = record.upperGroup.quaternion.clone();
-
-      const dynBody = new CANNON.Body({
-        mass: 52,
-        material: this.propMaterial,
-        shape: new CANNON.Box(
-          new CANNON.Vec3(0.65 * record.scale, 1.9 * record.scale, 0.65 * record.scale)
-        ),
-        position: new CANNON.Vec3(pos.x, pos.y + 0.15, pos.z),
-        linearDamping: 0.25,
-        angularDamping: 0.3,
-        allowSleep: true,
-        sleepSpeedLimit: 0.25,
-        sleepTimeLimit: 0.75,
-        collisionFilterGroup: COLLISION_GROUPS.DEBRIS,
-        collisionFilterMask: DEBRIS_COLLISION_MASK,
-      });
-      dynBody.quaternion.set(quat.x, quat.y, quat.z, quat.w);
-
-      const launchSpd = Math.min(11, Math.max(4.5, impactSpeed * 0.65));
-      dynBody.velocity.set(
-        impactDir.x * launchSpd,
-        2.6 + Math.min(2.4, impactSpeed * 0.16),
-        impactDir.z * launchSpd
-      );
-      dynBody.angularVelocity.set(
-        impactDir.z * 2.9 + (Math.random() - 0.5) * 1.2,
-        (Math.random() - 0.5) * 2.0,
-        -impactDir.x * 2.9 + (Math.random() - 0.5) * 1.2
-      );
-      this.world.addBody(dynBody);
-      record.dynamicBody = dynBody;
-
-      // Enforce cap on active fallen tree bodies
-      this.activeFallenTrees.push(record);
-      if (this.activeFallenTrees.length > MAX_ACTIVE_FALLEN_TREES) {
-        const oldest = this.activeFallenTrees.shift();
-        if (oldest?.dynamicBody) {
-          oldest.dynamicBody.sleep();
-        }
-      }
-
-      // Burst 8 colorful foliage leaf chunks + 2 wood splinter chunks
-      const canopyOrigin = new THREE.Vector3(record.spawn.x, 3.1, record.spawn.z);
-      this.spawnParticles(canopyOrigin, 8, record.canopyColor, 6.2, 5.4, 1.35, 1.8, -8.5);
-      const stumpPos = new THREE.Vector3(record.spawn.x, 0.7, record.spawn.z);
-      this.spawnParticles(stumpPos, 5, 0x9c6644, 4.5, 3.8, 0.8, 1.0, -14);
-
-      const intensity = THREE.MathUtils.clamp(impactSpeed / 13, 0.5, 1.0);
-      this.callbacks.onCrashImpact?.('wood', intensity);
-      this.callbacks.onDestroyed?.('tree', stumpPos, record.spawn.houseIndex, causedByPlayer);
+      this.breakTree(record, impactSpeed, impactDir, otherBody, causedByPlayer);
       return;
     }
 
     if (record.kind === 'house') {
-      if (record.destroyed || record.hitCooldown > 0) return;
       // Only player truck, Doc-Ock grab, or heavy prop/BBQ blast can damage houses (never police/AI cars!)
       if (otherGroup === COLLISION_GROUPS.VEHICLE) return;
+      this.damageHouse(record, impactDir, causedByPlayer);
+    }
+  }
 
-      record.hp = Math.max(0, record.hp - 1);
-      record.hitCooldown = 0.7;
-      record.shakeTimer = 0.48;
-      record.shakeIntensity = record.hp === 0 ? 0.42 : 0.24;
+  private breakFence(
+    record: FenceRecord,
+    impactSpeed: number,
+    impactDir: THREE.Vector3,
+    causedByPlayer: boolean
+  ): void {
+    if (record.destroyed) return;
+    record.destroyed = true;
+    this.destroyedCount++;
 
-      const housePos = new THREE.Vector3(record.spawn.x, 2.2, record.spawn.z);
+    this.world.removeBody(record.body);
+    record.mesh.visible = false;
 
-      if (record.hp === 2) {
-        // Hit 1: cracks appear, chimney & porch tilt slightly, brick debris + dust
-        record.chimneyMesh.rotation.z = 0.24;
-        record.porchGroup.rotation.z = -0.07;
-        record.porchGroup.position.y = -0.08;
-        record.crackMeshes[0].visible = true;
-        record.crackMeshes[2].visible = true;
+    const pos = new THREE.Vector3(record.spawn.x, 0.55, record.spawn.z);
+    const tangentX = Math.cos(record.spawn.yaw);
+    const tangentZ = -Math.sin(record.spawn.yaw);
+    const length = record.spawn.width ?? 6.8;
 
-        this.spawnHouseDebris(record, impactDir, 4, 12);
-        this.callbacks.onCrashImpact?.('house', 0.78);
-        this.callbacks.onHouseDamaged?.(record.houseIndex, housePos, false, causedByPlayer);
-      } else if (record.hp === 1) {
-        // Hit 2: heavy damage, roof & walls crack open to reveal the living room interior!
-        record.chimneyMesh.rotation.z = 0.52;
-        record.chimneyMesh.rotation.x = 0.18;
-        record.porchGroup.rotation.z = -0.18;
-        record.porchGroup.position.y = -0.22;
-        record.roofGroup.position.x = 1.85;
-        record.roofGroup.position.z = 1.25;
-        record.roofGroup.rotation.z = 0.22;
-        record.roofGroup.rotation.x = 0.08;
-        record.wallsGroup.scale.set(0.96, 0.7, 0.58);
-        record.wallsGroup.position.z = record.depth * 0.22;
-        record.wallsGroup.rotation.z = -0.04;
-        for (const c of record.crackMeshes) c.visible = true;
+    // Shatter into 4 flying wooden plank debris chunks
+    for (let i = 0; i < 4; i++) {
+      const offset = ((i + 0.5) / 4 - 0.5) * length * 0.85;
+      const cPos = new THREE.Vector3(
+        pos.x + tangentX * offset,
+        0.55 + Math.random() * 0.35,
+        pos.z + tangentZ * offset
+      );
+      const speedBoost = Math.min(11, Math.max(4.5, impactSpeed * 0.72));
+      const cVel = new THREE.Vector3(
+        impactDir.x * speedBoost + (Math.random() - 0.5) * 4.2,
+        3.4 + Math.random() * 3.2,
+        impactDir.z * speedBoost + (Math.random() - 0.5) * 4.2
+      );
+      const plankColor = this.isBayside && i === 3 ? 0x4ecdc4 : 0xf7f4eb;
+      this.spawnDebrisChunk(cPos, cVel, plankColor, 1.15, 0.6, 0.7);
+    }
 
-        this.revealHouseInterior(record);
-        this.spawnHouseDebris(record, impactDir, 6, 15);
-        this.callbacks.onCrashImpact?.('house', 0.9);
-        this.callbacks.onHouseDamaged?.(record.houseIndex, housePos, false, causedByPlayer);
-      } else {
-        // Hit 3: CARTOON STRUCTURAL COLLAPSE!
-        this.collapseHouse(record, impactDir, false, causedByPlayer);
+    // Wood splinters
+    this.spawnParticles(pos, 7, 0xf3e8d2, 5.2, 4.2, 0.75, 1.1);
+
+    const intensity = THREE.MathUtils.clamp(impactSpeed / 12, 0.35, 1.0);
+    this.callbacks.onCrashImpact?.('wood', intensity);
+    this.callbacks.onDestroyed?.('fence', pos, record.spawn.houseIndex, causedByPlayer);
+  }
+
+  private breakLamp(
+    record: LampRecord,
+    impactSpeed: number,
+    impactDir: THREE.Vector3,
+    otherBody: CANNON.Body | null,
+    causedByPlayer: boolean
+  ): void {
+    if (record.destroyed) return;
+    record.destroyed = true;
+    this.destroyedCount++;
+
+    this.world.removeBody(record.staticBody);
+
+    // Preserve some follow-through momentum if truck just snapped the pole
+    if (otherBody) {
+      this.applyBreakFollowThrough(otherBody, impactDir, impactSpeed, 0.72);
+    }
+
+    // Dim lantern, kill light cone & bend stump slightly
+    record.bulbMesh.material = this.deadLampBulbMat;
+    record.coneMesh.visible = false;
+    record.stumpMesh.rotation.z = 0.28;
+
+    // Detach upper poleGroup into scene root so its transform syncs directly to dynamicBody
+    record.root.updateMatrixWorld(true);
+    const worldPos = new THREE.Vector3();
+    const worldQuat = new THREE.Quaternion();
+    record.poleGroup.getWorldPosition(worldPos);
+    record.poleGroup.getWorldQuaternion(worldQuat);
+    this.scene.attach(record.poleGroup);
+    record.poleGroup.position.copy(worldPos);
+    record.poleGroup.quaternion.copy(worldQuat);
+
+    const dynBody = new CANNON.Body({
+      mass: 26,
+      material: this.propMaterial,
+      shape: new CANNON.Box(new CANNON.Vec3(0.18, 2.55, 0.18)),
+      position: new CANNON.Vec3(worldPos.x, worldPos.y, worldPos.z),
+      linearDamping: 0.2,
+      angularDamping: 0.24,
+      allowSleep: true,
+      sleepSpeedLimit: 0.22,
+      sleepTimeLimit: 0.8,
+      collisionFilterGroup: COLLISION_GROUPS.PROP,
+      collisionFilterMask: GRABBABLE_LAMP_MASK,
+    });
+    dynBody.quaternion.set(worldQuat.x, worldQuat.y, worldQuat.z, worldQuat.w);
+
+    const launchSpd = Math.min(13, Math.max(5.5, impactSpeed * 0.85));
+    dynBody.velocity.set(
+      impactDir.x * launchSpd,
+      3.0 + Math.min(3.0, impactSpeed * 0.2),
+      impactDir.z * launchSpd
+    );
+    // Realistic topple torque around perpendicular horizontal axis
+    dynBody.angularVelocity.set(
+      impactDir.z * 3.8 + (Math.random() - 0.5) * 1.5,
+      (Math.random() - 0.5) * 2.5,
+      -impactDir.x * 3.8 + (Math.random() - 0.5) * 1.5
+    );
+    this.world.addBody(dynBody);
+    record.dynamicBody = dynBody;
+
+    // Register snapped lamp as a grabbable chaos prop!
+    const lampEntity: GrabbableEntity = {
+      id: `snapped_lamp_${this.nextLampEntityId++}`,
+      kind: 'debris',
+      label: 'Snapped Streetlamp',
+      body: dynBody,
+      mesh: record.poleGroup,
+      mass: 26,
+      hopperFillValue: 12,
+      cashValue: 0,
+      menaceValue: 16,
+      isBin: false,
+      isEmptied: false,
+      isTipped: true,
+      isInHopper: false,
+      isGrabbed: false,
+      homeHouseIndex: -1,
+      grabOffsetY: 0,
+      onGrabStart: () => {
+        lampEntity.isGrabbed = true;
+        dynBody.wakeUp();
+      },
+      onGrabEnd: () => {
+        lampEntity.isGrabbed = false;
+        dynBody.wakeUp();
+      },
+      onHoppered: () => {
+        lampEntity.isInHopper = true;
+      },
+    };
+    this.grabbableDebris.push(lampEntity);
+
+    // Bright electric spark burst at the snap point!
+    const snapPos = new THREE.Vector3(record.spawn.x, 0.75, record.spawn.z);
+    this.spawnParticles(snapPos, 12, 0xffea70, 7.5, 5.2, 0.6, 0.85, -16, 0xffaa00);
+
+    const intensity = THREE.MathUtils.clamp(impactSpeed / 12, 0.45, 1.0);
+    this.callbacks.onCrashImpact?.('metal', intensity);
+    this.callbacks.onDestroyed?.('lamp', snapPos, undefined, causedByPlayer);
+  }
+
+  private breakTree(
+    record: TreeRecord,
+    impactSpeed: number,
+    impactDir: THREE.Vector3,
+    otherBody: CANNON.Body | null,
+    causedByPlayer: boolean
+  ): void {
+    if (record.destroyed) return;
+    record.destroyed = true;
+    this.destroyedCount++;
+
+    this.world.removeBody(record.staticBody);
+    if (otherBody) {
+      this.applyBreakFollowThrough(otherBody, impactDir, impactSpeed, 0.55);
+    }
+
+    const pos = record.upperGroup.position.clone();
+    const quat = record.upperGroup.quaternion.clone();
+
+    const dynBody = new CANNON.Body({
+      mass: 52,
+      material: this.propMaterial,
+      shape: new CANNON.Box(
+        new CANNON.Vec3(0.65 * record.scale, 1.9 * record.scale, 0.65 * record.scale)
+      ),
+      position: new CANNON.Vec3(pos.x, pos.y + 0.15, pos.z),
+      linearDamping: 0.25,
+      angularDamping: 0.3,
+      allowSleep: true,
+      sleepSpeedLimit: 0.25,
+      sleepTimeLimit: 0.75,
+      collisionFilterGroup: COLLISION_GROUPS.DEBRIS,
+      collisionFilterMask: DEBRIS_COLLISION_MASK,
+    });
+    dynBody.quaternion.set(quat.x, quat.y, quat.z, quat.w);
+
+    const launchSpd = Math.min(11, Math.max(4.5, impactSpeed * 0.65));
+    dynBody.velocity.set(
+      impactDir.x * launchSpd,
+      2.6 + Math.min(2.4, impactSpeed * 0.16),
+      impactDir.z * launchSpd
+    );
+    dynBody.angularVelocity.set(
+      impactDir.z * 2.9 + (Math.random() - 0.5) * 1.2,
+      (Math.random() - 0.5) * 2.0,
+      -impactDir.x * 2.9 + (Math.random() - 0.5) * 1.2
+    );
+    this.world.addBody(dynBody);
+    record.dynamicBody = dynBody;
+
+    // Register fallen tree as a grabbable debris entity so black holes pull & absorb it too!
+    const treeEntity: GrabbableEntity = {
+      id: `fallen_tree_${this.nextTreeEntityId++}`,
+      kind: 'debris',
+      label: record.spawn.treeVariant === 'palm' ? 'Fallen Palm Tree' : 'Fallen Tree',
+      body: dynBody,
+      mesh: record.upperGroup,
+      mass: 52,
+      hopperFillValue: 16,
+      cashValue: 0,
+      menaceValue: 14,
+      isBin: false,
+      isEmptied: false,
+      isTipped: true,
+      isInHopper: false,
+      isGrabbed: false,
+      homeHouseIndex: record.spawn.houseIndex ?? -1,
+      grabOffsetY: 0,
+      onGrabStart: () => {
+        treeEntity.isGrabbed = true;
+        dynBody.wakeUp();
+      },
+      onGrabEnd: () => {
+        treeEntity.isGrabbed = false;
+        dynBody.wakeUp();
+      },
+      onHoppered: () => {
+        treeEntity.isInHopper = true;
+      },
+    };
+    this.grabbableDebris.push(treeEntity);
+
+    // Enforce cap on active fallen tree bodies
+    this.activeFallenTrees.push(record);
+    if (this.activeFallenTrees.length > MAX_ACTIVE_FALLEN_TREES) {
+      const oldest = this.activeFallenTrees.shift();
+      if (oldest?.dynamicBody) {
+        oldest.dynamicBody.sleep();
+      }
+    }
+
+    // Burst 8 colorful foliage leaf chunks + 5 wood splinter chunks
+    const canopyOrigin = new THREE.Vector3(record.spawn.x, 3.1, record.spawn.z);
+    this.spawnParticles(canopyOrigin, 8, record.canopyColor, 6.2, 5.4, 1.35, 1.8, -8.5);
+    const stumpPos = new THREE.Vector3(record.spawn.x, 0.7, record.spawn.z);
+    this.spawnParticles(stumpPos, 5, 0x9c6644, 4.5, 3.8, 0.8, 1.0, -14);
+
+    const intensity = THREE.MathUtils.clamp(impactSpeed / 13, 0.5, 1.0);
+    this.callbacks.onCrashImpact?.('wood', intensity);
+    this.callbacks.onDestroyed?.('tree', stumpPos, record.spawn.houseIndex, causedByPlayer);
+  }
+
+  private damageHouse(
+    record: HouseRecord,
+    impactDir: THREE.Vector3,
+    causedByPlayer: boolean
+  ): void {
+    if (record.destroyed || record.hitCooldown > 0) return;
+
+    record.hp = Math.max(0, record.hp - 1);
+    record.hitCooldown = 0.7;
+    record.shakeTimer = 0.48;
+    record.shakeIntensity = record.hp === 0 ? 0.42 : 0.24;
+
+    const housePos = new THREE.Vector3(record.spawn.x, 2.2, record.spawn.z);
+
+    if (record.hp === 2) {
+      // Hit 1: cracks appear, chimney & porch tilt slightly, brick debris + dust
+      record.chimneyMesh.rotation.z = 0.24;
+      record.porchGroup.rotation.z = -0.07;
+      record.porchGroup.position.y = -0.08;
+      record.crackMeshes[0].visible = true;
+      record.crackMeshes[2].visible = true;
+
+      this.spawnHouseDebris(record, impactDir, 4, 12);
+      this.callbacks.onCrashImpact?.('house', 0.78);
+      this.callbacks.onHouseDamaged?.(record.houseIndex, housePos, false, causedByPlayer);
+    } else if (record.hp === 1) {
+      // Hit 2: heavy damage, roof & walls crack open to reveal the living room interior!
+      record.chimneyMesh.rotation.z = 0.52;
+      record.chimneyMesh.rotation.x = 0.18;
+      record.porchGroup.rotation.z = -0.18;
+      record.porchGroup.position.y = -0.22;
+      record.roofGroup.position.x = 1.85;
+      record.roofGroup.position.z = 1.25;
+      record.roofGroup.rotation.z = 0.22;
+      record.roofGroup.rotation.x = 0.08;
+      record.wallsGroup.scale.set(0.96, 0.7, 0.58);
+      record.wallsGroup.position.z = record.depth * 0.22;
+      record.wallsGroup.rotation.z = -0.04;
+      for (const c of record.crackMeshes) c.visible = true;
+
+      this.revealHouseInterior(record);
+      this.spawnHouseDebris(record, impactDir, 6, 15);
+      this.callbacks.onCrashImpact?.('house', 0.9);
+      this.callbacks.onHouseDamaged?.(record.houseIndex, housePos, false, causedByPlayer);
+    } else {
+      // Hit 3: CARTOON STRUCTURAL COLLAPSE!
+      this.collapseHouse(record, impactDir, false, causedByPlayer);
+    }
+  }
+
+  public applyBlackHolePull(
+    holes: Array<{ pos: THREE.Vector3; pullRadius: number; absorbRadius: number }>,
+    dt: number
+  ): void {
+    if (holes.length === 0) return;
+    const stepDt = Math.min(dt, 0.05);
+
+    // Continuously suck active flying fence/house debris chunks into the singularity
+    for (let i = 0; i < this.debrisPool.length; i++) {
+      const chunk = this.debrisPool[i];
+      if (!chunk.active) continue;
+
+      for (let h = 0; h < holes.length; h++) {
+        const hole = holes[h];
+        const dx = hole.pos.x - chunk.body.position.x;
+        const dy = hole.pos.y - chunk.body.position.y;
+        const dz = hole.pos.z - chunk.body.position.z;
+        const dist = Math.hypot(dx, dy, dz);
+        if (dist >= hole.pullRadius) continue;
+
+        if (dist <= hole.absorbRadius) {
+          chunk.active = false;
+          chunk.mesh.visible = false;
+          this.world.removeBody(chunk.body);
+          chunk.body.sleep();
+          break;
+        }
+
+        chunk.body.wakeUp();
+        const invDist = 1 / Math.max(dist, 0.01);
+        const rx = dx * invDist;
+        const ry = dy * invDist;
+        const rz = dz * invDist;
+        const horizDist = Math.hypot(dx, dz);
+        const invH = horizDist > 0.01 ? 1 / horizDist : 0;
+        const tx = -dz * invH;
+        const tz = dx * invH;
+        const prox = THREE.MathUtils.clamp(1 - dist / hole.pullRadius, 0, 1);
+
+        const pullVel = 14.0 + prox * 32.0;
+        const swirlVel = 4.5 + prox * 11.0;
+        const liftVel = chunk.body.position.y < hole.pos.y ? 8.0 + prox * 12.0 : 0;
+
+        chunk.body.velocity.x += (rx * pullVel + tx * swirlVel) * stepDt;
+        chunk.body.velocity.y += (ry * pullVel + liftVel) * stepDt;
+        chunk.body.velocity.z += (rz * pullVel + tz * swirlVel) * stepDt;
+
+        if (dist < hole.absorbRadius * 1.9) {
+          const shrink = THREE.MathUtils.clamp(
+            0.2 + ((dist - hole.absorbRadius) / Math.max(0.1, hole.absorbRadius * 0.9)) * 0.8,
+            0.18,
+            1
+          );
+          chunk.mesh.scale.setScalar(shrink);
+        }
+      }
+    }
+
+    // Periodically (~4 times/sec) rip nearby intact fences, lamps, trees, and damage houses
+    this.bhPullTimer -= stepDt;
+    if (this.bhPullTimer > 0) return;
+    this.bhPullTimer = 0.25;
+
+    for (let h = 0; h < holes.length; h++) {
+      const hole = holes[h];
+      const structRadius = hole.pullRadius * 0.62;
+      const structRadiusSq = structRadius * structRadius;
+      const houseRadius = hole.pullRadius * 0.42;
+      const houseRadiusSq = houseRadius * houseRadius;
+
+      // Rip intact fences toward the singularity
+      for (let i = 0; i < this.fences.length; i++) {
+        const f = this.fences[i];
+        if (f.destroyed) continue;
+        const dx = hole.pos.x - f.spawn.x;
+        const dz = hole.pos.z - f.spawn.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq <= structRadiusSq) {
+          const d = Math.max(0.01, Math.sqrt(dSq));
+          this.breakFence(f, 11.5, new THREE.Vector3(dx / d, 0, dz / d), true);
+        }
+      }
+
+      // Snap intact streetlamps toward the singularity
+      for (let i = 0; i < this.lamps.length; i++) {
+        const l = this.lamps[i];
+        if (l.destroyed) continue;
+        const dx = hole.pos.x - l.spawn.x;
+        const dz = hole.pos.z - l.spawn.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq <= structRadiusSq) {
+          const d = Math.max(0.01, Math.sqrt(dSq));
+          this.breakLamp(l, 12.0, new THREE.Vector3(dx / d, 0, dz / d), null, true);
+        }
+      }
+
+      // Uproot intact trees toward the singularity
+      for (let i = 0; i < this.trees.length; i++) {
+        const t = this.trees[i];
+        if (t.destroyed) continue;
+        const dx = hole.pos.x - t.spawn.x;
+        const dz = hole.pos.z - t.spawn.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq <= structRadiusSq) {
+          const d = Math.max(0.01, Math.sqrt(dSq));
+          this.breakTree(t, 12.0, new THREE.Vector3(dx / d, 0, dz / d), null, true);
+        }
+      }
+
+      // Structurally tear apart intact houses within inner destructive radius
+      for (let i = 0; i < this.houses.length; i++) {
+        const house = this.houses[i];
+        if (house.destroyed || house.hitCooldown > 0) continue;
+        const dx = hole.pos.x - house.spawn.x;
+        const dz = hole.pos.z - house.spawn.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq <= houseRadiusSq) {
+          const d = Math.max(0.01, Math.sqrt(dSq));
+          this.damageHouse(house, new THREE.Vector3(dx / d, 0, dz / d), true);
+        }
       }
     }
   }

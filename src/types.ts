@@ -107,6 +107,8 @@ export interface TruckInputState {
   punchPressed: boolean;
   /** Radio Sky-Drop truck while on foot (R / Gamepad B) */
   radioDropPressed: boolean;
+  /** Pause / Return to Main Menu rising edge (Escape / Gamepad Start) */
+  pausePressed: boolean;
   /** Gamepad UI navigation rising edges for modals */
   uiNavX: number; // -1, 0, +1
   uiNavY: number; // -1, 0, +1
@@ -175,6 +177,8 @@ export interface ArmTelemetry {
   isMoving: boolean;
   heldEntity: GrabbableEntity | null;
   targetedEntity: GrabbableEntity | null;
+  leftHeldEntity?: GrabbableEntity | null;
+  leftTargetedEntity?: GrabbableEntity | null;
   hopperFill: number; // 0..100
   /** Permanent compacted waste floor (0..100); compacting cannot reduce hopperFill below this */
   compactedFloor: number;
@@ -241,7 +245,7 @@ export interface DestructibleSpawn {
   height?: number;
   color?: number;
   roofColor?: number;
-  treeVariant?: 'deciduous' | 'pine' | 'jacaranda';
+  treeVariant?: 'deciduous' | 'pine' | 'jacaranda' | 'palm';
 }
 
 export interface ParkedCarSpawn {
@@ -378,7 +382,9 @@ export interface MinimapState {
   roadSegments: RoadSegment[];
   bins: Array<{ x: number; z: number; emptied: boolean }>;
   police: Array<{ x: number; z: number }>;
-  blackHole?: { x: number; z: number } | null;
+  blackHole?: { x: number; z: number; radius?: number } | null;
+  parkedTruckX?: number;
+  parkedTruckZ?: number;
   passengers?: Array<{ x: number; z: number; kind: 'school_child' | 'patient' | 'swimmer' | 'taxi_passenger' }>;
 }
 
@@ -396,7 +402,7 @@ export type UpgradeId =
 export interface UpgradeLevels {
   hopperCapacity: number; // 0..3
   compactorTier: number; // 0..3 (3 = Singularity Black Hole Compactor!)
-  armTier: number; // 0..3 (3 = Doc-Ock tentacle arm!)
+  armTier: number; // 0..4 (3 = Doc-Ock tentacle, 4 = Dual Doc-Ock left+right arms!)
   turboTier: number; // 0..2
   amphibiousUnlocked: number; // 0..1
   mechUnlocked: number; // 0..1
@@ -491,12 +497,19 @@ export interface GameHudState {
   armPhase: ArmPhase;
   targetedLabel: string | null;
   heldLabel: string | null;
+  leftTargetedLabel?: string | null;
+  leftHeldLabel?: string | null;
   inTipZone: boolean;
   inSchoolZone: boolean;
   inHospitalZone: boolean;
   inLifeguardZone: boolean;
   inTaxiZoneLabel: string | null;
   inServoZone: boolean;
+  isPaused: boolean;
+  drivingVehicleLabel: string | null;
+  canHijackVehicleLabel: string | null;
+  isDrivingPoliceCar: boolean;
+  policeSirenOn: boolean;
   isOnFoot: boolean;
   isSwimming: boolean;
   isSubmerged: boolean;

@@ -20,6 +20,7 @@ import { HydraulicArmSystem } from './truck/arm';
 import { HopperContentsManager } from './truck/hopper';
 import { BipedalMechController } from './truck/mech';
 import { OnFootPlayerController } from './player/onfoot';
+import { BorrowedVehicleController } from './player/hijack';
 import { MenuBackdropDiorama } from './player/menuBackdrop';
 import {
   UPGRADE_CATALOG,
@@ -186,7 +187,7 @@ function bootstrap(): void {
   let popupCounter = 0;
   let dropOffCooldown = 0;
   let servoBuyCooldown = 0;
-  let savedFlashTimer = 0;
+  let isPaused = false;
   let announcedNightClosed = false;
   let pollutionToastCooldown = 0;
   let blackHoleAbsorbToastCooldown = 0;
@@ -239,7 +240,7 @@ function bootstrap(): void {
       upgrades: { ...saveData.upgrades },
       unlockedNeighborhoods: [...saveData.unlockedNeighborhoods],
       selectedNeighborhood: saveData.selectedNeighborhood,
-      savedFlash: savedFlashTimer > 0,
+      savedFlash: false,
     };
   }
 
@@ -309,6 +310,19 @@ function bootstrap(): void {
       postFx.setEnabled(!postFx.isEnabled());
       hud.showToast(`Bloom: ${postFx.isEnabled() ? 'ON' : 'OFF'}`, 'info');
     },
+    onTogglePause: () => {
+      if (tipDumpModal || upgradeShopModal) return;
+      isPaused = !isPaused;
+    },
+    onReturnToMainMenu: () => {
+      saveProgress(saveData);
+      try {
+        window.sessionStorage.removeItem('bts_skip_menu_once');
+      } catch {
+        // Ignore storage restrictions
+      }
+      window.location.reload();
+    },
     onTipContinueShift: () => {
       if (atmosphere.isTipClosedForNight()) return;
       tipDumpModal = null;
@@ -338,12 +352,6 @@ function bootstrap(): void {
       if (!saveData.unlockedNeighborhoods.includes(id)) return;
       saveData.selectedNeighborhood = id;
       saveProgress(saveData);
-      refreshShopModal();
-    },
-    onSaveProgress: () => {
-      saveProgress(saveData);
-      savedFlashTimer = 2.2;
-      hud.showToast('💾 Progress saved locally!', 'cash');
       refreshShopModal();
     },
     onResetSave: () => {
@@ -545,6 +553,8 @@ function bootstrap(): void {
       jailbreak.handlePlayerPunch(hitPos, (p) => onFootPlayer.teleportTo(p));
     },
   });
+
+  const borrowedVehicle = new BorrowedVehicleController(scene);
 
   // --- World Managers ---
   const stolenPropIds = new Set<string>();
@@ -1190,6 +1200,7 @@ function bootstrap(): void {
   deduplicateSceneMaterials(scene, dynamicMats);
 
   const combinedGrabbables: GrabbableEntity[] = [];
+  const blackHoleTargets: GrabbableEntity[] = [];
   const combinedBubbles: SpeechBubbleSource[] = [];
   const truckVelTmp = new THREE.Vector3();
 
@@ -1284,12 +1295,6 @@ function bootstrap(): void {
     servoBuyCooldown = Math.max(0, servoBuyCooldown - dt);
     pollutionToastCooldown = Math.max(0, pollutionToastCooldown - dt);
     blackHoleAbsorbToastCooldown = Math.max(0, blackHoleAbsorbToastCooldown - dt);
-    if (savedFlashTimer > 0) {
-      savedFlashTimer = Math.max(0, savedFlashTimer - dt);
-      if (savedFlashTimer === 0 && upgradeShopModal?.savedFlash) {
-        refreshShopModal();
-      }
-    }
 
     // --- Launch Title Menu & Iced-Coffee Backdrop Loop ---
     if (titleMenu.isVisible()) {
@@ -1355,7 +1360,11 @@ function bootstrap(): void {
       unlockAudio();
     }
 
-    const modalOpen = tipDumpModal !== null || upgradeShopModal !== null;
+    if (!tipDumpModal && !upgradeShopModal && input.pausePressed) {
+      isPaused = !isPaused;
+    }
+
+    const modalOpen = isPaused || tipDumpModal !== null || upgradeShopModal !== null;
     atmosphere.setClockPaused(modalOpen);
 
     // Full Gamepad / Arrow Modal Navigation (Bug 2 Fix!)
@@ -1399,10 +1408,43 @@ function bootstrap(): void {
     const truckFloorY = truckWaterPre && truckWaterPre.inWater ? truckWaterPre.floorY : 0;
     const truckSubmersionRatio = truckController.getSubmersionRatio(truckWaterSurfaceY);
 
-    // --- Toggle On-Foot Mode [G] (Locked when Truck > 50% Submerged!) ---
+    // Check nearby hijacked/driveable neighbourhood car while on foot
+    const nearbyDriveableVehicle =
+      onFootPlayer.isActive() && !jailbreak.isPlayerInJail()
+        ? trafficManager.findNearestDriveableVehicle(onFootPlayer.getWorldPosition(), 4.8)
+        : null;
+    const distOnFootToTruck = onFootPlayer.isActive()
+      ? Math.hypot(
+          onFootPlayer.getWorldPosition().x - truckPosPre.x,
+          onFootPlayer.getWorldPosition().z - truckPosPre.z
+        )
+      : Infinity;
+    const distOnFootToCar =
+      onFootPlayer.isActive() && nearbyDriveableVehicle
+        ? Math.hypot(
+            onFootPlayer.getWorldPosition().x - nearbyDriveableVehicle.body.position.x,
+            onFootPlayer.getWorldPosition().z - nearbyDriveableVehicle.body.position.z
+          )
+        : Infinity;
+    const canEnterTruckNow =
+      onFootPlayer.isActive() && distOnFootToTruck < 4.8 && truckSubmersionRatio <= 0.5;
+    const preferHijackCar =
+      nearbyDriveableVehicle !== null &&
+      (!canEnterTruckNow || distOnFootToCar < distOnFootToTruck);
+
+    // --- Toggle On-Foot / Enter-Exit Bin Truck or Neighbourhood Car [G] ---
     if (!modalOpen && input.toggleOnFootPressed) {
       if (mechController.isActive()) {
         hud.showToast('Transform back to Truck [M] before hopping out!', 'info');
+      } else if (borrowedVehicle.isActive()) {
+        const exitPos = borrowedVehicle.exitVehicle() ?? new THREE.Vector3(truckPosPre.x, 1, truckPosPre.z);
+        trafficManager.releasePlayerVehicle();
+        onFootPlayer.enterOnFoot(exitPos, new THREE.Vector3(0, 0, 0));
+        onFootPlayer.teleportTo(new THREE.Vector3(exitPos.x, Math.max(0.2, exitPos.y), exitPos.z));
+        hud.showToast(
+          '🦺 Exited vehicle! Bin Truck marked [T] on radar — or Radio Sky-Drop [R]!',
+          'info'
+        );
       } else if (!onFootPlayer.isActive()) {
         if (truckSubmersionRatio > 0.5) {
           hud.showToast(
@@ -1417,29 +1459,44 @@ function bootstrap(): void {
           );
           onFootPlayer.enterOnFoot(new THREE.Vector3(bodyP.x, bodyP.y, bodyP.z), right);
           hud.showToast(
-            '🦺 On Foot! [F] Punch • [Shift] Sprint • [C] Crouch/Hide • [G] Re-enter Truck',
+            '🦺 On Foot! [G] Enter Truck or Steal Cars • [F] Punch • [C] Crouch/Hide',
             'info'
           );
         }
       } else {
-        const bodyP = truckController.getBody().position;
-        const distToTruck = Math.hypot(
-          onFootPlayer.getWorldPosition().x - bodyP.x,
-          onFootPlayer.getWorldPosition().z - bodyP.z
-        );
-        if (distToTruck < 4.8) {
-          if (truckSubmersionRatio > 0.5) {
-            hud.showToast(
-              '🤿 Truck is too deep underwater! It must be more than halfway above water to enter.',
-              'info'
-            );
-          } else {
+        if (canEnterTruckNow && !preferHijackCar) {
+          onFootPlayer.exitOnFoot();
+          trafficManager.resetArrestTimers();
+          hud.showToast('🚚 Back in the driver seat!', 'info');
+        } else if (nearbyDriveableVehicle) {
+          const claimed = trafficManager.claimVehicleForPlayer(
+            nearbyDriveableVehicle.id,
+            onFootPlayer.getWorldPosition()
+          );
+          if (claimed) {
             onFootPlayer.exitOnFoot();
+            borrowedVehicle.enterVehicle(claimed);
             trafficManager.resetArrestTimers();
-            hud.showToast('🚚 Back in the driver seat!', 'info');
+            adjustMenace(claimed.isPolice ? 14 : 8);
+            spawnWorldPopup(
+              claimed.isPolice ? 'COP CAR STOLEN!' : 'CAR HIJACKED!',
+              new THREE.Vector3(claimed.body.position.x, claimed.body.position.y + 1.4, claimed.body.position.z),
+              'red'
+            );
+            hud.showToast(
+              claimed.isPolice
+                ? '🚓 HIJACKED POLICE CRUISER! [H] Toggle Siren • [G] Exit Car!'
+                : `🚗 HIJACKED ${claimed.label.toUpperCase()}! [G] Exit Car!`,
+              'menace'
+            );
           }
+        } else if (distOnFootToTruck < 4.8 && truckSubmersionRatio > 0.5) {
+          hud.showToast(
+            '🤿 Truck is too deep underwater! It must be more than halfway above water to enter.',
+            'info'
+          );
         } else {
-          hud.showToast('Walk closer to the Bin Truck to get back in!', 'info');
+          hud.showToast('Walk closer to your Bin Truck or any neighbourhood car to hop in!', 'info');
         }
       }
     }
@@ -1448,8 +1505,8 @@ function bootstrap(): void {
     if (!modalOpen && input.toggleMechPressed && !mechController.isTransforming()) {
       if (saveData.upgrades.mechUnlocked < 1) {
         hud.showToast('🤖 Unlock Bipedal Bin-Mech ($550) in the Garage between shifts!', 'info');
-      } else if (onFootPlayer.isActive()) {
-        hud.showToast('Get back inside the truck [G] to transform!', 'info');
+      } else if (onFootPlayer.isActive() || borrowedVehicle.isActive()) {
+        hud.showToast('Get back inside your Bin Truck [G] to transform!', 'info');
       } else if (!mechController.isActive()) {
         armSystem.forceRelease();
         armSystem.setVisible(false);
@@ -1499,25 +1556,23 @@ function bootstrap(): void {
 
     // Check Zones & Jail Interaction
     const bodyPos = truckController.getBody().position;
-    const inTipZone = !onFootPlayer.isActive() && !mechController.isActive() && layout.isInTipZone(bodyPos.x, bodyPos.z);
+    const isDrivingBinTruck = !onFootPlayer.isActive() && !mechController.isActive() && !borrowedVehicle.isActive();
+    const inTipZone = isDrivingBinTruck && layout.isInTipZone(bodyPos.x, bodyPos.z);
     const inSchoolZone =
       layout.hasSchool &&
-      !onFootPlayer.isActive() &&
-      !mechController.isActive() &&
+      isDrivingBinTruck &&
       layout.isInSchoolZone(bodyPos.x, bodyPos.z);
     const inHospitalZone =
       layout.hasHospital &&
-      !onFootPlayer.isActive() &&
-      !mechController.isActive() &&
+      isDrivingBinTruck &&
       layout.isInHospitalZone(bodyPos.x, bodyPos.z);
     const inLifeguardZone =
-      !onFootPlayer.isActive() &&
-      !mechController.isActive() &&
+      isDrivingBinTruck &&
       !!layout.lifeguardZone &&
       Math.hypot(bodyPos.x - layout.lifeguardZone.center.x, bodyPos.z - layout.lifeguardZone.center.z) <=
         layout.lifeguardZone.radius;
     let activeTaxiZone: TaxiZoneInfo | null = null;
-    if (!onFootPlayer.isActive() && !mechController.isActive() && layout.taxiZones) {
+    if (isDrivingBinTruck && layout.taxiZones) {
       for (let i = 0; i < layout.taxiZones.length; i++) {
         const z = layout.taxiZones[i];
         if (Math.hypot(bodyPos.x - z.center.x, bodyPos.z - z.center.z) <= z.radius) {
@@ -1526,8 +1581,16 @@ function bootstrap(): void {
         }
       }
     }
-    const activePlayerX = onFootPlayer.isActive() ? onFootPlayer.getWorldPosition().x : bodyPos.x;
-    const activePlayerZ = onFootPlayer.isActive() ? onFootPlayer.getWorldPosition().z : bodyPos.z;
+    const activePlayerX = onFootPlayer.isActive()
+      ? onFootPlayer.getWorldPosition().x
+      : borrowedVehicle.isActive()
+        ? borrowedVehicle.getWorldPosition().x
+        : bodyPos.x;
+    const activePlayerZ = onFootPlayer.isActive()
+      ? onFootPlayer.getWorldPosition().z
+      : borrowedVehicle.isActive()
+        ? borrowedVehicle.getWorldPosition().z
+        : bodyPos.z;
     const inServoZone = layout.isInServoZone(activePlayerX, activePlayerZ);
 
     let armInput = modalOpen
@@ -1619,12 +1682,16 @@ function bootstrap(): void {
       armInput = { ...armInput, armActionPressed: false };
     }
 
-    // 2. Step Physics World
-    world.step(FIXED_TIME_STEP, dt, 3);
+    // 2. Step Physics World (frozen cleanly while paused!)
+    if (!isPaused) {
+      world.step(FIXED_TIME_STEP, dt, 3);
+    }
 
-    // 3. Update Active Vehicle / Mech / On-Foot Controller & Radio Sky-Drop
+    // 3. Update Active Vehicle / Mech / Hijacked Car / On-Foot Controller & Radio Sky-Drop
     const truckBody = truckController.getBody();
-    radioSkyDrop.update(dt, truckBody);
+    if (!isPaused) {
+      radioSkyDrop.update(dt, truckBody);
+    }
 
     let activeTelemetry: TruckTelemetry;
     if (mechController.isActive()) {
@@ -1634,6 +1701,15 @@ function bootstrap(): void {
         truckBody,
         camera
       );
+    } else if (borrowedVehicle.isActive()) {
+      truckController.updateIdle(dt, truckFloorY);
+      const carPos = borrowedVehicle.getWorldPosition();
+      const carWater = layout.getWaterDepthAt?.(carPos.x, carPos.z);
+      const carFloorY = carWater && carWater.inWater ? carWater.floorY : 0;
+      const driveInput = modalOpen
+        ? { ...input, throttle: 0, steer: 0, brake: true, boost: false, horn: false }
+        : input;
+      activeTelemetry = borrowedVehicle.update(dt, driveInput, camera, carFloorY);
     } else if (onFootPlayer.isActive()) {
       activeTelemetry = truckController.updateIdle(dt, truckFloorY);
     } else {
@@ -1658,7 +1734,10 @@ function bootstrap(): void {
       jailbreak.update(dt, onFootTelemetry.worldPosition);
     }
 
-    truckVelTmp.set(truckBody.velocity.x, truckBody.velocity.y, truckBody.velocity.z);
+    const activeBody = borrowedVehicle.isActive() && borrowedVehicle.getBody()
+      ? borrowedVehicle.getBody()!
+      : truckBody;
+    truckVelTmp.set(activeBody.velocity.x, activeBody.velocity.y, activeBody.velocity.z);
 
     // Update Atmosphere, Night Lights, Bloom & sun shadow grid
     const focusX = onFootTelemetry.active ? onFootTelemetry.worldPosition.x : activeTelemetry.worldPosition.x;
@@ -1693,82 +1772,110 @@ function bootstrap(): void {
 
     // 5. Update Hydraulic Arm
     const armEffectiveInput =
-      onFootTelemetry.active || mechController.isActive()
+      onFootTelemetry.active || mechController.isActive() || borrowedVehicle.isActive()
         ? { ...armInput, armActionPressed: false, yeetPressed: false, compactPressed: false }
         : armInput;
     const armTelemetry = armSystem.update(dt, armEffectiveInput, combinedGrabbables);
 
     // 6. Update World Systems (BEFORE hopperContents.update!)
-    destructiblesManager.update(dt);
-    specialsManager.update(
-      dt,
-      truckBody,
-      activeTelemetry.worldPosition,
-      saveData.upgrades.amphibiousUnlocked >= 1
-    );
-    propsManager.update(dt);
-    localsManager.update(
-      dt,
-      activeTelemetry.worldPosition,
-      onFootTelemetry.active
-        ? {
-            pos: onFootTelemetry.worldPosition,
-            active: true,
-            isHidden: onFootTelemetry.isHidden,
-          }
-        : undefined
-    );
-    const isEvening = atmosphere.getShiftHour() >= 17.5;
-    sideJobsManager.update(dt, focusPos, isEvening, (idx) =>
-      destructiblesManager.isHouseIntact(idx)
-    );
-    cyclistsManager.update(dt, focusPos);
-    trafficManager.update(
-      dt,
-      onFootTelemetry.active && !onFootTelemetry.isHidden ? onFootTelemetry.worldPosition : activeTelemetry.worldPosition,
-      truckVelTmp,
-      onFootTelemetry.active ? onFootTelemetry.speedKmh : activeTelemetry.speedKmh,
-      menace,
-      mechController.isActive() || modalOpen || jailbreak.isPlayerInJail(),
-      onFootTelemetry.active
-    );
+    if (!isPaused) {
+      destructiblesManager.update(dt);
+      specialsManager.update(
+        dt,
+        truckBody,
+        new THREE.Vector3(truckBody.position.x, truckBody.position.y, truckBody.position.z),
+        saveData.upgrades.amphibiousUnlocked >= 1
+      );
+      propsManager.update(dt);
+      localsManager.update(
+        dt,
+        activeTelemetry.worldPosition,
+        onFootTelemetry.active
+          ? {
+              pos: onFootTelemetry.worldPosition,
+              active: true,
+              isHidden: onFootTelemetry.isHidden,
+            }
+          : undefined
+      );
+      const isEvening = atmosphere.getShiftHour() >= 17.5;
+      sideJobsManager.update(dt, focusPos, isEvening, (idx) =>
+        destructiblesManager.isHouseIntact(idx)
+      );
+      cyclistsManager.update(dt, focusPos);
+      trafficManager.update(
+        dt,
+        onFootTelemetry.active && !onFootTelemetry.isHidden ? onFootTelemetry.worldPosition : activeTelemetry.worldPosition,
+        truckVelTmp,
+        onFootTelemetry.active ? onFootTelemetry.speedKmh : activeTelemetry.speedKmh,
+        menace,
+        mechController.isActive() || modalOpen || jailbreak.isPlayerInJail(),
+        onFootTelemetry.active
+      );
 
-    // Police On-Foot Pursuit Tackle Check (player can run, punch, swim or hide after being pulled from truck!)
-    if (onFootTelemetry.active && !modalOpen && !jailbreak.isPlayerInJail()) {
-      const officerPositions: THREE.Vector3[] = [];
-      for (let i = 0; i < dynamicGrabbables.length; i++) {
-        const g = dynamicGrabbables[i];
-        if (g.kind === 'police_officer' && !g.isInHopper && !g.isGrabbed && g.body.position.y > -20) {
-          officerPositions.push(
-            new THREE.Vector3(g.body.position.x, g.body.position.y, g.body.position.z)
-          );
+      // Police On-Foot Pursuit Tackle Check (player can run, punch, swim or hide after being pulled from truck!)
+      if (onFootTelemetry.active && !modalOpen && !jailbreak.isPlayerInJail()) {
+        const officerPositions: THREE.Vector3[] = [];
+        for (let i = 0; i < dynamicGrabbables.length; i++) {
+          const g = dynamicGrabbables[i];
+          if (g.kind === 'police_officer' && !g.isInHopper && !g.isGrabbed && g.body.position.y > -20) {
+            officerPositions.push(
+              new THREE.Vector3(g.body.position.x, g.body.position.y, g.body.position.z)
+            );
+          }
+        }
+        trafficManager.updateOnFootArrest(
+          dt,
+          onFootTelemetry.worldPosition,
+          onFootTelemetry.isHidden,
+          officerPositions
+        );
+      }
+
+      // Build universal target list for Black Hole (includes ALL cars & police cruisers regardless of armTier!)
+      blackHoleTargets.length = 0;
+      for (let i = 0; i < combinedGrabbables.length; i++) {
+        blackHoleTargets.push(combinedGrabbables[i]);
+      }
+      if (saveData.upgrades.armTier < 2) {
+        const allVehicles = trafficManager.getGrabbableVehicles();
+        for (let i = 0; i < allVehicles.length; i++) {
+          blackHoleTargets.push(allVehicles[i]);
         }
       }
-      trafficManager.updateOnFootArrest(
-        dt,
-        onFootTelemetry.worldPosition,
-        onFootTelemetry.isHidden,
-        officerPositions
-      );
-    }
 
-    // Update Miniature Black Hole (hopper countdown + persistent neighbourhood vacuum)
-    blackHole.update(dt, truckBody, combinedGrabbables);
+      // Update Miniature Black Hole (Turbo Boost breaks free; pulls ALL nearby props, people & cars; grows each crush!)
+      const isTruckBoosting = isDrivingBinTruck && activeTelemetry.isBoosting;
+      blackHole.update(dt, truckBody, blackHoleTargets, isTruckBoosting);
+
+      // Rip nearby static fences, streetlamps, trees & houses into flying debris toward the singularity!
+      const activeHoles = blackHole.getActiveHoles();
+      if (activeHoles.length > 0) {
+        destructiblesManager.applyBlackHolePull(activeHoles, dt);
+      }
+    }
 
     // 7. Update Physical Visible Hopper Contents (including ocean rubbish pollution & underwater passengers!)
     const postWater = layout.getWaterDepthAt?.(
-      activeTelemetry.worldPosition.x,
-      activeTelemetry.worldPosition.z
+      truckBody.position.x,
+      truckBody.position.z
     );
     const hopperWaterSurfaceY = postWater && postWater.inWater ? postWater.surfaceY : null;
-    hopperContents.update(
-      dt,
-      truckVelTmp,
-      activeTelemetry.worldQuaternion,
-      armTelemetry.hopperFill,
-      armTelemetry.compactedFloor,
-      hopperWaterSurfaceY
-    );
+    if (!isPaused) {
+      hopperContents.update(
+        dt,
+        new THREE.Vector3(truckBody.velocity.x, truckBody.velocity.y, truckBody.velocity.z),
+        new THREE.Quaternion(
+          truckBody.quaternion.x,
+          truckBody.quaternion.y,
+          truckBody.quaternion.z,
+          truckBody.quaternion.w
+        ),
+        armTelemetry.hopperFill,
+        armTelemetry.compactedFloor,
+        hopperWaterSurfaceY
+      );
+    }
 
     // Subtle underwater camera fog & deep teal tint when driving submerged in the Bayside Ocean
     const camUnderwater =
@@ -1946,14 +2053,15 @@ function bootstrap(): void {
 
     // 10. Procedural & Directional Audio
     audio.updateEngine(
-      onFootTelemetry.active ? 0.08 : activeTelemetry.rpmNormalized,
-      onFootTelemetry.active ? 0 : activeTelemetry.speedKmh
+      onFootTelemetry.active || isPaused ? 0.06 : activeTelemetry.rpmNormalized,
+      onFootTelemetry.active || isPaused ? 0 : activeTelemetry.speedKmh
     );
-    audio.setReverseBeep(!onFootTelemetry.active && !mechController.isActive() && activeTelemetry.isReversing);
-    audio.setHorn(!onFootTelemetry.active && activeTelemetry.isHonking);
-    audio.setTurboBoost(!onFootTelemetry.active && activeTelemetry.isBoosting);
+    audio.setReverseBeep(isDrivingBinTruck && !isPaused && activeTelemetry.isReversing);
+    const carHonking = borrowedVehicle.isActive() && !borrowedVehicle.isPoliceCar() && activeTelemetry.isHonking;
+    audio.setHorn(!isPaused && ((isDrivingBinTruck && activeTelemetry.isHonking) || carHonking));
+    audio.setTurboBoost(!onFootTelemetry.active && !isPaused && activeTelemetry.isBoosting);
     audio.setHydraulicWhine(
-      !onFootTelemetry.active && !mechController.isActive()
+      isDrivingBinTruck && !isPaused
         ? armTelemetry.isMoving
           ? 0.85
           : armTelemetry.isCompacting
@@ -1962,16 +2070,21 @@ function bootstrap(): void {
         : 0
     );
 
-    const sirenState = trafficManager.getClosestSirenState(focusPos, activeTelemetry.rightDir);
-    audio.updatePoliceSiren(sirenState.active, sirenState.distance, sirenState.pan);
-    audio.setBlackHoleHum(blackHole.getHumIntensity(focusPos));
+    const playerPoliceSiren = borrowedVehicle.isActive() && borrowedVehicle.isPoliceCar() && borrowedVehicle.isSirenOn();
+    if (playerPoliceSiren && !isPaused) {
+      audio.updatePoliceSiren(true, 1.5, 0);
+    } else {
+      const sirenState = trafficManager.getClosestSirenState(focusPos, activeTelemetry.rightDir);
+      audio.updatePoliceSiren(!isPaused && sirenState.active, sirenState.distance, sirenState.pan);
+    }
+    audio.setBlackHoleHum(isPaused ? 0 : blackHole.getHumIntensity(focusPos));
 
     // 11. Exhaust smoke puffs
     updateExhaust(
       dt,
       activeTelemetry.rpmNormalized,
       activeTelemetry.isBoosting,
-      !mechController.isActive() && !onFootTelemetry.active
+      isDrivingBinTruck && !isPaused
     );
 
     // 12. Update HUD, Radar Minimap, Speech Bubbles & World Popups
@@ -2017,12 +2130,20 @@ function bootstrap(): void {
       cameraMode: activeTelemetry.cameraMode,
       armPhase: armTelemetry.phase,
       targetedLabel:
-        !onFootTelemetry.active && !mechController.isActive() && armTelemetry.targetedEntity
+        isDrivingBinTruck && armTelemetry.targetedEntity
           ? armTelemetry.targetedEntity.label
           : null,
       heldLabel:
-        !onFootTelemetry.active && !mechController.isActive() && armTelemetry.heldEntity
+        isDrivingBinTruck && armTelemetry.heldEntity
           ? armTelemetry.heldEntity.label
+          : null,
+      leftTargetedLabel:
+        isDrivingBinTruck && armTelemetry.leftTargetedEntity
+          ? armTelemetry.leftTargetedEntity.label
+          : null,
+      leftHeldLabel:
+        isDrivingBinTruck && armTelemetry.leftHeldEntity
+          ? armTelemetry.leftHeldEntity.label
           : null,
       inTipZone,
       inSchoolZone,
@@ -2030,16 +2151,21 @@ function bootstrap(): void {
       inLifeguardZone,
       inTaxiZoneLabel: activeTaxiZone ? activeTaxiZone.label : null,
       inServoZone,
+      isPaused,
+      drivingVehicleLabel: borrowedVehicle.isActive() ? borrowedVehicle.getVehicleLabel() : null,
+      canHijackVehicleLabel: preferHijackCar && nearbyDriveableVehicle ? nearbyDriveableVehicle.label : null,
+      isDrivingPoliceCar: borrowedVehicle.isActive() && borrowedVehicle.isPoliceCar(),
+      policeSirenOn: borrowedVehicle.isActive() && borrowedVehicle.isSirenOn(),
       isOnFoot: onFootTelemetry.active,
       isSwimming: onFootTelemetry.isSwimming,
-      isSubmerged: !onFootTelemetry.active && truckSubmersionRatio > 0.5,
+      isSubmerged: isDrivingBinTruck && truckSubmersionRatio > 0.5,
       amphibiousUnlocked: saveData.upgrades.amphibiousUnlocked >= 1,
       isHidden: onFootTelemetry.isHidden,
       inJail: jailbreak.isPlayerInJail(),
       jailPrompt: onFootTelemetry.active ? jailbreak.getActivePrompt(onFootTelemetry.worldPosition) : null,
       playerHp: onFootTelemetry.hp,
       playerMaxHp: onFootTelemetry.maxHp,
-      canEnterTruck: onFootTelemetry.canEnterTruck && truckSubmersionRatio <= 0.5,
+      canEnterTruck: canEnterTruckNow && !preferHijackCar,
       isMechMode: mechController.isActive(),
       mechUnlocked: saveData.upgrades.mechUnlocked >= 1,
       mechJetpackUnlocked: saveData.upgrades.mechJetpackUnlocked >= 1,
@@ -2075,6 +2201,8 @@ function bootstrap(): void {
         lifeguardZ: layout.lifeguardZone?.center.z,
         taxiZones: minimapTaxiZones,
         blackHole: blackHole.getClosestPosition(focusPos),
+        parkedTruckX: onFootTelemetry.active || borrowedVehicle.isActive() ? truckBody.position.x : undefined,
+        parkedTruckZ: onFootTelemetry.active || borrowedVehicle.isActive() ? truckBody.position.z : undefined,
         servoX: layout.servoZone.center.x,
         servoZ: layout.servoZone.center.z,
         roadSegments: layout.roadSegments,

@@ -1828,6 +1828,28 @@ export class SideJobsManager {
       const { body } = agent.entity;
       const { rig } = agent;
 
+      if (rig.root.userData.blackHoleAbsorbed) {
+        agent.activeBubble = null;
+        rig.beaconGroup.visible = false;
+        continue;
+      }
+
+      if (rig.root.userData.blackHolePulled) {
+        rig.root.userData.blackHolePulled = false;
+        agent.animTime += stepDt;
+        const flail = Math.sin(agent.animTime * 22);
+        rig.leftArmPivot.rotation.set(-2.5 + flail * 0.5, 0, -0.4);
+        rig.rightArmPivot.rotation.set(-2.5 - flail * 0.5, 0, 0.4);
+        rig.root.position.set(body.position.x, body.position.y, body.position.z);
+        rig.root.quaternion.set(
+          body.quaternion.x,
+          body.quaternion.y,
+          body.quaternion.z,
+          body.quaternion.w
+        );
+        continue;
+      }
+
       agent.animTime += stepDt;
       if (agent.speechCooldown > 0) {
         agent.speechCooldown = Math.max(0, agent.speechCooldown - stepDt);

@@ -41,6 +41,7 @@ interface HopperBlackHoleState {
 
 interface LooseBlackHoleState {
   visual: SingularityVisual;
+  reachRing: THREE.Mesh;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   launchAge: number;
@@ -49,6 +50,8 @@ interface LooseBlackHoleState {
   hoverPhase: number;
   currentScale: number;
   targetScale: number;
+  pullRadius: number;
+  absorbRadius: number;
   age: number;
 }
 
@@ -56,10 +59,11 @@ const HOPPER_LOCAL_POS = new THREE.Vector3(0, 2.05, 1.05);
 const HOPPER_COUNTDOWN_SECONDS = 6.5;
 const EJECT_SETTLE_DURATION = 1.2;
 const LOOSE_HOVER_Y = 2.1;
-const ENTITY_PULL_RADIUS = 24.0;
-const ENTITY_ABSORB_RADIUS = 2.2;
-const TRUCK_PULL_RADIUS = 18.0;
-const MAX_LOOSE_SCALE = 2.4;
+const INITIAL_PULL_RADIUS = 26.0;
+const MAX_PULL_RADIUS = 66.0;
+const INITIAL_ABSORB_RADIUS = 2.4;
+const MAX_ABSORB_RADIUS = 6.5;
+const MAX_LOOSE_SCALE = 3.6;
 const HUM_MAX_RANGE = 36.0;
 const MOTE_COUNT = 12;
 
@@ -75,6 +79,7 @@ export class BlackHoleManager {
   private hopperHole: HopperBlackHoleState | null = null;
   private readonly looseHoles: LooseBlackHoleState[] = [];
   private readonly absorbedIds = new Set<string>();
+  private readonly pulledEntities = new Set<GrabbableEntity>();
   private readonly lastTruckPos = new THREE.Vector3();
 
   // Shared geometries & materials for efficient spawning of multiple singularities
@@ -84,6 +89,8 @@ export class BlackHoleManager {
   private readonly accretionMat: THREE.MeshBasicMaterial;
   private readonly plasmaGeo: THREE.RingGeometry;
   private readonly plasmaMat: THREE.MeshBasicMaterial;
+  private readonly reachRingGeo: THREE.RingGeometry;
+  private readonly reachRingMat: THREE.MeshBasicMaterial;
   private readonly moteGeo: THREE.OctahedronGeometry;
   private readonly moteMats: THREE.MeshBasicMaterial[];
 
@@ -123,6 +130,17 @@ export class BlackHoleManager {
       side: THREE.DoubleSide,
       transparent: true,
       opacity: 0.62,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+
+    // 3b. Soft pulsing outer gravitational reach ring / halo (unit radius, scales with pullRadius)
+    this.reachRingGeo = this.buildReachRingGeometry();
+    this.reachRingMat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.26,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -167,6 +185,41 @@ export class BlackHoleManager {
       colors[i * 3] = tmpCol.r;
       colors[i * 3 + 1] = tmpCol.g;
       colors[i * 3 + 2] = tmpCol.b;
+    }
+
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    return geo;
+  }
+
+  private buildReachRingGeometry(): THREE.RingGeometry {
+    const innerR = 0.62;
+    const outerR = 1.0;
+    const geo = new THREE.RingGeometry(innerR, outerR, 48, 3);
+    const pos = geo.getAttribute('position');
+    const colors = new Float32Array(pos.count * 3);
+
+    const innerFade = new THREE.Color(0x0b0418);
+    const midViolet = new THREE.Color(0x7c3aed);
+    const rimGlow = new THREE.Color(0xc084fc);
+    const tmpCol = new THREE.Color();
+
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const r = Math.hypot(x, y);
+      const t = clamp((r - innerR) / (outerR - innerR), 0, 1);
+      const angle = Math.atan2(y, x);
+      const wave = 0.85 + 0.15 * Math.sin(angle * 6);
+
+      if (t < 0.72) {
+        tmpCol.copy(innerFade).lerp(midViolet, (t / 0.72) * (t / 0.72));
+      } else {
+        tmpCol.copy(midViolet).lerp(rimGlow, (t - 0.72) / 0.28);
+      }
+
+      colors[i * 3] = tmpCol.r * wave;
+      colors[i * 3 + 1] = tmpCol.g * wave;
+      colors[i * 3 + 2] = tmpCol.b * wave;
     }
 
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
@@ -315,8 +368,17 @@ export class BlackHoleManager {
       rearDir.z * 13.5,
     );
 
+    const reachRing = new THREE.Mesh(this.reachRingGeo, this.reachRingMat);
+    reachRing.rotation.x = -Math.PI / 2;
+    reachRing.position.set(worldSpawnPos.x, 0.14, worldSpawnPos.z);
+    reachRing.scale.setScalar(INITIAL_PULL_RADIUS);
+    reachRing.castShadow = false;
+    reachRing.receiveShadow = false;
+    this.scene.add(reachRing);
+
     this.looseHoles.push({
       visual,
+      reachRing,
       pos: worldSpawnPos.clone(),
       vel: launchVel,
       launchAge: 0,
@@ -325,6 +387,8 @@ export class BlackHoleManager {
       hoverPhase: Math.random() * Math.PI * 2,
       currentScale: 1.0,
       targetScale: 1.05,
+      pullRadius: INITIAL_PULL_RADIUS,
+      absorbRadius: INITIAL_ABSORB_RADIUS,
       age: 0,
     });
 
@@ -336,7 +400,15 @@ export class BlackHoleManager {
     return this.looseHoles.length > 0;
   }
 
-  public getClosestPosition(refPos?: THREE.Vector3): { x: number; z: number } | null {
+  public getActiveHoles(): Array<{ pos: THREE.Vector3; pullRadius: number; absorbRadius: number }> {
+    return this.looseHoles.map((hole) => ({
+      pos: hole.pos,
+      pullRadius: hole.pullRadius,
+      absorbRadius: hole.absorbRadius,
+    }));
+  }
+
+  public getClosestPosition(refPos?: THREE.Vector3): { x: number; z: number; radius: number } | null {
     if (this.looseHoles.length === 0) {
       return null;
     }
@@ -356,7 +428,7 @@ export class BlackHoleManager {
       }
     }
 
-    return { x: closest.pos.x, z: closest.pos.z };
+    return { x: closest.pos.x, z: closest.pos.z, radius: closest.pullRadius };
   }
 
   public getHumIntensity(listenerPos: THREE.Vector3): number {
@@ -378,8 +450,9 @@ export class BlackHoleManager {
     for (let i = 0; i < this.looseHoles.length; i++) {
       const hole = this.looseHoles[i];
       const dist = listenerPos.distanceTo(hole.pos);
-      if (dist < HUM_MAX_RANGE) {
-        const prox = 1 - dist / HUM_MAX_RANGE;
+      const humRange = Math.max(HUM_MAX_RANGE, hole.pullRadius * 1.15);
+      if (dist < humRange) {
+        const prox = 1 - dist / humRange;
         const holeHum = Math.pow(prox, 1.55) * (0.85 + 0.15 * (hole.currentScale / MAX_LOOSE_SCALE));
         intensity = Math.max(intensity, holeHum);
       }
@@ -395,15 +468,21 @@ export class BlackHoleManager {
     }
     for (let i = 0; i < this.looseHoles.length; i++) {
       this.looseHoles[i].visual.root.removeFromParent();
+      this.looseHoles[i].reachRing.removeFromParent();
     }
     this.looseHoles.length = 0;
     this.absorbedIds.clear();
+    for (const entity of this.pulledEntities) {
+      entity.mesh.userData.blackHolePulled = false;
+    }
+    this.pulledEntities.clear();
   }
 
   public update(
     dt: number,
     truckBody: CANNON.Body,
     grabbables: GrabbableEntity[],
+    isTruckBoosting = false,
   ): void {
     const stepDt = clamp(dt, 0.0005, 0.05);
     this.lastTruckPos.set(
@@ -412,6 +491,14 @@ export class BlackHoleManager {
       truckBody.position.z,
     );
 
+    // Clear previous frame's pull flags before re-evaluating all active singularities
+    for (const entity of this.pulledEntities) {
+      if (!this.absorbedIds.has(entity.id)) {
+        entity.mesh.userData.blackHolePulled = false;
+      }
+    }
+    this.pulledEntities.clear();
+
     // Phase 1: Update black hole inside the truck hopper
     if (this.hopperHole !== null) {
       this.updateHopperHole(stepDt);
@@ -419,7 +506,7 @@ export class BlackHoleManager {
 
     // Phase 2: Update all loose black holes hovering in the neighbourhood
     for (let i = 0; i < this.looseHoles.length; i++) {
-      this.updateLooseHole(this.looseHoles[i], stepDt, truckBody, grabbables);
+      this.updateLooseHole(this.looseHoles[i], stepDt, truckBody, grabbables, isTruckBoosting);
     }
   }
 
@@ -479,6 +566,7 @@ export class BlackHoleManager {
     dt: number,
     truckBody: CANNON.Body,
     grabbables: GrabbableEntity[],
+    isTruckBoosting: boolean,
   ): void {
     hole.age += dt;
     hole.launchAge += dt;
@@ -521,10 +609,18 @@ export class BlackHoleManager {
     hole.visual.root.position.copy(hole.pos);
     hole.visual.root.scale.setScalar(hole.currentScale * pulse);
 
+    // Update pulsing outer gravitational reach halo ring at ground level
+    const ringPulse = 1 + Math.sin(hole.age * 3.0 + hole.hoverPhase) * 0.028;
+    hole.reachRing.position.set(hole.pos.x, 0.14, hole.pos.z);
+    hole.reachRing.scale.setScalar(hole.pullRadius * ringPulse);
+    hole.reachRing.rotation.z += dt * 0.35;
+
     this.animateSingularityVisual(hole.visual, dt, 1.05, hole.age);
 
-    // 2. Persistent neighbourhood vacuum: pull & absorb dynamic GrabbableEntity objects
-    const absorbRadius = ENTITY_ABSORB_RADIUS * (0.85 + 0.15 * hole.currentScale);
+    // 2. Persistent neighbourhood vacuum: pull, crush & absorb ALL dynamic GrabbableEntity objects
+    const pullRadius = hole.pullRadius;
+    const absorbRadius = hole.absorbRadius;
+    const crushOuterRadius = absorbRadius * 1.9;
     const hx = hole.pos.x;
     const hy = hole.pos.y;
     const hz = hole.pos.z;
@@ -533,25 +629,27 @@ export class BlackHoleManager {
       const entity = grabbables[i];
       if (entity.isInHopper || entity.isGrabbed) continue;
       if (this.absorbedIds.has(entity.id)) continue;
+      if (!entity.mesh.visible) continue;
 
       const body = entity.body;
       if (body.position.y < -40) continue;
+      if (body.mass <= 0) continue;
 
       const dx = hx - body.position.x;
       const dy = hy - body.position.y;
       const dz = hz - body.position.z;
       const dist = Math.hypot(dx, dy, dz);
 
-      if (dist > ENTITY_PULL_RADIUS) continue;
+      if (dist >= pullRadius) continue;
 
       if (dist <= absorbRadius) {
         this.absorbEntity(hole, entity);
         continue;
       }
 
-      if (body.mass <= 0) continue;
-
       body.wakeUp();
+      entity.mesh.userData.blackHolePulled = true;
+      this.pulledEntities.add(entity);
 
       const invDist = 1 / Math.max(dist, 0.001);
       const rx = dx * invDist;
@@ -564,26 +662,66 @@ export class BlackHoleManager {
       const tx = -dz * invH;
       const tz = dx * invH;
 
-      const prox = 1 - dist / ENTITY_PULL_RADIUS; // 0 at 24m -> 1 near event horizon
-      const heavyMult = entity.kind === 'vehicle' ? 0.68 : 1.0;
-      const radialAccel = (8.5 + prox * prox * 42.0) * heavyMult;
-      const swirlAccel = (4.5 + prox * 16.0) * heavyMult;
-      const liftAccel = (2.8 + prox * 10.5) * heavyMult;
+      const prox = clamp(1 - dist / pullRadius, 0, 1);
+      const heavyMult = entity.kind === 'vehicle' ? 0.8 : 1.0;
+      const radialAccel = (11.5 + prox * prox * 48.0) * heavyMult;
+      const swirlAccel = (5.0 + prox * 17.5) * heavyMult;
+      const belowHoleFactor = clamp((hy + 0.6 - body.position.y) / 1.8, 0, 1);
+      const baseLiftAccel = 6.0 + prox * 16.0;
+      const liftAccel = baseLiftAccel * (0.25 + 0.75 * belowHoleFactor);
 
       const mass = body.mass;
       body.force.x += (rx * radialAccel + tx * swirlAccel) * mass;
       body.force.y += (ry * radialAccel + liftAccel) * mass;
       body.force.z += (rz * radialAccel + tz * swirlAccel) * mass;
 
-      // Dramatic vortex tumble spin as entities spiral inward
-      const spinGain = (1.5 + prox * 6.0) * dt;
-      body.angularVelocity.x = clamp(body.angularVelocity.x + rz * spinGain, -12, 12);
-      body.angularVelocity.y = clamp(body.angularVelocity.y + spinGain * 1.4, -12, 12);
-      body.angularVelocity.z = clamp(body.angularVelocity.z - rx * spinGain, -12, 12);
+      // Direct inward velocity delta overrides ground friction & AI locomotion on locals/cops/cyclists/vehicles
+      const velPull = (10.5 + prox * prox * 30.0) * heavyMult;
+      const velSwirl = (3.6 + prox * 10.5) * heavyMult;
+      const velLift = baseLiftAccel * 0.55 * belowHoleFactor;
+      body.velocity.x += (rx * velPull + tx * velSwirl) * dt;
+      body.velocity.y += (ry * velPull + velLift) * dt;
+      body.velocity.z += (rz * velPull + tz * velSwirl) * dt;
 
-      // Keep velocity bounded so objects reliably enter the 2.2m event horizon instead of tunneling
+      // Close-range vortex funneling prevents endless orbiting right outside the event horizon
+      if (dist < absorbRadius * 2.15) {
+        const inwardDamp = Math.exp(-3.2 * dt);
+        body.velocity.x = body.velocity.x * inwardDamp + rx * (14.0 + prox * 16.0) * dt;
+        body.velocity.y = body.velocity.y * inwardDamp + ry * (14.0 + prox * 16.0) * dt;
+        body.velocity.z = body.velocity.z * inwardDamp + rz * (14.0 + prox * 16.0) * dt;
+      }
+
+      // Visible crushing / spaghettification as entity approaches the event horizon
+      if (dist < crushOuterRadius) {
+        let baseScale = entity.mesh.userData.bhBaseScale as THREE.Vector3 | undefined;
+        if (!baseScale) {
+          baseScale = entity.mesh.scale.clone();
+          entity.mesh.userData.bhBaseScale = baseScale;
+        }
+        const crushT = clamp(
+          (dist - absorbRadius) / Math.max(0.05, crushOuterRadius - absorbRadius),
+          0,
+          1,
+        );
+        const shrink = 0.18 + crushT * 0.82;
+        const stretch = 1 + (1 - crushT) * 0.72;
+        const squash = Math.max(0.45, 1 - (1 - crushT) * 0.52);
+        entity.mesh.scale.set(
+          baseScale.x * shrink * squash,
+          baseScale.y * shrink * stretch,
+          baseScale.z * shrink * squash,
+        );
+      }
+
+      // Dramatic vortex tumble spin as entities spiral inward
+      const spinGain = (1.8 + prox * 6.5) * dt;
+      body.angularVelocity.x = clamp(body.angularVelocity.x + rz * spinGain, -13, 13);
+      body.angularVelocity.y = clamp(body.angularVelocity.y + spinGain * 1.4, -13, 13);
+      body.angularVelocity.z = clamp(body.angularVelocity.z - rx * spinGain, -13, 13);
+
+      // Keep velocity bounded so objects reliably enter the event horizon instead of tunneling
       const speed = Math.hypot(body.velocity.x, body.velocity.y, body.velocity.z);
-      const maxSpeed = 24;
+      const maxSpeed = 28;
       if (speed > maxSpeed) {
         const s = maxSpeed / speed;
         body.velocity.x *= s;
@@ -592,28 +730,49 @@ export class BlackHoleManager {
       }
     }
 
-    // 3. Dramatic but escapable gravitational tug on the player's truck within 18m
-    // Gently ramp in over the first 1.2s after ejection so the player isn't immediately yanked back
+    // 3. Dramatic but boost-escapable gravitational tug on the player's truck
+    // Gently ramp in over the first ~1.35s after ejection so the player isn't immediately yanked back
     const ejectRamp = clamp((hole.launchAge - 0.35) / 1.0, 0, 1);
+    const truckPullRadius = Math.min(30, pullRadius * 0.65);
     if (ejectRamp > 0 && truckBody.mass > 0) {
       const tdx = hx - truckBody.position.x;
       const tdy = hy - truckBody.position.y;
       const tdz = hz - truckBody.position.z;
       const tDist = Math.hypot(tdx, tdy, tdz);
 
-      if (tDist < TRUCK_PULL_RADIUS && tDist > 0.2) {
+      if (tDist < truckPullRadius && tDist > 0.2) {
         const invTDist = 1 / tDist;
-        const prox = 1 - tDist / TRUCK_PULL_RADIUS;
-        // Stronger if closer — driving right into your own loose black hole pulls hard, but boost escapes!
-        const pullAccel = (3.2 + prox * prox * 19.5) * ejectRamp;
+        const prox = 1 - tDist / truckPullRadius;
+        let pullAccel = (1.8 + prox * prox * 10.5) * ejectRamp;
+        if (isTruckBoosting) {
+          pullAccel *= 0.18;
+        }
         const truckMass = truckBody.mass;
 
         truckBody.wakeUp();
         truckBody.force.x += tdx * invTDist * pullAccel * truckMass;
         truckBody.force.z += tdz * invTDist * pullAccel * truckMass;
-        if (tDist < 7.0) {
+        if (!isTruckBoosting && tDist < 7.0) {
           const closeProx = 1 - tDist / 7.0;
-          truckBody.force.y += tdy * invTDist * pullAccel * 0.28 * closeProx * truckMass;
+          truckBody.force.y += tdy * invTDist * pullAccel * 0.22 * closeProx * truckMass;
+        }
+
+        // Clean outward breakaway burst when hitting Turbo Boost so the truck is never trapped
+        if (isTruckBoosting) {
+          const horizDist = Math.hypot(tdx, tdz);
+          const outX = horizDist > 0.05 ? -tdx / horizDist : 0;
+          const outZ = horizDist > 0.05 ? -tdz / horizDist : -1;
+          const outwardSpeed = truckBody.velocity.x * outX + truckBody.velocity.z * outZ;
+          const horizSpeed = Math.hypot(truckBody.velocity.x, truckBody.velocity.z);
+          if (tDist < 12 || outwardSpeed > 0.2 || horizSpeed > 1.2) {
+            const breakawayAccel = 7.5;
+            truckBody.force.x += outX * breakawayAccel * truckMass;
+            truckBody.force.z += outZ * breakawayAccel * truckMass;
+            if (outwardSpeed < 0) {
+              truckBody.velocity.x += outX * breakawayAccel * 0.6 * dt;
+              truckBody.velocity.z += outZ * breakawayAccel * 0.6 * dt;
+            }
+          }
         }
       }
     }
@@ -621,8 +780,11 @@ export class BlackHoleManager {
 
   private absorbEntity(hole: LooseBlackHoleState, entity: GrabbableEntity): void {
     this.absorbedIds.add(entity.id);
+    this.pulledEntities.delete(entity);
 
-    // Permanently shrink/hide mesh and park physics body safely underground
+    // Permanently crush/hide mesh and park physics body safely underground
+    entity.mesh.userData.blackHoleAbsorbed = true;
+    entity.mesh.userData.blackHolePulled = false;
     entity.mesh.scale.setScalar(0.01);
     entity.mesh.visible = false;
 
@@ -636,9 +798,11 @@ export class BlackHoleManager {
     entity.body.position.set(0, -80, 0);
     entity.body.sleep();
 
-    // Grow the black hole slightly per absorbed entity (capped at 2.4x)
-    const growth = entity.kind === 'vehicle' ? 0.14 : 0.065;
-    hole.targetScale = Math.min(MAX_LOOSE_SCALE, hole.targetScale + growth);
+    // Grow visual scale, pull reach, and event horizon on every absorption!
+    const isVehicle = entity.kind === 'vehicle';
+    hole.pullRadius = Math.min(MAX_PULL_RADIUS, hole.pullRadius + (isVehicle ? 2.2 : 1.5));
+    hole.absorbRadius = Math.min(MAX_ABSORB_RADIUS, hole.absorbRadius + (isVehicle ? 0.32 : 0.2));
+    hole.targetScale = Math.min(MAX_LOOSE_SCALE, hole.targetScale + (isVehicle ? 0.15 : 0.075));
 
     this.callbacks.onEntityAbsorbed?.(entity);
   }

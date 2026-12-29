@@ -17,6 +17,8 @@ import { NEIGHBORHOOD_CATALOG, UPGRADE_CATALOG } from '../game/progression';
 
 export interface HudCallbacks {
   onToggleMute?: () => void;
+  onTogglePause?: () => void;
+  onReturnToMainMenu?: () => void;
   onContinueShift?: () => void;
   onRestartShift?: () => void;
   onCycleTimeOfDay?: () => void;
@@ -485,6 +487,36 @@ const HUD_CSS = `
   box-shadow: 2px 2px 0 #1b1f2a;
 }
 
+.bts-menu-pill {
+  pointer-events: auto;
+  cursor: pointer;
+  height: 48px;
+  padding: 0 12px;
+  border: 3px solid #1b1f2a;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #ffffff 0%, #e2e8f0 100%);
+  color: #1b1f2a;
+  font-size: 12.5px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  box-shadow: 4px 4px 0 #1b1f2a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, background 0.14s ease;
+}
+
+.bts-menu-pill:hover {
+  background: linear-gradient(180deg, #fef9c3 0%, #fde047 100%);
+}
+
+.bts-menu-pill:active {
+  transform: translate(2px, 2px);
+  box-shadow: 2px 2px 0 #1b1f2a;
+}
+
 .bts-menace-card {
   width: 344px;
   padding: 10px 12px;
@@ -671,6 +703,34 @@ const HUD_CSS = `
 }
 
 /* Police Pursuit Siren Banner */
+.bts-driving-banner {
+  display: none;
+  pointer-events: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 18px;
+  border-radius: 999px;
+  border: 3px solid #1b1f2a;
+  background: linear-gradient(90deg, #0f172a 0%, #1e3a8a 100%);
+  color: #f8fafc;
+  font-size: 13.5px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  text-align: center;
+  text-shadow: 1.5px 1.5px 0 #020617;
+  white-space: nowrap;
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 12px rgba(56, 189, 248, 0.45);
+}
+
+.bts-driving-banner.visible {
+  display: inline-flex;
+}
+
+.bts-driving-banner.siren-active {
+  animation: bts-police-siren-flash 0.5s linear infinite;
+}
+
 .bts-police-banner {
   display: none;
   pointer-events: none;
@@ -1341,6 +1401,13 @@ const HUD_CSS = `
 .bts-context-prompt.mode-enter-truck {
   background: linear-gradient(180deg, #86efac 0%, #4ade80 100%);
   color: #052e16;
+  animation: bts-pulse-prompt 1.05s ease-in-out infinite;
+}
+
+.bts-context-prompt.mode-hijack {
+  background: linear-gradient(135deg, #38bdf8 0%, #fde047 100%);
+  color: #0f172a;
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 14px rgba(56, 189, 248, 0.72);
   animation: bts-pulse-prompt 1.05s ease-in-out infinite;
 }
 
@@ -2354,21 +2421,39 @@ const HUD_CSS = `
 
 .bts-shop-footer-left {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
 
-.bts-btn-save {
-  flex: 0 0 auto;
-  background: #bae6fd;
-  color: #0c4a6e;
-  padding: 10px 14px;
-  font-size: 13px;
+.bts-shop-footer-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
-.bts-btn-save.saved {
-  background: #4ade80;
-  color: #052e16;
+.bts-autosave-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 2px solid #16a34a;
+  background: #dcfce7;
+  color: #166534;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.bts-btn-main-menu {
+  flex: 0 0 auto;
+  background: linear-gradient(180deg, #ffffff 0%, #e2e8f0 100%);
+  color: #1b1f2a;
+  padding: 11px 15px;
+  font-size: 14px;
 }
 
 .bts-btn-reset {
@@ -2380,13 +2465,51 @@ const HUD_CSS = `
 }
 
 .bts-btn-next-shift {
-  flex: 1 1 210px;
-  max-width: 280px;
+  flex: 0 0 auto;
   background: linear-gradient(180deg, #4ade80 0%, #16a34a 100%);
   color: #ffffff;
   text-shadow: 1.5px 1.5px 0 #1b1f2a;
   font-size: 15.5px;
   padding: 12px 18px;
+}
+
+/* In-Game Pause Menu Modal */
+.bts-pause-card {
+  width: min(390px, 92vw);
+}
+
+.bts-pause-banner {
+  padding: 16px 20px;
+  background: linear-gradient(135deg, #1e293b 0%, #0f172a 60%, #1d4ed8 100%);
+  border-bottom: 4px solid #1b1f2a;
+  color: #ffffff;
+  text-align: center;
+}
+
+.bts-pause-subtitle {
+  display: inline-block;
+  margin-top: 7px;
+  padding: 3px 12px;
+  border-radius: 999px;
+  border: 2px solid #1b1f2a;
+  background: #fef08a;
+  color: #1b1f2a;
+  font-size: 11.5px;
+  font-weight: 900;
+  text-shadow: none;
+}
+
+.bts-pause-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bts-btn-pause-option {
+  background: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
+  color: #1b1f2a;
+  font-size: 14px;
+  padding: 11px 14px;
 }
 
 /* Garage Status Banners & Neighbourhood Picker */
@@ -2549,6 +2672,7 @@ export class HudOverlay {
   private readonly muteBtn: HTMLButtonElement;
   private readonly timePillBtn: HTMLButtonElement;
   private readonly bloomPillBtn: HTMLButtonElement;
+  private readonly menuBtn: HTMLButtonElement;
   private readonly menaceRankEl: HTMLSpanElement;
   private readonly menaceFillEl: HTMLDivElement;
   private readonly menacePctEl: HTMLSpanElement;
@@ -2559,6 +2683,7 @@ export class HudOverlay {
 
   // Top-center elements
   private readonly audioBannerEl: HTMLDivElement;
+  private readonly drivingBannerEl: HTMLDivElement;
   private readonly blackHoleBannerEl: HTMLDivElement;
   private readonly policeBannerEl: HTMLDivElement;
   private readonly arrestCardEl: HTMLDivElement;
@@ -2649,8 +2774,8 @@ export class HudOverlay {
   private readonly shopUnlockBannerEl: HTMLDivElement;
   private readonly shopNeighborhoodSectionEl: HTMLDivElement;
   private readonly shopNeighborhoodBtns = new Map<NeighborhoodId, HTMLButtonElement>();
-  private readonly shopSaveBtn: HTMLButtonElement;
   private readonly shopResetBtn: HTMLButtonElement;
+  private readonly shopMainMenuBtn: HTMLButtonElement;
   private readonly shopNextShiftBtn: HTMLButtonElement;
   private readonly shopUpgradeCards = new Map<
     UpgradeId,
@@ -2662,8 +2787,15 @@ export class HudOverlay {
     }
   >();
 
+  // In-Game Pause Menu modal elements
+  private readonly pauseBackdropEl: HTMLDivElement;
+  private readonly pauseResumeBtn: HTMLButtonElement;
+  private readonly pauseMainMenuBtn: HTMLButtonElement;
+  private readonly pauseMuteBtn: HTMLButtonElement;
+  private readonly pauseBloomBtn: HTMLButtonElement;
+
   // Modal gamepad/keyboard focus state
-  private activeModalKind: 'tip' | 'shop' | 'summary' | null = null;
+  private activeModalKind: 'pause' | 'tip' | 'shop' | 'summary' | null = null;
   private modalFocusIndex = 0;
   private focusedModalBtn: HTMLButtonElement | null = null;
 
@@ -2702,8 +2834,12 @@ export class HudOverlay {
   private lastSummarySig = '';
   private lastTipModalSig = '';
   private lastShopModalSig = '';
+  private lastPauseModalSig = '';
+  private lastDrivingBannerSig = '';
   private lastGamepadConnected: boolean | null = null;
   private lastMechUnlocked: boolean | null = null;
+  private lastDrivingBorrowedCar: boolean | null = null;
+  private lastDrivingPoliceCar: boolean | null = null;
   private lastPoliceBannerSig = '';
   private lastManifestSig = '';
   private lastContextPromptSig = '';
@@ -2780,7 +2916,16 @@ export class HudOverlay {
       this.callbacks.onToggleBloom?.();
     });
 
-    cashRow.append(cashCard, this.muteBtn, this.timePillBtn, this.bloomPillBtn);
+    this.menuBtn = document.createElement('button');
+    this.menuBtn.type = 'button';
+    this.menuBtn.className = 'bts-menu-pill';
+    this.menuBtn.title = 'Pause / Menu [Esc]';
+    this.menuBtn.textContent = '🏠 MENU';
+    this.menuBtn.addEventListener('click', () => {
+      this.callbacks.onTogglePause?.();
+    });
+
+    cashRow.append(cashCard, this.muteBtn, this.timePillBtn, this.bloomPillBtn, this.menuBtn);
 
     const menaceCard = document.createElement('div');
     menaceCard.className = 'bts-card bts-menace-card';
@@ -2847,6 +2992,9 @@ export class HudOverlay {
     this.audioBannerEl.className = 'bts-audio-banner';
     this.audioBannerEl.textContent = 'Click or press any key to start engine audio';
 
+    this.drivingBannerEl = document.createElement('div');
+    this.drivingBannerEl.className = 'bts-driving-banner';
+
     this.blackHoleBannerEl = document.createElement('div');
     this.blackHoleBannerEl.className = 'bts-blackhole-banner';
 
@@ -2891,6 +3039,7 @@ export class HudOverlay {
 
     topCenter.append(
       this.audioBannerEl,
+      this.drivingBannerEl,
       this.blackHoleBannerEl,
       this.policeBannerEl,
       this.arrestCardEl,
@@ -3415,13 +3564,9 @@ export class HudOverlay {
     const footerLeft = document.createElement('div');
     footerLeft.className = 'bts-shop-footer-left';
 
-    this.shopSaveBtn = document.createElement('button');
-    this.shopSaveBtn.type = 'button';
-    this.shopSaveBtn.className = 'bts-btn bts-btn-save';
-    this.shopSaveBtn.textContent = '💾 Save Progress';
-    this.shopSaveBtn.addEventListener('click', () => {
-      this.callbacks.onSaveProgress?.();
-    });
+    const autoSaveBadge = document.createElement('span');
+    autoSaveBadge.className = 'bts-autosave-badge';
+    autoSaveBadge.textContent = '✓ Progress Auto-Saved';
 
     this.shopResetBtn = document.createElement('button');
     this.shopResetBtn.type = 'button';
@@ -3431,20 +3576,98 @@ export class HudOverlay {
       this.callbacks.onResetSave?.();
     });
 
-    footerLeft.append(this.shopSaveBtn, this.shopResetBtn);
+    footerLeft.append(autoSaveBadge, this.shopResetBtn);
+
+    const footerRight = document.createElement('div');
+    footerRight.className = 'bts-shop-footer-right';
+
+    this.shopMainMenuBtn = document.createElement('button');
+    this.shopMainMenuBtn.type = 'button';
+    this.shopMainMenuBtn.className = 'bts-btn bts-btn-main-menu';
+    this.shopMainMenuBtn.textContent = '🏠 Main Menu';
+    this.shopMainMenuBtn.addEventListener('click', () => {
+      this.callbacks.onReturnToMainMenu?.();
+    });
 
     this.shopNextShiftBtn = document.createElement('button');
     this.shopNextShiftBtn.type = 'button';
     this.shopNextShiftBtn.className = 'bts-btn bts-btn-next-shift';
-    this.shopNextShiftBtn.textContent = '🚚 Start Next Shift';
+    this.shopNextShiftBtn.textContent = '▶ Start Next Shift';
     this.shopNextShiftBtn.addEventListener('click', () => {
       this.callbacks.onStartNextShift?.();
     });
 
-    shopFooter.append(footerLeft, this.shopNextShiftBtn);
+    footerRight.append(this.shopMainMenuBtn, this.shopNextShiftBtn);
+    shopFooter.append(footerLeft, footerRight);
     shopCard.append(shopBanner, shopBody, this.shopNeighborhoodSectionEl, shopFooter);
     this.shopBackdropEl.appendChild(shopCard);
     this.container.appendChild(this.shopBackdropEl);
+
+    // 11. In-Game Pause Menu Modal
+    this.pauseBackdropEl = document.createElement('div');
+    this.pauseBackdropEl.className = 'bts-modal-backdrop';
+
+    const pauseCard = document.createElement('div');
+    pauseCard.className = 'bts-modal-card bts-pause-card';
+
+    const pauseBanner = document.createElement('div');
+    pauseBanner.className = 'bts-pause-banner';
+    const pauseTitle = document.createElement('h2');
+    pauseTitle.className = 'bts-modal-title';
+    pauseTitle.textContent = '⏸ PAUSED';
+    const pauseSubtitle = document.createElement('span');
+    pauseSubtitle.className = 'bts-pause-subtitle';
+    pauseSubtitle.textContent = '[ESC] or [START] to Resume';
+    pauseBanner.append(pauseTitle, pauseSubtitle);
+
+    const pauseBody = document.createElement('div');
+    pauseBody.className = 'bts-modal-body';
+
+    const pauseActions = document.createElement('div');
+    pauseActions.className = 'bts-pause-actions';
+
+    this.pauseResumeBtn = document.createElement('button');
+    this.pauseResumeBtn.type = 'button';
+    this.pauseResumeBtn.className = 'bts-btn bts-btn-primary-green';
+    this.pauseResumeBtn.textContent = '▶ Resume Shift';
+    this.pauseResumeBtn.addEventListener('click', () => {
+      this.callbacks.onTogglePause?.();
+    });
+
+    this.pauseMainMenuBtn = document.createElement('button');
+    this.pauseMainMenuBtn.type = 'button';
+    this.pauseMainMenuBtn.className = 'bts-btn bts-btn-chaos';
+    this.pauseMainMenuBtn.textContent = '🏠 Return to Main Menu';
+    this.pauseMainMenuBtn.addEventListener('click', () => {
+      this.callbacks.onReturnToMainMenu?.();
+    });
+
+    this.pauseMuteBtn = document.createElement('button');
+    this.pauseMuteBtn.type = 'button';
+    this.pauseMuteBtn.className = 'bts-btn bts-btn-pause-option';
+    this.pauseMuteBtn.textContent = '🔊 Mute Audio';
+    this.pauseMuteBtn.addEventListener('click', () => {
+      this.callbacks.onToggleMute?.();
+    });
+
+    this.pauseBloomBtn = document.createElement('button');
+    this.pauseBloomBtn.type = 'button';
+    this.pauseBloomBtn.className = 'bts-btn bts-btn-pause-option';
+    this.pauseBloomBtn.textContent = '✨ Toggle Bloom (ON)';
+    this.pauseBloomBtn.addEventListener('click', () => {
+      this.callbacks.onToggleBloom?.();
+    });
+
+    pauseActions.append(
+      this.pauseResumeBtn,
+      this.pauseMainMenuBtn,
+      this.pauseMuteBtn,
+      this.pauseBloomBtn,
+    );
+    pauseBody.appendChild(pauseActions);
+    pauseCard.append(pauseBanner, pauseBody);
+    this.pauseBackdropEl.appendChild(pauseCard);
+    this.container.appendChild(this.pauseBackdropEl);
 
     // Mount into host root
     this.rootElement.appendChild(this.container);
@@ -3693,7 +3916,30 @@ export class HudOverlay {
       }
     }
 
-    // 6. Police Pursuit Banner, Arrest Pull-Out Progress Bar & Live Chaos Combo Meter
+    // 6. Driving Borrowed Vehicle Banner, Police Pursuit Banner, Arrest Pull-Out Progress Bar & Live Chaos Combo Meter
+    const isDrivingBorrowedCar = Boolean(state.drivingVehicleLabel);
+    const drivingBannerSig = state.drivingVehicleLabel
+      ? `${state.drivingVehicleLabel}|${state.isDrivingPoliceCar ? 1 : 0}|${state.policeSirenOn ? 1 : 0}|${state.gamepadConnected ? 1 : 0}`
+      : '';
+    if (drivingBannerSig !== this.lastDrivingBannerSig) {
+      this.lastDrivingBannerSig = drivingBannerSig;
+      if (state.drivingVehicleLabel) {
+        const exitKey = state.gamepadConnected ? 'D-UP' : 'G';
+        const sirenKey = state.gamepadConnected ? 'RB' : 'H';
+        const sirenPart = state.isDrivingPoliceCar
+          ? ` • [${sirenKey}] Siren ${state.policeSirenOn ? 'ON 🚨' : 'OFF'}`
+          : '';
+        this.drivingBannerEl.textContent = `🚗 DRIVING: ${state.drivingVehicleLabel} • [${exitKey}] Exit Car${sirenPart}`;
+        this.drivingBannerEl.classList.add('visible');
+        this.drivingBannerEl.classList.toggle(
+          'siren-active',
+          state.isDrivingPoliceCar && state.policeSirenOn,
+        );
+      } else {
+        this.drivingBannerEl.classList.remove('visible', 'siren-active');
+      }
+    }
+
     const policeSig = state.policeActive ? `1:${state.policeCount}` : '0';
     if (policeSig !== this.lastPoliceBannerSig) {
       this.lastPoliceBannerSig = policeSig;
@@ -3722,11 +3968,18 @@ export class HudOverlay {
     // 7. Gamepad indicator & dynamic controls strip
     if (
       state.gamepadConnected !== this.lastGamepadConnected ||
-      state.mechUnlocked !== this.lastMechUnlocked
+      state.mechUnlocked !== this.lastMechUnlocked ||
+      isDrivingBorrowedCar !== this.lastDrivingBorrowedCar ||
+      state.isDrivingPoliceCar !== this.lastDrivingPoliceCar
     ) {
       this.boostLabelEl.textContent = state.gamepadConnected ? 'TURBO [LB]' : 'TURBO [F]';
       this.gamepadPillEl.classList.toggle('visible', state.gamepadConnected);
-      this.renderControlsStrip(state.gamepadConnected, state.mechUnlocked);
+      this.renderControlsStrip(
+        state.gamepadConnected,
+        state.mechUnlocked,
+        isDrivingBorrowedCar,
+        state.isDrivingPoliceCar,
+      );
     }
 
     // 8. Live Canvas Mini-Map / Radar (throttled to ~15 Hz)
@@ -3752,10 +4005,11 @@ export class HudOverlay {
     // 10. Shift Checklist (diffed to prevent DOM thrashing)
     this.updateChecklist(state.objectives);
 
-    // 11. End-of-shift Summary Modal, Tip Dump Modal & Upgrade Shop Modal
+    // 11. End-of-shift Summary Modal, Tip Dump Modal, Upgrade Shop Modal & Pause Modal
     this.updateShiftSummary(state.shiftSummary);
     this.updateTipDumpModal(state.tipDumpModal);
     this.updateUpgradeShopModal(state.upgradeShopModal);
+    this.updatePauseModal(state);
   }
 
   public updateSpeechBubbles(bubbles: SpeechBubbleSource[], camera: THREE.Camera): void {
@@ -4004,7 +4258,11 @@ export class HudOverlay {
     }
 
     if (cancelPressed) {
-      if (activeKind === 'tip') {
+      if (activeKind === 'pause') {
+        if (!this.pauseResumeBtn.disabled) {
+          this.pauseResumeBtn.click();
+        }
+      } else if (activeKind === 'tip') {
         if (!this.currentTipClosedForNight) {
           if (this.currentTipAllBins && this.tipSecondaryBtn.style.display !== 'none') {
             this.tipSecondaryBtn.click();
@@ -4048,40 +4306,75 @@ export class HudOverlay {
     document.head.appendChild(style);
   }
 
-  private renderControlsStrip(gamepadConnected: boolean, mechUnlocked: boolean): void {
+  private renderControlsStrip(
+    gamepadConnected: boolean,
+    mechUnlocked: boolean,
+    isDrivingBorrowedCar = false,
+    isDrivingPoliceCar = false,
+  ): void {
     this.lastGamepadConnected = gamepadConnected;
     this.lastMechUnlocked = mechUnlocked;
+    this.lastDrivingBorrowedCar = isDrivingBorrowedCar;
+    this.lastDrivingPoliceCar = isDrivingPoliceCar;
     this.controlsStripEl.replaceChildren();
 
-    const hints: Array<[string, string]> = gamepadConnected
-      ? [
-          ['LS', 'Steer'],
-          ['RT/LT', 'Gas/Rev'],
-          ['RS', 'Camera'],
-          ['A', 'Grab'],
-          ['X', 'Yeet'],
-          ['B', 'Compact'],
-          ['Y', 'Arm Cam'],
-          ['LB', 'Boost'],
-          ['RB', 'Horn'],
-          ['D-UP', 'On-Foot'],
-          ...(mechUnlocked ? ([['D-DN', 'Mech']] as Array<[string, string]>) : []),
-          ['R3', 'Recenter'],
-        ]
-      : [
-          ['WASD', 'Drive'],
-          ['Mouse Drag / Scroll', 'Camera'],
-          ['SPACE/E', 'Grab'],
-          ['Q', 'Yeet'],
-          ['R', 'Compact'],
-          ['F', 'Boost'],
-          ['H', 'Horn'],
-          ['G', 'On-Foot'],
-          ...(mechUnlocked ? ([['M', 'Mech']] as Array<[string, string]>) : []),
-          ['C', 'Arm Cam'],
-          ['T', 'Sky'],
-          ['V', 'Recenter'],
-        ];
+    let hints: Array<[string, string]>;
+    if (isDrivingBorrowedCar) {
+      hints = gamepadConnected
+        ? [
+            ['LS', 'Steer'],
+            ['RT/LT', 'Gas/Rev'],
+            ['RS', 'Camera'],
+            ['LB', 'Boost'],
+            ['RB', isDrivingPoliceCar ? 'Siren' : 'Horn'],
+            ['D-UP', 'Exit Car'],
+            ['R3', 'Recenter'],
+            ['START', 'Menu'],
+          ]
+        : [
+            ['WASD', 'Drive'],
+            ['Mouse Drag / Scroll', 'Camera'],
+            ['SHIFT', 'Brake'],
+            ['F', 'Boost'],
+            ['H', isDrivingPoliceCar ? 'Siren' : 'Horn'],
+            ['G', 'Exit Car'],
+            ['T', 'Sky'],
+            ['V', 'Recenter'],
+            ['ESC', 'Menu'],
+          ];
+    } else {
+      hints = gamepadConnected
+        ? [
+            ['LS', 'Steer'],
+            ['RT/LT', 'Gas/Rev'],
+            ['RS', 'Camera'],
+            ['A', 'Grab'],
+            ['X', 'Yeet'],
+            ['B', 'Compact'],
+            ['Y', 'Arm Cam'],
+            ['LB', 'Boost'],
+            ['RB', 'Horn'],
+            ['D-UP', 'On-Foot'],
+            ...(mechUnlocked ? ([['D-DN', 'Mech']] as Array<[string, string]>) : []),
+            ['R3', 'Recenter'],
+            ['START', 'Menu'],
+          ]
+        : [
+            ['WASD', 'Drive'],
+            ['Mouse Drag / Scroll', 'Camera'],
+            ['SPACE/E', 'Grab'],
+            ['Q', 'Yeet'],
+            ['R', 'Compact'],
+            ['F', 'Boost'],
+            ['H', 'Horn'],
+            ['G', 'On-Foot'],
+            ...(mechUnlocked ? ([['M', 'Mech']] as Array<[string, string]>) : []),
+            ['C', 'Arm Cam'],
+            ['T', 'Sky'],
+            ['V', 'Recenter'],
+            ['ESC', 'Menu'],
+          ];
+    }
 
     for (const [key, label] of hints) {
       const item = document.createElement('span');
@@ -4439,17 +4732,26 @@ export class HudOverlay {
       }
     }
 
-    // 5b. Active Black Hole swirling purple vortex dot
+    // 5b. Active Black Hole swirling purple vortex dot (scales gently with blackHole.radius)
     if (minimap.blackHole) {
       const bhX = toMapX(minimap.blackHole.x);
       const bhY = toMapY(minimap.blackHole.z);
       const swirl = nowMs * 0.008;
+      const worldRadius =
+        minimap.blackHole.radius !== undefined && Number.isFinite(minimap.blackHole.radius)
+          ? Math.max(0, minimap.blackHole.radius)
+          : 0;
+      const radiusBoost =
+        worldRadius > 0 ? Math.min(18, Math.max(0, worldRadius * scale * 0.75)) : 0;
+      const haloR = 9.5 + radiusBoost + pulse * 3.0;
+      const swirlR = 6.2 + radiusBoost * 0.65;
+      const coreR = 3.8 + radiusBoost * 0.38;
 
       ctx.save();
       ctx.translate(bhX, bhY);
 
       ctx.beginPath();
-      ctx.arc(0, 0, 9.5 + pulse * 3.0, 0, Math.PI * 2);
+      ctx.arc(0, 0, haloR, 0, Math.PI * 2);
       ctx.fillStyle = `rgba(168, 85, 247, ${(0.32 + pulse * 0.25).toFixed(2)})`;
       ctx.fill();
 
@@ -4459,13 +4761,13 @@ export class HudOverlay {
       for (let i = 0; i < 3; i++) {
         const a = swirl + (i * Math.PI * 2) / 3;
         ctx.beginPath();
-        ctx.arc(0, 0, 6.2, a, a + 1.15);
+        ctx.arc(0, 0, swirlR, a, a + 1.15);
         ctx.stroke();
       }
 
       // Pitch-black event horizon core
       ctx.beginPath();
-      ctx.arc(0, 0, 3.8, 0, Math.PI * 2);
+      ctx.arc(0, 0, coreR, 0, Math.PI * 2);
       ctx.fillStyle = '#090414';
       ctx.fill();
       ctx.lineWidth = 1.4;
@@ -4494,6 +4796,55 @@ export class HudOverlay {
       ctx.lineWidth = 1.25;
       ctx.strokeStyle = '#ffffff';
       ctx.stroke();
+    }
+
+    // 6b. Parked Bin Truck marker (when player is on foot or driving a borrowed car)
+    if (
+      minimap.parkedTruckX !== undefined &&
+      minimap.parkedTruckZ !== undefined &&
+      Number.isFinite(minimap.parkedTruckX) &&
+      Number.isFinite(minimap.parkedTruckZ)
+    ) {
+      const ptx = toMapX(minimap.parkedTruckX);
+      const pty = toMapY(minimap.parkedTruckZ);
+
+      ctx.save();
+      ctx.translate(ptx, pty);
+
+      ctx.beginPath();
+      ctx.arc(0, 0, 8.2 + pulse * 2.0, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(74, 222, 128, ${(0.28 + pulse * 0.2).toFixed(2)})`;
+      ctx.fill();
+
+      // Rounded rect marker with dark outline
+      const w = 13;
+      const h = 13;
+      const r = 3.2;
+      const x0 = -w / 2;
+      const y0 = -h / 2;
+      ctx.beginPath();
+      ctx.moveTo(x0 + r, y0);
+      ctx.lineTo(x0 + w - r, y0);
+      ctx.quadraticCurveTo(x0 + w, y0, x0 + w, y0 + r);
+      ctx.lineTo(x0 + w, y0 + h - r);
+      ctx.quadraticCurveTo(x0 + w, y0 + h, x0 + w - r, y0 + h);
+      ctx.lineTo(x0 + r, y0 + h);
+      ctx.quadraticCurveTo(x0, y0 + h, x0, y0 + h - r);
+      ctx.lineTo(x0, y0 + r);
+      ctx.quadraticCurveTo(x0, y0, x0 + r, y0);
+      ctx.closePath();
+      ctx.fillStyle = '#4ade80';
+      ctx.fill();
+      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = '#1b1f2a';
+      ctx.stroke();
+
+      ctx.font = '900 8.5px "Trebuchet MS", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#052e16';
+      ctx.fillText('T', 0, 0.5);
+      ctx.restore();
     }
 
     // 7. Player Truck directional yellow arrow
@@ -4642,6 +4993,11 @@ export class HudOverlay {
     const swimmersInHopper = state.hopperManifest?.swimmers ?? 0;
     const taxiInHopper = state.hopperManifest?.taxiPassengers ?? 0;
 
+    const isDrivingBorrowedCar = Boolean(state.drivingVehicleLabel);
+    const leftHeld = state.leftHeldLabel ?? null;
+    const leftTargeted = state.leftTargetedLabel ?? null;
+    const hasDualArms = state.armTier >= 4 || Boolean(leftHeld) || Boolean(leftTargeted);
+
     if (state.jailPrompt) {
       text = state.jailPrompt;
       modeClass = 'mode-jail';
@@ -4652,6 +5008,13 @@ export class HudOverlay {
       const enterKey = state.gamepadConnected ? 'D-UP' : 'G';
       text = `🚚 PRESS [${enterKey}] TO GET BACK IN TRUCK`;
       modeClass = 'mode-enter-truck';
+    } else if (state.isOnFoot && state.canHijackVehicleLabel) {
+      text = `🚗 [G] / [Y] Drive ${state.canHijackVehicleLabel}`;
+      modeClass = 'mode-hijack';
+    } else if (isDrivingBorrowedCar) {
+      // Driving a hijacked neighbourhood car: hide bin-arm and bin-truck prompts cleanly
+      text = '';
+      modeClass = '';
     } else if (!state.isOnFoot && state.inTipZone) {
       text = `PRESS [${grabKey}] TO DUMP LOAD AT TIP!`;
       modeClass = 'mode-tip';
@@ -4671,11 +5034,31 @@ export class HudOverlay {
     ) {
       text = `🚕 STOP & HONK [H]/[RB] TO DROP OFF TAXI PASSENGER AT ${state.inTaxiZoneLabel}!`;
       modeClass = 'mode-taxi';
-    } else if (!state.isOnFoot && state.heldLabel) {
-      text = `[${yeetKey}] YEET ${state.heldLabel}!`;
+    } else if (!state.isOnFoot && (state.heldLabel || leftHeld)) {
+      if (state.heldLabel && leftHeld) {
+        text = `🦾 R: ${state.heldLabel} | L: ${leftHeld} — [${yeetKey}] YEET!`;
+      } else if (state.heldLabel && leftTargeted) {
+        text = `🦾 R: ${state.heldLabel} ([${yeetKey}] Yeet) | L: ${leftTargeted} ([${grabKey}] Grab)`;
+      } else if (leftHeld && state.targetedLabel) {
+        text = `🦾 R: ${state.targetedLabel} ([${grabKey}] Grab) | L: ${leftHeld} ([${yeetKey}] Yeet)`;
+      } else if (leftHeld) {
+        text = `🦾 L: ${leftHeld} — [${yeetKey}] YEET!`;
+      } else if (hasDualArms) {
+        text = `🦾 R: ${state.heldLabel} — [${yeetKey}] YEET!`;
+      } else {
+        text = `[${yeetKey}] YEET ${state.heldLabel}!`;
+      }
       modeClass = 'mode-yeet';
-    } else if (!state.isOnFoot && state.targetedLabel) {
-      text = `[${grabKey}] Grab ${state.targetedLabel}`;
+    } else if (!state.isOnFoot && (state.targetedLabel || leftTargeted)) {
+      if (state.targetedLabel && leftTargeted) {
+        text = `🦾 R: ${state.targetedLabel} | L: ${leftTargeted} — [${grabKey}] Grab`;
+      } else if (leftTargeted) {
+        text = `🦾 L: ${leftTargeted} — [${grabKey}] Grab`;
+      } else if (hasDualArms) {
+        text = `🦾 R: ${state.targetedLabel} — [${grabKey}] Grab`;
+      } else {
+        text = `[${grabKey}] Grab ${state.targetedLabel}`;
+      }
       modeClass = 'mode-grab';
     } else if (!state.isOnFoot && state.inSchoolZone) {
       text = '🏫 SCHOOL DROP-OFF BAY — Bring Kids Here!';
@@ -4950,14 +5333,6 @@ export class HudOverlay {
       }
     }
 
-    if (modal.savedFlash) {
-      this.shopSaveBtn.classList.add('saved');
-      this.shopSaveBtn.textContent = '✓ Saved!';
-    } else {
-      this.shopSaveBtn.classList.remove('saved');
-      this.shopSaveBtn.textContent = '💾 Save Progress';
-    }
-
     for (const def of UPGRADE_CATALOG) {
       const refs = this.shopUpgradeCards.get(def.id);
       if (!refs) continue;
@@ -4997,14 +5372,62 @@ export class HudOverlay {
     this.syncModalFocus('shop', wasHidden);
   }
 
-  private getActiveModalKind(): 'tip' | 'shop' | 'summary' | null {
+  private updatePauseModal(state: GameHudState): void {
+    const showPause =
+      state.isPaused &&
+      !state.tipDumpModal &&
+      !state.upgradeShopModal &&
+      !state.shiftSummary;
+
+    if (!showPause) {
+      if (this.lastPauseModalSig !== '') {
+        this.lastPauseModalSig = '';
+        this.pauseBackdropEl.classList.remove('visible');
+        if (this.activeModalKind === 'pause') {
+          this.clearModalFocus();
+        }
+      }
+      return;
+    }
+
+    const wasHidden = this.lastPauseModalSig === '';
+    const sig = `1|${state.audioMuted ? 1 : 0}|${state.bloomEnabled ? 1 : 0}`;
+    if (sig === this.lastPauseModalSig) {
+      return;
+    }
+    this.lastPauseModalSig = sig;
+
+    this.pauseMuteBtn.textContent = state.audioMuted
+      ? '🔇 Unmute Audio'
+      : '🔊 Mute Audio';
+    this.pauseBloomBtn.textContent = state.bloomEnabled
+      ? '✨ Toggle Bloom (ON)'
+      : '✨ Toggle Bloom (OFF)';
+
+    this.pauseBackdropEl.classList.add('visible');
+    this.syncModalFocus('pause', wasHidden);
+  }
+
+  private getActiveModalKind(): 'pause' | 'tip' | 'shop' | 'summary' | null {
     if (this.tipBackdropEl.classList.contains('visible')) return 'tip';
     if (this.shopBackdropEl.classList.contains('visible')) return 'shop';
     if (this.modalBackdropEl.classList.contains('visible')) return 'summary';
+    if (this.pauseBackdropEl.classList.contains('visible')) return 'pause';
     return null;
   }
 
-  private getEnabledModalButtons(kind: 'tip' | 'shop' | 'summary'): HTMLButtonElement[] {
+  private getEnabledModalButtons(
+    kind: 'pause' | 'tip' | 'shop' | 'summary',
+  ): HTMLButtonElement[] {
+    if (kind === 'pause') {
+      return [
+        this.pauseResumeBtn,
+        this.pauseMainMenuBtn,
+        this.pauseMuteBtn,
+        this.pauseBloomBtn,
+      ].filter((btn) => !btn.disabled && btn.style.display !== 'none');
+    }
+
     if (kind === 'tip') {
       const list: HTMLButtonElement[] = [];
       if (!this.tipPrimaryBtn.disabled && this.tipPrimaryBtn.style.display !== 'none') {
@@ -5032,9 +5455,9 @@ export class HudOverlay {
           }
         }
       }
-      // Put primary "Start Next Shift" before Save / Reset so default focus never lands on Reset Save!
+      // Put primary "Start Next Shift" & "Main Menu" before Reset Save so default focus never lands on Reset Save!
       if (!this.shopNextShiftBtn.disabled) list.push(this.shopNextShiftBtn);
-      if (!this.shopSaveBtn.disabled) list.push(this.shopSaveBtn);
+      if (!this.shopMainMenuBtn.disabled) list.push(this.shopMainMenuBtn);
       if (!this.shopResetBtn.disabled) list.push(this.shopResetBtn);
       return list;
     }
@@ -5045,7 +5468,10 @@ export class HudOverlay {
     return buttons.filter((btn) => !btn.disabled && btn.style.display !== 'none');
   }
 
-  private syncModalFocus(kind: 'tip' | 'shop' | 'summary', resetToFirst: boolean): void {
+  private syncModalFocus(
+    kind: 'pause' | 'tip' | 'shop' | 'summary',
+    resetToFirst: boolean,
+  ): void {
     const buttons = this.getEnabledModalButtons(kind);
     if (buttons.length === 0) {
       this.clearModalFocus();
