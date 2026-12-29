@@ -27,7 +27,10 @@ interface AtmospherePreset {
   starOpacity: number;
 }
 
-const MODE_ORDER: readonly TimeOfDayMode[] = ['day', 'sunset', 'night'];
+interface AtmosphereKeyframe extends AtmospherePreset {
+  hour: number;
+}
+
 const SKY_DOME_RADIUS = 390;
 const CELESTIAL_RADIUS = 215;
 const STAR_DOME_RADIUS = 240;
@@ -35,44 +38,136 @@ const STAR_COUNT = 140;
 /** Exponential smoothing rate (~97% settled at 1.2s) */
 const BLEND_RATE = 3.0;
 
-// Shift clock constants: 07:00 -> 17:30 Day, 17:30 -> 20:00 Sunset, >= 20:00 Night (Tip Closes!)
-// 13 game hours (7.0 -> 20.0) across 270 real seconds (~4.5 minutes)
-const SHIFT_START_HOUR = 7.0;
-const SUNSET_START_HOUR = 17.5;
-const NIGHT_START_HOUR = 20.0;
-const SHIFT_HOURS_PER_SECOND = (NIGHT_START_HOUR - SHIFT_START_HOUR) / 270.0;
+// Realistic shift clock constants: 1 in-game minute = 1 real second
+// 06:00 AM Dawn -> 08:00 PM Tip Closes -> 09:00 PM Hard Curfew
+const SHIFT_START_HOUR = 6.0;
+const TIP_CLOSE_HOUR = 20.0;
+const SHIFT_HARD_END_HOUR = 21.0;
+const SHIFT_HOURS_PER_SECOND = 1 / 60;
+
+// Mode thresholds for HUD sky-pill compatibility
+const SUNSET_MODE_START_HOUR = 17.2;
+const NIGHT_MODE_START_HOUR = 19.7;
+
+// Manual [T] time-of-day cycle stops: Dawn -> Afternoon -> Evening -> Night
+const CYCLE_STOP_HOURS: readonly number[] = [6.2, 13.0, 18.2, 20.2];
 
 function makeSkyPos(x: number, y: number, z: number): THREE.Vector3 {
   return new THREE.Vector3(x, y, z).normalize().multiplyScalar(CELESTIAL_RADIUS);
 }
 
-const PRESETS: Record<TimeOfDayMode, AtmospherePreset> = {
-  day: {
+const ATMOSPHERE_KEYFRAMES: readonly AtmosphereKeyframe[] = [
+  // 06:00 — Dawn: soft rose-peach horizon, dusty lavender-blue zenith, low eastern sun
+  {
+    hour: 6.0,
+    skyColor: new THREE.Color(0xffb58a),
+    skyTopColor: new THREE.Color(0x5c6fa8),
+    skyHorizonColor: new THREE.Color(0xffb58a),
+    skyBottomColor: new THREE.Color(0x7c6876),
+    skyGlowColor: new THREE.Color(0xffd6b0),
+    skyGlowIntensity: 0.95,
+    hemiSkyColor: new THREE.Color(0xffd8c4),
+    hemiGroundColor: new THREE.Color(0x5b606e),
+    hemiIntensity: 0.78,
+    sunColor: new THREE.Color(0xffb388),
+    sunIntensity: 1.15,
+    sunOffset: new THREE.Vector3(-86, 30, 36),
+    envIntensity: 0.48,
+    exposure: 1.04,
+    headlightFactor: 0.35,
+    sunDiscColor: new THREE.Color(0xffc299),
+    sunHaloColor: new THREE.Color(0xffd4a3),
+    sunOpacity: 0.92,
+    sunScale: 1.25,
+    sunSkyPos: makeSkyPos(-92, 22, 36),
+    moonOpacity: 0.15,
+    moonSkyPos: makeSkyPos(82, 18, -46),
+    starOpacity: 0.12,
+  },
+  // 07:50 — Early Morning: crisp golden-blue horizon, bright blue sky top, rising sun
+  {
+    hour: 7.5,
+    skyColor: new THREE.Color(0xcceeff),
+    skyTopColor: new THREE.Color(0x3b96f2),
+    skyHorizonColor: new THREE.Color(0xcceeff),
+    skyBottomColor: new THREE.Color(0x8ac49e),
+    skyGlowColor: new THREE.Color(0xfff4c8),
+    skyGlowIntensity: 0.68,
+    hemiSkyColor: new THREE.Color(0xddf2ff),
+    hemiGroundColor: new THREE.Color(0x5c944c),
+    hemiIntensity: 0.86,
+    sunColor: new THREE.Color(0xfff0c4),
+    sunIntensity: 1.42,
+    sunOffset: new THREE.Vector3(-60, 56, 36),
+    envIntensity: 0.55,
+    exposure: 1.05,
+    headlightFactor: 0.0,
+    sunDiscColor: new THREE.Color(0xfff4c4),
+    sunHaloColor: new THREE.Color(0xffe296),
+    sunOpacity: 1.0,
+    sunScale: 1.08,
+    sunSkyPos: makeSkyPos(-64, 52, 36),
+    moonOpacity: 0.0,
+    moonSkyPos: makeSkyPos(92, -24, -50),
+    starOpacity: 0.0,
+  },
+  // 12:30 — Midday / Afternoon: vibrant sunlit sky, high overhead sun
+  {
+    hour: 12.5,
     skyColor: new THREE.Color(0xc6ecff),
     skyTopColor: new THREE.Color(0x2d8ef0),
     skyHorizonColor: new THREE.Color(0xc6ecff),
     skyBottomColor: new THREE.Color(0x8bc49a),
     skyGlowColor: new THREE.Color(0xfff6cc),
-    skyGlowIntensity: 0.58,
+    skyGlowIntensity: 0.56,
     hemiSkyColor: new THREE.Color(0xd8f0ff),
     hemiGroundColor: new THREE.Color(0x5b9448),
-    hemiIntensity: 0.9,
-    sunColor: new THREE.Color(0xfff3d1),
-    sunIntensity: 1.55,
-    sunOffset: new THREE.Vector3(48, 82, 36),
-    envIntensity: 0.58,
+    hemiIntensity: 0.92,
+    sunColor: new THREE.Color(0xfff5d6),
+    sunIntensity: 1.58,
+    sunOffset: new THREE.Vector3(8, 88, 34),
+    envIntensity: 0.6,
     exposure: 1.06,
     headlightFactor: 0.0,
-    sunDiscColor: new THREE.Color(0xfff6cc),
-    sunHaloColor: new THREE.Color(0xffe18a),
+    sunDiscColor: new THREE.Color(0xfff8d6),
+    sunHaloColor: new THREE.Color(0xffe494),
     sunOpacity: 1.0,
     sunScale: 1.0,
-    sunSkyPos: makeSkyPos(48, 82, 36),
+    sunSkyPos: makeSkyPos(8, 88, 34),
     moonOpacity: 0.0,
-    moonSkyPos: makeSkyPos(-85, -35, -55),
+    moonSkyPos: makeSkyPos(20, -68, -55),
     starOpacity: 0.0,
   },
-  sunset: {
+  // 16:30 — Late Afternoon: warm honey-gold light slanting westward
+  {
+    hour: 16.5,
+    skyColor: new THREE.Color(0xffe1b0),
+    skyTopColor: new THREE.Color(0x327ad6),
+    skyHorizonColor: new THREE.Color(0xffe1b0),
+    skyBottomColor: new THREE.Color(0x8fb082),
+    skyGlowColor: new THREE.Color(0xffe49e),
+    skyGlowIntensity: 0.78,
+    hemiSkyColor: new THREE.Color(0xffe8cc),
+    hemiGroundColor: new THREE.Color(0x5d8446),
+    hemiIntensity: 0.86,
+    sunColor: new THREE.Color(0xffdc9a),
+    sunIntensity: 1.5,
+    sunOffset: new THREE.Vector3(62, 64, 38),
+    envIntensity: 0.54,
+    exposure: 1.05,
+    headlightFactor: 0.05,
+    sunDiscColor: new THREE.Color(0xffe3a3),
+    sunHaloColor: new THREE.Color(0xffd27a),
+    sunOpacity: 1.0,
+    sunScale: 1.12,
+    sunSkyPos: makeSkyPos(64, 62, 38),
+    moonOpacity: 0.0,
+    moonSkyPos: makeSkyPos(-88, -28, -54),
+    starOpacity: 0.0,
+  },
+  // 18:12 — Golden Evening / Sunset: rich orange-coral horizon, violet-indigo zenith
+  {
+    hour: 18.2,
     skyColor: new THREE.Color(0xff854d),
     skyTopColor: new THREE.Color(0x3b2d6e),
     skyHorizonColor: new THREE.Color(0xff854d),
@@ -83,8 +178,8 @@ const PRESETS: Record<TimeOfDayMode, AtmospherePreset> = {
     hemiGroundColor: new THREE.Color(0x43395a),
     hemiIntensity: 0.8,
     sunColor: new THREE.Color(0xff8b3d),
-    sunIntensity: 1.45,
-    sunOffset: new THREE.Vector3(95, 34, 42),
+    sunIntensity: 1.42,
+    sunOffset: new THREE.Vector3(95, 32, 42),
     envIntensity: 0.48,
     exposure: 1.04,
     headlightFactor: 0.55,
@@ -92,12 +187,41 @@ const PRESETS: Record<TimeOfDayMode, AtmospherePreset> = {
     sunHaloColor: new THREE.Color(0xffd080),
     sunOpacity: 0.95,
     sunScale: 1.36,
-    sunSkyPos: makeSkyPos(95, 34, 42),
-    moonOpacity: 0.3,
-    moonSkyPos: makeSkyPos(-78, 36, -52),
-    starOpacity: 0.38,
+    sunSkyPos: makeSkyPos(95, 26, 42),
+    moonOpacity: 0.28,
+    moonSkyPos: makeSkyPos(-82, 26, -50),
+    starOpacity: 0.25,
   },
-  night: {
+  // 19:36 — Dusk / Twilight: deep cobalt-magenta horizon, navy top, rising moon & stars
+  {
+    hour: 19.6,
+    skyColor: new THREE.Color(0x4b3f72),
+    skyTopColor: new THREE.Color(0x111a3a),
+    skyHorizonColor: new THREE.Color(0x4b3f72),
+    skyBottomColor: new THREE.Color(0x1c1c36),
+    skyGlowColor: new THREE.Color(0xc88296),
+    skyGlowIntensity: 0.58,
+    hemiSkyColor: new THREE.Color(0x6c6e9e),
+    hemiGroundColor: new THREE.Color(0x242742),
+    hemiIntensity: 0.7,
+    sunColor: new THREE.Color(0xa592c8),
+    sunIntensity: 0.85,
+    sunOffset: new THREE.Vector3(10, 62, 4),
+    envIntensity: 0.36,
+    exposure: 1.1,
+    headlightFactor: 0.88,
+    sunDiscColor: new THREE.Color(0xff6338),
+    sunHaloColor: new THREE.Color(0xff7a4d),
+    sunOpacity: 0.22,
+    sunScale: 1.05,
+    sunSkyPos: makeSkyPos(112, -4, 46),
+    moonOpacity: 0.75,
+    moonSkyPos: makeSkyPos(-68, 56, -46),
+    starOpacity: 0.7,
+  },
+  // 20:30+ — Night: deep starry indigo, glowing crescent moon, twinkling stars
+  {
+    hour: 20.5,
     skyColor: new THREE.Color(0x1d315c),
     skyTopColor: new THREE.Color(0x080f24),
     skyHorizonColor: new THREE.Color(0x1d315c),
@@ -117,12 +241,108 @@ const PRESETS: Record<TimeOfDayMode, AtmospherePreset> = {
     sunHaloColor: new THREE.Color(0xff5a2b),
     sunOpacity: 0.0,
     sunScale: 0.75,
-    sunSkyPos: makeSkyPos(115, -32, 48),
+    sunSkyPos: makeSkyPos(118, -32, 48),
     moonOpacity: 1.0,
     moonSkyPos: makeSkyPos(-55, 78, -40),
     starOpacity: 1.0,
   },
-};
+];
+
+function createPresetScratch(): AtmospherePreset {
+  const base = ATMOSPHERE_KEYFRAMES[0];
+  return {
+    skyColor: base.skyColor.clone(),
+    skyTopColor: base.skyTopColor.clone(),
+    skyHorizonColor: base.skyHorizonColor.clone(),
+    skyBottomColor: base.skyBottomColor.clone(),
+    skyGlowColor: base.skyGlowColor.clone(),
+    skyGlowIntensity: base.skyGlowIntensity,
+    hemiSkyColor: base.hemiSkyColor.clone(),
+    hemiGroundColor: base.hemiGroundColor.clone(),
+    hemiIntensity: base.hemiIntensity,
+    sunColor: base.sunColor.clone(),
+    sunIntensity: base.sunIntensity,
+    sunOffset: base.sunOffset.clone(),
+    envIntensity: base.envIntensity,
+    exposure: base.exposure,
+    headlightFactor: base.headlightFactor,
+    sunDiscColor: base.sunDiscColor.clone(),
+    sunHaloColor: base.sunHaloColor.clone(),
+    sunOpacity: base.sunOpacity,
+    sunScale: base.sunScale,
+    sunSkyPos: base.sunSkyPos.clone(),
+    moonOpacity: base.moonOpacity,
+    moonSkyPos: base.moonSkyPos.clone(),
+    starOpacity: base.starOpacity,
+  };
+}
+
+function sampleAtmosphereForHour(hour: number, out: AtmospherePreset): void {
+  const first = ATMOSPHERE_KEYFRAMES[0];
+  const last = ATMOSPHERE_KEYFRAMES[ATMOSPHERE_KEYFRAMES.length - 1];
+
+  let a = first;
+  let b = first;
+  let t = 0;
+
+  if (hour <= first.hour) {
+    a = first;
+    b = first;
+    t = 0;
+  } else if (hour >= last.hour) {
+    a = last;
+    b = last;
+    t = 0;
+  } else {
+    for (let i = 0; i < ATMOSPHERE_KEYFRAMES.length - 1; i++) {
+      const k0 = ATMOSPHERE_KEYFRAMES[i];
+      const k1 = ATMOSPHERE_KEYFRAMES[i + 1];
+      if (hour >= k0.hour && hour <= k1.hour) {
+        a = k0;
+        b = k1;
+        const span = Math.max(1e-4, k1.hour - k0.hour);
+        t = (hour - k0.hour) / span;
+        break;
+      }
+    }
+  }
+
+  out.skyColor.copy(a.skyColor).lerp(b.skyColor, t);
+  out.skyTopColor.copy(a.skyTopColor).lerp(b.skyTopColor, t);
+  out.skyHorizonColor.copy(a.skyHorizonColor).lerp(b.skyHorizonColor, t);
+  out.skyBottomColor.copy(a.skyBottomColor).lerp(b.skyBottomColor, t);
+  out.skyGlowColor.copy(a.skyGlowColor).lerp(b.skyGlowColor, t);
+  out.skyGlowIntensity = a.skyGlowIntensity + (b.skyGlowIntensity - a.skyGlowIntensity) * t;
+
+  out.hemiSkyColor.copy(a.hemiSkyColor).lerp(b.hemiSkyColor, t);
+  out.hemiGroundColor.copy(a.hemiGroundColor).lerp(b.hemiGroundColor, t);
+  out.hemiIntensity = a.hemiIntensity + (b.hemiIntensity - a.hemiIntensity) * t;
+
+  out.sunColor.copy(a.sunColor).lerp(b.sunColor, t);
+  out.sunIntensity = a.sunIntensity + (b.sunIntensity - a.sunIntensity) * t;
+  out.sunOffset.copy(a.sunOffset).lerp(b.sunOffset, t);
+
+  out.envIntensity = a.envIntensity + (b.envIntensity - a.envIntensity) * t;
+  out.exposure = a.exposure + (b.exposure - a.exposure) * t;
+  out.headlightFactor = a.headlightFactor + (b.headlightFactor - a.headlightFactor) * t;
+
+  out.sunDiscColor.copy(a.sunDiscColor).lerp(b.sunDiscColor, t);
+  out.sunHaloColor.copy(a.sunHaloColor).lerp(b.sunHaloColor, t);
+  out.sunOpacity = a.sunOpacity + (b.sunOpacity - a.sunOpacity) * t;
+  out.sunScale = a.sunScale + (b.sunScale - a.sunScale) * t;
+  out.sunSkyPos.copy(a.sunSkyPos).lerp(b.sunSkyPos, t);
+  if (out.sunSkyPos.lengthSq() > 1e-4) {
+    out.sunSkyPos.normalize().multiplyScalar(CELESTIAL_RADIUS);
+  }
+
+  out.moonOpacity = a.moonOpacity + (b.moonOpacity - a.moonOpacity) * t;
+  out.moonSkyPos.copy(a.moonSkyPos).lerp(b.moonSkyPos, t);
+  if (out.moonSkyPos.lengthSq() > 1e-4) {
+    out.moonSkyPos.normalize().multiplyScalar(CELESTIAL_RADIUS);
+  }
+
+  out.starOpacity = a.starOpacity + (b.starOpacity - a.starOpacity) * t;
+}
 
 const SKY_DOME_VERTEX_SHADER = /* glsl */ `
   varying vec3 vLocalDir;
@@ -254,6 +474,7 @@ export class AtmosphereController {
   private elapsed = 0;
   private shiftHour = SHIFT_START_HOUR;
   private clockPaused = false;
+  private readonly targetState: AtmospherePreset = createPresetScratch();
 
   // Smoothly interpolated atmosphere state
   private readonly currentSkyColor: THREE.Color;
@@ -326,7 +547,9 @@ export class AtmosphereController {
     this.sunLight = sunLight;
     this.renderer = renderer;
 
-    const initial = PRESETS.day;
+    sampleAtmosphereForHour(this.shiftHour, this.targetState);
+    const initial = this.targetState;
+    this.mode = this.getModeForHour(this.shiftHour);
     this.currentSkyColor = initial.skyColor.clone();
     this.currentSkyTop = initial.skyTopColor.clone();
     this.currentSkyHorizon = initial.skyHorizonColor.clone();
@@ -536,34 +759,33 @@ export class AtmosphereController {
 
   public setMode(mode: TimeOfDayMode): void {
     this.mode = mode;
-    if (mode === 'day' && this.shiftHour >= SUNSET_START_HOUR) {
-      this.shiftHour = SHIFT_START_HOUR;
+    if (mode === 'day' && this.shiftHour >= SUNSET_MODE_START_HOUR) {
+      this.shiftHour = 13.0;
     } else if (
       mode === 'sunset' &&
-      (this.shiftHour < SUNSET_START_HOUR || this.shiftHour >= NIGHT_START_HOUR)
+      (this.shiftHour < SUNSET_MODE_START_HOUR || this.shiftHour >= NIGHT_MODE_START_HOUR)
     ) {
-      this.shiftHour = 18.0;
-    } else if (mode === 'night' && this.shiftHour < NIGHT_START_HOUR) {
-      this.shiftHour = 20.5;
+      this.shiftHour = 18.2;
+    } else if (mode === 'night' && this.shiftHour < NIGHT_MODE_START_HOUR) {
+      this.shiftHour = 20.2;
     }
   }
 
   public cycleMode(): TimeOfDayMode {
-    const idx = MODE_ORDER.indexOf(this.mode);
-    const nextMode = MODE_ORDER[(idx + 1) % MODE_ORDER.length];
-    if (nextMode === 'day') {
-      this.shiftHour = 9.0;
-    } else if (nextMode === 'sunset') {
-      this.shiftHour = 18.0;
-    } else {
-      this.shiftHour = 20.5;
+    let nextHour = CYCLE_STOP_HOURS[0];
+    for (let i = 0; i < CYCLE_STOP_HOURS.length; i++) {
+      if (CYCLE_STOP_HOURS[i] > this.shiftHour + 0.5) {
+        nextHour = CYCLE_STOP_HOURS[i];
+        break;
+      }
     }
-    this.mode = nextMode;
-    return nextMode;
+    this.shiftHour = nextHour;
+    this.mode = this.getModeForHour(this.shiftHour);
+    return this.mode;
   }
 
   public resetShiftClock(startHour = SHIFT_START_HOUR): void {
-    this.shiftHour = Math.max(SHIFT_START_HOUR, Math.min(23.99, startHour));
+    this.shiftHour = Math.max(SHIFT_START_HOUR, Math.min(SHIFT_HARD_END_HOUR, startHour));
     this.mode = this.getModeForHour(this.shiftHour);
   }
 
@@ -584,7 +806,15 @@ export class AtmosphereController {
   }
 
   public isTipClosedForNight(): boolean {
-    return this.shiftHour >= NIGHT_START_HOUR;
+    return this.shiftHour >= TIP_CLOSE_HOUR;
+  }
+
+  public isShiftTimeExpired(): boolean {
+    return this.shiftHour >= SHIFT_HARD_END_HOUR;
+  }
+
+  public getShiftMinutesRemaining(): number {
+    return Math.max(0, Math.round((SHIFT_HARD_END_HOUR - this.shiftHour) * 60));
   }
 
   public setClockPaused(paused: boolean): void {
@@ -592,8 +822,8 @@ export class AtmosphereController {
   }
 
   private getModeForHour(hour: number): TimeOfDayMode {
-    if (hour >= NIGHT_START_HOUR) return 'night';
-    if (hour >= SUNSET_START_HOUR) return 'sunset';
+    if (hour >= NIGHT_MODE_START_HOUR) return 'night';
+    if (hour >= SUNSET_MODE_START_HOUR) return 'sunset';
     return 'day';
   }
 
@@ -605,14 +835,15 @@ export class AtmosphereController {
     this.elapsed += clampedDt;
 
     if (!this.clockPaused) {
-      this.shiftHour = Math.min(23.99, this.shiftHour + clampedDt * SHIFT_HOURS_PER_SECOND);
-      const clockMode = this.getModeForHour(this.shiftHour);
-      if (clockMode !== this.mode) {
-        this.setMode(clockMode);
-      }
+      this.shiftHour = Math.min(
+        SHIFT_HARD_END_HOUR,
+        this.shiftHour + clampedDt * SHIFT_HOURS_PER_SECOND
+      );
+      this.mode = this.getModeForHour(this.shiftHour);
     }
 
-    const target = PRESETS[this.mode];
+    sampleAtmosphereForHour(this.shiftHour, this.targetState);
+    const target = this.targetState;
     const blend = 1 - Math.exp(-clampedDt * BLEND_RATE);
 
     // Smoothly blend sky dome gradient, fog, lights, IBL & exposure

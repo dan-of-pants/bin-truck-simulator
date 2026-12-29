@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import * as CANNON from 'cannon-es';
 import {
   COLLISION_GROUPS,
   type GrabbableEntity,
@@ -9,6 +10,7 @@ import {
   type TaxiDestinationId,
   type TruckVisualRig,
 } from '../types';
+import { createDismemberedPartsGroup } from '../world/gore';
 
 export interface HopperCallbacks {
   onPassengerSpeak?: (bubble: SpeechBubbleSource, isPanic: boolean) => void;
@@ -23,6 +25,11 @@ export interface HopperCallbacks {
   onMechSpill?: (worldPos: THREE.Vector3, rubbishCount: number) => void;
   onWaterPolluted?: (worldPos: THREE.Vector3) => void;
   onPassengerDrowned?: (entity: GrabbableEntity) => void;
+  onGoreCompactGush?: (
+    hopperWorldPos: THREE.Vector3,
+    peopleCount: number,
+    incapacitatedCount: number
+  ) => void;
 }
 
 export interface DropOffResult {
@@ -86,6 +93,7 @@ interface HopperOccupant {
   activeBubble: SpeechBubbleSource | null;
   statusHalo: THREE.Group | null;
   statusHaloKind: 'none' | 'injured' | 'incapacitated';
+  dismemberedGroup: THREE.Group | null;
   // Climb-out / escape animation fields
   stateTimer: number;
   stateDuration: number;
@@ -222,6 +230,12 @@ const QUOTES_MECH_TRANSFORM_EJECT = [
   'ABORT! ABORT!',
 ];
 
+const QUOTES_ILLEGAL_DUMP_EJECT = [
+  'HEY! YOU DUMPED US IN THE STREET!!',
+  'OW! WATCH THE RUBBISH!!',
+  'ILLEGAL DUMPING!! CALL THE COUNCIL!!',
+];
+
 const QUOTES_UNDERWATER_GARBLED = [
   'BLUB-GLRGL-BLUB!!',
   'GLUB-MRPH-GLUB!!',
@@ -328,10 +342,21 @@ export class HopperContentsManager {
   private readonly occupants: HopperOccupant[] = [];
   private readonly detachedBubbles: DetachedSpeechBubble[] = [];
   private readonly compactedPeopleBumps: THREE.Group;
+  private readonly goreStainGroup: THREE.Group;
+  private readonly goreStainPatches: Array<{
+    mesh: THREE.Mesh;
+    mat: THREE.MeshStandardMaterial;
+    baseScale: THREE.Vector3;
+    baseOpacity: number;
+  }> = [];
+
+  private goreEnabled = false;
+  private goreStainLevel = 0;
 
   private hasCompactedRubbish = false;
   private hasCompactedPeople = false;
   private currentFillMode: CompactedMaterialMode = 'rubbish';
+  private lastFillGoreApplied = false;
 
   private readonly prevTruckVel = new THREE.Vector3();
   private hasPrevVel = false;
@@ -363,8 +388,172 @@ export class HopperContentsManager {
     this.compactedPeopleBumps.visible = false;
     this.truckRig.hopperFillMesh.add(this.compactedPeopleBumps);
 
+    this.goreStainGroup = this.buildGoreStainGroup();
+    this.goreStainGroup.visible = false;
+    this.truckRig.bodyGroup.add(this.goreStainGroup);
+
     // Ensure initial rubbish palette is consistent
     this.applyCompactedFillPalette('rubbish');
+  }
+
+  public setGoreEnabled(enabled: boolean): void {
+    this.goreEnabled = enabled;
+    this.updateGoreStainVisuals();
+    this.refreshCompactedFillMode();
+
+    for (let i = 0; i < this.occupants.length; i++) {
+      this.syncDismemberedVisual(this.occupants[i]);
+    }
+  }
+
+  private buildGoreStainGroup(): THREE.Group {
+    const group = new THREE.Group();
+    group.name = 'HopperGoreStains';
+
+    const splatGeo = new THREE.CircleGeometry(0.36, 10);
+    const pos = splatGeo.getAttribute('position');
+    for (let i = 1; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const a = Math.atan2(y, x);
+      const wobble = 1 + Math.sin(a * 3 + 0.5) * 0.2 + Math.cos(a * 5 - 0.7) * 0.12;
+      pos.setXY(i, x * wobble, y * wobble);
+    }
+    splatGeo.computeVertexNormals();
+
+    // 8 glossy crimson splatter patches on inside walls, floor & tailgate drip edge
+    const specs: Array<{
+      pos: [number, number, number];
+      rot: [number, number, number];
+      scale: [number, number, number];
+      color: number;
+      opacity: number;
+    }> = [
+      // Left interior hopper wall
+      { pos: [-0.935, 1.86, 0.82], rot: [0, Math.PI / 2, 0.3], scale: [1.35, 1.05, 1], color: 0x8f0812, opacity: 0.9 },
+      { pos: [-0.935, 1.62, 2.08], rot: [0, Math.PI / 2, -0.5], scale: [1.5, 1.15, 1], color: 0x76060e, opacity: 0.88 },
+      // Right interior hopper wall
+      { pos: [0.935, 1.92, 1.38], rot: [0, -Math.PI / 2, 0.4], scale: [1.4, 1.1, 1], color: 0x990a14, opacity: 0.9 },
+      { pos: [0.935, 1.56, 0.25], rot: [0, -Math.PI / 2, -0.35], scale: [1.2, 0.95, 1], color: 0x73060d, opacity: 0.86 },
+      // Hopper floor crimson pools
+      { pos: [-0.14, 1.038, 1.18], rot: [-Math.PI / 2, 0, 0.45], scale: [1.85, 1.55, 1], color: 0x78060e, opacity: 0.92 },
+      { pos: [0.24, 1.038, 2.26], rot: [-Math.PI / 2, 0, -0.6], scale: [1.65, 1.4, 1], color: 0x8a0811, opacity: 0.9 },
+      // Rear tailgate interior splatter
+      { pos: [0.06, 1.92, 2.875], rot: [0, Math.PI, 0.2], scale: [1.45, 1.15, 1], color: 0x960a14, opacity: 0.9 },
+      // Rear tailgate exterior drip edge (clearly visible from chase camera!)
+      { pos: [-0.16, 2.22, 3.122], rot: [0, 0, -0.15], scale: [1.15, 1.55, 1], color: 0x9b0914, opacity: 0.92 },
+    ];
+
+    for (let i = 0; i < specs.length; i++) {
+      const s = specs[i];
+      const mat = new THREE.MeshStandardMaterial({
+        color: s.color,
+        roughness: 0.16,
+        metalness: 0.14,
+        flatShading: true,
+        transparent: true,
+        opacity: s.opacity,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+      });
+      const mesh = new THREE.Mesh(splatGeo, mat);
+      mesh.position.set(s.pos[0], s.pos[1], s.pos[2]);
+      mesh.rotation.set(s.rot[0], s.rot[1], s.rot[2]);
+      mesh.scale.set(s.scale[0], s.scale[1], s.scale[2]);
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      group.add(mesh);
+
+      this.goreStainPatches.push({
+        mesh,
+        mat,
+        baseScale: new THREE.Vector3(s.scale[0], s.scale[1], s.scale[2]),
+        baseOpacity: s.opacity,
+      });
+    }
+
+    return group;
+  }
+
+  private updateGoreStainVisuals(): void {
+    const visible = this.goreEnabled && this.goreStainLevel > 0.001;
+    this.goreStainGroup.visible = visible;
+    if (!visible) return;
+
+    const lvl = clamp(this.goreStainLevel, 0, 1);
+    const scaleFactor = 0.52 + 0.48 * lvl;
+    const opacityFactor = 0.45 + 0.55 * lvl;
+
+    for (let i = 0; i < this.goreStainPatches.length; i++) {
+      const patch = this.goreStainPatches[i];
+      patch.mesh.scale.set(
+        patch.baseScale.x * scaleFactor,
+        patch.baseScale.y * scaleFactor,
+        patch.baseScale.z
+      );
+      patch.mat.opacity = patch.baseOpacity * opacityFactor;
+    }
+  }
+
+  private getDismemberedColorsForKind(kind: GrabbableKind): {
+    shirt: number;
+    pants: number;
+    skin: number;
+  } {
+    switch (kind) {
+      case 'police_officer':
+        return { shirt: 0x1e3a8a, pants: 0x0f172a, skin: 0xf0be95 };
+      case 'school_child':
+        return { shirt: 0xfacc15, pants: 0x2563eb, skin: 0xf4c7a1 };
+      case 'patient':
+        return { shirt: 0x99f6e4, pants: 0x5eead4, skin: 0xf1c29b };
+      case 'swimmer':
+        return { shirt: 0x06b6d4, pants: 0xf97316, skin: 0xe6ad82 };
+      case 'sunbather':
+        return { shirt: 0xf43f5e, pants: 0xfbbf24, skin: 0xdfa074 };
+      case 'taxi_passenger':
+        return { shirt: 0x8b5cf6, pants: 0x334155, skin: 0xefbe96 };
+      case 'cyclist':
+        return { shirt: 0x22c55e, pants: 0x1e293b, skin: 0xf2c29b };
+      default:
+        return { shirt: 0xe63946, pants: 0x2b59c3, skin: 0xf2c29b };
+    }
+  }
+
+  private syncDismemberedVisual(occ: HopperOccupant): void {
+    if (!occ.isPerson) return;
+
+    const shouldShowDismembered =
+      this.goreEnabled &&
+      occ.health === 'incapacitated' &&
+      (occ.state === 'riding' || occ.state === 'slipping_back');
+
+    if (shouldShowDismembered) {
+      if (!occ.dismemberedGroup) {
+        const colors = this.getDismemberedColorsForKind(occ.entity.kind);
+        const partsGroup = createDismemberedPartsGroup(
+          colors.shirt,
+          colors.pants,
+          colors.skin
+        );
+        partsGroup.position.copy(occ.localPos);
+        this.truckRig.bodyGroup.add(partsGroup);
+        occ.dismemberedGroup = partsGroup;
+      }
+      if (occ.dismemberedGroup.parent !== this.truckRig.bodyGroup) {
+        this.truckRig.bodyGroup.add(occ.dismemberedGroup);
+      }
+      occ.dismemberedGroup.visible = true;
+      occ.entity.mesh.visible = false;
+    } else {
+      if (occ.dismemberedGroup) {
+        occ.dismemberedGroup.visible = false;
+      }
+      if (occ.state === 'riding' || occ.state === 'climbing_up' || occ.state === 'slipping_back') {
+        occ.entity.mesh.visible = true;
+      }
+    }
   }
 
   private initRubbishPool(): void {
@@ -544,10 +733,15 @@ export class HopperContentsManager {
     } else {
       occ.entity.mesh.scale.copy(occ.baseScale);
     }
+
+    this.syncDismemberedVisual(occ);
   }
 
   private applyCompactedFillPalette(mode: CompactedMaterialMode): void {
     this.currentFillMode = mode;
+    const useGoreCrimson = this.goreEnabled && this.hasCompactedPeople && mode !== 'rubbish';
+    this.lastFillGoreApplied = useGoreCrimson;
+
     const fillMesh = this.truckRig.hopperFillMesh;
     const geo = fillMesh.geometry;
     const pos = geo.getAttribute('position');
@@ -571,28 +765,51 @@ export class HopperContentsManager {
       new THREE.Color(0xd99b52), // kraft box
     ];
 
-    const peoplePalette = [
-      new THREE.Color(0x2b59c3), // denim blue
-      new THREE.Color(0xfacc15), // bright yellow shirt
-      new THREE.Color(0xc92a3e), // suspicious crimson meatloaf
-      new THREE.Color(0xe85d75), // coral pink blob
-      new THREE.Color(0x14b8a6), // teal sweater fabric
-      new THREE.Color(0xa82438), // deep crimson blob
-      new THREE.Color(0x8b5cf6), // purple hoodie fabric
-      new THREE.Color(0xf28482), // suspicious salmon-coral
-    ];
+    const peoplePalette = useGoreCrimson
+      ? [
+          new THREE.Color(0x8c0710), // glossy deep blood crimson
+          new THREE.Color(0x6e040c), // dark arterial crimson
+          new THREE.Color(0xa60c17), // fresh crimson splash
+          new THREE.Color(0x590309), // coagulated dark red
+          new THREE.Color(0x263f7d), // blood-soaked denim scrap
+          new THREE.Color(0x910913), // rich crimson
+          new THREE.Color(0xb8101c), // bright crimson gore
+          new THREE.Color(0x7a060e), // crimson sludge
+        ]
+      : [
+          new THREE.Color(0x2b59c3), // denim blue
+          new THREE.Color(0xfacc15), // bright yellow shirt
+          new THREE.Color(0xc92a3e), // suspicious crimson meatloaf
+          new THREE.Color(0xe85d75), // coral pink blob
+          new THREE.Color(0x14b8a6), // teal sweater fabric
+          new THREE.Color(0xa82438), // deep crimson blob
+          new THREE.Color(0x8b5cf6), // purple hoodie fabric
+          new THREE.Color(0xf28482), // suspicious salmon-coral
+        ];
 
-    const mixedPalette = [
-      new THREE.Color(0x5a8f35), // rubbish olive green
-      new THREE.Color(0xb88b5a), // cardboard brown
-      new THREE.Color(0x2e343d), // bin-bag charcoal
-      new THREE.Color(0x2b59c3), // denim scrap
-      new THREE.Color(0xfacc15), // yellow shirt scrap
-      new THREE.Color(0xd62839), // bright suspicious crimson streak
-      new THREE.Color(0xf06595), // suspicious pink streak
-      new THREE.Color(0x9b5de5), // fabric scrap
-      new THREE.Color(0xc92a3e), // crimson blob
-    ];
+    const mixedPalette = useGoreCrimson
+      ? [
+          new THREE.Color(0x8f0812), // glossy blood crimson
+          new THREE.Color(0x6c050c), // dark blood crimson
+          new THREE.Color(0x4f6830), // blood-stained rubbish olive
+          new THREE.Color(0xa30b16), // vivid crimson streak
+          new THREE.Color(0x2e343d), // bin-bag charcoal
+          new THREE.Color(0x7a060e), // deep crimson blob
+          new THREE.Color(0x8f6642), // soaked cardboard brown
+          new THREE.Color(0x960a14), // crimson splatter
+          new THREE.Color(0x5e040a), // dark gore
+        ]
+      : [
+          new THREE.Color(0x5a8f35), // rubbish olive green
+          new THREE.Color(0xb88b5a), // cardboard brown
+          new THREE.Color(0x2e343d), // bin-bag charcoal
+          new THREE.Color(0x2b59c3), // denim scrap
+          new THREE.Color(0xfacc15), // yellow shirt scrap
+          new THREE.Color(0xd62839), // bright suspicious crimson streak
+          new THREE.Color(0xf06595), // suspicious pink streak
+          new THREE.Color(0x9b5de5), // fabric scrap
+          new THREE.Color(0xc92a3e), // crimson blob
+        ];
 
     const palette =
       mode === 'people'
@@ -616,6 +833,12 @@ export class HopperContentsManager {
     }
 
     colorAttr.needsUpdate = true;
+    const fillMat = fillMesh.material;
+    if (fillMat instanceof THREE.MeshStandardMaterial) {
+      fillMat.roughness = useGoreCrimson ? 0.24 : 0.85;
+      fillMat.metalness = useGoreCrimson ? 0.14 : 0.05;
+      fillMat.needsUpdate = true;
+    }
     this.compactedPeopleBumps.visible = mode === 'people' || mode === 'mixed';
   }
 
@@ -626,7 +849,8 @@ export class HopperContentsManager {
         : this.hasCompactedPeople
           ? 'people'
           : 'rubbish';
-    if (desired !== this.currentFillMode) {
+    const desiredGore = this.goreEnabled && this.hasCompactedPeople && desired !== 'rubbish';
+    if (desired !== this.currentFillMode || desiredGore !== this.lastFillGoreApplied) {
       this.applyCompactedFillPalette(desired);
     } else {
       this.compactedPeopleBumps.visible = desired === 'people' || desired === 'mixed';
@@ -788,6 +1012,7 @@ export class HopperContentsManager {
       activeBubble: null,
       statusHalo: null,
       statusHaloKind: 'none',
+      dismemberedGroup: null,
       stateTimer: 0,
       stateDuration: 1,
       startDelay: 0,
@@ -908,7 +1133,17 @@ export class HopperContentsManager {
       }
     }
 
-    // 3. Recolor compacted fill slab dynamically
+    // 3. Recolor compacted fill slab dynamically & trigger optional gore stains + blood gush
+    if (this.goreEnabled && totalPeople > 0) {
+      this.goreStainLevel = Math.min(1, this.goreStainLevel + 0.35 * totalPeople);
+      this.updateGoreStainVisuals();
+
+      this.truckRig.root.updateMatrixWorld(true);
+      const hopperWorldPos = new THREE.Vector3(0, 2.2, 1.35);
+      this.truckRig.bodyGroup.localToWorld(hopperWorldPos);
+      this.callbacks.onGoreCompactGush?.(hopperWorldPos, totalPeople, incapacitated);
+    }
+
     this.refreshCompactedFillMode();
 
     this.callbacks.onCompactOutcome?.({
@@ -1038,6 +1273,10 @@ export class HopperContentsManager {
         occ.entity.mesh.remove(occ.statusHalo);
         occ.statusHalo = null;
       }
+      if (occ.dismemberedGroup) {
+        occ.dismemberedGroup.removeFromParent();
+        occ.dismemberedGroup = null;
+      }
       occ.entity.mesh.visible = false;
       occ.entity.mesh.removeFromParent();
       occ.activeBubble = null;
@@ -1046,7 +1285,9 @@ export class HopperContentsManager {
     this.detachedBubbles.length = 0;
     this.stoppedTimer = 0;
 
-    // Reset compacted material composition back to rubbish-only
+    // Clear interior gore stains & reset compacted material composition back to rubbish-only
+    this.goreStainLevel = 0;
+    this.updateGoreStainVisuals();
     this.hasCompactedRubbish = false;
     this.hasCompactedPeople = false;
     this.applyCompactedFillPalette('rubbish');
@@ -1061,11 +1302,46 @@ export class HopperContentsManager {
     truckWorldPos: THREE.Vector3,
     truckQuat: THREE.Quaternion
   ): { spilledRubbishCount: number; spilledPeopleCount: number } {
+    const { rubbishCount, peopleCount } = this.ejectAllToRoad(
+      truckWorldPos,
+      truckQuat,
+      true,
+      QUOTES_MECH_TRANSFORM_EJECT
+    );
+    return {
+      spilledRubbishCount: rubbishCount,
+      spilledPeopleCount: peopleCount,
+    };
+  }
+
+  /**
+   * Called for Illegal Dumping Anywhere!
+   * Spills all active rubbish visuals & any riding passengers out the rear tailgate onto the street,
+   * resets compacted rubbish state, and returns counts so physical rubbish obstacles can be spawned.
+   */
+  public dumpAllRubbishToRoad(
+    worldOrigin: THREE.Vector3,
+    truckQuat: THREE.Quaternion
+  ): { rubbishCount: number; peopleCount: number } {
+    return this.ejectAllToRoad(
+      worldOrigin,
+      truckQuat,
+      false,
+      QUOTES_ILLEGAL_DUMP_EJECT
+    );
+  }
+
+  private ejectAllToRoad(
+    worldOrigin: THREE.Vector3,
+    truckQuat: THREE.Quaternion,
+    fireMechSpillCallback: boolean,
+    ejectQuotes: readonly string[]
+  ): { rubbishCount: number; peopleCount: number } {
     const spillOrigin = new THREE.Vector3(0, 1.8, 2.2)
       .applyQuaternion(truckQuat)
-      .add(truckWorldPos);
+      .add(worldOrigin);
 
-    // 1. Deactivate all hopper rubbish pieces & fire callback for physical world spill cascade
+    // 1. Deactivate all hopper rubbish pieces & optionally fire mech spill cascade callback
     let activeRubbishCount = 0;
     for (let i = 0; i < this.rubbishPool.length; i++) {
       const p = this.rubbishPool[i];
@@ -1075,29 +1351,33 @@ export class HopperContentsManager {
         p.mesh.visible = false;
       }
     }
-    const spilledRubbishCount =
+    const rubbishCount =
       activeRubbishCount + (this.hasCompactedRubbish ? 8 : 0);
 
-    if (spilledRubbishCount > 0) {
-      this.callbacks.onMechSpill?.(spillOrigin.clone(), spilledRubbishCount);
+    if (fireMechSpillCallback && rubbishCount > 0) {
+      this.callbacks.onMechSpill?.(spillOrigin.clone(), rubbishCount);
     }
 
-    // 2. Eject ALL riding people & props out onto the road with outward velocity & panicked shouts
+    // 2. Eject ALL riding people & props out onto the road with full dynamic physics & panicked shouts
     const rearDir = this.tmpVecA.set(0, 0, 1).applyQuaternion(truckQuat).normalize();
     const sideDir = this.tmpVecB.set(1, 0, 0).applyQuaternion(truckQuat).normalize();
-    let spilledPeopleCount = 0;
+    let peopleCount = 0;
 
     for (let i = 0; i < this.occupants.length; i++) {
       const occ = this.occupants[i];
       const entity = occ.entity;
 
       if (occ.isPerson) {
-        spilledPeopleCount++;
+        peopleCount++;
       }
 
       if (occ.statusHalo) {
         entity.mesh.remove(occ.statusHalo);
         occ.statusHalo = null;
+      }
+      if (occ.dismemberedGroup) {
+        occ.dismemberedGroup.removeFromParent();
+        occ.dismemberedGroup = null;
       }
       occ.activeBubble = null;
       entity.mesh.userData.hopperHealth = undefined;
@@ -1109,15 +1389,22 @@ export class HopperContentsManager {
 
       entity.isInHopper = false;
       entity.isGrabbed = false;
+      entity.mesh.userData.ejectedFromHopper = true;
+
+      entity.body.type = CANNON.Body.DYNAMIC;
+      entity.body.mass = Math.max(8, entity.mass || 55);
+      entity.body.updateMassProperties();
+      entity.body.angularFactor.set(1, 1, 1);
       entity.body.collisionFilterGroup = occ.isPerson
         ? COLLISION_GROUPS.LOCAL
         : COLLISION_GROUPS.PROP;
       entity.body.collisionFilterMask =
         COLLISION_GROUPS.GROUND |
         COLLISION_GROUPS.TRUCK |
+        COLLISION_GROUPS.STATIC |
         COLLISION_GROUPS.PROP |
         COLLISION_GROUPS.LOCAL |
-        COLLISION_GROUPS.STATIC;
+        COLLISION_GROUPS.VEHICLE;
 
       const lateralOffset = (Math.random() - 0.5) * 1.4;
       const rearOffset = Math.random() * 0.9;
@@ -1143,13 +1430,16 @@ export class HopperContentsManager {
       );
       entity.body.wakeUp();
 
+      // Explicitly notify the entity's AI manager to exit hoppered/grabbed state into dynamic physics
+      entity.onGrabEnd?.(false);
+
       // Panicked shouts from conscious ejected people
       if (occ.isPerson && occ.health !== 'incapacitated') {
         const yOff = entity.kind === 'school_child' ? 0.95 : 1.15;
         const duration = 3.2;
         const bubble: SpeechBubbleSource = {
           id: `hopper_bubble_${++this.bubbleCounter}`,
-          text: pickRandom(QUOTES_MECH_TRANSFORM_EJECT),
+          text: pickRandom(ejectQuotes),
           worldPos: new THREE.Vector3(spawnX, spawnY + yOff, spawnZ),
           mood: 'panic',
           ttl: duration,
@@ -1174,7 +1464,7 @@ export class HopperContentsManager {
     this.truckRig.hopperFillMesh.visible = false;
     this.truckRig.hopperFillMesh.scale.y = 0.001;
 
-    return { spilledRubbishCount, spilledPeopleCount };
+    return { rubbishCount, peopleCount };
   }
 
   public getManifest(): HopperManifest {
@@ -1712,6 +2002,10 @@ export class HopperContentsManager {
             escapedEntity.mesh.remove(occ.statusHalo);
             occ.statusHalo = null;
           }
+          if (occ.dismemberedGroup) {
+            occ.dismemberedGroup.removeFromParent();
+            occ.dismemberedGroup = null;
+          }
           escapedEntity.mesh.scale.copy(occ.baseScale);
           escapedEntity.mesh.visible = false;
           escapedEntity.mesh.removeFromParent();
@@ -1751,11 +2045,16 @@ export class HopperContentsManager {
     fillSurfaceY: number,
     isSmelly: boolean
   ): void {
-    // Ensure parent stays truckRig.bodyGroup & visible
+    // Ensure parent stays truckRig.bodyGroup & respect dismembered gore visibility
     if (occ.entity.mesh.parent !== this.truckRig.bodyGroup) {
       this.truckRig.bodyGroup.add(occ.entity.mesh);
     }
-    occ.entity.mesh.visible = true;
+    const showingDismembered =
+      this.goreEnabled &&
+      occ.isPerson &&
+      occ.health === 'incapacitated' &&
+      occ.dismemberedGroup !== null;
+    occ.entity.mesh.visible = !showingDismembered;
 
     // Inertial jostling inside hopper
     const slideFactor = occ.isPerson ? 0.34 : 0.45;
@@ -1827,6 +2126,49 @@ export class HopperContentsManager {
         occ.entity.mesh.position.copy(occ.localPos);
         this.tmpEuler.set(0.35 + occ.leanX * 0.4, occ.yaw, 1.28 + occ.leanZ * 0.4, 'YXZ');
         occ.entity.mesh.quaternion.setFromEuler(this.tmpEuler);
+
+        if (this.goreEnabled && occ.dismemberedGroup) {
+          if (occ.dismemberedGroup.parent !== this.truckRig.bodyGroup) {
+            this.truckRig.bodyGroup.add(occ.dismemberedGroup);
+          }
+          occ.dismemberedGroup.visible = true;
+          occ.dismemberedGroup.position.set(
+            occ.localPos.x,
+            occ.localPos.y + 0.08,
+            occ.localPos.z
+          );
+          this.tmpEuler.set(occ.leanX * 0.65, occ.yaw, occ.leanZ * 0.65, 'YXZ');
+          occ.dismemberedGroup.quaternion.setFromEuler(this.tmpEuler);
+
+          // Animate individual detached bloody parts tumbling/jostling as the truck bounces!
+          const jostleEnergy = Math.min(
+            1.4,
+            Math.hypot(occ.localVel.x, occ.localVel.y, occ.localVel.z) * 0.22 +
+              Math.hypot(accelX, accelZ) * 0.035
+          );
+          const children = occ.dismemberedGroup.children;
+          for (let c = 0; c < children.length; c++) {
+            const part = children[c];
+            const meta = part.userData.gorePart as
+              | { basePos: THREE.Vector3; baseRot: THREE.Euler; phase: number }
+              | undefined;
+            if (!meta) continue;
+            const bounce =
+              Math.abs(Math.sin(occ.flailPhase * 6.5 + meta.phase)) * (0.018 + jostleEnergy * 0.08);
+            const tumble =
+              Math.sin(occ.flailPhase * 5.2 + meta.phase * 1.3) * (0.08 + jostleEnergy * 0.42);
+            part.position.set(
+              meta.basePos.x + Math.sin(occ.flailPhase * 3.4 + meta.phase) * jostleEnergy * 0.04,
+              meta.basePos.y + bounce,
+              meta.basePos.z + Math.cos(occ.flailPhase * 3.1 + meta.phase) * jostleEnergy * 0.04
+            );
+            part.rotation.set(
+              meta.baseRot.x + tumble,
+              meta.baseRot.y + tumble * 0.7,
+              meta.baseRot.z - tumble * 0.85
+            );
+          }
+        }
       } else if (occ.health === 'injured') {
         const wobble = Math.sin(occ.flailPhase * 4.5) * 0.06;
         occ.entity.mesh.position.set(

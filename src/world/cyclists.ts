@@ -936,6 +936,14 @@ export class CyclistsManager {
         }
       }
 
+      // If ejected from hopper (e.g. Mech transform or illegal dump), resume tumbled physics!
+      if (agent.state === 'hoppered' && !agent.entity.isInHopper) {
+        agent.state = 'tumbled';
+        agent.tumbleTimer = 0;
+        body.angularFactor.set(1, 1, 1);
+        body.wakeUp();
+      }
+
       if (agent.state === 'hoppered') {
         agent.rig.root.position.set(body.position.x, body.position.y, body.position.z);
         agent.rig.root.quaternion.set(

@@ -56,7 +56,7 @@ interface LooseBlackHoleState {
 }
 
 const HOPPER_LOCAL_POS = new THREE.Vector3(0, 2.05, 1.05);
-const HOPPER_COUNTDOWN_SECONDS = 6.5;
+const HOPPER_COUNTDOWN_SECONDS = 10.5;
 const EJECT_SETTLE_DURATION = 1.2;
 const LOOSE_HOVER_Y = 2.1;
 const INITIAL_PULL_RADIUS = 26.0;

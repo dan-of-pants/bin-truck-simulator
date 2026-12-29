@@ -15,6 +15,12 @@ export interface LocalsCallbacks {
   onProjectileHitTruck?: (pos: THREE.Vector3, damageBounce: number) => void;
   onProjectileThrown?: (localLabel: string) => void;
   onAttackPlayer?: (damage: number, attackerLabel: string, pos: THREE.Vector3) => void;
+  onCouncilReportStarted?: (witnessLabel: string, pos: THREE.Vector3) => void;
+  onCouncilReportCompleted?: (fineAmount: number, witnessLabel: string, pos: THREE.Vector3) => void;
+  onCouncilReportCancelled?: (reason: 'punched' | 'hit' | 'grabbed' | 'bribed', witnessLabel: string) => void;
+  onOfficerKnockedOut?: (entityId: string, pos: THREE.Vector3) => void;
+  onLocalPunched?: (entity: GrabbableEntity, damage: number, knockedOut: boolean, pos: THREE.Vector3) => void;
+  onLocalRunOver?: (pos: THREE.Vector3, entity: GrabbableEntity, byTruck: boolean, impactSpeed: number) => void;
 }
 
 export interface SpawnAngryLocalOptions {
@@ -62,6 +68,8 @@ interface LocalVisualRig {
   leftLegPivot: THREE.Group;
   rightLegPivot: THREE.Group;
   wateringCan: THREE.Group;
+  phoneMesh: THREE.Group;
+  koHaloGroup: THREE.Group;
 }
 
 interface LocalAgent {
@@ -103,6 +111,16 @@ interface LocalAgent {
   smoothedMovedSpeed: number;
   stuckTimer: number;
   activeBubble: SpeechBubbleSource | null;
+  hp: number;
+  maxHp: number;
+  knockedOut: boolean;
+  koTimer: number;
+  isReportingDump: boolean;
+  reportTimer: number;
+  reportDuration: number;
+  pendingFineAmount: number;
+  reportDumpPos: THREE.Vector3;
+  reportLastWholeSec: number;
 }
 
 interface PooledProjectile {
@@ -570,6 +588,18 @@ const QUOTES_LOST_PLAYER = [
   'MUST HAVE DUCKED BEHIND A BUSH...',
 ];
 
+const QUOTES_SHORE_POLICE = [
+  'GET BACK TO SHORE RIGHT NOW!',
+  "YOU CAN'T SWIM FOREVER, GARBO!",
+  'COME OUT OF THE WATER, MENACE!',
+];
+
+const QUOTES_SHORE_LOCAL = [
+  'GET BACK HERE, YOU COWARD!',
+  'SWIMMING AWAY, EH?!',
+  'COME BACK TO THE BEACH!',
+];
+
 const DYNAMIC_SHIRT_COLORS = [0x3b82f6, 0xef4444, 0x10b981, 0xf59e0b, 0x8b5cf6, 0xec4899];
 const DYNAMIC_PANTS_COLORS = [0x1f2937, 0x334155, 0x3f3f46, 0x1e3a5f];
 const DYNAMIC_SKIN_COLORS = [0xf4c29f, 0xffd5b8, 0xe8b490, 0xc68642, 0xf7caa8];
@@ -749,6 +779,26 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
     }
   }
 
+  // Spinning dizzy star halo above head when knocked out (initially hidden)
+  const koHaloGroup = new THREE.Group();
+  koHaloGroup.position.set(0, 0.44, 0);
+  const starMat = new THREE.MeshStandardMaterial({
+    color: 0xfde047,
+    emissive: 0xfacc15,
+    emissiveIntensity: 0.75,
+    roughness: 0.25,
+    metalness: 0.15,
+    flatShading: true,
+  });
+  for (let s = 0; s < 3; s++) {
+    const angle = (s / 3) * Math.PI * 2;
+    const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.06, 0), starMat);
+    star.position.set(Math.cos(angle) * 0.24, Math.sin(angle * 2) * 0.03, Math.sin(angle) * 0.24);
+    koHaloGroup.add(star);
+  }
+  koHaloGroup.visible = false;
+  headGroup.add(koHaloGroup);
+
   root.add(headGroup);
 
   // Arms (pivoted at shoulder)
@@ -765,6 +815,30 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
   };
   const leftArmPivot = makeArm(-1);
   const rightArmPivot = makeArm(1);
+
+  // Sleek low-poly smartphone prop held in right hand when calling council (initially hidden)
+  const phoneMesh = new THREE.Group();
+  const phoneBody = new THREE.Mesh(
+    new THREE.BoxGeometry(0.075, 0.145, 0.018),
+    flatMat(0x161b22, 0.35)
+  );
+  const phoneScreen = new THREE.Mesh(
+    new THREE.BoxGeometry(0.062, 0.12, 0.006),
+    new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x06b6d4,
+      emissiveIntensity: 0.95,
+      roughness: 0.15,
+      metalness: 0.1,
+      flatShading: true,
+    })
+  );
+  phoneScreen.position.set(0, 0, -0.009);
+  phoneMesh.add(phoneBody, phoneScreen);
+  phoneMesh.position.set(-0.04, -0.49, 0.04);
+  phoneMesh.rotation.set(0.25, 0.3, 0.12);
+  phoneMesh.visible = false;
+  rightArmPivot.add(phoneMesh);
 
   // Cute tiny low-poly blue watering can (toggled visible during 'water_garden' routine)
   const wateringCan = new THREE.Group();
@@ -815,6 +889,8 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
     leftLegPivot,
     rightLegPivot,
     wateringCan,
+    phoneMesh,
+    koHaloGroup,
   };
 }
 
@@ -1058,6 +1134,7 @@ export class LocalsManager {
     };
 
     const initialRoutine: YardRoutine = config?.initialRoutine ?? 'stand';
+    const maxHp = isPolice ? 110 : 80;
 
     const agent: LocalAgent = {
       id,
@@ -1098,15 +1175,31 @@ export class LocalsManager {
       smoothedMovedSpeed: 0,
       stuckTimer: 0,
       activeBubble: null,
+      hp: maxHp,
+      maxHp,
+      knockedOut: false,
+      koTimer: 0,
+      isReportingDump: false,
+      reportTimer: 0,
+      reportDuration: 6.5,
+      pendingFineAmount: 0,
+      reportDumpPos: new THREE.Vector3(),
+      reportLastWholeSec: 7,
     };
 
-    // Ragdoll tumble if bumped hard by the truck!
+    // Ragdoll tumble if bumped hard by the truck or traffic vehicle!
     body.addEventListener('collide', (ev: CollideEventLike) => {
       if (agent.state === 'grabbed' || agent.state === 'hoppered') return;
       const hitByTruck = (ev.body.collisionFilterGroup & COLLISION_GROUPS.TRUCK) !== 0;
-      if (!hitByTruck) return;
+      const hitByVehicle = (ev.body.collisionFilterGroup & COLLISION_GROUPS.VEHICLE) !== 0;
+      if (!hitByTruck && !hitByVehicle) return;
       const impact = Math.abs(ev.contact.getImpactVelocityAlongNormal());
-      if (impact > 3.2) {
+      const tumbleThreshold = agent.isReportingDump ? 2.0 : 3.2;
+      if (impact > tumbleThreshold) {
+        const wasAlreadyTumbled = agent.state === 'tumbled' && agent.tumbleTimer < 0.45;
+        if (agent.isReportingDump) {
+          this.cancelWitnessReport(agent, 'hit');
+        }
         agent.state = 'tumbled';
         agent.tumbleTimer = 0;
         agent.throwWindup = 0;
@@ -1115,8 +1208,24 @@ export class LocalsManager {
         body.linearDamping = 0.35;
         body.wakeUp();
         body.angularFactor.set(1, 1, 1);
-        this.speak(agent, pickRandom(QUOTES_YEET), 'panic', true, 2.8, true);
-      } else if (agent.state === 'idle' && (this.elapsedTime >= 5.0 || impact > 1.2)) {
+        if (!wasAlreadyTumbled) {
+          this.callbacks.onLocalRunOver?.(
+            new THREE.Vector3(body.position.x, Math.max(0.4, body.position.y), body.position.z),
+            entity,
+            hitByTruck,
+            impact
+          );
+        }
+        if (!agent.knockedOut) {
+          this.speak(agent, pickRandom(QUOTES_YEET), 'panic', true, 2.8, true);
+        }
+      } else if (
+        hitByTruck &&
+        !agent.knockedOut &&
+        !agent.isReportingDump &&
+        agent.state === 'idle' &&
+        (this.elapsedTime >= 5.0 || impact > 1.2)
+      ) {
         agent.state = 'annoyed';
         agent.angerTimer = 12;
         agent.angerLevel = Math.min(100, Math.max(agent.angerLevel + 45, 50));
@@ -1136,33 +1245,44 @@ export class LocalsManager {
       entity.isGrabbed = true;
       agent.state = 'grabbed';
       agent.throwWindup = 0;
+      if (agent.isReportingDump) {
+        this.cancelWitnessReport(agent, 'grabbed');
+      }
       agent.angerLevel = 100;
       agent.panicSpeakTimer = 2.1;
       body.material = this.propMaterial;
       body.linearDamping = 0.28;
       body.wakeUp();
       body.angularFactor.set(1, 1, 1);
-      this.speak(
-        agent,
-        isPolice ? 'UNHAND AN OFFICER OF THE LAW!' : pickRandom(QUOTES_PANIC),
-        'panic',
-        true,
-        2.6,
-        true
-      );
+      if (!agent.knockedOut) {
+        this.speak(
+          agent,
+          isPolice ? 'UNHAND AN OFFICER OF THE LAW!' : pickRandom(QUOTES_PANIC),
+          'panic',
+          true,
+          2.6,
+          true
+        );
+      }
       this.callbacks.onLocalGrabbed?.(entity);
     };
 
     entity.onGrabEnd = (wasYeeted: boolean) => {
       entity.isGrabbed = false;
-      if (agent.state === 'hoppered') return;
+      const ejectedFromHopper = Boolean(entity.mesh.userData.ejectedFromHopper);
+      if (agent.state === 'hoppered' && !ejectedFromHopper && entity.isInHopper) return;
+      entity.mesh.userData.ejectedFromHopper = false;
+      entity.isInHopper = false;
       agent.state = 'tumbled';
       agent.tumbleTimer = 0;
+      body.type = CANNON.Body.DYNAMIC;
       body.material = this.propMaterial;
       body.linearDamping = 0.35;
+      body.collisionFilterGroup = COLLISION_GROUPS.LOCAL;
+      body.collisionFilterMask = LOCAL_COLLISION_MASK;
       body.wakeUp();
       body.angularFactor.set(1, 1, 1);
-      if (wasYeeted) {
+      if (wasYeeted && !agent.knockedOut) {
         this.speak(agent, pickRandom(QUOTES_YEET), 'panic', true, 2.8, true);
       }
     };
@@ -1172,14 +1292,19 @@ export class LocalsManager {
       entity.isGrabbed = false;
       agent.state = 'hoppered';
       agent.throwWindup = 0;
-      this.speak(
-        agent,
-        isPolice ? 'CALLING FOR BACKUP FROM THE HOPPER!' : pickRandom(QUOTES_HOPPERED),
-        isPolice ? 'police' : 'furious',
-        true,
-        4.2,
-        true
-      );
+      if (agent.isReportingDump) {
+        this.cancelWitnessReport(agent, 'grabbed');
+      }
+      if (!agent.knockedOut) {
+        this.speak(
+          agent,
+          isPolice ? 'CALLING FOR BACKUP FROM THE HOPPER!' : pickRandom(QUOTES_HOPPERED),
+          isPolice ? 'police' : 'furious',
+          true,
+          4.2,
+          true
+        );
+      }
       this.callbacks.onLocalHoppered?.(entity);
     };
 
@@ -1358,9 +1483,12 @@ export class LocalsManager {
     for (let i = 0; i < this.agents.length; i++) {
       const agent = this.agents[i];
       if (
+        agent.knockedOut ||
+        agent.isReportingDump ||
         agent.state === 'grabbed' ||
         agent.state === 'hoppered' ||
-        agent.state === 'tumbled'
+        agent.state === 'tumbled' ||
+        agent.rig.root.userData.blackHoleAbsorbed
       ) {
         continue;
       }
@@ -1406,6 +1534,273 @@ export class LocalsManager {
     return result;
   }
 
+  private cancelWitnessReport(
+    agent: LocalAgent,
+    reason: 'punched' | 'hit' | 'grabbed' | 'bribed'
+  ): void {
+    if (!agent.isReportingDump) return;
+    agent.isReportingDump = false;
+    agent.reportTimer = 0;
+    agent.pendingFineAmount = 0;
+    agent.rig.phoneMesh.visible = false;
+    this.callbacks.onCouncilReportCancelled?.(reason, agent.entity.label);
+  }
+
+  public applyPlayerPunch(
+    hitPos: THREE.Vector3,
+    forwardDir: THREE.Vector3,
+    damage: number,
+    knockback: number
+  ): { hitCount: number; policeHitCount: number; koCount: number } {
+    const rawFwdLen = Math.hypot(forwardDir.x, forwardDir.z);
+    const fwdX = rawFwdLen > 0.001 ? forwardDir.x / rawFwdLen : 0;
+    const fwdZ = rawFwdLen > 0.001 ? forwardDir.z / rawFwdLen : 1;
+
+    let hitCount = 0;
+    let policeHitCount = 0;
+    let koCount = 0;
+
+    for (let i = 0; i < this.agents.length; i++) {
+      const agent = this.agents[i];
+      if (
+        agent.rig.root.userData.blackHoleAbsorbed ||
+        agent.state === 'hoppered' ||
+        agent.state === 'grabbed' ||
+        agent.entity.isInHopper ||
+        agent.entity.isGrabbed
+      ) {
+        continue;
+      }
+
+      const { body } = agent.entity;
+      const dx = body.position.x - hitPos.x;
+      const dz = body.position.z - hitPos.z;
+      const dy = Math.abs(body.position.y - hitPos.y);
+      if (dy > 2.4) continue;
+
+      const distXZ = Math.hypot(dx, dz);
+      const along = dx * fwdX + dz * fwdZ;
+      const perp = Math.abs(-dx * fwdZ + dz * fwdX);
+      const withinHitZone =
+        distXZ <= 2.75 || (along >= -0.35 && along <= 2.9 && perp <= 1.35);
+      if (!withinHitZone) continue;
+
+      hitCount++;
+      if (agent.persona.isPolice) {
+        policeHitCount++;
+      }
+
+      agent.hp = Math.max(0, agent.hp - damage);
+      if (agent.isReportingDump) {
+        this.cancelWitnessReport(agent, 'punched');
+      }
+
+      body.material = this.propMaterial;
+      body.linearDamping = 0.25;
+      body.angularFactor.set(1, 1, 1);
+      body.wakeUp();
+      body.velocity.set(
+        fwdX * knockback,
+        4.6 + knockback * 0.22,
+        fwdZ * knockback
+      );
+      body.angularVelocity.set(
+        (Math.random() - 0.5) * 11,
+        (Math.random() - 0.5) * 9,
+        (Math.random() - 0.5) * 11
+      );
+
+      agent.state = 'tumbled';
+      agent.tumbleTimer = 0;
+      agent.throwWindup = 0;
+      agent.throwFollowThrough = 0;
+      agent.meleeSwingTimer = 0;
+
+      const pos = new THREE.Vector3(body.position.x, body.position.y, body.position.z);
+
+      if (agent.hp <= 0 && !agent.knockedOut) {
+        agent.knockedOut = true;
+        agent.koTimer = 999;
+        koCount++;
+        agent.rig.koHaloGroup.visible = true;
+        this.speak(agent, '*GROAN*... UGH...', 'panic', true, 4.5, true);
+        if (agent.persona.isPolice) {
+          this.callbacks.onOfficerKnockedOut?.(agent.entity.id, pos);
+        }
+      } else if (!agent.knockedOut) {
+        agent.angerLevel = 100;
+        agent.angerTimer = Math.max(agent.angerTimer, 16.0);
+        this.speak(
+          agent,
+          agent.persona.isPolice ? 'ASSAULTING AN OFFICER!' : 'OW! WATCH IT, MATE!',
+          agent.persona.isPolice ? 'police' : 'furious',
+          false,
+          3.0,
+          true
+        );
+      }
+
+      this.callbacks.onLocalPunched?.(agent.entity, damage, agent.knockedOut, pos);
+    }
+
+    return { hitCount, policeHitCount, koCount };
+  }
+
+  public notifyIllegalDump(dumpPos: THREE.Vector3, dumpedFill: number): number {
+    const fine = Math.round(35 + Math.min(100, Math.max(0, dumpedFill)) * 1.25);
+    const maxRadiusSq = 30 * 30;
+    const candidates: Array<{ agent: LocalAgent; distSq: number }> = [];
+
+    for (let i = 0; i < this.agents.length; i++) {
+      const agent = this.agents[i];
+      if (
+        agent.knockedOut ||
+        agent.persona.isPolice ||
+        agent.isReportingDump ||
+        agent.state === 'hoppered' ||
+        agent.state === 'grabbed' ||
+        agent.state === 'tumbled' ||
+        agent.entity.isInHopper ||
+        agent.entity.isGrabbed ||
+        agent.rig.root.userData.blackHoleAbsorbed
+      ) {
+        continue;
+      }
+
+      const { body } = agent.entity;
+      const water = this.layout.getWaterDepthAt?.(body.position.x, body.position.z);
+      if (water && water.inWater && water.depth > 0.85) continue;
+
+      const dx = body.position.x - dumpPos.x;
+      const dz = body.position.z - dumpPos.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq <= maxRadiusSq) {
+        candidates.push({ agent, distSq });
+      }
+    }
+
+    candidates.sort((a, b) => a.distSq - b.distSq);
+    const chosen = candidates.slice(0, 2);
+
+    for (let i = 0; i < chosen.length; i++) {
+      const { agent } = chosen[i];
+      const { body } = agent.entity;
+      agent.isReportingDump = true;
+      agent.reportDuration = 6.5;
+      agent.reportTimer = 6.5;
+      agent.reportLastWholeSec = 7;
+      agent.pendingFineAmount = fine;
+      agent.reportDumpPos.copy(dumpPos);
+      agent.throwWindup = 0;
+      agent.throwFollowThrough = 0;
+      agent.meleeSwingTimer = 0;
+      agent.rig.wateringCan.visible = false;
+      agent.rig.phoneMesh.visible = true;
+
+      // Face dump site and raise phone to ear immediately
+      agent.yaw = Math.atan2(dumpPos.x - body.position.x, dumpPos.z - body.position.z);
+      body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), agent.yaw);
+      agent.rig.rightArmPivot.rotation.set(-2.35, 0, -0.35);
+
+      const pos = new THREE.Vector3(body.position.x, body.position.y, body.position.z);
+      this.speak(
+        agent,
+        "ILLEGAL DUMPING!! I'M CALLING THE COUNCIL! 📞",
+        'furious',
+        false,
+        2.2,
+        true
+      );
+      this.callbacks.onCouncilReportStarted?.(agent.entity.label, pos);
+    }
+
+    return chosen.length;
+  }
+
+  public findNearestReportingWitness(
+    playerPos: THREE.Vector3,
+    maxDist = 4.2
+  ): { label: string; pos: THREE.Vector3 } | null {
+    const found = this.findNearestReportingWitnessAgent(playerPos, maxDist);
+    if (!found) return null;
+    const { body } = found.entity;
+    return {
+      label: found.entity.label,
+      pos: new THREE.Vector3(body.position.x, body.position.y, body.position.z),
+    };
+  }
+
+  public bribeNearestWitness(playerPos: THREE.Vector3, maxDist = 4.2): boolean {
+    const agent = this.findNearestReportingWitnessAgent(playerPos, maxDist);
+    if (!agent) return false;
+    agent.isReportingDump = false;
+    agent.reportTimer = 0;
+    agent.pendingFineAmount = 0;
+    agent.rig.phoneMesh.visible = false;
+    agent.state = 'idle';
+    agent.angerLevel = 0;
+    agent.angerTimer = 0;
+    this.speak(
+      agent,
+      "*POCKETS CASH* I DIDN'T SEE NOTHING, MATE!",
+      'cheer',
+      false,
+      3.6,
+      true
+    );
+    this.callbacks.onCouncilReportCancelled?.('bribed', agent.entity.label);
+    return true;
+  }
+
+  public getActiveWitnessCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.agents.length; i++) {
+      const agent = this.agents[i];
+      if (
+        agent.isReportingDump &&
+        !agent.knockedOut &&
+        !agent.rig.root.userData.blackHoleAbsorbed
+      ) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  private findNearestReportingWitnessAgent(
+    playerPos: THREE.Vector3,
+    maxDist: number
+  ): LocalAgent | null {
+    const maxDistSq = maxDist * maxDist;
+    let best: LocalAgent | null = null;
+    let bestDistSq = maxDistSq;
+
+    for (let i = 0; i < this.agents.length; i++) {
+      const agent = this.agents[i];
+      if (
+        !agent.isReportingDump ||
+        agent.knockedOut ||
+        agent.state === 'hoppered' ||
+        agent.state === 'grabbed' ||
+        agent.state === 'tumbled' ||
+        agent.rig.root.userData.blackHoleAbsorbed
+      ) {
+        continue;
+      }
+      const { body } = agent.entity;
+      if (Math.abs(body.position.y - playerPos.y) > 3.0) continue;
+      const dx = body.position.x - playerPos.x;
+      const dz = body.position.z - playerPos.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq <= bestDistSq) {
+        bestDistSq = distSq;
+        best = agent;
+      }
+    }
+
+    return best;
+  }
+
   public update(
     dt: number,
     truckPos: THREE.Vector3,
@@ -1436,11 +1831,17 @@ export class LocalsManager {
       const { rig } = agent;
 
       if (rig.root.userData.blackHoleAbsorbed) {
+        if (agent.isReportingDump) {
+          this.cancelWitnessReport(agent, 'hit');
+        }
         agent.activeBubble = null;
         continue;
       }
 
       if (rig.root.userData.blackHolePulled) {
+        if (agent.isReportingDump) {
+          this.cancelWitnessReport(agent, 'hit');
+        }
         rig.root.userData.blackHolePulled = false;
         agent.animTime += clampedDt;
         const flail = Math.sin(agent.animTime * 22);
@@ -1456,6 +1857,31 @@ export class LocalsManager {
           body.quaternion.w
         );
         continue;
+      }
+
+      // Defensive recovery for Mech-ejected hopper passengers (prevents hovering in 'hoppered')
+      if (
+        agent.state === 'hoppered' &&
+        (!agent.entity.isInHopper || Boolean(rig.root.userData.ejectedFromHopper))
+      ) {
+        if (rig.root.visible) {
+          rig.root.userData.ejectedFromHopper = false;
+          agent.entity.isInHopper = false;
+          agent.entity.isGrabbed = false;
+          agent.state = 'tumbled';
+          agent.tumbleTimer = 0;
+          body.type = CANNON.Body.DYNAMIC;
+          body.material = this.propMaterial;
+          body.linearDamping = 0.25;
+          body.collisionFilterGroup = COLLISION_GROUPS.LOCAL;
+          body.collisionFilterMask = LOCAL_COLLISION_MASK;
+          body.angularFactor.set(1, 1, 1);
+          body.wakeUp();
+        } else {
+          // Escaped & despawned from hopper — keep parked harmlessly
+          agent.activeBubble = null;
+          continue;
+        }
       }
 
       // Measure true horizontal ground speed from position delta (fixes walking-in-place!)
@@ -1490,6 +1916,8 @@ export class LocalsManager {
       if (
         this.elapsedTime >= 5.0 &&
         truckSpeed > 1.5 &&
+        !agent.knockedOut &&
+        !agent.isReportingDump &&
         agent.role === 'home' &&
         agent.state === 'idle' &&
         lawnHouseIndex === agent.homeHouse.index
@@ -1508,8 +1936,33 @@ export class LocalsManager {
       // Hide watering can by default unless actively in home 'water_garden' idle routine
       rig.wateringCan.visible = false;
 
+      // Witness illegal-dumping phone call interruption checks
+      if (agent.isReportingDump) {
+        if (agent.state === 'grabbed' || agent.state === 'hoppered') {
+          this.cancelWitnessReport(agent, 'grabbed');
+        } else if (agent.state === 'tumbled' || agent.knockedOut) {
+          this.cancelWitnessReport(agent, 'hit');
+        } else if (body.velocity.length() > 4.5) {
+          agent.state = 'tumbled';
+          agent.tumbleTimer = 0;
+          agent.throwWindup = 0;
+          body.material = this.propMaterial;
+          body.linearDamping = 0.35;
+          body.angularFactor.set(1, 1, 1);
+          body.wakeUp();
+          this.cancelWitnessReport(agent, 'hit');
+          this.speak(agent, pickRandom(QUOTES_YEET), 'panic', true, 2.8, true);
+        }
+      }
+
+      if (!agent.isReportingDump) {
+        rig.phoneMesh.visible = false;
+      }
+
       // State machine
-      if (agent.state === 'idle') {
+      if (agent.isReportingDump && (agent.state === 'idle' || agent.state === 'annoyed')) {
+        this.updateReportingDump(agent, clampedDt, movedSpeed);
+      } else if (agent.state === 'idle') {
         agent.angerLevel = Math.max(0, agent.angerLevel - 6 * clampedDt);
         this.updateIdle(agent, clampedDt, movedSpeed);
       } else if (agent.state === 'annoyed') {
@@ -1529,14 +1982,16 @@ export class LocalsManager {
         this.updateHoppered(agent);
       }
 
-      // Sync physics body -> visual mesh
-      rig.root.position.set(body.position.x, body.position.y, body.position.z);
-      rig.root.quaternion.set(
-        body.quaternion.x,
-        body.quaternion.y,
-        body.quaternion.z,
-        body.quaternion.w
-      );
+      // Sync physics body -> visual mesh (skip while riding inside hopper where HopperManager owns transform)
+      if (agent.state !== 'hoppered') {
+        rig.root.position.set(body.position.x, body.position.y, body.position.z);
+        rig.root.quaternion.set(
+          body.quaternion.x,
+          body.quaternion.y,
+          body.quaternion.z,
+          body.quaternion.w
+        );
+      }
 
       // Update active speech bubble TTL & world position above head (or above truck hopper)
       if (agent.activeBubble) {
@@ -1767,8 +2222,181 @@ export class LocalsManager {
     }
   }
 
+  private updateSwimToShore(
+    agent: LocalAgent,
+    dt: number,
+    water:
+      | { inWater: boolean; depth: number; surfaceY: number; floorY: number; isOcean: boolean }
+      | undefined
+  ): boolean {
+    if (!water || !water.inWater || water.depth <= 0.85) return false;
+
+    const { body } = agent.entity;
+    const { rig } = agent;
+    body.angularFactor.set(0, 1, 0);
+    body.angularVelocity.set(0, 0, 0);
+    body.wakeUp();
+
+    // Float buoyantly at water surface
+    body.position.y += (water.surfaceY - 0.12 - body.position.y) * Math.min(1, dt * 8);
+    body.velocity.y = THREE.MathUtils.clamp(body.velocity.y * Math.exp(-8 * dt), -0.5, 0.5);
+
+    // Clear any attack animations while swimming back to shore
+    agent.throwWindup = 0;
+    agent.throwFollowThrough = 0;
+    agent.meleeSwingTimer = 0;
+    rig.wateringCan.visible = false;
+
+    // Steer steadily BACK toward dry shore
+    let dirX = -1;
+    let dirZ = 0;
+    if (water.isOcean || (this.layout.ocean?.enabled && body.position.x > this.layout.ocean.shoreX)) {
+      const shoreX = this.layout.ocean?.shoreX ?? 108;
+      const targetShoreX = shoreX - 3;
+      const toShoreX = targetShoreX - body.position.x;
+      dirX = toShoreX < -0.1 ? -1 : toShoreX > 0.1 ? 1 : -1;
+      dirZ = 0;
+    } else {
+      const pdx = body.position.x - this.layout.pondZone.center.x;
+      const pdz = body.position.z - this.layout.pondZone.center.z;
+      const pLen = Math.hypot(pdx, pdz);
+      if (pLen > 0.05) {
+        dirX = pdx / pLen;
+        dirZ = pdz / pLen;
+      } else {
+        dirX = 1;
+        dirZ = 0;
+      }
+    }
+
+    const swimSpeed = agent.persona.isPolice ? 2.6 : 2.3;
+    body.velocity.x = dirX * swimSpeed;
+    body.velocity.z = dirZ * swimSpeed;
+
+    const desiredYaw = Math.atan2(dirX, dirZ);
+    agent.yaw += shortestAngleDiff(agent.yaw, desiredYaw) * Math.min(1, dt * 7);
+    body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), agent.yaw);
+
+    // Animate swimming strokes & kicking legs
+    const stroke = agent.animTime * 7.5;
+    rig.leftArmPivot.rotation.x = -1.6 + Math.sin(stroke) * 1.1;
+    rig.rightArmPivot.rotation.x = -1.6 - Math.sin(stroke) * 1.1;
+    rig.leftArmPivot.rotation.z = -0.45 - Math.cos(stroke) * 0.25;
+    rig.rightArmPivot.rotation.z = 0.45 + Math.cos(stroke) * 0.25;
+    rig.leftLegPivot.rotation.x = Math.sin(stroke * 1.5) * 0.65;
+    rig.rightLegPivot.rotation.x = -Math.sin(stroke * 1.5) * 0.65;
+    rig.headGroup.rotation.y = Math.sin(stroke * 0.5) * 0.22;
+
+    if (agent.speechCooldown <= 0 && agent.state === 'annoyed') {
+      this.speak(
+        agent,
+        agent.persona.isPolice ? 'TOO DEEP! SWIMMING BACK TO SHORE!' : 'WHOA! TOO DEEP! BACK TO SHORE!',
+        agent.persona.isPolice ? 'police' : 'panic',
+        false,
+        2.5,
+        false
+      );
+    }
+
+    return true;
+  }
+
+  private updateReportingDump(agent: LocalAgent, dt: number, movedSpeed: number): void {
+    const { body } = agent.entity;
+    const { rig } = agent;
+
+    const water = this.layout.getWaterDepthAt?.(body.position.x, body.position.z);
+    if (water && water.inWater && water.depth > 0.85) {
+      this.cancelWitnessReport(agent, 'hit');
+      this.updateSwimToShore(agent, dt, water);
+      return;
+    }
+
+    body.angularFactor.set(0, 1, 0);
+    body.angularVelocity.set(0, 0, 0);
+    rig.wateringCan.visible = false;
+    rig.phoneMesh.visible = true;
+
+    const dx = agent.reportDumpPos.x - body.position.x;
+    const dz = agent.reportDumpPos.z - body.position.z;
+    const dist = Math.hypot(dx, dz);
+
+    // Face the dump site while calling council
+    const desiredYaw = Math.atan2(dx, dz);
+    agent.yaw += shortestAngleDiff(agent.yaw, desiredYaw) * Math.min(1, dt * 8);
+    body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), agent.yaw);
+
+    // Slowly back away if standing right next to the dump site (without stepping into deep water)
+    if (dist > 0.4 && dist < 7.5) {
+      const backX = -dx / dist;
+      const backZ = -dz / dist;
+      const probeWater = this.layout.getWaterDepthAt?.(
+        body.position.x + backX * 1.2,
+        body.position.z + backZ * 1.2
+      );
+      if (!probeWater || !probeWater.inWater || probeWater.depth <= 0.6) {
+        body.wakeUp();
+        body.velocity.x = backX * 0.85;
+        body.velocity.z = backZ * 0.85;
+      } else {
+        this.dampStandingVelocity(body, dt);
+      }
+    } else {
+      this.dampStandingVelocity(body, dt);
+    }
+
+    this.animateLegsFromSpeed(agent, movedSpeed, dt, 6.2, 0.45);
+
+    // Hold smartphone to right ear and gesture angrily with left hand
+    rig.rightArmPivot.rotation.x = -2.35 + Math.sin(agent.animTime * 4.0) * 0.04;
+    rig.rightArmPivot.rotation.z = -0.35;
+    rig.leftArmPivot.rotation.x = -0.85 + Math.sin(agent.animTime * 7.5) * 0.28;
+    rig.leftArmPivot.rotation.z = -0.22;
+    rig.headGroup.rotation.y = Math.sin(agent.animTime * 5.0) * 0.14;
+
+    agent.reportTimer -= dt;
+
+    if (agent.reportTimer <= 0) {
+      const fine = agent.pendingFineAmount;
+      agent.isReportingDump = false;
+      agent.reportTimer = 0;
+      agent.pendingFineAmount = 0;
+      rig.phoneMesh.visible = false;
+      agent.state = 'idle';
+      const pos = new THREE.Vector3(body.position.x, body.position.y, body.position.z);
+      this.speak(
+        agent,
+        "COUNCIL'S ON IT! ENJOY YOUR FINE!",
+        'furious',
+        false,
+        3.8,
+        true
+      );
+      this.callbacks.onCouncilReportCompleted?.(fine, agent.entity.label, pos);
+      return;
+    }
+
+    // Countdown bubble once initial shout finishes (~1.4s in)
+    if (agent.reportTimer <= 5.1) {
+      const wholeSec = Math.max(1, Math.ceil(agent.reportTimer));
+      if (wholeSec !== agent.reportLastWholeSec || !agent.activeBubble) {
+        agent.reportLastWholeSec = wholeSec;
+        const text = `📞 CALLING COUNCIL... (${wholeSec}s)`;
+        if (agent.activeBubble && agent.activeBubble.ttl > 0.1) {
+          agent.activeBubble.text = text;
+          agent.activeBubble.ttl = Math.max(agent.activeBubble.ttl, 1.3);
+        } else {
+          this.speak(agent, text, 'furious', false, 1.35, true);
+        }
+      }
+    }
+  }
+
   private updateIdle(agent: LocalAgent, dt: number, movedSpeed: number): void {
     const { body } = agent.entity;
+    const water = this.layout.getWaterDepthAt?.(body.position.x, body.position.z);
+    if (this.updateSwimToShore(agent, dt, water)) return;
+
     body.angularFactor.set(0, 1, 0);
     body.angularVelocity.set(0, 0, 0);
 
@@ -2044,6 +2672,9 @@ export class LocalsManager {
   ): void {
     const { body } = agent.entity;
     const { rig } = agent;
+    const water = this.layout.getWaterDepthAt?.(body.position.x, body.position.z);
+    if (this.updateSwimToShore(agent, dt, water)) return;
+
     body.angularFactor.set(0, 1, 0);
     body.angularVelocity.set(0, 0, 0);
 
@@ -2064,6 +2695,62 @@ export class LocalsManager {
       agent.throwWindup = 0;
       agent.throwFollowThrough = 0;
       agent.meleeSwingTimer = 0;
+      return;
+    }
+
+    // Never wade into deep ocean water chasing a swimming player: stop at the shoreline & shout warnings!
+    const targetWater = this.layout.getWaterDepthAt?.(targetPos.x, targetPos.z);
+    if (targetWater?.isOcean && targetWater.depth > 0.95) {
+      const shoreX = this.layout.ocean?.shoreX ?? 108;
+      const maxShoreX = shoreX + 1.5;
+
+      const faceYaw = Math.atan2(dx, dz);
+      agent.yaw += shortestAngleDiff(agent.yaw, faceYaw) * Math.min(1, dt * 8);
+      body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), agent.yaw);
+      agent.throwWindup = 0;
+      agent.throwFollowThrough = 0;
+      agent.meleeSwingTimer = 0;
+
+      if (body.position.x > maxShoreX) {
+        body.wakeUp();
+        body.velocity.x = -2.2;
+        body.velocity.z = 0;
+      } else if (body.position.x < shoreX + 0.5) {
+        // Jog down toward the shoreline edge without crossing into deep water
+        const sdx = Math.min(targetPos.x, shoreX + 0.8) - body.position.x;
+        const sdz = targetPos.z - body.position.z;
+        const sDist = Math.hypot(sdx, sdz);
+        if (sDist > 1.2) {
+          body.wakeUp();
+          const speed = agent.persona.isPolice ? 3.5 : 3.1;
+          body.velocity.x = (sdx / sDist) * speed;
+          body.velocity.z = (sdz / sDist) * speed;
+        } else {
+          this.dampStandingVelocity(body, dt);
+        }
+      } else {
+        this.dampStandingVelocity(body, dt);
+      }
+
+      this.animateLegsFromSpeed(agent, movedSpeed, dt, 11, 0.75);
+      rig.leftArmPivot.rotation.x = -0.35;
+      rig.leftArmPivot.rotation.z = -0.25;
+      rig.rightArmPivot.rotation.x = -2.55 + Math.sin(agent.animTime * 16) * 0.42;
+      rig.rightArmPivot.rotation.z = 0.25;
+      rig.headGroup.rotation.y = Math.sin(agent.animTime * 8) * 0.14;
+
+      if (agent.speechCooldown <= 0) {
+        this.speak(
+          agent,
+          agent.persona.isPolice
+            ? pickRandom(QUOTES_SHORE_POLICE)
+            : pickRandom(QUOTES_SHORE_LOCAL),
+          agent.persona.isPolice ? 'police' : 'furious',
+          false,
+          3.0,
+          false
+        );
+      }
       return;
     }
 
@@ -2215,6 +2902,17 @@ export class LocalsManager {
 
   private updateGrabbed(agent: LocalAgent, dt: number): void {
     const { rig } = agent;
+    if (agent.knockedOut) {
+      rig.koHaloGroup.visible = true;
+      rig.koHaloGroup.rotation.y += dt * 5.2;
+      rig.leftArmPivot.rotation.set(0.15, 0, -0.35);
+      rig.rightArmPivot.rotation.set(0.15, 0, 0.35);
+      rig.leftLegPivot.rotation.x = 0.12;
+      rig.rightLegPivot.rotation.x = -0.12;
+      rig.headGroup.rotation.y = 0.25;
+      return;
+    }
+
     // Wild limb flailing at ~18 rad/s!
     const t = agent.animTime * 18;
     rig.leftArmPivot.rotation.x = -2.1 + Math.sin(t) * 1.1;
@@ -2237,6 +2935,49 @@ export class LocalsManager {
     const { rig } = agent;
     agent.tumbleTimer += dt;
 
+    const water = this.layout.getWaterDepthAt?.(body.position.x, body.position.z);
+    const inDeepWater = Boolean(water && water.inWater && water.depth > 0.85);
+    if (inDeepWater && water) {
+      // Gentle water buoyancy while tumbling or KO'd in deep water
+      const targetY = agent.knockedOut ? water.surfaceY - 0.22 : water.surfaceY - 0.12;
+      body.position.y += (targetY - body.position.y) * Math.min(1, dt * 6);
+      body.velocity.y = THREE.MathUtils.clamp(body.velocity.y * Math.exp(-6 * dt), -0.8, 0.8);
+      body.velocity.x *= Math.exp(-2.5 * dt);
+      body.velocity.z *= Math.exp(-2.5 * dt);
+    }
+
+    const speedSq = body.velocity.lengthSquared();
+
+    // Knocked-out agents stay down on the ground with spinning dizzy stars!
+    if (agent.knockedOut) {
+      agent.koTimer = Math.max(0, agent.koTimer - dt);
+      rig.koHaloGroup.visible = true;
+      rig.koHaloGroup.rotation.y += dt * 5.2;
+
+      if (speedSq < 1.2) {
+        const limpDamp = Math.min(1, dt * 7);
+        rig.leftArmPivot.rotation.x = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.x, -0.2, limpDamp);
+        rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.x, -0.15, limpDamp);
+        rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.z, -0.78, limpDamp);
+        rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.z, 0.82, limpDamp);
+        rig.leftLegPivot.rotation.x = THREE.MathUtils.lerp(rig.leftLegPivot.rotation.x, 0.08, limpDamp);
+        rig.rightLegPivot.rotation.x = THREE.MathUtils.lerp(rig.rightLegPivot.rotation.x, -0.08, limpDamp);
+        rig.headGroup.rotation.y = THREE.MathUtils.lerp(rig.headGroup.rotation.y, 0.25, limpDamp);
+      } else {
+        const t = agent.animTime * 10;
+        rig.leftArmPivot.rotation.x = Math.sin(t) * 0.6;
+        rig.rightArmPivot.rotation.x = Math.cos(t) * 0.6;
+        rig.leftArmPivot.rotation.z = -0.6;
+        rig.rightArmPivot.rotation.z = 0.6;
+        rig.leftLegPivot.rotation.x = Math.cos(t) * 0.45;
+        rig.rightLegPivot.rotation.x = -Math.cos(t) * 0.45;
+        rig.headGroup.rotation.y = 0;
+      }
+      return;
+    }
+
+    rig.koHaloGroup.visible = false;
+
     // Flail lightly while tumbling through the air
     const t = agent.animTime * 12;
     rig.leftArmPivot.rotation.x = Math.sin(t) * 0.9;
@@ -2247,9 +2988,10 @@ export class LocalsManager {
     rig.rightLegPivot.rotation.x = -Math.cos(t) * 0.7;
     rig.headGroup.rotation.y = 0;
 
-    // Recover upright furious once settled on the ground!
-    const speedSq = body.velocity.lengthSquared();
-    if (agent.tumbleTimer > 1.6 && speedSq < 0.85 && body.position.y < 1.55) {
+    // Recover upright furious once settled on the ground (or ready to swim back from deep water)!
+    const settledOnGround = agent.tumbleTimer > 1.6 && speedSq < 0.85 && body.position.y < 1.55;
+    const readyToSwim = inDeepWater && agent.tumbleTimer > 1.1;
+    if (settledOnGround || readyToSwim) {
       agent.state = 'annoyed';
       agent.angerTimer = 14.0;
       agent.angerLevel = Math.min(100, Math.max(agent.angerLevel + 35, 65));
@@ -2259,17 +3001,21 @@ export class LocalsManager {
       body.wakeUp();
       body.angularFactor.set(0, 1, 0);
       body.angularVelocity.set(0, 0, 0);
-      body.velocity.set(0, 1.8, 0);
-      body.position.y = Math.max(body.position.y, 0.9);
+      if (!inDeepWater) {
+        body.velocity.set(0, 1.8, 0);
+        body.position.y = Math.max(body.position.y, 0.9);
+      }
       body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), agent.yaw);
-      this.speak(
-        agent,
-        agent.persona.isPolice ? 'THAT IS ASSAULTING AN OFFICER!' : 'RIGHT! THAT DOES IT!',
-        agent.persona.isPolice ? 'police' : 'furious',
-        false,
-        3.2,
-        true
-      );
+      if (!inDeepWater) {
+        this.speak(
+          agent,
+          agent.persona.isPolice ? 'THAT IS ASSAULTING AN OFFICER!' : 'RIGHT! THAT DOES IT!',
+          agent.persona.isPolice ? 'police' : 'furious',
+          false,
+          3.2,
+          true
+        );
+      }
     }
   }
 

@@ -123,7 +123,29 @@ interface HouseRecord {
   basePos: THREE.Vector3;
 }
 
-type DestructibleRecord = FenceRecord | LampRecord | TreeRecord | HouseRecord;
+interface TowerRecord {
+  kind: 'tower';
+  towerStyle: 'lifeguard' | 'pergola';
+  spawn: DestructibleSpawn;
+  accentColor: number;
+  root: THREE.Group;
+  body: CANNON.Body;
+  hp: number;
+  hitCooldown: number;
+  shakeTimer: number;
+  shakeIntensity: number;
+  destroyed: boolean;
+  uprooted: boolean;
+  chunkThrown: boolean;
+  chunkPendingCrashFx: boolean;
+  chunkCrashFxDone: boolean;
+  proxyBody: CANNON.Body;
+  chunkMesh: THREE.Group;
+  grabbableEntity: GrabbableEntity;
+  basePos: THREE.Vector3;
+}
+
+type DestructibleRecord = FenceRecord | LampRecord | TreeRecord | HouseRecord | TowerRecord;
 
 interface PendingImpact {
   record: DestructibleRecord;
@@ -267,6 +289,7 @@ export class DestructiblesManager {
   private readonly lamps: LampRecord[] = [];
   private readonly trees: TreeRecord[] = [];
   private readonly houses: HouseRecord[] = [];
+  private readonly towers: TowerRecord[] = [];
 
   private readonly pendingImpacts: PendingImpact[] = [];
   private readonly grabbableDebris: GrabbableEntity[] = [];
@@ -356,6 +379,9 @@ export class DestructiblesManager {
           break;
         case 'house':
           this.spawnHouse(spawn, i);
+          break;
+        case 'tower':
+          this.spawnTower(spawn, i);
           break;
       }
     }
@@ -1635,6 +1661,317 @@ export class DestructiblesManager {
     this.houses.push(record);
   }
 
+  // --- 5. Destructible & Doc-Ock Grabbable Coastal Towers & Shade Pergolas ---
+  private buildTowerVisualGroup(
+    towerStyle: 'lifeguard' | 'pergola',
+    accentColor: number,
+    yOffset = 0
+  ): THREE.Group {
+    const group = new THREE.Group();
+
+    if (towerStyle === 'lifeguard') {
+      const lgWhite = flatMat(0xf8fafc, 0.78);
+      const lgRed = flatMat(0xef4444, 0.62);
+      const deckWoodMat = flatMat(0xc89563, 0.88);
+      const railWoodMat = flatMat(0x9e6f45, 0.9);
+      const glassMat = flatMat(0x38bdf8, 0.16, 0.25);
+
+      // 4 elevated timber stilts
+      for (const lx of [-1.35, 1.35]) {
+        for (const lz of [-1.35, 1.35]) {
+          const stilt = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.85, 0.24), railWoodMat);
+          stilt.position.set(lx, 1.42 + yOffset, lz);
+          stilt.castShadow = true;
+          group.add(stilt);
+        }
+      }
+      // Cross-bracing on North & South faces
+      for (const lz of [-1.35, 1.35]) {
+        const brace = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.14, 0.14), lgWhite);
+        brace.position.set(0, 1.35 + yOffset, lz);
+        brace.rotation.z = 0.62;
+        group.add(brace);
+      }
+
+      // Elevated lookout deck + safety railings & corner posts
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.24, 3.6), deckWoodMat);
+      deck.position.y = 2.82 + yOffset;
+      deck.castShadow = true;
+      deck.receiveShadow = true;
+      group.add(deck);
+
+      for (const rx of [-1.72, 1.72]) {
+        const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 3.55), lgWhite);
+        topRail.position.set(rx, 3.68 + yOffset, 0);
+        group.add(topRail);
+        for (const rz of [-1.72, 1.72]) {
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.85, 0.1), lgWhite);
+          post.position.set(rx, 3.28 + yOffset, rz);
+          group.add(post);
+        }
+      }
+      for (const rz of [-1.72, 1.72]) {
+        const topRail = new THREE.Mesh(new THREE.BoxGeometry(3.55, 0.1, 0.1), lgWhite);
+        topRail.position.set(0, 3.68 + yOffset, rz);
+        group.add(topRail);
+      }
+
+      // Crisp red-and-white lookout hut cabin
+      const cabinLower = new THREE.Mesh(new THREE.BoxGeometry(2.45, 1.15, 2.45), lgRed);
+      cabinLower.position.y = 3.52 + yOffset;
+      cabinLower.castShadow = true;
+      group.add(cabinLower);
+
+      const cabinUpper = new THREE.Mesh(new THREE.BoxGeometry(2.45, 1.05, 2.45), lgWhite);
+      cabinUpper.position.y = 4.62 + yOffset;
+      cabinUpper.castShadow = true;
+      group.add(cabinUpper);
+
+      // Wrap-around lookout windows facing the ocean (+X) and beach flanks
+      const windowBand = new THREE.Mesh(new THREE.BoxGeometry(2.52, 0.72, 2.52), glassMat);
+      windowBand.position.y = 4.58 + yOffset;
+      group.add(windowBand);
+
+      // Iconic slanted lifeguard roof tilted slightly seaward (+X)
+      const slantedRoof = new THREE.Mesh(new THREE.BoxGeometry(3.55, 0.26, 3.45), lgRed);
+      slantedRoof.position.set(0.12, 5.42 + yOffset, 0);
+      slantedRoof.rotation.z = -0.22;
+      slantedRoof.castShadow = true;
+      group.add(slantedRoof);
+
+      const roofTrim = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.1, 3.5), lgWhite);
+      roofTrim.position.set(0.12, 5.26 + yOffset, 0);
+      roofTrim.rotation.z = -0.22;
+      group.add(roofTrim);
+
+      // Angled wooden access ladder climbing up the landward (-X) side
+      const ladder = new THREE.Group();
+      ladder.position.set(-2.15, 1.42 + yOffset, 0);
+      ladder.rotation.z = -0.32;
+      for (const sz of [-0.32, 0.32]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.1, 3.2, 0.1), lgWhite);
+        rail.position.z = sz;
+        rail.castShadow = true;
+        ladder.add(rail);
+      }
+      for (let r = -1.25; r <= 1.25; r += 0.42) {
+        const rung = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.68), railWoodMat);
+        rung.position.y = r;
+        ladder.add(rung);
+      }
+      group.add(ladder);
+
+      // Red rescue lifebuoy ring mounted on ocean-facing (+X) front railing
+      const buoy = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.1, 6, 12), lgRed);
+      buoy.rotation.y = Math.PI / 2;
+      buoy.position.set(1.78, 3.32 + yOffset, 0);
+      group.add(buoy);
+    } else {
+      // White-and-cedar open-air Coastal Shade Pergola with slatted roof beams & sandstone corner planters
+      const whitePostMat = flatMat(0xfaf8f2, 0.68);
+      const cedarMat = flatMat(0xc89563, 0.85);
+      const sandstoneMat = flatMat(0xe6d5b8, 0.88);
+      const foliageMat = flatMat(0x38b000, 0.86);
+      const canopyMat = flatMat(accentColor, 0.65);
+
+      // 4 white corner posts + sandstone corner planters with tropical bushes
+      for (const sx of [-1.85, 1.85]) {
+        for (const sz of [-1.85, 1.85]) {
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.22, 3.05, 0.22), whitePostMat);
+          post.position.set(sx, 1.52 + yOffset, sz);
+          post.castShadow = true;
+          group.add(post);
+
+          const planter = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.48, 0.72), sandstoneMat);
+          planter.position.set(sx, 0.24 + yOffset, sz);
+          planter.castShadow = true;
+          planter.receiveShadow = true;
+          group.add(planter);
+
+          const bush = new THREE.Mesh(new THREE.DodecahedronGeometry(0.28, 0), foliageMat);
+          bush.position.set(sx * 0.9, 0.6 + yOffset, sz * 0.9);
+          bush.scale.set(1.1, 0.8, 1.1);
+          group.add(bush);
+        }
+        // White side top beams
+        const sideBeam = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.22, 4.2), whitePostMat);
+        sideBeam.position.set(sx, 3.08 + yOffset, 0);
+        sideBeam.castShadow = true;
+        group.add(sideBeam);
+      }
+
+      // Cedar slatted roof beams / rafters
+      for (let rz = -1.7; rz <= 1.71; rz += 0.68) {
+        const rafter = new THREE.Mesh(new THREE.BoxGeometry(4.3, 0.14, 0.16), cedarMat);
+        rafter.position.set(0, 3.22 + yOffset, rz);
+        rafter.castShadow = true;
+        group.add(rafter);
+      }
+
+      // Woven pastel coastal shade cloth runner atop rafters
+      const cloth = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.08, 3.9), canopyMat);
+      cloth.position.set(0, 3.31 + yOffset, 0);
+      cloth.castShadow = true;
+      group.add(cloth);
+
+      // Cute coastal bench tucked underneath the shade pergola
+      const bSeat = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.12, 0.6), cedarMat);
+      bSeat.position.set(0, 0.48 + yOffset, 0);
+      bSeat.castShadow = true;
+      const bLegL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.46, 0.56), whitePostMat);
+      bLegL.position.set(-0.82, 0.23 + yOffset, 0);
+      const bLegR = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.46, 0.56), whitePostMat);
+      bLegR.position.set(0.82, 0.23 + yOffset, 0);
+      group.add(bSeat, bLegL, bLegR);
+    }
+
+    mergeStaticChildren(group, { castShadow: true, receiveShadow: true });
+    return group;
+  }
+
+  private spawnTower(spawn: DestructibleSpawn, seedIndex: number): void {
+    const towerStyle = spawn.towerStyle ?? 'lifeguard';
+    const isLifeguard = towerStyle === 'lifeguard';
+    const accentColor = spawn.color ?? (isLifeguard ? 0xef4444 : 0x22d3ee);
+
+    const root = this.buildTowerVisualGroup(towerStyle, accentColor, 0);
+    root.position.set(spawn.x, isLifeguard ? 0 : 0.1, spawn.z);
+    root.rotation.y = spawn.yaw;
+    this.scene.add(root);
+
+    const hx = isLifeguard ? 1.5 : 1.85;
+    const hy = isLifeguard ? 2.5 : 1.65;
+    const hz = isLifeguard ? 1.5 : 1.85;
+    const body = new CANNON.Body({
+      mass: 0,
+      shape: new CANNON.Box(new CANNON.Vec3(hx, hy, hz)),
+      position: new CANNON.Vec3(spawn.x, hy, spawn.z),
+      collisionFilterGroup: COLLISION_GROUPS.STATIC,
+      collisionFilterMask: -1,
+    });
+    body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), spawn.yaw);
+    this.world.addBody(body);
+
+    // Uprooted whole-structure chunk mesh & proxy physics body for Tier 3 & 4 Doc-Ock Arm grabbing!
+    const centerY = isLifeguard ? 2.6 : 1.65;
+    const chunkMesh = this.buildTowerVisualGroup(towerStyle, accentColor, -centerY);
+    chunkMesh.scale.setScalar(0.84);
+    chunkMesh.visible = false;
+
+    const proxyBody = new CANNON.Body({
+      mass: 135,
+      material: this.propMaterial,
+      shape: new CANNON.Box(new CANNON.Vec3(hx * 0.78, hy * 0.78, hz * 0.78)),
+      position: new CANNON.Vec3(spawn.x, 1.85, spawn.z),
+      linearDamping: 0.14,
+      angularDamping: 0.2,
+      allowSleep: true,
+      sleepSpeedLimit: 0.28,
+      sleepTimeLimit: 0.8,
+      collisionFilterGroup: COLLISION_GROUPS.DEBRIS,
+      collisionFilterMask: 0,
+      collisionResponse: false,
+    });
+    proxyBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), spawn.yaw);
+    proxyBody.sleep();
+
+    const grabbableEntity: GrabbableEntity = {
+      id: `tower_${towerStyle}_${seedIndex}`,
+      kind: 'house_chunk',
+      label: isLifeguard ? 'Lifeguard Tower' : 'Coastal Pergola',
+      body: proxyBody,
+      mesh: chunkMesh,
+      mass: 1650,
+      hopperFillValue: 0,
+      cashValue: 0,
+      menaceValue: 22,
+      isBin: false,
+      isEmptied: false,
+      isTipped: false,
+      isInHopper: false,
+      isGrabbed: false,
+      homeHouseIndex: -1,
+      grabOffsetY: -0.35,
+    };
+
+    const record: TowerRecord = {
+      kind: 'tower',
+      towerStyle,
+      spawn,
+      accentColor,
+      root,
+      body,
+      hp: 2,
+      hitCooldown: 0,
+      shakeTimer: 0,
+      shakeIntensity: 0,
+      destroyed: false,
+      uprooted: false,
+      chunkThrown: false,
+      chunkPendingCrashFx: false,
+      chunkCrashFxDone: false,
+      proxyBody,
+      chunkMesh,
+      grabbableEntity,
+      basePos: new THREE.Vector3(spawn.x, isLifeguard ? 0 : 0.1, spawn.z),
+    };
+
+    grabbableEntity.onGrabStart = () => {
+      if (record.uprooted || record.destroyed) return;
+      record.uprooted = true;
+      grabbableEntity.isGrabbed = true;
+      grabbableEntity.isInHopper = true;
+
+      this.world.addBody(proxyBody);
+      chunkMesh.position.set(proxyBody.position.x, proxyBody.position.y, proxyBody.position.z);
+      chunkMesh.quaternion.set(
+        proxyBody.quaternion.x,
+        proxyBody.quaternion.y,
+        proxyBody.quaternion.z,
+        proxyBody.quaternion.w
+      );
+      chunkMesh.visible = true;
+      this.scene.add(chunkMesh);
+
+      this.collapseTower(record, new THREE.Vector3(0, 1, 0), null, 8.5, true, true);
+    };
+
+    grabbableEntity.onGrabEnd = () => {
+      grabbableEntity.isGrabbed = false;
+      grabbableEntity.isInHopper = true;
+      record.chunkThrown = true;
+
+      proxyBody.collisionFilterGroup = COLLISION_GROUPS.DEBRIS;
+      proxyBody.collisionFilterMask = DEBRIS_COLLISION_MASK;
+      proxyBody.collisionResponse = true;
+      proxyBody.wakeUp();
+    };
+
+    proxyBody.addEventListener('collide', (ev: CollideEventLike) => {
+      if (!record.chunkThrown || record.chunkCrashFxDone || record.chunkPendingCrashFx) return;
+      const impact = Math.abs(ev.contact.getImpactVelocityAlongNormal());
+      if (impact > 3.2) {
+        record.chunkPendingCrashFx = true;
+      }
+    });
+
+    body.addEventListener('collide', (ev: CollideEventLike) => {
+      if (record.destroyed || record.hitCooldown > 0) return;
+      const impactSpeed = computeImpactSpeed(ev);
+      if (impactSpeed > 4.5) {
+        this.pendingImpacts.push({
+          record,
+          impactSpeed,
+          impactDir: computeImpactDir(ev.body, spawn.x, spawn.z),
+          otherBody: ev.body,
+          otherGroup: ev.body.collisionFilterGroup,
+        });
+      }
+    });
+
+    this.towers.push(record);
+  }
+
   private buildHouseInteriorGroup(
     width: number,
     depth: number,
@@ -2003,6 +2340,11 @@ export class DestructiblesManager {
       // Only player truck, Doc-Ock grab, or heavy prop/BBQ blast can damage houses (never police/AI cars!)
       if (otherGroup === COLLISION_GROUPS.VEHICLE) return;
       this.damageHouse(record, impactDir, causedByPlayer);
+      return;
+    }
+
+    if (record.kind === 'tower') {
+      this.damageTower(record, impactSpeed, impactDir, otherBody, causedByPlayer);
     }
   }
 
@@ -2306,6 +2648,126 @@ export class DestructiblesManager {
     }
   }
 
+  private damageTower(
+    record: TowerRecord,
+    impactSpeed: number,
+    impactDir: THREE.Vector3,
+    otherBody: CANNON.Body | null,
+    causedByPlayer: boolean
+  ): void {
+    if (record.destroyed || record.hitCooldown > 0) return;
+
+    const dmg = impactSpeed > 13.5 ? 2 : 1;
+    record.hp = Math.max(0, record.hp - dmg);
+    record.hitCooldown = 0.45;
+    record.shakeTimer = 0.42;
+    record.shakeIntensity = 0.28;
+
+    if (record.hp > 0) {
+      // Hit 1: tower lurches dramatically, sheds timber beams & roof splinters!
+      record.root.rotation.z = 0.14;
+      record.root.rotation.x = -0.07;
+      this.spawnTowerDebris(record, impactDir, impactSpeed, 4, 9);
+      this.callbacks.onCrashImpact?.('wood', THREE.MathUtils.clamp(impactSpeed / 12, 0.55, 0.95));
+    } else {
+      // Hit 2 (or turbo/mech slam): full timber & panel collapse!
+      this.collapseTower(record, impactDir, otherBody, impactSpeed, false, causedByPlayer);
+    }
+  }
+
+  private collapseTower(
+    record: TowerRecord,
+    impactDir: THREE.Vector3,
+    otherBody: CANNON.Body | null,
+    impactSpeed: number,
+    uprootedByArm: boolean,
+    causedByPlayer: boolean
+  ): void {
+    if (record.destroyed) return;
+    record.destroyed = true;
+    record.hp = 0;
+    record.grabbableEntity.isInHopper = true;
+    this.destroyedCount++;
+
+    this.world.removeBody(record.body);
+    record.root.visible = false;
+
+    if (otherBody) {
+      this.applyBreakFollowThrough(otherBody, impactDir, impactSpeed, 0.65);
+    }
+
+    // Burst flying timber beams, roof panels, and buoy/planter debris chunks!
+    this.spawnTowerDebris(
+      record,
+      impactDir,
+      impactSpeed,
+      uprootedByArm ? 6 : 10,
+      uprootedByArm ? 12 : 18
+    );
+
+    const pos = new THREE.Vector3(
+      record.spawn.x,
+      record.towerStyle === 'lifeguard' ? 2.4 : 1.6,
+      record.spawn.z
+    );
+    this.callbacks.onCrashImpact?.('house', 0.9);
+    this.callbacks.onDestroyed?.('house', pos, undefined, causedByPlayer);
+  }
+
+  private spawnTowerDebris(
+    record: TowerRecord,
+    impactDir: THREE.Vector3,
+    impactSpeed: number,
+    chunkCount: number,
+    particleCount: number
+  ): void {
+    const isLifeguard = record.towerStyle === 'lifeguard';
+    const palette = isLifeguard
+      ? [0xc89563, 0x9e6f45, 0xef4444, 0xf8fafc, 0x38bdf8, 0xef4444] // timber stilts, red/white roof & buoy!
+      : [0xfaf8f2, 0xc89563, record.accentColor, 0xe6d5b8, 0x38b000]; // white posts, cedar slats, canopy, planters
+
+    const maxY = isLifeguard ? 4.8 : 3.2;
+    const speedBoost = Math.min(11, Math.max(4.0, impactSpeed * 0.65));
+
+    for (let i = 0; i < chunkCount; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const rad = 0.6 + Math.random() * 1.8;
+      const pos = new THREE.Vector3(
+        record.spawn.x + Math.cos(angle) * rad,
+        0.6 + Math.random() * maxY,
+        record.spawn.z + Math.sin(angle) * rad
+      );
+      const outSpd = 3.2 + Math.random() * 5.2;
+      const vel = new THREE.Vector3(
+        Math.cos(angle) * outSpd + impactDir.x * (speedBoost * 0.55),
+        3.5 + Math.random() * 5.2,
+        Math.sin(angle) * outSpd + impactDir.z * (speedBoost * 0.55)
+      );
+      const isBeam = i % 2 === 0;
+      this.spawnDebrisChunk(
+        pos,
+        vel,
+        palette[i % palette.length],
+        isBeam ? 1.4 : 1.0,
+        isBeam ? 0.65 : 0.9,
+        isBeam ? 0.7 : 1.1,
+        14
+      );
+    }
+
+    const dustOrigin = new THREE.Vector3(record.spawn.x, isLifeguard ? 2.6 : 1.6, record.spawn.z);
+    this.spawnParticles(
+      dustOrigin,
+      particleCount,
+      isLifeguard ? 0xf3e4c8 : 0xe9dfd0,
+      6.4,
+      4.4,
+      1.6,
+      1.5,
+      -5.5
+    );
+  }
+
   public applyBlackHolePull(
     holes: Array<{ pos: THREE.Vector3; pullRadius: number; absorbRadius: number }>,
     dt: number
@@ -2425,6 +2887,21 @@ export class DestructiblesManager {
         if (dSq <= houseRadiusSq) {
           const d = Math.max(0.01, Math.sqrt(dSq));
           this.damageHouse(house, new THREE.Vector3(dx / d, 0, dz / d), true);
+        }
+      }
+
+      // Pull & collapse Lifeguard Towers & Coastal Shade Pergolas within pullRadius * 0.55!
+      const towerRadius = hole.pullRadius * 0.55;
+      const towerRadiusSq = towerRadius * towerRadius;
+      for (let i = 0; i < this.towers.length; i++) {
+        const tower = this.towers[i];
+        if (tower.destroyed || tower.hitCooldown > 0) continue;
+        const dx = hole.pos.x - tower.spawn.x;
+        const dz = hole.pos.z - tower.spawn.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq <= towerRadiusSq) {
+          const d = Math.max(0.01, Math.sqrt(dSq));
+          this.damageTower(tower, 11.0, new THREE.Vector3(dx / d, 0, dz / d), null, true);
         }
       }
     }
@@ -2610,6 +3087,53 @@ export class DestructiblesManager {
       }
     }
 
+    // 4b. Update Lifeguard Towers & Coastal Shade Pergolas (cooldown, shudder shake, flung chunk sync)
+    for (let i = 0; i < this.towers.length; i++) {
+      const tw = this.towers[i];
+      if (tw.hitCooldown > 0) {
+        tw.hitCooldown = Math.max(0, tw.hitCooldown - clampedDt);
+      }
+
+      if (tw.shakeTimer > 0 && !tw.destroyed) {
+        tw.shakeTimer = Math.max(0, tw.shakeTimer - clampedDt);
+        const decay = tw.shakeTimer / 0.42;
+        const amp = tw.shakeIntensity * decay;
+        tw.root.position.set(
+          tw.basePos.x + (Math.random() - 0.5) * 2 * amp,
+          tw.basePos.y,
+          tw.basePos.z + (Math.random() - 0.5) * 2 * amp
+        );
+        if (tw.shakeTimer === 0) {
+          tw.root.position.copy(tw.basePos);
+        }
+      }
+
+      if (tw.chunkThrown) {
+        tw.chunkMesh.position.set(
+          tw.proxyBody.position.x,
+          tw.proxyBody.position.y,
+          tw.proxyBody.position.z
+        );
+        tw.chunkMesh.quaternion.set(
+          tw.proxyBody.quaternion.x,
+          tw.proxyBody.quaternion.y,
+          tw.proxyBody.quaternion.z,
+          tw.proxyBody.quaternion.w
+        );
+        if (tw.chunkPendingCrashFx && !tw.chunkCrashFxDone) {
+          tw.chunkPendingCrashFx = false;
+          tw.chunkCrashFxDone = true;
+          const impactPos = new THREE.Vector3(
+            tw.proxyBody.position.x,
+            Math.max(0.6, tw.proxyBody.position.y),
+            tw.proxyBody.position.z
+          );
+          this.spawnParticles(impactPos, 14, 0xf3e4c8, 6.8, 4.4, 1.8, 1.5, -4.5);
+          this.callbacks.onCrashImpact?.('house', 0.85);
+        }
+      }
+    }
+
     // 5. Sync & recycle pooled physics debris chunks
     for (let i = 0; i < this.debrisPool.length; i++) {
       const chunk = this.debrisPool[i];
@@ -2719,6 +3243,12 @@ export class DestructiblesManager {
       const h = this.houses[i];
       if (!h.destroyed && !h.uprooted && !h.grabbableEntity.isInHopper) {
         list.push(h.grabbableEntity);
+      }
+    }
+    for (let i = 0; i < this.towers.length; i++) {
+      const tw = this.towers[i];
+      if (!tw.destroyed && !tw.uprooted && !tw.grabbableEntity.isInHopper) {
+        list.push(tw.grabbableEntity);
       }
     }
     return list;

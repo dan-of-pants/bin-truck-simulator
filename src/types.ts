@@ -107,6 +107,8 @@ export interface TruckInputState {
   punchPressed: boolean;
   /** Radio Sky-Drop truck while on foot (R / Gamepad B) */
   radioDropPressed: boolean;
+  /** Dual-button Illegal Dump / Black Hole Eject combo (Shift+Q / Ctrl+Q / Gamepad LB+X) */
+  dumpHopperComboPressed: boolean;
   /** Pause / Return to Main Menu rising edge (Escape / Gamepad Start) */
   pausePressed: boolean;
   /** Gamepad UI navigation rising edges for modals */
@@ -235,7 +237,7 @@ export interface RoadSegment {
 }
 
 export interface DestructibleSpawn {
-  kind: 'tree' | 'lamp' | 'fence' | 'house';
+  kind: 'tree' | 'lamp' | 'fence' | 'house' | 'tower';
   x: number;
   z: number;
   yaw: number;
@@ -246,6 +248,7 @@ export interface DestructibleSpawn {
   color?: number;
   roofColor?: number;
   treeVariant?: 'deciduous' | 'pine' | 'jacaranda' | 'palm';
+  towerStyle?: 'lifeguard' | 'pergola';
 }
 
 export interface ParkedCarSpawn {
@@ -302,6 +305,8 @@ export interface SuburbLayout {
   hasHospital: boolean;
   houses: HousePlot[];
   tipZone: TipZoneInfo;
+  /** Council Depot bay next to the Tip (start/end shift, repairs & upgrades anytime!) */
+  depotZone: TipZoneInfo;
   schoolZone: TipZoneInfo;
   hospitalZone: TipZoneInfo;
   servoZone: TipZoneInfo;
@@ -370,12 +375,17 @@ export interface MinimapState {
   truckYaw: number;
   tipX: number;
   tipZ: number;
+  depotX?: number;
+  depotZ?: number;
+  policeStationX?: number;
+  policeStationZ?: number;
   schoolX?: number;
   schoolZ?: number;
   hospitalX?: number;
   hospitalZ?: number;
   lifeguardX?: number;
   lifeguardZ?: number;
+  oceanShoreX?: number;
   taxiZones?: Array<{ x: number; z: number; badge: string; highlighted: boolean }>;
   servoX?: number;
   servoZ?: number;
@@ -393,23 +403,36 @@ export type UpgradeId =
   | 'compactorTier'
   | 'armTier'
   | 'turboTier'
+  | 'truckArmorTier'
   | 'amphibiousUnlocked'
   | 'mechUnlocked'
   | 'mechJetpackUnlocked'
   | 'radioDropUnlocked'
-  | 'vestTier';
+  | 'vestTier'
+  | 'staminaTier'
+  | 'combatTier';
 
 export interface UpgradeLevels {
   hopperCapacity: number; // 0..3
   compactorTier: number; // 0..3 (3 = Singularity Black Hole Compactor!)
   armTier: number; // 0..4 (3 = Doc-Ock tentacle, 4 = Dual Doc-Ock left+right arms!)
   turboTier: number; // 0..2
+  truckArmorTier: number; // 0..3 (Extra truck durability against crashes!)
   amphibiousUnlocked: number; // 0..1
   mechUnlocked: number; // 0..1
   mechJetpackUnlocked: number; // 0..1
   radioDropUnlocked: number; // 0..1
   vestTier: number; // 0..2
+  staminaTier: number; // 0..3 (On-foot max stamina & regen!)
+  combatTier: number; // 0..3 (Punch damage, knockback & lower stamina cost!)
 }
+
+export interface UserSettings {
+  showArmRangeCircles: boolean;
+  bloodAndGore: boolean;
+}
+
+export type VehicleHornStyle = 'compact' | 'sedan' | 'ute' | 'van' | 'police';
 
 export interface SaveProgressData {
   version: number;
@@ -445,7 +468,24 @@ export interface UpgradeShopModalData {
   selectedNeighborhood: NeighborhoodId;
   newlyUnlockedNeighborhood?: NeighborhoodId | null;
   wasArrested?: boolean;
+  /** Non-zero fee deducted if truck missed 9PM curfew or was totalled */
+  penaltyFee?: number;
+  penaltyReason?: string | null;
   savedFlash: boolean;
+}
+
+export interface DepotModalData {
+  bankCash: number;
+  upgrades: UpgradeLevels;
+  truckHp: number;
+  truckMaxHp: number;
+  repairCost: number;
+  binsCollected: number;
+  totalTownBins: number;
+  allBinsCollected: boolean;
+  projectedShiftPay: number;
+  earlyPenaltyApplies: boolean;
+  tipClosedForNight: boolean;
 }
 
 export type HopperPassengerHealth = 'healthy' | 'injured' | 'incapacitated';
@@ -500,12 +540,18 @@ export interface GameHudState {
   leftTargetedLabel?: string | null;
   leftHeldLabel?: string | null;
   inTipZone: boolean;
+  inDepotZone: boolean;
   inSchoolZone: boolean;
   inHospitalZone: boolean;
   inLifeguardZone: boolean;
   inTaxiZoneLabel: string | null;
   inServoZone: boolean;
   isPaused: boolean;
+  showArmRangeCircles: boolean;
+  bloodAndGore: boolean;
+  hasTurboBoost: boolean;
+  truckHp: number;
+  truckMaxHp: number;
   drivingVehicleLabel: string | null;
   canHijackVehicleLabel: string | null;
   isDrivingPoliceCar: boolean;
@@ -519,6 +565,10 @@ export interface GameHudState {
   jailPrompt: string | null;
   playerHp: number;
   playerMaxHp: number;
+  playerStamina: number;
+  playerMaxStamina: number;
+  canBribeWitnessCost: number | null;
+  witnessCallingCount: number;
   canEnterTruck: boolean;
   isMechMode: boolean;
   mechUnlocked: boolean;
@@ -532,13 +582,18 @@ export interface GameHudState {
   neighborhoodName: string;
   policeActive: boolean;
   policeCount: number;
+  policeForceRemaining: number;
+  policeForceTotal: number;
+  policeExhausted: boolean;
   policeArrestProgress: number; // 0..1 when being pulled from truck or tackled!
+  policeGrabbingCount: number;
   gamepadConnected: boolean;
   audioMuted: boolean;
   bloomEnabled: boolean;
   objectives: ShiftObjective[];
   shiftSummary: ShiftSummaryData | null;
   tipDumpModal: TipDumpModalData | null;
+  depotModal: DepotModalData | null;
   upgradeShopModal: UpgradeShopModalData | null;
   minimap?: MinimapState;
 }
@@ -577,7 +632,9 @@ export interface AudioSynth {
   playGrabClank(): void;
   playAngryGibberish(panic?: boolean): void;
   playProjectileHit(): void;
-  playCarHorn(): void;
+  playCarHorn(style?: VehicleHornStyle): void;
+  setVehicleHorn(active: boolean, style: VehicleHornStyle): void;
+  playGoreSquish(intensity?: number): void;
   playCrash(kind: CrashKind, intensity?: number): void;
   playExplosion(): void;
   playHydrantGeyser(): void;
@@ -594,6 +651,10 @@ export interface AudioSynth {
   playBlackHoleEject(): void;
   playUnderwaterBubbles(): void;
   playTaxiBell(): void;
+  playRepairWrench(): void;
+  playPunchHit(): void;
+  playPhoneRing(): void;
+  setMenuMusic(active: boolean): void;
   playCashRegister(): void;
   playTipDumpFanfare(): void;
 }

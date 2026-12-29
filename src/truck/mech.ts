@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import {
   COLLISION_GROUPS,
+  type SuburbLayout,
   type TruckInputState,
   type TruckTelemetry,
   type TruckVisualRig,
@@ -29,13 +30,22 @@ const TURN_SPEED = 2.2;
 const BOOST_DRAIN_RATE = 28.0;
 const BOOST_RECHARGE_RATE = 18.0;
 
-const JETPACK_DRAIN_RATE = 28.0;
-const JETPACK_RECHARGE_RATE = 22.0;
+const JETPACK_DRAIN_RATE = 30.0;
+const JETPACK_RECHARGE_RATE = 20.0;
+const JETPACK_RECHARGE_DELAY = 1.6;
+const JETPACK_MIN_REIGNITE_FUEL = 14.0;
 const JETPACK_LIFT_SPEED = 11.5;
 const JETPACK_MAX_ALTITUDE = 22.0;
 const JETPACK_GLIDE_SPEED = 16.0;
 const JETPACK_GRAVITY = 24.0;
 const SEISMIC_LANDING_HEIGHT = 4.5;
+
+const WATER_WALK_DRAG = 0.72;
+const MECH_BOUND_MIN_X = -105;
+const MECH_BOUND_MAX_X_LAND = 105;
+const MECH_BOUND_MAX_X_OCEAN = 193;
+const MECH_BOUND_MIN_Z = -163;
+const MECH_BOUND_MAX_Z = 123;
 
 const CAM_BASE_DISTANCE = 16.0;
 const CAM_BASE_HEIGHT = 7.5;
@@ -953,10 +963,13 @@ export class BipedalMechController {
   // Jetpack upgrade state
   private jetpackUnlocked = false;
   private jetpackFuel = 100;
+  private jetpackRechargeCooldown = 0;
+  private jetpackBurnedOut = false;
   private isJetpacking = false;
   private wasAirborne = false;
   private maxAirAltitude = 0;
   private airTimeSeconds = 0;
+  private lastLayout?: SuburbLayout;
 
   // Haymaker punch / kick state
   private punchTimer = -1;
@@ -1016,6 +1029,8 @@ export class BipedalMechController {
     this.rig.jetpackGroup.visible = unlocked;
     if (!unlocked) {
       this.isJetpacking = false;
+      this.jetpackRechargeCooldown = 0;
+      this.jetpackBurnedOut = false;
     }
   }
 
@@ -1023,7 +1038,35 @@ export class BipedalMechController {
     return this.jetpackFuel;
   }
 
-  public enterMech(truckBody: CANNON.Body, truckRig: TruckVisualRig): void {
+  private getPlayableBounds(layout?: SuburbLayout): {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  } {
+    return {
+      minX: MECH_BOUND_MIN_X,
+      maxX: layout?.ocean?.enabled ? MECH_BOUND_MAX_X_OCEAN : MECH_BOUND_MAX_X_LAND,
+      minZ: MECH_BOUND_MIN_Z,
+      maxZ: MECH_BOUND_MAX_Z,
+    };
+  }
+
+  private getFloorYAt(x: number, z: number, layout?: SuburbLayout): number {
+    const water = layout?.getWaterDepthAt?.(x, z);
+    return water && water.inWater ? water.floorY : 0;
+  }
+
+  public enterMech(
+    truckBody: CANNON.Body,
+    truckRig: TruckVisualRig,
+    layout?: SuburbLayout,
+  ): void {
+    if (layout) {
+      this.lastLayout = layout;
+    }
+    const activeLayout = layout ?? this.lastLayout;
+
     // Extract truck yaw from quaternion (forward is local -Z)
     this.tmpQuat.set(
       truckBody.quaternion.x,
@@ -1058,6 +1101,8 @@ export class BipedalMechController {
     this.isBoosting = false;
     this.isJetpacking = false;
     this.jetpackFuel = 100;
+    this.jetpackRechargeCooldown = 0;
+    this.jetpackBurnedOut = false;
     this.wasAirborne = false;
     this.maxAirAltitude = 0;
     this.airTimeSeconds = 0;
@@ -1066,22 +1111,24 @@ export class BipedalMechController {
     this.userCamPitchOffset = 0;
 
     // Stand truckBody cleanly upright for kinematic-style physics collision sync
-    const posX = truckBody.position.x;
-    const posZ = truckBody.position.z;
-    const posY = Math.max(BODY_CENTER_Y, truckBody.position.y);
+    const bounds = this.getPlayableBounds(activeLayout);
+    const posX = THREE.MathUtils.clamp(truckBody.position.x, bounds.minX, bounds.maxX);
+    const posZ = THREE.MathUtils.clamp(truckBody.position.z, bounds.minZ, bounds.maxZ);
+    const enterFloorY = this.getFloorYAt(posX, posZ, activeLayout);
+    const posY = Math.max(enterFloorY + BODY_CENTER_Y, truckBody.position.y);
     truckBody.position.set(posX, posY, posZ);
     truckBody.quaternion.setFromAxisAngle(CANNON_UP, this.yaw);
     truckBody.velocity.set(0, 0, 0);
     truckBody.angularVelocity.set(0, 0, 0);
     truckBody.wakeUp();
 
-    this.root.position.set(posX, Math.max(0, posY - BODY_CENTER_Y), posZ);
+    this.root.position.set(posX, Math.max(enterFloorY, posY - BODY_CENTER_Y), posZ);
     this.root.rotation.set(0, this.yaw, 0);
 
     // Apply initial folded transform pose on frame 0 so there is zero pop
     this.applyTransformPose(0);
     this.triggerShake(0.35, 0.45);
-    this.spawnShockwave(posX, posZ, 0xc4e028, 4.4, 0.45);
+    this.spawnShockwave(posX, posZ, 0xc4e028, 4.4, 0.45, enterFloorY);
   }
 
   public beginExitMech(onComplete: () => void): void {
@@ -1103,10 +1150,20 @@ export class BipedalMechController {
     this.punchTimer = -1;
     this.punchHitFired = false;
     this.triggerShake(0.28, 0.35);
-    this.spawnShockwave(this.root.position.x, this.root.position.z, 0xffd040, 3.8, 0.4);
+    const floorY = this.getFloorYAt(this.root.position.x, this.root.position.z, this.lastLayout);
+    this.spawnShockwave(this.root.position.x, this.root.position.z, 0xffd040, 3.8, 0.4, floorY);
   }
 
-  public exitMech(truckBody: CANNON.Body, truckRig: TruckVisualRig): void {
+  public exitMech(
+    truckBody: CANNON.Body,
+    truckRig: TruckVisualRig,
+    layout?: SuburbLayout,
+  ): void {
+    if (layout) {
+      this.lastLayout = layout;
+    }
+    const activeLayout = layout ?? this.lastLayout;
+
     this.active = false;
     this.transformDir = 'none';
     this.transformTimer = TRANSFORM_DURATION;
@@ -1116,23 +1173,32 @@ export class BipedalMechController {
     this.shockwaveAge = -1;
     this.isBoosting = false;
     this.isJetpacking = false;
+    this.jetpackRechargeCooldown = 0;
+    this.jetpackBurnedOut = false;
     this.wasAirborne = false;
     this.maxAirAltitude = 0;
     this.airTimeSeconds = 0;
     this.punchTimer = -1;
 
-    // Restore truck visual and set physics body cleanly back upright on the road
+    // Restore truck visual and set physics body cleanly back upright above floor/seabed
     truckRig.root.visible = true;
 
-    const posX = truckBody.position.x;
-    const posZ = truckBody.position.z;
-    truckBody.position.set(posX, BODY_CENTER_Y + 0.02, posZ);
+    const bounds = this.getPlayableBounds(activeLayout);
+    const clampedX = THREE.MathUtils.clamp(truckBody.position.x, bounds.minX, bounds.maxX);
+    const clampedZ = THREE.MathUtils.clamp(truckBody.position.z, bounds.minZ, bounds.maxZ);
+    const exitFloorY = this.getFloorYAt(clampedX, clampedZ, activeLayout);
+    const exitBodyY = Math.max(
+      exitFloorY + BODY_CENTER_Y + 0.18,
+      this.root.position.y + BODY_CENTER_Y + 0.12,
+    );
+
+    truckBody.position.set(clampedX, exitBodyY, clampedZ);
     truckBody.quaternion.setFromAxisAngle(CANNON_UP, this.yaw);
     truckBody.velocity.set(0, 0, 0);
     truckBody.angularVelocity.set(0, 0, 0);
     truckBody.wakeUp();
 
-    truckRig.root.position.set(posX, 0.02, posZ);
+    truckRig.root.position.set(clampedX, exitBodyY - BODY_CENTER_Y, clampedZ);
     truckRig.root.quaternion.set(
       truckBody.quaternion.x,
       truckBody.quaternion.y,
@@ -1146,9 +1212,25 @@ export class BipedalMechController {
     input: TruckInputState,
     truckBody: CANNON.Body,
     camera: THREE.PerspectiveCamera,
+    layout?: SuburbLayout,
   ): TruckTelemetry {
     const safeDt = Math.min(Math.max(dt, 1 / 240), 0.05);
     this.elapsedTime += safeDt;
+    if (layout) {
+      this.lastLayout = layout;
+    }
+    const activeLayout = layout ?? this.lastLayout;
+    const bounds = this.getPlayableBounds(activeLayout);
+
+    // Clamp current XZ position strictly inside playable world boundaries
+    truckBody.position.x = THREE.MathUtils.clamp(truckBody.position.x, bounds.minX, bounds.maxX);
+    truckBody.position.z = THREE.MathUtils.clamp(truckBody.position.z, bounds.minZ, bounds.maxZ);
+
+    // Query water & floor height (handles Bayside sloped seabed so Mech wades instead of walking on water!)
+    const water = activeLayout?.getWaterDepthAt?.(truckBody.position.x, truckBody.position.z);
+    const floorY = water && water.inWater ? water.floorY : 0;
+    const groundedBodyY = floorY + BODY_CENTER_Y;
+    const maxBodyY = Math.max(BODY_CENTER_Y, groundedBodyY) + JETPACK_MAX_ALTITUDE;
 
     // Rotate the shoulder warning beacon continuously
     this.rig.beaconPivot.rotation.y += safeDt * 8.5;
@@ -1172,23 +1254,34 @@ export class BipedalMechController {
     const throttleInput = transforming ? 0 : Math.abs(input.throttle) > 0.05 ? input.throttle : 0;
 
     if (this.jetpackUnlocked) {
-      // Hold F / LB to ignite twin back thrusters and soar over houses & cops!
-      const fuelThreshold = this.isJetpacking ? 2.0 : 5.0;
-      const wantsJetpack = input.boost && !transforming && this.jetpackFuel > fuelThreshold;
-      this.isJetpacking = wantsJetpack;
+      // Hold F / LB to ignite twin back thrusters with 1.6s recharge delay & burnout lock
+      const wantsJetpack = input.boost && !transforming;
+      const canThrust = wantsJetpack && this.jetpackFuel > 0 && !this.jetpackBurnedOut;
+      this.isJetpacking = canThrust;
       this.isBoosting = false;
 
       if (this.isJetpacking) {
         this.jetpackFuel = Math.max(0, this.jetpackFuel - JETPACK_DRAIN_RATE * safeDt);
-        if (this.jetpackFuel <= 2.0) {
+        this.jetpackRechargeCooldown = JETPACK_RECHARGE_DELAY;
+        if (this.jetpackFuel <= 0) {
+          this.jetpackFuel = 0;
+          this.jetpackBurnedOut = true;
           this.isJetpacking = false;
         }
       } else {
-        this.jetpackFuel = Math.min(100, this.jetpackFuel + JETPACK_RECHARGE_RATE * safeDt);
+        this.jetpackRechargeCooldown = Math.max(0, this.jetpackRechargeCooldown - safeDt);
+        if (this.jetpackRechargeCooldown <= 0) {
+          this.jetpackFuel = Math.min(100, this.jetpackFuel + JETPACK_RECHARGE_RATE * safeDt);
+          if (this.jetpackFuel >= JETPACK_MIN_REIGNITE_FUEL) {
+            this.jetpackBurnedOut = false;
+          }
+        }
       }
       this.boostLevel = this.jetpackFuel;
     } else {
       this.isJetpacking = false;
+      this.jetpackRechargeCooldown = 0;
+      this.jetpackBurnedOut = false;
       const wantsBoost = input.boost && throttleInput > 0.1 && !transforming && this.boostLevel > 1;
       this.isBoosting = wantsBoost;
       if (this.isBoosting) {
@@ -1199,7 +1292,7 @@ export class BipedalMechController {
     }
 
     // --- Desired Walk / Flight Glide Speed & Kinematic-Style Velocity Control on truckBody ---
-    const currentAltitude = Math.max(0, truckBody.position.y - BODY_CENTER_Y);
+    const currentAltitude = Math.max(0, truckBody.position.y - groundedBodyY);
     const currentlyAirborne = this.isJetpacking || currentAltitude > 0.25;
 
     let targetForwardSpeed = 0;
@@ -1219,6 +1312,12 @@ export class BipedalMechController {
       targetForwardSpeed *= 0.25;
     }
 
+    // Apply gentle underwater drag when wading in water deeper than 0.6m
+    const mechFeetY = truckBody.position.y - BODY_CENTER_Y;
+    if (water && water.inWater && water.depth > 0.6 && mechFeetY < water.surfaceY - 0.35) {
+      targetForwardSpeed *= WATER_WALK_DRAG;
+    }
+
     const desiredVx = this.tmpForward.x * targetForwardSpeed;
     const desiredVz = this.tmpForward.z * targetForwardSpeed;
 
@@ -1227,10 +1326,41 @@ export class BipedalMechController {
     truckBody.velocity.x = THREE.MathUtils.lerp(truckBody.velocity.x, desiredVx, velBlend);
     truckBody.velocity.z = THREE.MathUtils.lerp(truckBody.velocity.z, desiredVz, velBlend);
 
-    // Vertical physics: Jetpack lift, airborne gravity arc, or grounded upright lock
+    // Strictly clamp playable world bounds & zero outward velocity (walking AND flying!)
+    if (truckBody.position.x <= bounds.minX && truckBody.velocity.x < 0) {
+      truckBody.position.x = bounds.minX;
+      truckBody.velocity.x = 0;
+    } else if (truckBody.position.x >= bounds.maxX && truckBody.velocity.x > 0) {
+      truckBody.position.x = bounds.maxX;
+      truckBody.velocity.x = 0;
+    } else {
+      const nextX = truckBody.position.x + truckBody.velocity.x * safeDt;
+      if (nextX < bounds.minX) {
+        truckBody.velocity.x = Math.max(0, (bounds.minX - truckBody.position.x) / safeDt);
+      } else if (nextX > bounds.maxX) {
+        truckBody.velocity.x = Math.min(0, (bounds.maxX - truckBody.position.x) / safeDt);
+      }
+    }
+
+    if (truckBody.position.z <= bounds.minZ && truckBody.velocity.z < 0) {
+      truckBody.position.z = bounds.minZ;
+      truckBody.velocity.z = 0;
+    } else if (truckBody.position.z >= bounds.maxZ && truckBody.velocity.z > 0) {
+      truckBody.position.z = bounds.maxZ;
+      truckBody.velocity.z = 0;
+    } else {
+      const nextZ = truckBody.position.z + truckBody.velocity.z * safeDt;
+      if (nextZ < bounds.minZ) {
+        truckBody.velocity.z = Math.max(0, (bounds.minZ - truckBody.position.z) / safeDt);
+      } else if (nextZ > bounds.maxZ) {
+        truckBody.velocity.z = Math.min(0, (bounds.maxZ - truckBody.position.z) / safeDt);
+      }
+    }
+
+    // Vertical physics: Jetpack lift, airborne gravity arc, or grounded floor/seabed lock
     if (this.isJetpacking) {
-      if (currentAltitude >= JETPACK_MAX_ALTITUDE) {
-        truckBody.position.y = BODY_CENTER_Y + JETPACK_MAX_ALTITUDE;
+      if (truckBody.position.y >= maxBodyY) {
+        truckBody.position.y = maxBodyY;
         truckBody.velocity.y = Math.min(0, truckBody.velocity.y);
       } else {
         truckBody.velocity.y = THREE.MathUtils.lerp(
@@ -1239,24 +1369,33 @@ export class BipedalMechController {
           Math.min(1, safeDt * 6.0),
         );
       }
-    } else if (this.transformDir === 'exiting' && truckBody.position.y > BODY_CENTER_Y + 0.04) {
-      // Gently bring the Mech down to the road while folding back into the truck
+    } else if (this.transformDir === 'exiting' && truckBody.position.y > groundedBodyY + 0.04) {
+      // Gently bring the Mech down to the road/seabed while folding back into the truck
       truckBody.position.y = THREE.MathUtils.lerp(
         truckBody.position.y,
-        BODY_CENTER_Y,
+        groundedBodyY,
         1 - Math.exp(-9.0 * safeDt),
       );
       truckBody.velocity.y = 0;
-    } else if (truckBody.position.y > BODY_CENTER_Y + 0.04) {
+    } else if (
+      !this.wasAirborne &&
+      truckBody.position.y > groundedBodyY &&
+      truckBody.position.y <= groundedBodyY + 0.45 &&
+      truckBody.velocity.y <= 0.1
+    ) {
+      // Smoothly follow downward-sloping seabed when walking into the ocean
+      truckBody.position.y = groundedBodyY;
+      truckBody.velocity.y = 0;
+    } else if (truckBody.position.y > groundedBodyY + 0.04) {
       // Smooth arcade gravity arc when descending from a jetpack boost
       truckBody.velocity.y = Math.max(-28.0, truckBody.velocity.y - JETPACK_GRAVITY * safeDt);
     }
 
-    if (truckBody.position.y <= BODY_CENTER_Y) {
-      truckBody.position.y = BODY_CENTER_Y;
+    if (truckBody.position.y <= groundedBodyY) {
+      truckBody.position.y = groundedBodyY;
       if (truckBody.velocity.y < 0) truckBody.velocity.y = 0;
-    } else if (truckBody.position.y > BODY_CENTER_Y + JETPACK_MAX_ALTITUDE) {
-      truckBody.position.y = BODY_CENTER_Y + JETPACK_MAX_ALTITUDE;
+    } else if (truckBody.position.y > maxBodyY) {
+      truckBody.position.y = maxBodyY;
       if (truckBody.velocity.y > 0) truckBody.velocity.y = 0;
     }
 
@@ -1265,19 +1404,22 @@ export class BipedalMechController {
     truckBody.wakeUp();
 
     // Sync Mech visual root to the physics body's resolved world position
-    const mechX = truckBody.position.x;
-    const mechY = Math.max(0, truckBody.position.y - BODY_CENTER_Y);
-    const mechZ = truckBody.position.z;
+    const mechX = THREE.MathUtils.clamp(truckBody.position.x, bounds.minX, bounds.maxX);
+    const mechY = Math.max(floorY, truckBody.position.y - BODY_CENTER_Y);
+    const mechZ = THREE.MathUtils.clamp(truckBody.position.z, bounds.minZ, bounds.maxZ);
+    truckBody.position.x = mechX;
+    truckBody.position.z = mechZ;
     this.root.position.set(mechX, mechY, mechZ);
     this.root.rotation.set(0, this.yaw, 0);
 
-    // Track altitude & trigger massive seismic stomp when landing from y > 4.5m!
-    const isAirborneNow = mechY > 0.25;
+    // Track altitude & trigger massive seismic stomp when landing from height > 4.5m!
+    const altitudeAboveFloor = Math.max(0, mechY - floorY);
+    const isAirborneNow = altitudeAboveFloor > 0.25;
     if (isAirborneNow) {
       this.wasAirborne = true;
       this.airTimeSeconds += safeDt;
-      if (mechY > this.maxAirAltitude) {
-        this.maxAirAltitude = mechY;
+      if (altitudeAboveFloor > this.maxAirAltitude) {
+        this.maxAirAltitude = altitudeAboveFloor;
       }
     } else if (this.wasAirborne) {
       const peakHeight = this.maxAirAltitude;
@@ -1285,7 +1427,7 @@ export class BipedalMechController {
       this.maxAirAltitude = 0;
       this.airTimeSeconds = 0;
       if (peakHeight > SEISMIC_LANDING_HEIGHT && this.transformDir !== 'exiting') {
-        this.executeSeismicLanding(mechX, mechZ, truckBody);
+        this.executeSeismicLanding(mechX, mechZ, truckBody, floorY);
       }
     }
 
@@ -1327,12 +1469,22 @@ export class BipedalMechController {
         this.shockwaveAge = -1;
         this.isBoosting = false;
         this.isJetpacking = false;
+        this.jetpackRechargeCooldown = 0;
+        this.jetpackBurnedOut = false;
         this.wasAirborne = false;
         this.maxAirAltitude = 0;
         this.airTimeSeconds = 0;
         this.punchTimer = -1;
 
-        truckBody.position.set(mechX, BODY_CENTER_Y + 0.02, mechZ);
+        const clampedX = THREE.MathUtils.clamp(mechX, bounds.minX, bounds.maxX);
+        const clampedZ = THREE.MathUtils.clamp(mechZ, bounds.minZ, bounds.maxZ);
+        const exitFloorY = this.getFloorYAt(clampedX, clampedZ, activeLayout);
+        const exitBodyY = Math.max(
+          exitFloorY + BODY_CENTER_Y + 0.18,
+          this.root.position.y + BODY_CENTER_Y + 0.12,
+        );
+
+        truckBody.position.set(clampedX, exitBodyY, clampedZ);
         truckBody.quaternion.setFromAxisAngle(CANNON_UP, this.yaw);
         truckBody.velocity.set(0, 0, 0);
         truckBody.angularVelocity.set(0, 0, 0);
@@ -1357,7 +1509,7 @@ export class BipedalMechController {
     this.updateBoostFlames();
 
     // --- Smooth Heroic Third-Person Mech Camera ---
-    this.updateCamera(safeDt, camera, input, forwardSpeed, mechY);
+    this.updateCamera(safeDt, camera, input, forwardSpeed, altitudeAboveFloor);
 
     const isReversing = forwardSpeed < -0.4 || (throttleInput < -0.1 && forwardSpeed <= 0.25);
     const rpmNormalized = THREE.MathUtils.clamp(
@@ -1605,11 +1757,16 @@ export class BipedalMechController {
     this.rig.rightArmPivot.rotation.set(rightArmX, 0, rightArmZ);
   }
 
-  private executeSeismicLanding(mechX: number, mechZ: number, truckBody: CANNON.Body): void {
+  private executeSeismicLanding(
+    mechX: number,
+    mechZ: number,
+    truckBody: CANNON.Body,
+    floorY = 0,
+  ): void {
     this.stompRecoil = 1.65;
     this.triggerShake(0.82, 0.46);
-    this.spawnShockwave(mechX, mechZ, 0x38bdf8, 11.5, 0.55);
-    this.callbacks?.onStomp?.(new THREE.Vector3(mechX, 0.05, mechZ));
+    this.spawnShockwave(mechX, mechZ, 0x38bdf8, 11.5, 0.55, floorY);
+    this.callbacks?.onStomp?.(new THREE.Vector3(mechX, floorY + 0.05, mechZ));
 
     // Radial seismic landing shockwave blasts nearby dynamic bodies outward & skyward!
     const seismicRadius = 9.5;
@@ -1655,11 +1812,12 @@ export class BipedalMechController {
       .copy(this.root.position)
       .addScaledVector(this.tmpRight, footSide * 0.8)
       .addScaledVector(this.tmpForward, 0.35);
-    this.tmpFootPos.y = 0.05;
+    const groundY = this.root.position.y;
+    this.tmpFootPos.y = groundY + 0.05;
 
     // Bassy micro-thud camera shake + dust shockwave + SFX callback
     this.triggerShake(this.isBoosting ? 0.24 : 0.15, 0.16);
-    this.spawnShockwave(this.tmpFootPos.x, this.tmpFootPos.z, 0xe8d59a, 2.2, 0.28);
+    this.spawnShockwave(this.tmpFootPos.x, this.tmpFootPos.z, 0xe8d59a, 2.2, 0.28, groundY);
     this.callbacks?.onStomp?.(this.tmpFootPos.clone());
   }
 
@@ -1674,7 +1832,7 @@ export class BipedalMechController {
     // Notify audio/VFX/score systems
     this.callbacks?.onSmashPunch?.(this.tmpPunchPos.clone(), this.tmpForward.clone());
     this.triggerShake(0.58, 0.32);
-    this.spawnShockwave(this.tmpPunchPos.x, this.tmpPunchPos.z, 0xff981a, 6.2, 0.38);
+    this.spawnShockwave(this.tmpPunchPos.x, this.tmpPunchPos.z, 0xff981a, 6.2, 0.38, this.root.position.y);
 
     // Blast EVERY dynamic CANNON.Body (cars, police cruisers, bins, props, locals) within 7.5m in front!
     const mechX = this.root.position.x;
@@ -1763,8 +1921,15 @@ export class BipedalMechController {
     }
   }
 
-  private spawnShockwave(x: number, z: number, colorHex: number, maxScale: number, maxAge: number): void {
-    this.rig.shockwaveMesh.position.set(x, 0.08, z);
+  private spawnShockwave(
+    x: number,
+    z: number,
+    colorHex: number,
+    maxScale: number,
+    maxAge: number,
+    floorY = 0,
+  ): void {
+    this.rig.shockwaveMesh.position.set(x, floorY + 0.08, z);
     this.rig.shockwaveMesh.scale.setScalar(0.5);
     this.rig.shockwaveMesh.visible = true;
     this.rig.shockwaveMat.color.setHex(colorHex);

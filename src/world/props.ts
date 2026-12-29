@@ -26,6 +26,12 @@ const PROP_COLLISION_MASK =
 
 const TIP_ANGLE_RAD = (64 * Math.PI) / 180;
 const RUBBISH_POOL_SIZE = 200;
+const MAX_ILLEGAL_DUMP_PIECES = 48;
+
+interface IllegalDumpPiece {
+  mesh: THREE.Group;
+  body: CANNON.Body;
+}
 
 interface BinRecord {
   entity: GrabbableEntity;
@@ -445,6 +451,116 @@ function createTrafficConeMesh(): THREE.Group {
   return g;
 }
 
+function createIllegalDumpBagMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const bagMat = flatMat(0x212529, 0.72, 0.12);
+  const highlightMat = flatMat(0x2f353b, 0.72, 0.12);
+  const tieMat = flatMat(0xe63946, 0.65, 0.08);
+
+  const sack = new THREE.Mesh(new THREE.DodecahedronGeometry(0.42, 0), bagMat);
+  sack.scale.set(1.08, 0.82, 1.02);
+  sack.position.y = -0.04;
+  g.add(sack);
+
+  const lump = new THREE.Mesh(new THREE.DodecahedronGeometry(0.24, 0), highlightMat);
+  lump.position.set(0.18, -0.08, 0.12);
+  g.add(lump);
+
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.16, 0.08, 6), tieMat);
+  collar.position.y = 0.28;
+  g.add(collar);
+
+  const earL = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.2, 5), bagMat);
+  earL.position.set(-0.08, 0.36, 0);
+  earL.rotation.z = 0.48;
+  g.add(earL);
+
+  const earR = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.2, 5), bagMat);
+  earR.position.set(0.08, 0.36, 0.02);
+  earR.rotation.z = -0.52;
+  g.add(earR);
+
+  mergeStaticChildren(g, { castShadow: true, receiveShadow: true });
+  return g;
+}
+
+function createIllegalDumpBoxMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const cardboardMat = flatMat(0xc99762, 0.85, 0.04);
+  const innerMat = flatMat(0x8c6239, 0.9, 0.04);
+  const tapeMat = flatMat(0xded2b8, 0.78, 0.05);
+  const trashRedMat = flatMat(0xe63946, 0.75, 0.06);
+  const trashYellowMat = flatMat(0xffd166, 0.75, 0.06);
+
+  const box = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.44, 0.62), cardboardMat);
+  box.position.y = -0.02;
+  g.add(box);
+
+  // Crushed top flaps splayed out
+  const flapL = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.04, 0.6), cardboardMat);
+  flapL.position.set(-0.32, 0.24, 0);
+  flapL.rotation.z = 0.42;
+  g.add(flapL);
+
+  const flapR = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.04, 0.6), innerMat);
+  flapR.position.set(0.28, 0.23, 0.02);
+  flapR.rotation.z = -0.35;
+  g.add(flapR);
+
+  const tape = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.08, 0.12), tapeMat);
+  tape.position.set(0, 0.04, 0.26);
+  g.add(tape);
+
+  // Junk peeking out of the crushed box
+  const junkA = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.16, 0.18), trashRedMat);
+  junkA.position.set(-0.1, 0.22, -0.06);
+  junkA.rotation.set(0.3, 0.5, 0.2);
+  g.add(junkA);
+
+  const junkB = new THREE.Mesh(new THREE.DodecahedronGeometry(0.12, 0), trashYellowMat);
+  junkB.position.set(0.12, 0.23, 0.08);
+  g.add(junkB);
+
+  mergeStaticChildren(g, { castShadow: true, receiveShadow: true });
+  return g;
+}
+
+function createIllegalDumpMoundMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const grimeMat = flatMat(0x5c5848, 0.9, 0.05);
+  const darkBagMat = flatMat(0x282c30, 0.78, 0.08);
+  const cardMat = flatMat(0xb88b58, 0.85, 0.04);
+  const greenMat = flatMat(0x52b788, 0.82, 0.05);
+  const canMat = flatMat(0x00b4d8, 0.7, 0.12);
+
+  const base = new THREE.Mesh(new THREE.DodecahedronGeometry(0.52, 0), grimeMat);
+  base.scale.set(1.22, 0.62, 1.12);
+  base.position.y = -0.06;
+  g.add(base);
+
+  const subBag = new THREE.Mesh(new THREE.DodecahedronGeometry(0.28, 0), darkBagMat);
+  subBag.scale.set(1.1, 0.8, 1.0);
+  subBag.position.set(-0.26, 0.04, 0.14);
+  g.add(subBag);
+
+  const slab = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.09, 0.34), cardMat);
+  slab.position.set(0.22, 0.14, -0.1);
+  slab.rotation.set(0.22, 0.6, -0.25);
+  g.add(slab);
+
+  const foliage = new THREE.Mesh(new THREE.IcosahedronGeometry(0.16, 0), greenMat);
+  foliage.position.set(0.04, 0.2, 0.18);
+  g.add(foliage);
+
+  const can = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.2, 6), canMat);
+  can.position.set(-0.1, 0.22, -0.16);
+  can.rotation.set(0.7, 0.3, 0.4);
+  g.add(can);
+
+  mergeStaticChildren(g, { castShadow: true, receiveShadow: true });
+  return g;
+}
+
 export class PropsManager {
   private readonly scene: THREE.Scene;
   private readonly world: CANNON.World;
@@ -453,6 +569,8 @@ export class PropsManager {
 
   private readonly grabbables: GrabbableEntity[] = [];
   private readonly bins: BinRecord[] = [];
+  private readonly illegalDumpPieces: IllegalDumpPiece[] = [];
+  private nextIllegalDumpRecycleIdx = 0;
   private readonly propPlayerTouchTime = new Map<string, number>();
   private readonly stolenPropIds = new Set<string>();
   private readonly rubbishPool: RubbishParticle[] = [];
@@ -1054,6 +1172,111 @@ export class PropsManager {
     return this.grabbables;
   }
 
+  public spawnIllegalDumpPile(worldPos: THREE.Vector3, fillAmount: number): number {
+    const count = Math.max(5, Math.min(18, Math.round(fillAmount * 0.22)));
+
+    for (let i = 0; i < count; i++) {
+      const variant = (this.illegalDumpPieces.length + i) % 3;
+      const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.7;
+      const radius = 0.4 + Math.random() * 2.1;
+      const spawnX = worldPos.x + Math.cos(angle) * radius;
+      const spawnY = Math.max(0.55, worldPos.y) + 0.25 + Math.random() * 1.15;
+      const spawnZ = worldPos.z + Math.sin(angle) * radius;
+      const yaw = Math.random() * Math.PI * 2;
+      const pitch = (Math.random() - 0.5) * 0.5;
+      const roll = (Math.random() - 0.5) * 0.5;
+
+      const outSpeed = 1.1 + Math.random() * 2.6;
+      const vx = Math.cos(angle) * outSpeed;
+      const vy = 1.2 + Math.random() * 2.4;
+      const vz = Math.sin(angle) * outSpeed;
+      const wx = (Math.random() - 0.5) * 6.5;
+      const wy = (Math.random() - 0.5) * 6.5;
+      const wz = (Math.random() - 0.5) * 6.5;
+
+      let piece: IllegalDumpPiece;
+      if (this.illegalDumpPieces.length < MAX_ILLEGAL_DUMP_PIECES) {
+        let mesh: THREE.Group;
+        let halfExtents: [number, number, number];
+        let mass: number;
+
+        if (variant === 0) {
+          mesh = createIllegalDumpBagMesh();
+          halfExtents = [0.42, 0.34, 0.4];
+          mass = 18 + Math.random() * 8; // 18..26
+        } else if (variant === 1) {
+          mesh = createIllegalDumpBoxMesh();
+          halfExtents = [0.39, 0.25, 0.32];
+          mass = 16 + Math.random() * 6; // 16..22
+        } else {
+          mesh = createIllegalDumpMoundMesh();
+          halfExtents = [0.56, 0.32, 0.52];
+          mass = 24 + Math.random() * 8; // 24..32
+        }
+
+        mesh.position.set(spawnX, spawnY, spawnZ);
+        this.scene.add(mesh);
+
+        const body = new CANNON.Body({
+          mass,
+          material: this.propMaterial,
+          shape: new CANNON.Box(
+            new CANNON.Vec3(halfExtents[0], halfExtents[1], halfExtents[2])
+          ),
+          position: new CANNON.Vec3(spawnX, spawnY, spawnZ),
+          linearDamping: 0.24,
+          angularDamping: 0.34,
+          allowSleep: true,
+          sleepSpeedLimit: 0.16,
+          sleepTimeLimit: 0.9,
+          collisionFilterGroup: COLLISION_GROUPS.PROP,
+          collisionFilterMask: PROP_COLLISION_MASK,
+        });
+
+        let lastVehicleSlowTime = 0;
+        body.addEventListener('collide', (ev: CollideEventLike) => {
+          const otherBody =
+            ev.body ?? (ev.contact.bi === body ? ev.contact.bj : ev.contact.bi);
+          if (otherBody && otherBody.collisionFilterGroup === COLLISION_GROUPS.VEHICLE) {
+            const now = performance.now();
+            if (now - lastVehicleSlowTime > 160) {
+              lastVehicleSlowTime = now;
+              otherBody.velocity.x *= 0.86;
+              otherBody.velocity.z *= 0.86;
+            }
+          }
+        });
+        this.attachClatterListener(body);
+
+        this.world.addBody(body);
+        piece = { mesh, body };
+        this.illegalDumpPieces.push(piece);
+      } else {
+        piece = this.illegalDumpPieces[this.nextIllegalDumpRecycleIdx];
+        this.nextIllegalDumpRecycleIdx =
+          (this.nextIllegalDumpRecycleIdx + 1) % MAX_ILLEGAL_DUMP_PIECES;
+        piece.body.wakeUp();
+        piece.body.position.set(spawnX, spawnY, spawnZ);
+        piece.body.force.set(0, 0, 0);
+        piece.body.torque.set(0, 0, 0);
+      }
+
+      piece.body.quaternion.setFromEuler(pitch, yaw, roll);
+      piece.body.velocity.set(vx, vy, vz);
+      piece.body.angularVelocity.set(wx, wy, wz);
+      piece.mesh.position.set(spawnX, spawnY, spawnZ);
+      piece.mesh.quaternion.set(
+        piece.body.quaternion.x,
+        piece.body.quaternion.y,
+        piece.body.quaternion.z,
+        piece.body.quaternion.w
+      );
+    }
+
+    this.spawnRubbishBurst(worldPos, Math.min(20, count * 2), 3.0);
+    return count;
+  }
+
   public spawnRubbishBurst(pos: THREE.Vector3, count: number, spread = 2.5): void {
     const safeCount = Math.min(count, RUBBISH_POOL_SIZE);
     for (let i = 0; i < safeCount; i++) {
@@ -1097,7 +1320,7 @@ export class PropsManager {
     const clampedDt = Math.min(dt, 0.05);
     this.elapsedTime += clampedDt;
 
-    // 1. Sync physics bodies -> Three.js meshes for all props & bins
+    // 1. Sync physics bodies -> Three.js meshes for all props, bins & illegal dump obstacles
     for (let i = 0; i < this.grabbables.length; i++) {
       const entity = this.grabbables[i];
       entity.mesh.position.set(
@@ -1110,6 +1333,20 @@ export class PropsManager {
         entity.body.quaternion.y,
         entity.body.quaternion.z,
         entity.body.quaternion.w
+      );
+    }
+    for (let i = 0; i < this.illegalDumpPieces.length; i++) {
+      const piece = this.illegalDumpPieces[i];
+      piece.mesh.position.set(
+        piece.body.position.x,
+        piece.body.position.y,
+        piece.body.position.z
+      );
+      piece.mesh.quaternion.set(
+        piece.body.quaternion.x,
+        piece.body.quaternion.y,
+        piece.body.quaternion.z,
+        piece.body.quaternion.w
       );
     }
 

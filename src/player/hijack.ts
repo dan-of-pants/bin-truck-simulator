@@ -1,12 +1,16 @@
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
-import type { TruckInputState, TruckTelemetry } from '../types';
+import type { TruckInputState, TruckTelemetry, VehicleHornStyle } from '../types';
 import type { HijackableVehicleHandle } from '../world/traffic';
 
 export interface BorrowedVehicleTelemetry extends TruckTelemetry {
   isPolice: boolean;
   sirenOn: boolean;
   vehicleLabel: string;
+}
+
+export interface BorrowedVehicleCallbacks {
+  onBloodyTireMark?: (pos: THREE.Vector3, yaw: number) => void;
 }
 
 const CAR_CENTER_Y = 0.72;
@@ -35,18 +39,23 @@ function wrapAngleRad(angle: number): number {
 }
 
 export class BorrowedVehicleController {
+  private readonly callbacks: BorrowedVehicleCallbacks;
   private activeHandle: HijackableVehicleHandle | null = null;
+  private vehicleHasTurbo = false;
+  private vehicleHornStyle: VehicleHornStyle = 'sedan';
   private sirenOn = false;
   private prevHornDown = false;
   private strobePhase = 0;
 
   // Driving state
   private currentSteer = 0;
-  private boostLevel = 100;
+  private boostLevel = 0;
   private isBoosting = false;
   private rpmNormalized = 0.16;
   private isAirborne = false;
   private airTimeSeconds = 0;
+  private bloodyTireTimer = 0;
+  private bloodyTireAccum = 0;
 
   // Mouse / right-stick camera orbit state
   private userCamYawOffset = 0;
@@ -75,6 +84,7 @@ export class BorrowedVehicleController {
   private readonly tmpCamHorizDir = new THREE.Vector3();
   private readonly tmpDesiredCamPos = new THREE.Vector3();
   private readonly tmpDesiredLook = new THREE.Vector3();
+  private readonly tmpWheelPos = new THREE.Vector3();
 
   // Bound event listeners for smooth camera orbit while driving hijacked cars
   private readonly onPointerDownBound: (e: PointerEvent) => void;
@@ -83,7 +93,8 @@ export class BorrowedVehicleController {
   private readonly onWheelBound: (e: WheelEvent) => void;
   private readonly onBlurBound: () => void;
 
-  constructor(_scene: THREE.Scene) {
+  constructor(_scene: THREE.Scene, callbacks: BorrowedVehicleCallbacks = {}) {
+    this.callbacks = callbacks;
     this.onPointerDownBound = this.handlePointerDown.bind(this);
     this.onPointerMoveBound = this.handlePointerMove.bind(this);
     this.onPointerUpBound = this.handlePointerUp.bind(this);
@@ -171,15 +182,19 @@ export class BorrowedVehicleController {
 
   public enterVehicle(handle: HijackableVehicleHandle): void {
     this.activeHandle = handle;
+    this.vehicleHasTurbo = handle.hasTurbo;
+    this.vehicleHornStyle = handle.hornStyle;
     this.sirenOn = false;
     this.prevHornDown = false;
     this.strobePhase = 0;
     this.currentSteer = 0;
-    this.boostLevel = 100;
+    this.boostLevel = handle.hasTurbo ? 100 : 0;
     this.isBoosting = false;
     this.rpmNormalized = 0.2;
     this.isAirborne = false;
     this.airTimeSeconds = 0;
+    this.bloodyTireTimer = 0;
+    this.bloodyTireAccum = 0;
 
     this.userCamYawOffset = 0;
     this.userCamPitchOffset = 0;
@@ -223,9 +238,14 @@ export class BorrowedVehicleController {
     }
 
     this.activeHandle = null;
+    this.vehicleHasTurbo = false;
+    this.vehicleHornStyle = 'sedan';
     this.sirenOn = false;
     this.prevHornDown = false;
     this.isBoosting = false;
+    this.boostLevel = 0;
+    this.bloodyTireTimer = 0;
+    this.bloodyTireAccum = 0;
     this.isDraggingCamera = false;
     this.activePointerId = null;
 
@@ -234,6 +254,19 @@ export class BorrowedVehicleController {
 
   public isActive(): boolean {
     return this.activeHandle !== null;
+  }
+
+  public getHornStyle(): VehicleHornStyle {
+    return this.activeHandle ? this.vehicleHornStyle : 'sedan';
+  }
+
+  public hasTurbo(): boolean {
+    return this.activeHandle !== null && this.vehicleHasTurbo;
+  }
+
+  public triggerBloodyTires(durationSeconds: number): void {
+    if (!this.activeHandle) return;
+    this.bloodyTireTimer = Math.max(this.bloodyTireTimer, Math.max(0, durationSeconds));
   }
 
   public getVehicleId(): string | null {
@@ -310,15 +343,20 @@ export class BorrowedVehicleController {
     let lateralSpeed =
       body.velocity.x * this.tmpRightXZ.x + body.velocity.z * this.tmpRightXZ.z;
 
-    // --- Turbo Boost ---
-    const wantsBoost = input.boost && input.throttle >= -0.05 && !input.brake;
-    const minBoostThreshold = this.isBoosting ? 0.1 : 2.0;
-    if (wantsBoost && this.boostLevel > minBoostThreshold) {
-      this.isBoosting = true;
-      this.boostLevel = Math.max(0, this.boostLevel - BOOST_DRAIN_RATE * safeDt);
-    } else {
+    // --- Turbo Boost (only on turbo-equipped vehicles; regular cars have no turbo!) ---
+    if (!handle.hasTurbo) {
       this.isBoosting = false;
-      this.boostLevel = Math.min(100, this.boostLevel + BOOST_RECHARGE_RATE * safeDt);
+      this.boostLevel = 0;
+    } else {
+      const wantsBoost = input.boost && input.throttle >= -0.05 && !input.brake;
+      const minBoostThreshold = this.isBoosting ? 0.1 : 2.0;
+      if (wantsBoost && this.boostLevel > minBoostThreshold) {
+        this.isBoosting = true;
+        this.boostLevel = Math.max(0, this.boostLevel - BOOST_DRAIN_RATE * safeDt);
+      } else {
+        this.isBoosting = false;
+        this.boostLevel = Math.min(100, this.boostLevel + BOOST_RECHARGE_RATE * safeDt);
+      }
     }
 
     // Smooth steering input
@@ -327,7 +365,7 @@ export class BorrowedVehicleController {
       (input.steer - this.currentSteer) * (1 - Math.exp(-steerSmoothRate * safeDt));
 
     const maxForwardBase = handle.maxSpeedMs > 0 ? handle.maxSpeedMs : handle.isPolice ? 23.0 : 19.0;
-    const maxBoostSpeed = maxForwardBase + BOOST_SPEED_BONUS;
+    const maxBoostSpeed = handle.hasTurbo ? maxForwardBase + BOOST_SPEED_BONUS : maxForwardBase;
 
     // --- Punchy Arcade Car Driving Physics ---
     if (isGrounded) {
@@ -455,9 +493,14 @@ export class BorrowedVehicleController {
         if (handle.blueBeaconMat) {
           handle.blueBeaconMat.emissiveIntensity = redActive ? 0.16 : litEmissive;
         }
-        if (handle.sirenLight) {
-          handle.sirenLight.color.setHex(redActive ? 0xff1e2d : 0x1e6bff);
-          handle.sirenLight.intensity = 2.6 * pulse;
+        const haloScale = 0.85 + 0.35 * pulse;
+        if (handle.redHaloMesh) {
+          handle.redHaloMesh.visible = redActive;
+          handle.redHaloMesh.scale.setScalar(haloScale);
+        }
+        if (handle.blueHaloMesh) {
+          handle.blueHaloMesh.visible = !redActive;
+          handle.blueHaloMesh.scale.setScalar(haloScale);
         }
       } else {
         this.setPoliceLightsOff(handle);
@@ -487,10 +530,43 @@ export class BorrowedVehicleController {
     );
     this.rpmNormalized += (targetRpm - this.rpmNormalized) * (1 - Math.exp(-8.0 * safeDt));
 
+    // --- Bloody Tire Tracks (when bloodyTireTimer > 0 and moving on dry ground) ---
+    if (this.bloodyTireTimer > 0) {
+      this.bloodyTireTimer = Math.max(0, this.bloodyTireTimer - safeDt);
+      const onDryGround = isGrounded && groundFloorY >= -0.05;
+      if (onDryGround && horizontalSpeed > 0.8 && this.callbacks.onBloodyTireMark) {
+        this.bloodyTireAccum += horizontalSpeed * safeDt;
+        if (this.bloodyTireAccum >= 0.85) {
+          this.bloodyTireAccum = 0;
+          const yaw = Math.atan2(-this.tmpForwardXZ.x, -this.tmpForwardXZ.z);
+          for (let i = 0; i < handle.wheelMounts.length; i++) {
+            const wm = handle.wheelMounts[i];
+            this.tmpWheelPos.set(wm.x, 0, wm.z).applyQuaternion(this.tmpQuat);
+            const markPos = new THREE.Vector3(
+              body.position.x + this.tmpWheelPos.x,
+              groundFloorY + 0.02,
+              body.position.z + this.tmpWheelPos.z,
+            );
+            const markYaw = wm.isFront ? yaw - this.currentSteer * 0.45 : yaw;
+            this.callbacks.onBloodyTireMark(markPos, markYaw);
+          }
+        }
+      }
+    }
+
     const isReversing = forwardSpeed < -0.3 || (input.throttle < -0.1 && forwardSpeed <= 0.25);
 
     // --- Smooth Third-Person Chase Camera ---
-    this.updateCamera(safeDt, camera, handle.rigRoot.position, forwardSpeed, maxBoostSpeed, input, groundFloorY);
+    this.updateCamera(
+      safeDt,
+      camera,
+      handle.rigRoot.position,
+      forwardSpeed,
+      maxBoostSpeed,
+      handle.hasTurbo,
+      input,
+      groundFloorY,
+    );
 
     return {
       speedKmh: horizontalSpeed * 3.6,
@@ -516,7 +592,8 @@ export class BorrowedVehicleController {
   private setPoliceLightsOff(handle: HijackableVehicleHandle): void {
     if (handle.redBeaconMat) handle.redBeaconMat.emissiveIntensity = 0.08;
     if (handle.blueBeaconMat) handle.blueBeaconMat.emissiveIntensity = 0.08;
-    if (handle.sirenLight) handle.sirenLight.intensity = 0;
+    if (handle.redHaloMesh) handle.redHaloMesh.visible = false;
+    if (handle.blueHaloMesh) handle.blueHaloMesh.visible = false;
   }
 
   private extractBasis(body: CANNON.Body): void {
@@ -545,6 +622,7 @@ export class BorrowedVehicleController {
     carPos: THREE.Vector3,
     forwardSpeed: number,
     maxBoostSpeed: number,
+    hasTurbo: boolean,
     input: TruckInputState,
     groundFloorY: number,
   ): void {
@@ -634,17 +712,20 @@ export class BorrowedVehicleController {
       this.camLookTarget.lerp(this.tmpDesiredLook, 1 - Math.exp(-lookLambda * dt));
     }
 
-    const speedFovFactor = THREE.MathUtils.clamp(
-      (Math.abs(forwardSpeed) - 4.0) / Math.max(1.0, maxBoostSpeed - 4.0),
-      0,
-      1,
-    );
-    const boostFovBonus = this.isBoosting ? 4.5 : 0.0;
-    const targetFov = THREE.MathUtils.clamp(
-      BASE_CAMERA_FOV + speedFovFactor * 8.5 + boostFovBonus,
-      BASE_CAMERA_FOV,
-      MAX_BOOST_FOV,
-    );
+    let targetFov = BASE_CAMERA_FOV;
+    if (hasTurbo) {
+      const speedFovFactor = THREE.MathUtils.clamp(
+        (Math.abs(forwardSpeed) - 4.0) / Math.max(1.0, maxBoostSpeed - 4.0),
+        0,
+        1,
+      );
+      const boostFovBonus = this.isBoosting ? 4.5 : 0.0;
+      targetFov = THREE.MathUtils.clamp(
+        BASE_CAMERA_FOV + speedFovFactor * 8.5 + boostFovBonus,
+        BASE_CAMERA_FOV,
+        MAX_BOOST_FOV,
+      );
+    }
     if (Math.abs(camera.fov - targetFov) > 0.05) {
       camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1 - Math.exp(-5.5 * dt));
       camera.updateProjectionMatrix();

@@ -7,6 +7,7 @@ import {
   type RoadNode,
   type SpeechBubbleSource,
   type SuburbLayout,
+  type VehicleHornStyle,
 } from '../types';
 import { mergeStaticChildren } from '../utils/optimize';
 
@@ -14,12 +15,15 @@ export interface HijackableVehicleHandle {
   id: string;
   label: string;
   isPolice: boolean;
+  hornStyle: VehicleHornStyle;
+  hasTurbo: boolean;
   body: CANNON.Body;
   rigRoot: THREE.Group;
   wheelMounts: Array<{ x: number; y: number; z: number; isFront: boolean }>;
   redBeaconMat?: THREE.MeshStandardMaterial;
   blueBeaconMat?: THREE.MeshStandardMaterial;
-  sirenLight?: THREE.PointLight;
+  redHaloMesh?: THREE.Mesh;
+  blueHaloMesh?: THREE.Mesh;
   sirenBroken?: boolean;
   maxSpeedMs: number;
 }
@@ -31,7 +35,7 @@ export interface TrafficCallbacks {
     isPolice: boolean,
     causedByPlayer?: boolean
   ) => void;
-  onCarHorn?: () => void;
+  onCarHorn?: (style: VehicleHornStyle) => void;
   onDriverEject?: (
     pos: THREE.Vector3,
     driverLabel: string,
@@ -46,6 +50,7 @@ export interface TrafficCallbacks {
   onPlayerArrested?: (reason: string) => void;
   onPoliceSirenBroken?: (pos: THREE.Vector3) => void;
   onPolicePursuitEnded?: (reason: 'evaded' | 'disabled' | 'officers_binned') => void;
+  onPoliceForceExhausted?: () => void;
 }
 
 type CivilianCarStyle = 'sedan' | 'hatchback' | 'wagon' | 'ute' | 'van';
@@ -76,7 +81,8 @@ interface VehicleVisualRig {
   hazardMats: THREE.MeshStandardMaterial[];
   redBeaconMat?: THREE.MeshStandardMaterial;
   blueBeaconMat?: THREE.MeshStandardMaterial;
-  sirenLight?: THREE.PointLight;
+  redHaloMesh?: THREE.Mesh;
+  blueHaloMesh?: THREE.Mesh;
   hoodLocalZ: number;
   shadowWidth: number;
   shadowLength: number;
@@ -141,6 +147,7 @@ interface PoliceCruiserEntity {
   sirenBroken: boolean;
   disabled: boolean;
   driverless: boolean;
+  neutralizedCounted: boolean;
   deployedOfficerIds: string[];
   wreckCleanupTimer: number;
   topSpeed: number;
@@ -208,7 +215,7 @@ const POLICE_WHISKER_COS = Math.cos(POLICE_WHISKER_ANGLE);
 const POLICE_WHISKER_SIN = Math.sin(POLICE_WHISKER_ANGLE);
 const ARREST_PIN_DURATION = 3.5;
 const PULL_OUT_COOLDOWN = 6.0;
-const ON_FOOT_ARREST_DURATION = 1.35;
+const ON_FOOT_ARREST_DURATION = 2.6;
 
 const CAR_CENTER_Y = 0.72;
 const WHEEL_RADIUS = 0.34;
@@ -318,6 +325,38 @@ const SHARED_CENTER_BEACON_MAT = flatMat(0xf8fafc, 0.25, 0.1, {
   emissive: 0xffffff,
   emissiveIntensity: 0.45,
 });
+const SHARED_SIREN_HALO_GEO = new THREE.SphereGeometry(0.38, 10, 8);
+const SHARED_RED_HALO_MAT = new THREE.MeshBasicMaterial({
+  color: 0xff2233,
+  transparent: true,
+  opacity: 0.48,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+});
+const SHARED_BLUE_HALO_MAT = new THREE.MeshBasicMaterial({
+  color: 0x2277ff,
+  transparent: true,
+  opacity: 0.48,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+});
+
+function getHornStyleForVehicle(style: CivilianCarStyle | 'police'): VehicleHornStyle {
+  switch (style) {
+    case 'hatchback':
+      return 'compact';
+    case 'ute':
+      return 'ute';
+    case 'van':
+      return 'van';
+    case 'police':
+      return 'police';
+    case 'sedan':
+    case 'wagon':
+    default:
+      return 'sedan';
+  }
+}
 
 function createMergedWheelAsset(): {
   geometry: THREE.BufferGeometry;
@@ -701,10 +740,12 @@ function createVehicleVisual(
   bodyGroup.add(hazardsMesh);
   dynamicSet.add(hazardsMesh);
 
-  // Police bullbar, roof lightbar, siren point light & radio whip antenna
+  // Police bullbar, roof lightbar, additive glowing halos & radio whip antenna
+  // (NOTE: ZERO dynamic PointLights here — scene-level pooledSirenLights illuminate cruisers without shader recompiles!)
   let redBeaconMat: THREE.MeshStandardMaterial | undefined;
   let blueBeaconMat: THREE.MeshStandardMaterial | undefined;
-  let sirenLight: THREE.PointLight | undefined;
+  let redHaloMesh: THREE.Mesh | undefined;
+  let blueHaloMesh: THREE.Mesh | undefined;
 
   if (isPolice) {
     // Upright push bars
@@ -768,11 +809,22 @@ function createVehicleVisual(
     bodyGroup.add(blueBeacon);
     dynamicSet.add(blueBeacon);
 
-    // Subtle flashing point light glow
-    sirenLight = new THREE.PointLight(0xff2233, 2.2, 14, 1.6);
-    sirenLight.position.set(0, roofTopY + 0.65, dims.cabinOffsetZ - 0.1);
-    bodyGroup.add(sirenLight);
-    dynamicSet.add(sirenLight);
+    // Lightweight additive glowing lightbar halo spheres (vivid glow with zero extra scene lights!)
+    redHaloMesh = new THREE.Mesh(SHARED_SIREN_HALO_GEO, SHARED_RED_HALO_MAT);
+    redHaloMesh.position.set(-0.36, roofTopY + 0.19, dims.cabinOffsetZ - 0.1);
+    redHaloMesh.castShadow = false;
+    redHaloMesh.receiveShadow = false;
+    redHaloMesh.visible = false;
+    bodyGroup.add(redHaloMesh);
+    dynamicSet.add(redHaloMesh);
+
+    blueHaloMesh = new THREE.Mesh(SHARED_SIREN_HALO_GEO, SHARED_BLUE_HALO_MAT);
+    blueHaloMesh.position.set(0.36, roofTopY + 0.19, dims.cabinOffsetZ - 0.1);
+    blueHaloMesh.castShadow = false;
+    blueHaloMesh.receiveShadow = false;
+    blueHaloMesh.visible = false;
+    bodyGroup.add(blueHaloMesh);
+    dynamicSet.add(blueHaloMesh);
 
     // Rear whip antenna
     const antenna = new THREE.Mesh(
@@ -806,7 +858,8 @@ function createVehicleVisual(
     hazardMats: [hazardMat],
     redBeaconMat,
     blueBeaconMat,
-    sirenLight,
+    redHaloMesh,
+    blueHaloMesh,
     hoodLocalZ: -halfL + 0.55,
     shadowWidth: dims.width * 1.28,
     shadowLength: dims.length * 1.15,
@@ -874,6 +927,8 @@ export class TrafficAndPoliceManager {
   private readonly parkedCars: ParkedCarEntity[] = [];
   private readonly trafficCars: TrafficCarEntity[] = [];
   private readonly policeCars: PoliceCruiserEntity[] = [];
+  private readonly pooledSirenLights: THREE.PointLight[] = [];
+  private readonly policeRigPool: VehicleVisualRig[] = [];
   private readonly smokePool: SmokePuff[] = [];
   private readonly sparkPool: SparkParticle[] = [];
   private readonly sparkInstancedMeshes: THREE.InstancedMesh[] = [];
@@ -888,10 +943,16 @@ export class TrafficAndPoliceManager {
   private bubbleCounter = 0;
   private arrestCooldown = 0;
   private onFootArrestTimer = 0;
+  private grabbingOfficerCount = 0;
   private globalHornCooldown = 0;
   private policeDispatchCooldown = 0;
   private evadeTimer = 0;
   private hadActivePursuit = false;
+  private readonly totalCruiserBudget: number;
+  private cruisersDispatchedTotal = 0;
+  private cruisersNeutralized = 0;
+  private policeForceExhaustedNotified = false;
+  private readonly activeOfficerIds = new Set<string>();
   private playerControlledVehicleId: string | null = null;
   private readonly lastTruckPos = new THREE.Vector3();
 
@@ -926,6 +987,7 @@ export class TrafficAndPoliceManager {
     this.layout = layout;
     this.vehicleMaterial = vehicleMaterial;
     this.callbacks = callbacks;
+    this.totalCruiserBudget = layout.neighborhoodId === 'bayside' ? 7 : 4;
 
     for (const node of layout.roadNodes ?? []) {
       this.nodeMap.set(node.id, node);
@@ -936,12 +998,66 @@ export class TrafficAndPoliceManager {
     const parkedCount = (layout.parkedCarSpawns ?? []).length;
     this.initWheelInstancedMesh(parkedCount);
     this.initContactShadowInstancedMesh(parkedCount);
+    this.initPooledSirenLights();
+    this.initPoliceRigPool();
     this.initSmokePool();
     this.initSparkPool();
     this.spawnParkedCars(layout.parkedCarSpawns ?? []);
     this.spawnTrafficCars();
     this.syncAllVehicleWheels();
     this.syncAllVehicleContactShadows();
+  }
+
+  /**
+   * Permanently allocates 2 scene-level PointLights ONCE at startup so changing police count
+   * NEVER triggers synchronous WebGL shader recompilation mid-gameplay!
+   */
+  private initPooledSirenLights(): void {
+    for (let i = 0; i < 2; i++) {
+      const light = new THREE.PointLight(0xff2233, 0, 14, 1.6);
+      light.position.set(0, -100, 0);
+      this.scene.add(light);
+      this.pooledSirenLights.push(light);
+    }
+  }
+
+  /**
+   * Pre-builds 2 ready-to-use Police Cruiser visual rigs ONCE at startup so mergeStaticChildren,
+   * geometries, and materials never stall mid-frame when police dispatch!
+   */
+  private initPoliceRigPool(): void {
+    for (let i = 0; i < 2; i++) {
+      const rig = createVehicleVisual('police', 0x13203d);
+      rig.root.visible = false;
+      rig.root.position.set(0, -100, 0);
+      if (rig.redBeaconMat) rig.redBeaconMat.emissiveIntensity = 0.05;
+      if (rig.blueBeaconMat) rig.blueBeaconMat.emissiveIntensity = 0.05;
+      if (rig.redHaloMesh) rig.redHaloMesh.visible = false;
+      if (rig.blueHaloMesh) rig.blueHaloMesh.visible = false;
+      this.policeRigPool.push(rig);
+    }
+  }
+
+  private resetPooledPoliceRig(rig: VehicleVisualRig): void {
+    rig.root.position.set(0, -100, 0);
+    rig.root.quaternion.identity();
+    rig.root.scale.set(1, 1, 1);
+    rig.root.visible = false;
+    rig.root.userData.blackHoleAbsorbed = false;
+    rig.root.userData.blackHolePulled = false;
+    if (rig.redBeaconMat) rig.redBeaconMat.emissiveIntensity = 0.05;
+    if (rig.blueBeaconMat) rig.blueBeaconMat.emissiveIntensity = 0.05;
+    if (rig.redHaloMesh) {
+      rig.redHaloMesh.visible = false;
+      rig.redHaloMesh.scale.setScalar(1);
+    }
+    if (rig.blueHaloMesh) {
+      rig.blueHaloMesh.visible = false;
+      rig.blueHaloMesh.scale.setScalar(1);
+    }
+    for (const m of rig.hazardMats) {
+      m.emissiveIntensity = 0;
+    }
   }
 
   private initBuildingObstacles(layout: SuburbLayout): void {
@@ -1590,7 +1706,7 @@ export class TrafficAndPoliceManager {
           if (effectiveImpact > 3.2) {
             car.alarmTimer = Math.max(car.alarmTimer, 4.2);
             car.alarmChirpTimer = 0;
-            this.triggerCarHorn(body, truckPos);
+            this.triggerCarHorn(body, truckPos, getHornStyleForVehicle(car.style));
           }
           if (effectiveImpact > 5.2) {
             car.smokeTimer = Math.max(car.smokeTimer, 5.5);
@@ -1624,7 +1740,7 @@ export class TrafficAndPoliceManager {
         }
         if (car.alarmChirpTimer <= 0 && car.alarmTimer > 0.6) {
           car.alarmChirpTimer = 1.65;
-          this.triggerCarHorn(body, truckPos);
+          this.triggerCarHorn(body, truckPos, getHornStyleForVehicle(car.style));
         }
       } else {
         for (const m of rig.hazardMats) {
@@ -2215,7 +2331,7 @@ export class TrafficAndPoliceManager {
       if (car.hornCooldown <= 0 && obstacle.distance < 9.0 && obstacle.isTruck) {
         car.hornCooldown = 3.2 + Math.random() * 2.5;
         car.headlightFlashTimer = 0.65;
-        this.triggerCarHorn(body, truckPos);
+        this.triggerCarHorn(body, truckPos, getHornStyleForVehicle(car.style));
       }
     }
 
@@ -2344,7 +2460,8 @@ export class TrafficAndPoliceManager {
     const { rig } = cruiser;
     if (rig.redBeaconMat) rig.redBeaconMat.emissiveIntensity = 0.05;
     if (rig.blueBeaconMat) rig.blueBeaconMat.emissiveIntensity = 0.05;
-    if (rig.sirenLight) rig.sirenLight.intensity = 0;
+    if (rig.redHaloMesh) rig.redHaloMesh.visible = false;
+    if (rig.blueHaloMesh) rig.blueHaloMesh.visible = false;
   }
 
   private breakCruiserSiren(cruiser: PoliceCruiserEntity, shout = true): void {
@@ -2365,6 +2482,45 @@ export class TrafficAndPoliceManager {
     }
   }
 
+  private hasActiveNonDisabledCruiser(): boolean {
+    for (let i = 0; i < this.policeCars.length; i++) {
+      const c = this.policeCars[i];
+      if (
+        !c.disabled &&
+        !c.driverless &&
+        c.id !== this.playerControlledVehicleId &&
+        !c.grabbable.mesh.userData.blackHoleAbsorbed &&
+        !c.grabbable.isInHopper
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private isPoliceForceExhausted(): boolean {
+    return (
+      this.cruisersDispatchedTotal >= this.totalCruiserBudget &&
+      !this.hasActiveNonDisabledCruiser() &&
+      this.activeOfficerIds.size === 0
+    );
+  }
+
+  private checkPoliceForceExhausted(): void {
+    if (this.policeForceExhaustedNotified) return;
+    if (this.isPoliceForceExhausted()) {
+      this.policeForceExhaustedNotified = true;
+      this.callbacks.onPoliceForceExhausted?.();
+    }
+  }
+
+  private markCruiserNeutralized(cruiser: PoliceCruiserEntity): void {
+    if (cruiser.neutralizedCounted) return;
+    cruiser.neutralizedCounted = true;
+    this.cruisersNeutralized = Math.min(this.totalCruiserBudget, this.cruisersNeutralized + 1);
+    this.checkPoliceForceExhausted();
+  }
+
   private disableCruiser(cruiser: PoliceCruiserEntity, quote: string): void {
     if (cruiser.disabled) return;
     cruiser.hp = 0;
@@ -2379,6 +2535,7 @@ export class TrafficAndPoliceManager {
     this.emitHoodSmoke(cruiser.body, cruiser.rig.hoodLocalZ, true);
     this.emitRoofSparks(cruiser.body, 8);
     this.policeSpeak(cruiser, quote, 3.8, true);
+    this.markCruiserNeutralized(cruiser);
     this.checkAllCruisersNeutralized('disabled');
   }
 
@@ -2440,10 +2597,15 @@ export class TrafficAndPoliceManager {
 
     const activeCount = this.getPoliceCount();
     const desiredCount = menace >= 85 ? 2 : menace >= 65 ? 1 : activeCount;
-    while (this.getPoliceCount() < desiredCount) {
+    while (
+      this.getPoliceCount() < desiredCount &&
+      this.cruisersDispatchedTotal < this.totalCruiserBudget
+    ) {
       // Keep total cruiser/wreck bodies bounded
       if (this.policeCars.length >= 4) {
-        const wreckIdx = this.policeCars.findIndex((c) => c.disabled || c.driverless);
+        const wreckIdx = this.policeCars.findIndex(
+          (c) => (c.disabled || c.driverless) && !c.grabbable.isInHopper
+        );
         if (wreckIdx !== -1) {
           this.despawnPoliceCruiser(wreckIdx);
         }
@@ -2462,6 +2624,9 @@ export class TrafficAndPoliceManager {
   }
 
   private spawnPoliceCruiser(truckPos: THREE.Vector3): PoliceCruiserEntity | null {
+    if (this.cruisersDispatchedTotal >= this.totalCruiserBudget) {
+      return null;
+    }
     const nodes = this.layout.roadNodes ?? [];
 
     let spawnX = truckPos.x + 65;
@@ -2535,7 +2700,9 @@ export class TrafficAndPoliceManager {
     const len = Math.hypot(dirX, dirZ) || 1;
     const yaw = Math.atan2(-(dirX / len), -(dirZ / len));
 
-    const rig = createVehicleVisual('police', 0x13203d);
+    const rig = this.policeRigPool.pop() ?? createVehicleVisual('police', 0x13203d);
+    this.resetPooledPoliceRig(rig);
+    rig.root.visible = true;
     this.scene.add(rig.root);
 
     const body = createVehicleBody('police', 1450, this.vehicleMaterial, 0.24, 0.65, false);
@@ -2578,6 +2745,7 @@ export class TrafficAndPoliceManager {
       sirenBroken: false,
       disabled: false,
       driverless: false,
+      neutralizedCounted: false,
       deployedOfficerIds: [],
       wreckCleanupTimer: 0,
       topSpeed: 15.6 + (this.policeIdCounter % 2) * 1.1, // ~15.6-16.7 m/s (slower than truck's 18 m/s)
@@ -2610,6 +2778,16 @@ export class TrafficAndPoliceManager {
       body.wakeUp();
       cruiser.stunTimer = Math.max(cruiser.stunTimer, 3.5);
     };
+    grabbable.onHoppered = () => {
+      grabbable.isInHopper = true;
+      cruiser.disabled = true;
+      cruiser.sirenBroken = true;
+      cruiser.hp = 0;
+      cruiser.pinTimer = 0;
+      this.turnOffCruiserSirenVisuals(cruiser);
+      this.markCruiserNeutralized(cruiser);
+      this.checkAllCruisersNeutralized('disabled');
+    };
 
     body.addEventListener('collide', (event: CollideEventLike) => {
       const otherGroup = event.body ? event.body.collisionFilterGroup : 0;
@@ -2622,15 +2800,29 @@ export class TrafficAndPoliceManager {
       }
     });
 
+    this.cruisersDispatchedTotal++;
     this.syncMeshToBody(rig.root, body);
     return cruiser;
   }
 
-  private despawnPoliceCruiser(index: number): void {
+  private despawnPoliceCruiser(index: number, fromClear = false): void {
     const cruiser = this.policeCars[index];
-    this.scene.remove(cruiser.rig.root);
     this.world.removeBody(cruiser.body);
     this.policeCars.splice(index, 1);
+
+    if (!cruiser.grabbable.isInHopper) {
+      if (cruiser.rig.root.parent) {
+        cruiser.rig.root.parent.remove(cruiser.rig.root);
+      }
+      this.resetPooledPoliceRig(cruiser.rig);
+      if (this.policeRigPool.length < 4) {
+        this.policeRigPool.push(cruiser.rig);
+      }
+    }
+
+    if (!fromClear) {
+      this.checkPoliceForceExhausted();
+    }
   }
 
   private policeSpeak(
@@ -2684,6 +2876,7 @@ export class TrafficAndPoliceManager {
     const officerId = this.callbacks.onOfficerDeploy?.(doorPos, truckPos.clone());
     if (typeof officerId === 'string' && officerId.length > 0) {
       cruiser.deployedOfficerIds.push(officerId);
+      this.activeOfficerIds.add(officerId);
     }
     this.policeSpeak(
       cruiser,
@@ -2705,8 +2898,16 @@ export class TrafficAndPoliceManager {
       const cruiser = this.policeCars[i];
       const { body, rig } = cruiser;
 
-      if (cruiser.grabbable.mesh.userData.blackHoleAbsorbed) {
+      if (cruiser.grabbable.mesh.userData.blackHoleAbsorbed || cruiser.grabbable.isInHopper) {
         cruiser.pinTimer = 0;
+        if (!cruiser.disabled || !cruiser.neutralizedCounted) {
+          cruiser.disabled = true;
+          cruiser.sirenBroken = true;
+          cruiser.hp = 0;
+          this.turnOffCruiserSirenVisuals(cruiser);
+          this.markCruiserNeutralized(cruiser);
+          this.checkAllCruisersNeutralized('disabled');
+        }
         continue;
       }
 
@@ -2764,25 +2965,88 @@ export class TrafficAndPoliceManager {
         truckPos.z - body.position.z
       );
 
-      // Update roof lightbar strobe & subtle point light
+      // Deep ocean submersion check: ruin cruiser & eject officer to swim back to shore!
+      const water = this.layout.getWaterDepthAt?.(body.position.x, body.position.z);
+      const inDeepOcean = Boolean(water?.inWater && water.isOcean && water.depth > 1.35);
+
+      if (inDeepOcean) {
+        const waterDrag = Math.exp(-4.2 * dt);
+        body.velocity.x *= waterDrag;
+        body.velocity.z *= waterDrag;
+        body.angularVelocity.x *= waterDrag;
+        body.angularVelocity.y *= waterDrag;
+        body.angularVelocity.z *= waterDrag;
+        if (body.velocity.y < -1.8) {
+          body.velocity.y = -1.8;
+        }
+
+        if (!cruiser.disabled) {
+          cruiser.disabled = true;
+          cruiser.sirenBroken = true;
+          cruiser.hp = 0;
+          cruiser.pinTimer = 0;
+          cruiser.wreckCleanupTimer = Math.max(cruiser.wreckCleanupTimer, 22.0);
+          body.velocity.x = 0;
+          body.velocity.z = 0;
+          this.turnOffCruiserSirenVisuals(cruiser);
+
+          const pos = new THREE.Vector3(
+            body.position.x,
+            Math.max(body.position.y + 1.0, (water?.surfaceY ?? 0.05) + 0.4),
+            body.position.z
+          );
+          this.emitRoofSparks(body, 10);
+          this.emitHoodSmoke(body, rig.hoodLocalZ, false);
+          this.emitHoodSmoke(body, rig.hoodLocalZ, true);
+          this.emitSmokePuff(pos, false);
+          this.emitSmokePuff(pos, false);
+          this.callbacks.onPoliceSirenBroken?.(pos);
+          this.policeSpeak(cruiser, 'ENGINE FLOODED! ABANDON CRUISER!', 4.2, true);
+
+          if (!cruiser.driverless) {
+            cruiser.driverless = true;
+            const ejectPos = this.computeDoorWorldPos(body, -1.6);
+            ejectPos.y = Math.max((water?.surfaceY ?? 0.05) + 0.35, body.position.y + 0.65);
+            const officerId = this.callbacks.onOfficerDeploy?.(ejectPos, truckPos.clone());
+            if (typeof officerId === 'string' && officerId.length > 0) {
+              cruiser.deployedOfficerIds.push(officerId);
+              this.activeOfficerIds.add(officerId);
+            }
+          }
+
+          this.markCruiserNeutralized(cruiser);
+          this.checkAllCruisersNeutralized('disabled');
+        }
+      }
+
+      // Update roof lightbar strobe & additive glow halos (pooled PointLights updated separately!)
       cruiser.strobePhase += dt * 16.0;
-      if (rig.redBeaconMat && rig.blueBeaconMat && rig.sirenLight) {
+      if (rig.redBeaconMat && rig.blueBeaconMat) {
         if (cruiser.sirenBroken || cruiser.disabled || cruiser.driverless) {
           rig.redBeaconMat.emissiveIntensity = 0.05;
           rig.blueBeaconMat.emissiveIntensity = 0.05;
-          rig.sirenLight.intensity = 0;
+          if (rig.redHaloMesh) rig.redHaloMesh.visible = false;
+          if (rig.blueHaloMesh) rig.blueHaloMesh.visible = false;
         } else if (cruiser.disengaging) {
           rig.redBeaconMat.emissiveIntensity = 0.2;
           rig.blueBeaconMat.emissiveIntensity = 0.2;
-          rig.sirenLight.intensity = 0;
+          if (rig.redHaloMesh) rig.redHaloMesh.visible = false;
+          if (rig.blueHaloMesh) rig.blueHaloMesh.visible = false;
         } else {
           const redActive = Math.sin(cruiser.strobePhase) >= 0;
           const pulse = 0.55 + 0.45 * Math.abs(Math.sin(cruiser.strobePhase * 2.0));
           const litEmissive = 2.4 + 1.0 * Math.abs(Math.sin(cruiser.strobePhase * 2.0));
           rig.redBeaconMat.emissiveIntensity = redActive ? litEmissive : 0.18;
           rig.blueBeaconMat.emissiveIntensity = redActive ? 0.18 : litEmissive;
-          rig.sirenLight.color.setHex(redActive ? 0xff1e2d : 0x1e6bff);
-          rig.sirenLight.intensity = 2.4 * pulse;
+          const haloScale = 0.85 + 0.35 * pulse;
+          if (rig.redHaloMesh) {
+            rig.redHaloMesh.visible = redActive;
+            rig.redHaloMesh.scale.setScalar(haloScale);
+          }
+          if (rig.blueHaloMesh) {
+            rig.blueHaloMesh.visible = !redActive;
+            rig.blueHaloMesh.scale.setScalar(haloScale);
+          }
         }
       }
 
@@ -2903,7 +3167,12 @@ export class TrafficAndPoliceManager {
           cruiser.smokeSpawnAccum += dt;
           if (cruiser.smokeSpawnAccum >= 0.16) {
             cruiser.smokeSpawnAccum = 0;
-            this.emitHoodSmoke(body, rig.hoodLocalZ, true);
+            if (inDeepOcean && water) {
+              this.tmpPos.set(body.position.x, water.surfaceY + 0.15, body.position.z);
+              this.emitSmokePuff(this.tmpPos, false);
+            } else {
+              this.emitHoodSmoke(body, rig.hoodLocalZ, true);
+            }
           }
         }
         cruiser.wreckCleanupTimer = Math.max(0, cruiser.wreckCleanupTimer - dt);
@@ -2956,19 +3225,39 @@ export class TrafficAndPoliceManager {
       // Pursuit / Disengage Steering Target
       let targetX: number;
       let targetZ: number;
+      const shoreX = this.layout.ocean?.enabled ? this.layout.ocean.shoreX : null;
+      let waitingAtShoreline = false;
+
       if (cruiser.disengaging) {
-        // Cruise away from the truck
+        // Cruise away from the truck (staying inland away from the ocean!)
         const awayX = body.position.x - truckPos.x;
         const awayZ = body.position.z - truckPos.z;
         const awayLen = Math.hypot(awayX, awayZ) || 1;
         targetX = body.position.x + (awayX / awayLen) * 40;
         targetZ = body.position.z + (awayZ / awayLen) * 40;
+        if (shoreX !== null && targetX > shoreX - 2.0) {
+          targetX = shoreX - 18.0;
+        }
       } else {
         // Intercept point slightly ahead of the truck: truckPos + truckVel * 0.6
         const leadX = THREE.MathUtils.clamp(truckVel.x * 0.6, -11, 11);
         const leadZ = THREE.MathUtils.clamp(truckVel.z * 0.6, -11, 11);
         targetX = truckPos.x + leadX;
         targetZ = truckPos.z + leadZ;
+
+        // Deep water avoidance: if player/target is in deep ocean, stop at the waterline instead of drowning!
+        const targetWater = this.layout.getWaterDepthAt?.(truckPos.x, truckPos.z);
+        const leadWater = this.layout.getWaterDepthAt?.(targetX, targetZ);
+        if (
+          shoreX !== null &&
+          ((targetWater?.isOcean && targetWater.depth > 1.15) ||
+            (leadWater?.isOcean && leadWater.depth > 1.15))
+        ) {
+          targetX = Math.min(targetX, shoreX + 2.5);
+          if (targetWater?.isOcean && targetWater.depth > 1.15) {
+            waitingAtShoreline = true;
+          }
+        }
 
         // Slight flanking separation if 2 police cruisers are close together
         if (this.policeCars.length > 1) {
@@ -2983,6 +3272,14 @@ export class TrafficAndPoliceManager {
               targetX += (sepX / sepDist) * push;
               targetZ += (sepZ / sepDist) * push;
             }
+          }
+        }
+
+        // Re-clamp after flanking separation so cruisers never shove each other into deep water
+        if (shoreX !== null) {
+          const finalTargetWater = this.layout.getWaterDepthAt?.(targetX, targetZ);
+          if (waitingAtShoreline || (finalTargetWater?.isOcean && finalTargetWater.depth > 1.15)) {
+            targetX = Math.min(targetX, shoreX + 2.5);
           }
         }
       }
@@ -3082,7 +3379,8 @@ export class TrafficAndPoliceManager {
       // Stuck recovery (reverses briefly if wedged against a house/wall/tree)
       const horizSpeed = Math.hypot(body.velocity.x, body.velocity.z);
       const isClosePinning = !cruiser.disengaging && distToTruck < 9.5;
-      if (!isClosePinning && cruiser.backoffTimer <= 0 && horizSpeed < 1.15) {
+      const holdingAtShore = waitingAtShoreline && toTargetLen < 6.5;
+      if (!isClosePinning && !holdingAtShore && cruiser.backoffTimer <= 0 && horizSpeed < 1.15) {
         cruiser.stuckTimer += dt;
         if (cruiser.stuckTimer > 1.35) {
           cruiser.stuckTimer = 0;
@@ -3120,6 +3418,14 @@ export class TrafficAndPoliceManager {
           if (!cruiser.disengaging && distToTruck < 6.8 && truckSpeedKmh < 12) {
             desiredSpeed = Math.min(desiredSpeed, 3.2);
           }
+          // Stop cleanly at the waterline when player is out in deep ocean
+          if (waitingAtShoreline) {
+            if (toTargetLen < 3.5 || (shoreX !== null && body.position.x >= shoreX + 2.0 && this.tmpForwardXZ.x > 0.15)) {
+              desiredSpeed = 0;
+            } else if (toTargetLen < 11.0) {
+              desiredSpeed = Math.min(desiredSpeed, ((toTargetLen - 3.5) / 7.5) * 9.0);
+            }
+          }
 
           const accel = forwardSpeed < desiredSpeed ? 11.5 : 16.0;
           forwardSpeed += THREE.MathUtils.clamp(
@@ -3150,9 +3456,13 @@ export class TrafficAndPoliceManager {
         (targetVisualSteer - cruiser.currentSteer) * (1 - Math.exp(-12 * dt));
       cruiser.wheelSpin += (forwardSpeed / WHEEL_RADIUS) * dt;
 
-      // Periodic funny megaphone shout while chasing nearby
-      if (!cruiser.disengaging && distToTruck < 45 && cruiser.speakCooldown <= 0) {
-        this.policeSpeak(cruiser, pickRandom(POLICE_PURSUIT_QUOTES), 3.4, false);
+      // Periodic funny megaphone shout while chasing nearby (or taunting from the shoreline!)
+      if (!cruiser.disengaging && cruiser.speakCooldown <= 0) {
+        if (waitingAtShoreline && distToTruck < 70) {
+          this.policeSpeak(cruiser, 'COME BACK TO SHORE, BIN BANDIT!', 3.8, false);
+        } else if (distToTruck < 45) {
+          this.policeSpeak(cruiser, pickRandom(POLICE_PURSUIT_QUOTES), 3.4, false);
+        }
       }
 
       // On-Foot Officer Deployment when close & truck is slow
@@ -3210,6 +3520,7 @@ export class TrafficAndPoliceManager {
             const officerId = this.callbacks.onOfficerDeploy?.(doorPos.clone(), truckPos.clone());
             if (typeof officerId === 'string' && officerId.length > 0) {
               cruiser.deployedOfficerIds.push(officerId);
+              this.activeOfficerIds.add(officerId);
             }
           }
 
@@ -3228,7 +3539,8 @@ export class TrafficAndPoliceManager {
           cruiser.backoffTimer = 1.4;
         }
       } else {
-        cruiser.pinTimer = Math.max(0, cruiser.pinTimer - dt * 1.5);
+        const decayRate = truckSpeedKmh >= 7.0 ? 2.2 : 1.5;
+        cruiser.pinTimer = Math.max(0, cruiser.pinTimer - dt * decayRate);
       }
 
       this.syncMeshToBody(rig.root, body);
@@ -3283,10 +3595,109 @@ export class TrafficAndPoliceManager {
     }
   }
 
+  /**
+   * Assigns the 2 permanent scene-level PointLights to the 2 closest active flashing police cruisers
+   * (including a player-hijacked cruiser with its siren toggled ON), setting intensity = 0 on unused lights.
+   */
+  private updatePooledSirenLights(focusPos: THREE.Vector3): void {
+    let bestIdx0 = -1;
+    let bestDistSq0 = Infinity;
+    let bestRed0 = true;
+    let bestPulse0 = 1.0;
+
+    let bestIdx1 = -1;
+    let bestDistSq1 = Infinity;
+    let bestRed1 = true;
+    let bestPulse1 = 1.0;
+
+    for (let i = 0; i < this.policeCars.length; i++) {
+      const c = this.policeCars[i];
+      if (
+        c.sirenBroken ||
+        c.grabbable.isInHopper ||
+        c.grabbable.mesh.userData.blackHoleAbsorbed ||
+        !c.rig.root.visible
+      ) {
+        continue;
+      }
+
+      let isFlashing = false;
+      let redActive = true;
+      let pulse = 1.0;
+
+      if (c.id === this.playerControlledVehicleId) {
+        const redE = c.rig.redBeaconMat?.emissiveIntensity ?? 0;
+        const blueE = c.rig.blueBeaconMat?.emissiveIntensity ?? 0;
+        if (redE > 0.5 || blueE > 0.5) {
+          isFlashing = true;
+          redActive = redE >= blueE;
+          pulse = THREE.MathUtils.clamp(Math.max(redE, blueE) / 3.4, 0.65, 1.0);
+        }
+      } else if (!c.disabled && !c.driverless && !c.disengaging) {
+        isFlashing = true;
+        redActive = Math.sin(c.strobePhase) >= 0;
+        pulse = 0.55 + 0.45 * Math.abs(Math.sin(c.strobePhase * 2.0));
+      }
+
+      if (!isFlashing) continue;
+
+      const dx = c.body.position.x - focusPos.x;
+      const dz = c.body.position.z - focusPos.z;
+      const dSq = dx * dx + dz * dz;
+
+      if (dSq < bestDistSq0) {
+        bestIdx1 = bestIdx0;
+        bestDistSq1 = bestDistSq0;
+        bestRed1 = bestRed0;
+        bestPulse1 = bestPulse0;
+
+        bestIdx0 = i;
+        bestDistSq0 = dSq;
+        bestRed0 = redActive;
+        bestPulse0 = pulse;
+      } else if (dSq < bestDistSq1) {
+        bestIdx1 = i;
+        bestDistSq1 = dSq;
+        bestRed1 = redActive;
+        bestPulse1 = pulse;
+      }
+    }
+
+    const assignLight = (
+      light: THREE.PointLight | undefined,
+      cruiserIdx: number,
+      redActive: boolean,
+      pulse: number
+    ): void => {
+      if (!light) return;
+      if (cruiserIdx < 0) {
+        light.intensity = 0;
+        return;
+      }
+      const b = this.policeCars[cruiserIdx].body;
+      this.tmpQuat.set(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w);
+      this.tmpPos.set(0, 1.48, 0.04).applyQuaternion(this.tmpQuat);
+      light.position.set(
+        b.position.x + this.tmpPos.x,
+        b.position.y + this.tmpPos.y,
+        b.position.z + this.tmpPos.z
+      );
+      light.color.setHex(redActive ? 0xff1e2d : 0x1e6bff);
+      light.intensity = 2.4 * pulse;
+    };
+
+    assignLight(this.pooledSirenLights[0], bestIdx0, bestRed0, bestPulse0);
+    assignLight(this.pooledSirenLights[1], bestIdx1, bestRed1, bestPulse1);
+  }
+
   // =========================================================================
   // Shared Helpers
   // =========================================================================
-  private triggerCarHorn(sourceBody: CANNON.Body, truckPos: THREE.Vector3): void {
+  private triggerCarHorn(
+    sourceBody: CANNON.Body,
+    truckPos: THREE.Vector3,
+    hornStyle: VehicleHornStyle
+  ): void {
     if (this.globalHornCooldown > 0) return;
     const dist = Math.hypot(
       sourceBody.position.x - truckPos.x,
@@ -3294,7 +3705,7 @@ export class TrafficAndPoliceManager {
     );
     if (dist > HORN_HEAR_RADIUS) return;
     this.globalHornCooldown = 0.85;
-    this.callbacks.onCarHorn?.();
+    this.callbacks.onCarHorn?.(hornStyle);
   }
 
   private extractBasis(body: CANNON.Body): void {
@@ -3413,8 +3824,11 @@ export class TrafficAndPoliceManager {
     if (this.arrestCooldown > 0) {
       this.arrestCooldown = Math.max(0, this.arrestCooldown - safeDt);
     }
-    if (!isPlayerOnFoot && this.onFootArrestTimer > 0) {
-      this.onFootArrestTimer = Math.max(0, this.onFootArrestTimer - safeDt * 2.5);
+    if (!isPlayerOnFoot) {
+      this.grabbingOfficerCount = 0;
+      if (this.onFootArrestTimer > 0) {
+        this.onFootArrestTimer = Math.max(0, this.onFootArrestTimer - safeDt * 2.5);
+      }
     }
     if (this.globalHornCooldown > 0) {
       this.globalHornCooldown = Math.max(0, this.globalHornCooldown - safeDt);
@@ -3434,6 +3848,7 @@ export class TrafficAndPoliceManager {
       isMechOrArrested,
       isPlayerOnFoot
     );
+    this.updatePooledSirenLights(truckPos);
     this.updatePoliceEvade(safeDt, truckPos);
     this.syncAllVehicleWheels();
     this.syncAllVehicleContactShadows();
@@ -3445,63 +3860,100 @@ export class TrafficAndPoliceManager {
     dt: number,
     playerPos: THREE.Vector3,
     isHidden: boolean,
-    officerPositions: THREE.Vector3[]
+    officerPositions: THREE.Vector3[],
+    isSprinting = false
   ): void {
     const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
     if (isHidden) {
-      this.onFootArrestTimer = Math.max(0, this.onFootArrestTimer - safeDt * 1.8);
+      this.grabbingOfficerCount = 0;
+      this.onFootArrestTimer = Math.max(0, this.onFootArrestTimer - safeDt * 1.6);
       return;
     }
 
-    let threatened = false;
-
-    // Check if any active pursuing Police Officer is within 2.1m of playerPos
-    const officerRangeSq = 2.1 * 2.1;
+    // Count how many active pursuing Police Officers are within 2.35m of playerPos
+    let grabbingOfficers = 0;
+    const officerRangeSq = 2.35 * 2.35;
     for (let i = 0; i < officerPositions.length; i++) {
       const op = officerPositions[i];
       const dx = op.x - playerPos.x;
       const dz = op.z - playerPos.z;
       const dy = Math.abs(op.y - playerPos.y);
       if (dy < 2.2 && dx * dx + dz * dz <= officerRangeSq) {
-        threatened = true;
-        break;
+        grabbingOfficers++;
       }
     }
 
-    // Or any active pursuing Police Cruiser is within 4.5m while moving slowly
-    if (!threatened) {
-      const cruiserRangeSq = 4.5 * 4.5;
-      for (let i = 0; i < this.policeCars.length; i++) {
-        const c = this.policeCars[i];
-        if (!this.isCruiserPursuing(c) || c.stunTimer > 0) continue;
-        const dx = c.body.position.x - playerPos.x;
-        const dz = c.body.position.z - playerPos.z;
-        if (dx * dx + dz * dz <= cruiserRangeSq) {
-          const speed = Math.hypot(c.body.velocity.x, c.body.velocity.z);
-          if (speed < 5.5) {
-            threatened = true;
-            break;
-          }
+    // Check if any active pursuing Police Cruiser is within 4.5m while moving slowly
+    let closeSlowCruiser = false;
+    const cruiserRangeSq = 4.5 * 4.5;
+    for (let i = 0; i < this.policeCars.length; i++) {
+      const c = this.policeCars[i];
+      if (!this.isCruiserPursuing(c) || c.stunTimer > 0) continue;
+      const dx = c.body.position.x - playerPos.x;
+      const dz = c.body.position.z - playerPos.z;
+      if (dx * dx + dz * dz <= cruiserRangeSq) {
+        const speed = Math.hypot(c.body.velocity.x, c.body.velocity.z);
+        if (speed < 5.5) {
+          closeSlowCruiser = true;
+          break;
         }
       }
     }
 
-    if (threatened) {
-      this.onFootArrestTimer += safeDt;
+    this.grabbingOfficerCount = grabbingOfficers > 0 ? grabbingOfficers : closeSlowCruiser ? 1 : 0;
+
+    if (grabbingOfficers > 0 || closeSlowCruiser) {
+      const multiOfficerMult = 1 + Math.max(0, grabbingOfficers - 1) * 0.65;
+      const sprintMult = isSprinting ? 0.62 : 1.0;
+      const rate = multiOfficerMult * sprintMult;
+      this.onFootArrestTimer += safeDt * rate;
       if (this.onFootArrestTimer >= ON_FOOT_ARREST_DURATION) {
         this.onFootArrestTimer = 0;
+        this.grabbingOfficerCount = 0;
         for (let i = 0; i < this.policeCars.length; i++) {
           this.policeCars[i].pinTimer = 0;
         }
-        this.callbacks.onPlayerArrested?.('Tackled & Arrested on foot!');
+        this.callbacks.onPlayerArrested?.('Pinned & Arrested on foot!');
       }
     } else {
-      this.onFootArrestTimer = Math.max(0, this.onFootArrestTimer - safeDt * 1.8);
+      this.onFootArrestTimer = Math.max(0, this.onFootArrestTimer - safeDt * 1.6);
     }
+  }
+
+  public getGrabbingOfficerCount(): number {
+    if (this.grabbingOfficerCount > 0) {
+      return this.grabbingOfficerCount;
+    }
+    for (let i = 0; i < this.policeCars.length; i++) {
+      const c = this.policeCars[i];
+      if (this.isCruiserPursuing(c) && c.pinTimer > 0.1) {
+        return 1;
+      }
+    }
+    return 0;
+  }
+
+  public applyPlayerShoveBreakaway(hitCount: number): void {
+    if (hitCount <= 0 || this.onFootArrestTimer <= 0) return;
+    const reduction =
+      Math.max(0.25, 0.85 / Math.max(1, this.grabbingOfficerCount)) *
+      Math.min(2, hitCount);
+    this.onFootArrestTimer = Math.max(0, this.onFootArrestTimer - reduction);
+  }
+
+  public getPoliceForceStatus(): { remaining: number; total: number; exhausted: boolean } {
+    const remaining = Math.max(0, this.totalCruiserBudget - this.cruisersNeutralized);
+    const exhausted = this.policeForceExhaustedNotified || this.isPoliceForceExhausted();
+    return {
+      remaining,
+      total: this.totalCruiserBudget,
+      exhausted,
+    };
   }
 
   public resetArrestTimers(): void {
     this.onFootArrestTimer = 0;
+    this.grabbingOfficerCount = 0;
     for (let i = 0; i < this.policeCars.length; i++) {
       this.policeCars[i].pinTimer = 0;
     }
@@ -3525,15 +3977,25 @@ export class TrafficAndPoliceManager {
       if (this.policeCars[i].id === this.playerControlledVehicleId) {
         this.playerControlledVehicleId = null;
       }
-      this.despawnPoliceCruiser(i);
+      this.despawnPoliceCruiser(i, true);
+    }
+    for (let i = 0; i < this.pooledSirenLights.length; i++) {
+      this.pooledSirenLights[i].intensity = 0;
     }
     this.hadActivePursuit = false;
     this.evadeTimer = 0;
     this.onFootArrestTimer = 0;
+    this.grabbingOfficerCount = 0;
+    this.activeOfficerIds.clear();
     this.arrestCooldown = 4.0;
   }
 
+  public notifyOfficerIncapacitated(entityId: string): void {
+    this.notifyOfficerBinned(entityId);
+  }
+
   public notifyOfficerBinned(entityId: string): void {
+    this.activeOfficerIds.delete(entityId);
     let targetCruiser: PoliceCruiserEntity | null = null;
 
     // First try matching the exact cruiser that deployed this officer
@@ -3584,9 +4046,11 @@ export class TrafficAndPoliceManager {
       targetCruiser.pinTimer = 0;
       targetCruiser.wreckCleanupTimer = Math.max(targetCruiser.wreckCleanupTimer, 22.0);
       this.turnOffCruiserSirenVisuals(targetCruiser);
+      this.markCruiserNeutralized(targetCruiser);
     }
 
     this.checkAllCruisersNeutralized('officers_binned');
+    this.checkPoliceForceExhausted();
   }
 
   public getClosestSirenState(
@@ -3712,6 +4176,8 @@ export class TrafficAndPoliceManager {
       id: car.id,
       label: this.getParkedCarLabel(car.style),
       isPolice: false,
+      hornStyle: getHornStyleForVehicle(car.style),
+      hasTurbo: false,
       body: car.body,
       rigRoot: car.rig.root,
       wheelMounts: car.rig.wheelMounts,
@@ -3724,6 +4190,8 @@ export class TrafficAndPoliceManager {
       id: car.id,
       label: this.getTrafficCarLabel(car.style),
       isPolice: false,
+      hornStyle: getHornStyleForVehicle(car.style),
+      hasTurbo: false,
       body: car.body,
       rigRoot: car.rig.root,
       wheelMounts: car.rig.wheelMounts,
@@ -3736,12 +4204,15 @@ export class TrafficAndPoliceManager {
       id: cruiser.id,
       label: 'Police Cruiser',
       isPolice: true,
+      hornStyle: 'police',
+      hasTurbo: true,
       body: cruiser.body,
       rigRoot: cruiser.rig.root,
       wheelMounts: cruiser.rig.wheelMounts,
       redBeaconMat: cruiser.rig.redBeaconMat,
       blueBeaconMat: cruiser.rig.blueBeaconMat,
-      sirenLight: cruiser.rig.sirenLight,
+      redHaloMesh: cruiser.rig.redHaloMesh,
+      blueHaloMesh: cruiser.rig.blueHaloMesh,
       sirenBroken: cruiser.sirenBroken,
       maxSpeedMs: 23.0,
     };
@@ -3849,6 +4320,8 @@ export class TrafficAndPoliceManager {
         cruiser.pinTimer = 0;
         cruiser.stunTimer = 0;
         cruiser.disengaging = false;
+        this.markCruiserNeutralized(cruiser);
+        this.checkAllCruisersNeutralized('disabled');
         return this.makePoliceHandle(cruiser);
       }
     }

@@ -1,4 +1,10 @@
-import type { NeighborhoodId, SaveProgressData, UpgradeId, UpgradeLevels } from '../types';
+import type {
+  NeighborhoodId,
+  SaveProgressData,
+  UpgradeId,
+  UpgradeLevels,
+  UserSettings,
+} from '../types';
 
 export interface NeighborhoodDefinition {
   id: NeighborhoodId;
@@ -33,6 +39,7 @@ export interface UpgradeDefinition {
 }
 
 const SAVE_STORAGE_KEY = 'bts_save_v1';
+const SETTINGS_STORAGE_KEY = 'bts_settings_v1';
 const SAVE_VERSION = 1;
 
 const PAY_PER_BIN = 28;
@@ -40,7 +47,14 @@ const FULL_COMPLETION_BONUS = 180;
 const EARLY_END_MULTIPLIER = 0.72;
 
 const HOPPER_CAPACITY_MULTIPLIERS = [1.0, 1.35, 1.75, 2.25] as const;
+const TRUCK_MAX_HP_BY_ARMOR = [100, 145, 200, 275] as const;
 const PLAYER_MAX_HP_BY_VEST = [100, 150, 200] as const;
+const PLAYER_MAX_STAMINA_BY_TIER = [100, 140, 185, 240] as const;
+
+const DEFAULT_USER_SETTINGS: UserSettings = {
+  showArmRangeCircles: true,
+  bloodAndGore: false,
+};
 
 export const UPGRADE_CATALOG: readonly UpgradeDefinition[] = [
   {
@@ -93,6 +107,16 @@ export const UPGRADE_CATALOG: readonly UpgradeDefinition[] = [
       'Bigger Nitro tank, faster recharge & higher boost top speed for outrageous suburban getaway drifts!',
   },
   {
+    id: 'truckArmorTier',
+    name: 'Reinforced Bullbar & Chassis',
+    icon: '🛡️',
+    maxLevel: 3,
+    costs: [130, 290, 520],
+    levelLabels: ['145 Max Truck HP', '200 Max Truck HP', '275 Max Truck HP (Heavy Armor)'],
+    description:
+      'Bolts heavy steel plating and a reinforced bullbar to your truck for stronger durability against crashes, explosions & police rams!',
+  },
+  {
     id: 'amphibiousUnlocked',
     name: 'Amphibious Submersible Mode',
     icon: '🤿',
@@ -142,6 +166,30 @@ export const UPGRADE_CATALOG: readonly UpgradeDefinition[] = [
     description:
       'Boosts on-foot Max HP (100 → 150 → 200) against furious locals & cops!',
   },
+  {
+    id: 'staminaTier',
+    name: 'Driver Cardio & Iced Coffee',
+    icon: '⚡',
+    maxLevel: 3,
+    costs: [100, 220, 400],
+    levelLabels: ['140 Max Stamina', '185 Max Stamina', '240 Max Stamina + Fast Regen'],
+    description:
+      'Fuels longer on-foot sprinting, dodging & fighting stamina with faster recovery between brawls!',
+  },
+  {
+    id: 'combatTier',
+    name: 'Council Brawler Gloves',
+    icon: '🥊',
+    maxLevel: 3,
+    costs: [110, 250, 460],
+    levelLabels: [
+      'Heavy Work Gloves (+Dmg, -Stamina)',
+      'Steel-Knuckle Hi-Vis (Big Shove!)',
+      'Suburban Heavyweight (KO Punch!)',
+    ],
+    description:
+      'Delivers harder punches & massive shoves against furious locals and cops with lower stamina cost per swing!',
+  },
 ] as const;
 
 export const DEFAULT_UPGRADES: UpgradeLevels = {
@@ -149,11 +197,14 @@ export const DEFAULT_UPGRADES: UpgradeLevels = {
   compactorTier: 0,
   armTier: 0,
   turboTier: 0,
+  truckArmorTier: 0,
   amphibiousUnlocked: 0,
   mechUnlocked: 0,
   mechJetpackUnlocked: 0,
   radioDropUnlocked: 0,
   vestTier: 0,
+  staminaTier: 0,
+  combatTier: 0,
 };
 
 const VALID_NEIGHBORHOOD_IDS = new Set<NeighborhoodId>(
@@ -321,7 +372,61 @@ export function getHopperCapacityMultiplier(level: number): number {
   return HOPPER_CAPACITY_MULTIPLIERS[idx];
 }
 
+export function getTruckMaxHp(armorTier: number): number {
+  const idx = clampInt(armorTier, 0, TRUCK_MAX_HP_BY_ARMOR.length - 1, 0);
+  return TRUCK_MAX_HP_BY_ARMOR[idx];
+}
+
 export function getPlayerMaxHp(vestTier: number): number {
   const idx = clampInt(vestTier, 0, PLAYER_MAX_HP_BY_VEST.length - 1, 0);
   return PLAYER_MAX_HP_BY_VEST[idx];
+}
+
+export function getPlayerMaxStamina(staminaTier: number): number {
+  const idx = clampInt(staminaTier, 0, PLAYER_MAX_STAMINA_BY_TIER.length - 1, 0);
+  return PLAYER_MAX_STAMINA_BY_TIER[idx];
+}
+
+export function loadUserSettings(): UserSettings {
+  if (typeof localStorage === 'undefined') {
+    return { ...DEFAULT_USER_SETTINGS };
+  }
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) {
+      return { ...DEFAULT_USER_SETTINGS };
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') {
+      return { ...DEFAULT_USER_SETTINGS };
+    }
+    const obj = parsed as Partial<UserSettings>;
+    return {
+      showArmRangeCircles:
+        typeof obj.showArmRangeCircles === 'boolean'
+          ? obj.showArmRangeCircles
+          : DEFAULT_USER_SETTINGS.showArmRangeCircles,
+      bloodAndGore:
+        typeof obj.bloodAndGore === 'boolean'
+          ? obj.bloodAndGore
+          : DEFAULT_USER_SETTINGS.bloodAndGore,
+    };
+  } catch {
+    return { ...DEFAULT_USER_SETTINGS };
+  }
+}
+
+export function saveUserSettings(settings: UserSettings): void {
+  if (typeof localStorage === 'undefined') {
+    return;
+  }
+  try {
+    const clean: UserSettings = {
+      showArmRangeCircles: Boolean(settings.showArmRangeCircles),
+      bloodAndGore: Boolean(settings.bloodAndGore),
+    };
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(clean));
+  } catch {
+    // Ignore storage access errors
+  }
 }

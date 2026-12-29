@@ -226,6 +226,7 @@ export class HydraulicArmSystem {
   private currentReticleScale = 1.0;
   private readonly reticleLocalOffset = BASE_RETICLE_LOCAL_OFFSET.clone();
   private isVisible = true;
+  private showRangeCircles = true;
 
   // Compactor & hopper visual rest transforms
   private readonly compactorRestPos: THREE.Vector3;
@@ -1163,6 +1164,9 @@ export class HydraulicArmSystem {
     const capTier = clamp(Math.floor(upgrades.hopperCapacity), 0, 3);
     const armTier = clamp(Math.floor(upgrades.armTier), 0, 4);
     this.compactorTier = clamp(Math.floor(upgrades.compactorTier ?? 0), 0, 3);
+    if (this.compactorTier < 3) {
+      this.compactedDensity = 0;
+    }
 
     this.hopperCapacityMultiplier = HOPPER_CAPACITY_MULTIPLIERS[capTier];
     this.armTier = armTier;
@@ -1179,7 +1183,7 @@ export class HydraulicArmSystem {
     }
     this.docOckGroup.visible = isDocOck;
     this.leftBaseGroup.visible = this.isVisible && isDualDocOck;
-    this.leftReticleGroup.visible = this.isVisible && isDualDocOck;
+    this.leftReticleGroup.visible = this.isVisible && isDualDocOck && this.showRangeCircles;
     if (!isDualDocOck) {
       this.leftLockRingGroup.visible = false;
       this.leftTargetedEntity = null;
@@ -1200,14 +1204,20 @@ export class HydraulicArmSystem {
   public setVisible(visible: boolean): void {
     this.isVisible = visible;
     this.baseGroup.visible = visible;
-    this.reticleGroup.visible = visible;
+    this.reticleGroup.visible = visible && this.showRangeCircles;
     const showLeft = visible && this.armTier >= 4;
     this.leftBaseGroup.visible = showLeft;
-    this.leftReticleGroup.visible = showLeft;
+    this.leftReticleGroup.visible = showLeft && this.showRangeCircles;
     if (!visible) {
       this.lockRingGroup.visible = false;
       this.leftLockRingGroup.visible = false;
     }
+  }
+
+  public setShowRangeCircles(show: boolean): void {
+    this.showRangeCircles = show;
+    this.reticleGroup.visible = this.isVisible && this.showRangeCircles;
+    this.leftReticleGroup.visible = this.isVisible && this.armTier >= 4 && this.showRangeCircles;
   }
 
   public clearHopperFill(): void {
@@ -1407,7 +1417,7 @@ export class HydraulicArmSystem {
       leftTargetedEntity: this.leftTargetedEntity,
       hopperFill: this.hopperFill,
       compactedFloor: this.compactedFloor,
-      compactedDensity: this.compactedDensity,
+      compactedDensity: this.compactorTier >= 3 ? Math.min(100, this.compactedDensity) : 0,
       isFullyCompacted: this.hopperFill > 5 && this.hopperFill - this.compactedFloor < 2,
       isCompacting: this.isCompacting,
       reticleWorldPos: this.reticleWorldPos.clone(),
@@ -1432,6 +1442,22 @@ export class HydraulicArmSystem {
     }
     this.hopperContents?.clearAllAtTip();
     return { dumpedFill, nonBinCount };
+  }
+
+  public dumpHopperAnywhere(): { dumpedFill: number } {
+    const dumpedFill = this.hopperFill;
+    this.hopperFill = 0;
+    this.compactedFloor = 0;
+    this.compactedDensity = 0;
+    this.nonBinItemsInHopper = 0;
+    this.visualHopperFill = 0;
+    if (this.isCompacting) {
+      this.compactStartFill = 0;
+      this.compactTargetFill = 0;
+      this.isCompactorStrained = false;
+    }
+    this.updateHopperFillVisual(0);
+    return { dumpedFill };
   }
 
   public forceRelease(): void {
@@ -2595,18 +2621,22 @@ export class HydraulicArmSystem {
       this.callbacks.onTruckBounce?.(1.1);
       this.callbacks.onSpawnCompactorParticles?.(hopperWorldPos, 10);
 
-      // Accumulate compacted waste density on real compaction steps of meaningfully filled hoppers
-      if (this.compactReducedAmount > 4 || this.compactStartFill >= 35) {
-        const densityGain = Math.min(
-          28,
-          this.compactReducedAmount * 0.65 + this.hopperFill * 0.14,
-        );
-        this.compactedDensity += densityGain;
+      // Accumulate compacted waste density ONLY at Compactor Lv 3, clamped to 100%
+      if (this.compactorTier >= 3) {
+        if (this.compactReducedAmount > 4 || this.compactStartFill >= 35) {
+          const densityGain = Math.min(
+            28,
+            this.compactReducedAmount * 0.65 + this.hopperFill * 0.14,
+          );
+          this.compactedDensity = Math.min(100, this.compactedDensity + densityGain);
 
-        if (this.compactorTier >= 3 && this.compactedDensity >= 100) {
-          this.compactedDensity = 0;
-          this.callbacks.onBlackHoleFormed?.();
+          if (this.compactedDensity >= 100) {
+            this.compactedDensity = 0;
+            this.callbacks.onBlackHoleFormed?.();
+          }
         }
+      } else {
+        this.compactedDensity = 0;
       }
     }
 
@@ -2662,7 +2692,7 @@ export class HydraulicArmSystem {
   }
 
   private updateReticleVisuals(dt: number): void {
-    this.reticleGroup.visible = this.isVisible;
+    this.reticleGroup.visible = this.isVisible && this.showRangeCircles;
     if (!this.isVisible) {
       this.lockRingGroup.visible = false;
       return;
@@ -3417,9 +3447,9 @@ export class HydraulicArmSystem {
   }
 
   private updateLeftReticleVisuals(_dt: number): void {
-    const show = this.isVisible && this.armTier >= 4;
-    this.leftReticleGroup.visible = show;
-    if (!show) {
+    const showArm = this.isVisible && this.armTier >= 4;
+    this.leftReticleGroup.visible = showArm && this.showRangeCircles;
+    if (!showArm) {
       this.leftLockRingGroup.visible = false;
       return;
     }

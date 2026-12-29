@@ -32,8 +32,12 @@ interface ShockDustPuff {
   active: boolean;
 }
 
-const MAX_BRICK_PARTICLES = 36;
+const MAX_BRICK_PARTICLES = 48;
 const MAX_WALL_HITS = 3;
+const MAX_ROOF_HP = 3;
+const ROOF_Y = 3.85;
+const ROOF_THICKNESS = 0.44;
+const ROOF_IMPACT_SPEED_THRESHOLD = 6.5;
 const KEYS_INTERACT_RANGE = 2.4;
 const VENT_INTERACT_RANGE = 2.4;
 const VENT_PUNCH_RANGE = 2.6;
@@ -95,7 +99,7 @@ export class JailbreakController {
 
   private readonly rootGroup = new THREE.Group();
 
-  // Solid physics cell walls (only added to world while jailed / until exited)
+  // Solid physics cell walls (active immediately so the cell is a real physical room)
   private readonly northWallBody: CANNON.Body;
   private readonly southWallBody: CANNON.Body;
   private readonly westWallBody: CANNON.Body;
@@ -137,6 +141,21 @@ export class JailbreakController {
   private wallShattered = false;
   private wallShakeTimer = 0;
 
+  // Escape #4 / Destructible Roof Slab (always visible & solid until smashed!)
+  private readonly roofGroup = new THREE.Group();
+  private readonly roofPanelGroup = new THREE.Group();
+  private readonly roofBody: CANNON.Body;
+  private roofBodyActive = false;
+  private readonly roofCrackMat: THREE.MeshStandardMaterial;
+  private readonly roofCrackMeshes: THREE.Mesh[] = [];
+  private readonly roofAnchorPos = new THREE.Vector3();
+  private roofHp = MAX_ROOF_HP;
+  private roofDestroyed = false;
+  private roofShakeTimer = 0;
+  private roofHitCooldown = 0;
+  private pendingRoofDamage = 0;
+  private updatedFromGameLoop = false;
+
   // Pooled brick particles
   private readonly brickParticles: BrickParticle[] = [];
 
@@ -169,8 +188,9 @@ export class JailbreakController {
     this.keysAnchorPos.set(this.centerX, 1.2, this.bounds.minZ);
     this.ventAnchorPos.set(this.centerX, 0.72, this.bounds.maxZ);
     this.wallAnchorPos.set(this.bounds.minX, 1.32, this.centerZ);
+    this.roofAnchorPos.set(this.centerX, ROOF_Y, this.centerZ);
 
-    // Build physics wall bodies (NOT added to world until activateJail())
+    // Build solid physics wall bodies (added immediately in constructor below)
     const wallH = 3.2;
     const wallT = 0.36;
     const makeWallBody = (
@@ -225,6 +245,70 @@ export class JailbreakController {
       this.centerZ
     );
 
+    // Static destructible roof slab collider (active immediately until shattered)
+    const roofW = this.widthX + 0.9;
+    const roofD = this.depthZ + 0.9;
+    this.roofBody = makeWallBody(
+      roofW * 0.5,
+      ROOF_THICKNESS * 0.5,
+      roofD * 0.5,
+      this.centerX,
+      ROOF_Y,
+      this.centerZ
+    );
+    this.roofBody.addEventListener(
+      'collide',
+      (event: { body?: CANNON.Body; contact?: CANNON.ContactEquation }) => {
+        if (this.roofDestroyed || this.roofHitCooldown > 0) return;
+        const other = event.body;
+        if (!other || other.mass <= 0) return;
+
+        let impactSpeed = 0;
+        if (
+          event.contact &&
+          typeof event.contact.getImpactVelocityAlongNormal === 'function'
+        ) {
+          impactSpeed = Math.abs(event.contact.getImpactVelocityAlongNormal());
+        }
+        const velSpeed = Math.hypot(
+          other.velocity.x,
+          other.velocity.y,
+          other.velocity.z
+        );
+        const effectiveSpeed = Math.max(impactSpeed, velSpeed);
+
+        if (effectiveSpeed > ROOF_IMPACT_SPEED_THRESHOLD) {
+          const dmg =
+            effectiveSpeed > 15.0 && other.mass >= 400
+              ? MAX_ROOF_HP
+              : effectiveSpeed > 11.5
+                ? 2
+                : 1;
+          this.pendingRoofDamage += dmg;
+          this.roofHitCooldown = 0.28;
+        }
+      }
+    );
+
+    // Process deferred physics roof damage right after each Cannon step
+    // (safe body removal & works even when player is driving truck/mech!)
+    this.world.addEventListener('postStep', () => {
+      const stepDt = 1 / 60;
+      if (this.roofHitCooldown > 0) {
+        this.roofHitCooldown = Math.max(0, this.roofHitCooldown - stepDt);
+      }
+      if (this.pendingRoofDamage > 0 && !this.roofDestroyed) {
+        const dmg = this.pendingRoofDamage;
+        this.pendingRoofDamage = 0;
+        this.damageJailRoof(dmg);
+      }
+      if (!this.updatedFromGameLoop) {
+        this.updateRoofEffects(stepDt);
+        this.updateBrickParticles(stepDt);
+      }
+      this.updatedFromGameLoop = false;
+    });
+
     // Glowing materials shared by animated escape cues
     this.keyGlowMat = flatMat(0xffd700, 0.25, 0.82, 0xffb703, 0.85);
     this.keyHaloMat = new THREE.MeshBasicMaterial({
@@ -241,13 +325,21 @@ export class JailbreakController {
 
     this.ventFrameGlowMat = flatMat(0xffe033, 0.38, 0.35, 0xffd000, 0.95);
     this.crackGlowMat = flatMat(0xff8c1a, 0.3, 0.1, 0xff6b00, 0.95);
+    this.roofCrackMat = flatMat(0x3a2a24, 0.55, 0.12, 0xff7b29, 0.28);
 
     this.buildIronBarsAndKeys();
     this.buildAirVent();
     this.buildCrackedBrickWall();
+    this.buildDestructibleRoof();
     this.initBrickParticlePool();
 
     this.scene.add(this.rootGroup);
+    this.scene.add(this.roofGroup);
+    this.addWallBody('north');
+    this.addWallBody('south');
+    this.addWallBody('west');
+    this.addWallBody('east');
+    this.addRoofBody();
   }
 
   private buildIronBarsAndKeys(): void {
@@ -569,6 +661,161 @@ export class JailbreakController {
     this.rootGroup.add(this.brickWallGroup);
   }
 
+  private buildDestructibleRoof(): void {
+    const roofW = this.widthX + 0.9;
+    const roofD = this.depthZ + 0.9;
+    const skylightW = Math.min(3.8, this.widthX * 0.48);
+    const skylightD = Math.min(3.8, this.depthZ * 0.48);
+    const sideBandW = (roofW - skylightW) * 0.5;
+    const sideBandD = (roofD - skylightD) * 0.5;
+
+    const concreteMat = flatMat(0x6c7785, 0.88, 0.08);
+    const fasciaSteelMat = flatMat(0x334155, 0.5, 0.62);
+    const corrugatedMat = flatMat(0x526071, 0.62, 0.48);
+    const barIronMat = flatMat(0x252d36, 0.45, 0.76);
+    const skylightGlassMat = new THREE.MeshStandardMaterial({
+      color: 0x93c5fd,
+      roughness: 0.22,
+      metalness: 0.15,
+      transparent: true,
+      opacity: 0.32,
+      flatShading: true,
+    });
+
+    this.roofGroup.name = 'JailDestructibleRoof';
+    this.roofGroup.position.set(this.centerX, ROOF_Y, this.centerZ);
+    this.roofGroup.add(this.roofPanelGroup);
+
+    // 1. Thick concrete roof slab perimeter framing the central barred skylight
+    const northSlab = new THREE.Mesh(
+      new THREE.BoxGeometry(roofW, ROOF_THICKNESS, sideBandD),
+      concreteMat
+    );
+    northSlab.position.set(0, 0, -(skylightD + sideBandD) * 0.5);
+    northSlab.castShadow = true;
+    northSlab.receiveShadow = true;
+
+    const southSlab = new THREE.Mesh(
+      new THREE.BoxGeometry(roofW, ROOF_THICKNESS, sideBandD),
+      concreteMat
+    );
+    southSlab.position.set(0, 0, (skylightD + sideBandD) * 0.5);
+    southSlab.castShadow = true;
+    southSlab.receiveShadow = true;
+
+    const westSlab = new THREE.Mesh(
+      new THREE.BoxGeometry(sideBandW, ROOF_THICKNESS, skylightD),
+      concreteMat
+    );
+    westSlab.position.set(-(skylightW + sideBandW) * 0.5, 0, 0);
+    westSlab.castShadow = true;
+    westSlab.receiveShadow = true;
+
+    const eastSlab = new THREE.Mesh(
+      new THREE.BoxGeometry(sideBandW, ROOF_THICKNESS, skylightD),
+      concreteMat
+    );
+    eastSlab.position.set((skylightW + sideBandW) * 0.5, 0, 0);
+    eastSlab.castShadow = true;
+    eastSlab.receiveShadow = true;
+
+    this.roofPanelGroup.add(northSlab, southSlab, westSlab, eastSlab);
+
+    // 2. Heavy steel perimeter drip-edge fascia trim
+    const trimH = ROOF_THICKNESS + 0.08;
+    const trimT = 0.16;
+    const trimN = new THREE.Mesh(new THREE.BoxGeometry(roofW + 0.16, trimH, trimT), fasciaSteelMat);
+    trimN.position.set(0, 0.02, -roofD * 0.5);
+    const trimS = new THREE.Mesh(new THREE.BoxGeometry(roofW + 0.16, trimH, trimT), fasciaSteelMat);
+    trimS.position.set(0, 0.02, roofD * 0.5);
+    const trimW = new THREE.Mesh(new THREE.BoxGeometry(trimT, trimH, roofD + 0.16), fasciaSteelMat);
+    trimW.position.set(-roofW * 0.5, 0.02, 0);
+    const trimE = new THREE.Mesh(new THREE.BoxGeometry(trimT, trimH, roofD + 0.16), fasciaSteelMat);
+    trimE.position.set(roofW * 0.5, 0.02, 0);
+    this.roofPanelGroup.add(trimN, trimS, trimW, trimE);
+
+    // 3. Corrugated metal rib strips across top concrete bays
+    const ribCount = 8;
+    const ribSpacing = (roofW - 0.8) / (ribCount - 1);
+    for (let i = 0; i < ribCount; i++) {
+      const rx = -roofW * 0.5 + 0.4 + i * ribSpacing;
+      const northRib = new THREE.Mesh(
+        new THREE.BoxGeometry(0.18, 0.08, sideBandD - 0.25),
+        corrugatedMat
+      );
+      northRib.position.set(rx, ROOF_THICKNESS * 0.5 + 0.04, -(skylightD + sideBandD) * 0.5);
+      const southRib = new THREE.Mesh(
+        new THREE.BoxGeometry(0.18, 0.08, sideBandD - 0.25),
+        corrugatedMat
+      );
+      southRib.position.set(rx, ROOF_THICKNESS * 0.5 + 0.04, (skylightD + sideBandD) * 0.5);
+      this.roofPanelGroup.add(northRib, southRib);
+    }
+
+    // 4. Reinforced skylight steel curb + translucent glass + heavy iron jail bars
+    const curbH = 0.2;
+    const curbT = 0.14;
+    const curbY = ROOF_THICKNESS * 0.5 + curbH * 0.5;
+    const curbN = new THREE.Mesh(new THREE.BoxGeometry(skylightW + curbT * 2, curbH, curbT), fasciaSteelMat);
+    curbN.position.set(0, curbY, -skylightD * 0.5);
+    const curbS = new THREE.Mesh(new THREE.BoxGeometry(skylightW + curbT * 2, curbH, curbT), fasciaSteelMat);
+    curbS.position.set(0, curbY, skylightD * 0.5);
+    const curbW = new THREE.Mesh(new THREE.BoxGeometry(curbT, curbH, skylightD), fasciaSteelMat);
+    curbW.position.set(-skylightW * 0.5, curbY, 0);
+    const curbE = new THREE.Mesh(new THREE.BoxGeometry(curbT, curbH, skylightD), fasciaSteelMat);
+    curbE.position.set(skylightW * 0.5, curbY, 0);
+    this.roofPanelGroup.add(curbN, curbS, curbW, curbE);
+
+    const glassPane = new THREE.Mesh(
+      new THREE.BoxGeometry(skylightW - 0.08, 0.06, skylightD - 0.08),
+      skylightGlassMat
+    );
+    glassPane.position.set(0, 0.06, 0);
+    this.roofPanelGroup.add(glassPane);
+
+    // Skylight iron bars (cross-grid so cell ceiling reads clearly from both inside & outside)
+    const barGeoX = new THREE.CylinderGeometry(0.045, 0.045, skylightW + 0.1, 6);
+    barGeoX.rotateZ(Math.PI * 0.5);
+    const barGeoZ = new THREE.CylinderGeometry(0.045, 0.045, skylightD + 0.1, 6);
+    barGeoZ.rotateX(Math.PI * 0.5);
+
+    const skyBarCount = 7;
+    for (let i = 1; i <= skyBarCount; i++) {
+      const bz = -skylightD * 0.5 + (skylightD * i) / (skyBarCount + 1);
+      const bar = new THREE.Mesh(barGeoX, barIronMat);
+      bar.position.set(0, 0.14, bz);
+      bar.castShadow = true;
+      this.roofPanelGroup.add(bar);
+    }
+    for (const bx of [-skylightW * 0.26, 0, skylightW * 0.26]) {
+      const crossBar = new THREE.Mesh(barGeoZ, barIronMat);
+      crossBar.position.set(bx, 0.18, 0);
+      crossBar.castShadow = true;
+      this.roofPanelGroup.add(crossBar);
+    }
+
+    // 5. Subtle structural crack overlays across top & underside concrete faces
+    const crackConfigs: Array<[number, number, number, number]> = [
+      // [x, z, length, rotY]
+      [-2.4, -2.5, 2.3, 0.42],
+      [2.1, -2.8, 2.1, -0.58],
+      [-2.7, 2.3, 2.4, -0.36],
+      [2.5, 2.5, 2.2, 0.52],
+      [-3.1, 0.2, 2.6, 1.38],
+      [3.0, -0.4, 2.5, -1.25],
+    ];
+    for (const [cx, cz, len, rotY] of crackConfigs) {
+      const crack = new THREE.Mesh(
+        new THREE.BoxGeometry(len, ROOF_THICKNESS + 0.06, 0.075),
+        this.roofCrackMat
+      );
+      crack.position.set(cx, 0.01, cz);
+      crack.rotation.y = rotY;
+      this.roofPanelGroup.add(crack);
+      this.roofCrackMeshes.push(crack);
+    }
+  }
+
   private initBrickParticlePool(): void {
     const geo = new THREE.BoxGeometry(0.24, 0.14, 0.36);
     const colors = [0xb34b38, 0x9c3f2e, 0xc96249, 0x6b584f];
@@ -628,6 +875,97 @@ export class JailbreakController {
     }
   }
 
+  private spawnRoofBurst(origin: THREE.Vector3, count: number, speedScale: number): void {
+    let spawned = 0;
+    for (let i = 0; i < this.brickParticles.length && spawned < count; i++) {
+      const p = this.brickParticles[i];
+      if (p.active) continue;
+      p.active = true;
+      p.age = 0;
+      p.maxAge = 1.8 + Math.random() * 1.1;
+      p.mesh.visible = true;
+
+      const offsetX = (Math.random() - 0.5) * this.widthX * 0.85;
+      const offsetZ = (Math.random() - 0.5) * this.depthZ * 0.85;
+      p.mesh.position.set(
+        origin.x + offsetX,
+        origin.y + (Math.random() - 0.5) * 0.35,
+        origin.z + offsetZ
+      );
+      p.mesh.rotation.set(
+        Math.random() * Math.PI,
+        Math.random() * Math.PI,
+        Math.random() * Math.PI
+      );
+      const scale = 0.85 + Math.random() * 0.85;
+      p.mesh.scale.setScalar(scale);
+
+      const radialLen = Math.max(0.2, Math.hypot(offsetX, offsetZ));
+      const outX = offsetX / radialLen;
+      const outZ = offsetZ / radialLen;
+      const outSpeed = (2.6 + Math.random() * 5.4) * speedScale;
+      // Mix of downward collapse chunks and upward/outward explosion chunks
+      const vy = (Math.random() < 0.58 ? -(1.2 + Math.random() * 4.0) : 1.8 + Math.random() * 4.2) * speedScale;
+
+      p.vel.set(outX * outSpeed, vy, outZ * outSpeed);
+      p.rotVel.set(
+        (Math.random() - 0.5) * 13,
+        (Math.random() - 0.5) * 13,
+        (Math.random() - 0.5) * 13
+      );
+      spawned++;
+    }
+  }
+
+  private addRoofBody(): void {
+    if (!this.roofBodyActive) {
+      this.world.addBody(this.roofBody);
+      this.roofBodyActive = true;
+    }
+  }
+
+  private removeRoofBody(): void {
+    if (this.roofBodyActive) {
+      this.world.removeBody(this.roofBody);
+      this.roofBodyActive = false;
+    }
+  }
+
+  public isRoofDestroyed(): boolean {
+    return this.roofDestroyed;
+  }
+
+  public getRoofHp(): number {
+    return this.roofHp;
+  }
+
+  public damageJailRoof(amount = 1): boolean {
+    if (this.roofDestroyed || amount <= 0) return false;
+
+    this.roofHp = Math.max(0, this.roofHp - amount);
+    this.roofShakeTimer = 0.28;
+    const hitPos = this.roofAnchorPos.clone();
+
+    if (this.roofHp > 0) {
+      const damageStep = MAX_ROOF_HP - this.roofHp;
+      const crackScale = 1.0 + damageStep * 0.55;
+      for (let i = 0; i < this.roofCrackMeshes.length; i++) {
+        this.roofCrackMeshes[i].scale.set(1.0 + damageStep * 0.16, 1.0, crackScale);
+      }
+      this.roofCrackMat.emissiveIntensity = 0.35 + damageStep * 0.45;
+      this.spawnRoofBurst(hitPos, 10, 0.85);
+      this.callbacks.onWallHit?.(this.roofHp, hitPos);
+    } else {
+      this.roofDestroyed = true;
+      this.roofGroup.visible = false;
+      this.removeRoofBody();
+      this.spawnRoofBurst(hitPos, 28, 1.25);
+      this.callbacks.onWallHit?.(0, hitPos);
+    }
+
+    return true;
+  }
+
   private addWallBody(which: 'north' | 'south' | 'west' | 'east'): void {
     if (which === 'north' && !this.northWallActive) {
       this.world.addBody(this.northWallBody);
@@ -658,13 +996,6 @@ export class JailbreakController {
       this.world.removeBody(this.eastWallBody);
       this.eastWallActive = false;
     }
-  }
-
-  private removeAllWallBodies(): void {
-    this.removeWallBody('north');
-    this.removeWallBody('south');
-    this.removeWallBody('west');
-    this.removeWallBody('east');
   }
 
   /**
@@ -706,6 +1037,20 @@ export class JailbreakController {
       this.crackMeshes[i].scale.set(1, 1, 1);
     }
 
+    // Reset Destructible Roof: intact and solid overhead
+    this.roofHp = MAX_ROOF_HP;
+    this.roofDestroyed = false;
+    this.roofShakeTimer = 0;
+    this.roofHitCooldown = 0;
+    this.pendingRoofDamage = 0;
+    this.roofGroup.visible = true;
+    this.roofPanelGroup.position.set(0, 0, 0);
+    this.roofCrackMat.emissiveIntensity = 0.28;
+    for (let i = 0; i < this.roofCrackMeshes.length; i++) {
+      this.roofCrackMeshes[i].scale.set(1, 1, 1);
+    }
+    this.addRoofBody();
+
     // Clear old brick debris
     for (let i = 0; i < this.brickParticles.length; i++) {
       this.brickParticles[i].active = false;
@@ -717,10 +1062,15 @@ export class JailbreakController {
     return this.isJailed;
   }
 
-  public getActivePrompt(playerPos: THREE.Vector3): string | null {
-    if (!this.isJailed) return null;
+  private distToKeys(x: number, z: number): number {
+    return Math.min(
+      distXZ(x, z, this.keysAnchorPos.x, this.keysAnchorPos.z),
+      distXZ(x, z, this.keyringGroup.position.x, this.keyringGroup.position.z)
+    );
+  }
 
-    const dKeys = distXZ(playerPos.x, playerPos.z, this.keysAnchorPos.x, this.keysAnchorPos.z);
+  public getActivePrompt(playerPos: THREE.Vector3): string | null {
+    const dKeys = this.distToKeys(playerPos.x, playerPos.z);
     const dVent = distXZ(playerPos.x, playerPos.z, this.ventAnchorPos.x, this.ventAnchorPos.z);
     const dWall = distXZ(playerPos.x, playerPos.z, this.wallAnchorPos.x, this.wallAnchorPos.z);
 
@@ -729,33 +1079,50 @@ export class JailbreakController {
 
     if (!this.doorUnlocked && dKeys < KEYS_INTERACT_RANGE && dKeys < bestDist) {
       bestDist = dKeys;
-      prompt = "🔑 [E / SPACE] Snatch Guard's Keys & Unlock Cell Door!";
+      prompt = this.isJailed
+        ? "🔑 [E / SPACE] Snatch Guard's Keys & Unlock Cell Door!"
+        : "🔑 [E / SPACE / PUNCH] Grab Guard's Keys & Unlock Cell Door";
     }
     if (!this.ventPopped && dVent < VENT_INTERACT_RANGE && dVent < bestDist) {
       bestDist = dVent;
-      prompt = '🔩 [E / SPACE / PUNCH] Pop Loose Air Vent & Crawl Out!';
+      prompt = this.isJailed
+        ? '🔩 [E / SPACE / PUNCH] Pop Loose Air Vent & Crawl Out!'
+        : '🔩 [E / SPACE / PUNCH] Pop Loose Air Vent';
     }
     if (!this.wallShattered && dWall < WALL_PROMPT_RANGE && dWall < bestDist) {
       bestDist = dWall;
       const hitsLabel = this.wallHitsLeft === 1 ? '1 hit left' : `${this.wallHitsLeft} hits left`;
       prompt = `🧱 [PUNCH F / X] Smash Cracked Wall (${hitsLabel})!`;
     }
+    const inRoofXZ =
+      playerPos.x >= this.bounds.minX - 0.65 &&
+      playerPos.x <= this.bounds.maxX + 0.65 &&
+      playerPos.z >= this.bounds.minZ - 0.65 &&
+      playerPos.z <= this.bounds.maxZ + 0.65;
+    if (!prompt && !this.roofDestroyed && inRoofXZ && playerPos.y > 1.7) {
+      const roofLabel = this.roofHp === 1 ? '1 hit left' : `${this.roofHp} hits left`;
+      prompt = `🏗️ [PUNCH F / X] Smash Jail Roof (${roofLabel})!`;
+    }
 
     return prompt;
   }
 
   private triggerKeysEscape(): void {
+    const wasJailed = this.isJailed;
     this.doorUnlocked = true;
     this.keyringGroup.visible = false;
     this.removeWallBody('north');
     this.isJailed = false;
-    this.callbacks.onEscapedJail?.('keys');
+    if (wasJailed) {
+      this.callbacks.onEscapedJail?.('keys');
+    }
   }
 
   private triggerVentEscape(
     playerPos: THREE.Vector3,
     teleportPlayer?: (pos: THREE.Vector3) => void
   ): void {
+    const wasJailed = this.isJailed;
     this.ventPopped = true;
     this.ventAnimating = true;
     this.ventAnimAge = 0;
@@ -763,22 +1130,21 @@ export class JailbreakController {
     this.ventRotVel.set(5.5, 2.8, 3.6);
     this.removeWallBody('south');
 
-    const exitY = Math.max(0.84, playerPos.y, this.layout.policeStation.cellSpawnPos.y);
-    const exitPos = new THREE.Vector3(this.centerX, exitY, this.bounds.maxZ + 1.8);
-    teleportPlayer?.(exitPos);
-
-    this.isJailed = false;
-    this.callbacks.onEscapedJail?.('vent');
+    if (wasJailed) {
+      const exitY = Math.max(0.84, playerPos.y, this.layout.policeStation.cellSpawnPos.y);
+      const exitPos = new THREE.Vector3(this.centerX, exitY, this.bounds.maxZ + 1.8);
+      teleportPlayer?.(exitPos);
+      this.isJailed = false;
+      this.callbacks.onEscapedJail?.('vent');
+    }
   }
 
   public tryInteract(
     playerPos: THREE.Vector3,
     teleportPlayer?: (pos: THREE.Vector3) => void
   ): boolean {
-    if (!this.isJailed) return false;
-
     const dKeys = !this.doorUnlocked
-      ? distXZ(playerPos.x, playerPos.z, this.keysAnchorPos.x, this.keysAnchorPos.z)
+      ? this.distToKeys(playerPos.x, playerPos.z)
       : Infinity;
     const dVent = !this.ventPopped
       ? distXZ(playerPos.x, playerPos.z, this.ventAnchorPos.x, this.ventAnchorPos.z)
@@ -802,61 +1168,150 @@ export class JailbreakController {
     punchPos: THREE.Vector3,
     teleportPlayer?: (pos: THREE.Vector3) => void
   ): boolean {
-    if (!this.isJailed) return false;
+    const inRoofXZ =
+      punchPos.x >= this.bounds.minX - 0.65 &&
+      punchPos.x <= this.bounds.maxX + 0.65 &&
+      punchPos.z >= this.bounds.minZ - 0.65 &&
+      punchPos.z <= this.bounds.maxZ + 0.65;
+    const nearRoofY =
+      punchPos.y >= ROOF_Y - 1.95 && punchPos.y <= ROOF_Y + 1.65;
 
-    const dWall = !this.wallShattered
-      ? distXZ(punchPos.x, punchPos.z, this.wallAnchorPos.x, this.wallAnchorPos.z)
-      : Infinity;
-    const dVent = !this.ventPopped
-      ? distXZ(punchPos.x, punchPos.z, this.ventAnchorPos.x, this.ventAnchorPos.z)
-      : Infinity;
-
-    if (dWall < WALL_PUNCH_RANGE && dWall <= dVent) {
-      this.wallHitsLeft = Math.max(0, this.wallHitsLeft - 1);
-      this.wallShakeTimer = 0.28;
-
-      const hitPos = this.wallAnchorPos.clone();
-
-      if (this.wallHitsLeft > 0) {
-        // Knock out a few visual bricks & widen the glowing cracks
-        const damageStep = MAX_WALL_HITS - this.wallHitsLeft;
-        const hideCount = damageStep * 4;
-        for (let i = 0; i < Math.min(hideCount, this.brickMeshes.length); i++) {
-          const brickIdx = (i * 7 + 5) % this.brickMeshes.length;
-          this.brickMeshes[brickIdx].visible = false;
-        }
-        const crackScale = 1.0 + damageStep * 0.42;
-        for (let i = 0; i < this.crackMeshes.length; i++) {
-          this.crackMeshes[i].scale.set(1.0, crackScale, 1.0 + damageStep * 0.14);
-        }
-
-        this.spawnBrickBurst(hitPos, 8, 0.85);
-        this.callbacks.onWallHit?.(this.wallHitsLeft, hitPos);
-      } else {
-        // Shatter the entire brick panel cleanly!
-        this.wallShattered = true;
-        this.brickPanelGroup.visible = false;
-        this.spawnBrickBurst(hitPos, 24, 1.25);
-        this.callbacks.onWallHit?.(0, hitPos);
-
-        this.removeWallBody('west');
-        this.isJailed = false;
-        this.callbacks.onEscapedJail?.('wall');
-      }
-      return true;
+    // High airborne punch near the jail ceiling (or punching down from atop the roof) prioritizes smashing the roof!
+    if (!this.roofDestroyed && inRoofXZ && punchPos.y >= ROOF_Y - 1.65 && punchPos.y <= ROOF_Y + 1.65) {
+      return this.damageJailRoof(1);
     }
 
-    if (dVent < VENT_PUNCH_RANGE) {
-      this.triggerVentEscape(punchPos, teleportPlayer);
-      return true;
+    // Allow punching walls, air vent, or lock/keys from inside OR outside the cell at cell level
+    if (punchPos.y < ROOF_Y - 0.4) {
+      const dWall = !this.wallShattered
+        ? distXZ(punchPos.x, punchPos.z, this.wallAnchorPos.x, this.wallAnchorPos.z)
+        : Infinity;
+      const dVent = !this.ventPopped
+        ? distXZ(punchPos.x, punchPos.z, this.ventAnchorPos.x, this.ventAnchorPos.z)
+        : Infinity;
+      const dKeys = !this.doorUnlocked
+        ? this.distToKeys(punchPos.x, punchPos.z)
+        : Infinity;
+
+      if (dWall < WALL_PUNCH_RANGE && dWall <= dVent) {
+        this.wallHitsLeft = Math.max(0, this.wallHitsLeft - 1);
+        this.wallShakeTimer = 0.28;
+
+        const hitPos = this.wallAnchorPos.clone();
+
+        if (this.wallHitsLeft > 0) {
+          // Knock out a few visual bricks & widen the glowing cracks
+          const damageStep = MAX_WALL_HITS - this.wallHitsLeft;
+          const hideCount = damageStep * 4;
+          for (let i = 0; i < Math.min(hideCount, this.brickMeshes.length); i++) {
+            const brickIdx = (i * 7 + 5) % this.brickMeshes.length;
+            this.brickMeshes[brickIdx].visible = false;
+          }
+          const crackScale = 1.0 + damageStep * 0.42;
+          for (let i = 0; i < this.crackMeshes.length; i++) {
+            this.crackMeshes[i].scale.set(1.0, crackScale, 1.0 + damageStep * 0.14);
+          }
+
+          this.spawnBrickBurst(hitPos, 8, 0.85);
+          this.callbacks.onWallHit?.(this.wallHitsLeft, hitPos);
+        } else {
+          // Shatter the entire brick panel cleanly!
+          const wasJailed = this.isJailed;
+          this.wallShattered = true;
+          this.brickPanelGroup.visible = false;
+          this.spawnBrickBurst(hitPos, 24, 1.25);
+          this.callbacks.onWallHit?.(0, hitPos);
+
+          this.removeWallBody('west');
+          this.isJailed = false;
+          if (wasJailed) {
+            this.callbacks.onEscapedJail?.('wall');
+          }
+        }
+        return true;
+      }
+
+      if (dVent < VENT_PUNCH_RANGE) {
+        this.triggerVentEscape(punchPos, teleportPlayer);
+        return true;
+      }
+
+      if (!this.isJailed && dKeys < KEYS_INTERACT_RANGE) {
+        this.triggerKeysEscape();
+        return true;
+      }
+    }
+
+    if (!this.roofDestroyed && inRoofXZ && nearRoofY) {
+      return this.damageJailRoof(1);
     }
 
     return false;
   }
 
+  private updateRoofEffects(safeDt: number): void {
+    if (!this.roofDestroyed) {
+      const damageBoost = (MAX_ROOF_HP - this.roofHp) * 0.38;
+      if (damageBoost > 0) {
+        const pulse = 0.5 + 0.5 * Math.sin(this.elapsedTime * (4.2 + damageBoost * 3.5));
+        this.roofCrackMat.emissiveIntensity = 0.35 + damageBoost + pulse * 0.45;
+      }
+
+      if (this.roofShakeTimer > 0) {
+        this.roofShakeTimer = Math.max(0, this.roofShakeTimer - safeDt);
+        const amp = (this.roofShakeTimer / 0.28) * 0.1;
+        this.roofPanelGroup.position.set(
+          (Math.random() - 0.5) * amp,
+          (Math.random() - 0.5) * amp,
+          (Math.random() - 0.5) * amp
+        );
+      } else {
+        this.roofPanelGroup.position.set(0, 0, 0);
+      }
+    }
+  }
+
+  private updateBrickParticles(safeDt: number): void {
+    for (let i = 0; i < this.brickParticles.length; i++) {
+      const p = this.brickParticles[i];
+      if (!p.active) continue;
+      p.age += safeDt;
+      if (p.age >= p.maxAge) {
+        p.active = false;
+        p.mesh.visible = false;
+        continue;
+      }
+      p.vel.y -= 17.5 * safeDt;
+      p.mesh.position.addScaledVector(p.vel, safeDt);
+      p.mesh.rotation.x += p.rotVel.x * safeDt;
+      p.mesh.rotation.y += p.rotVel.y * safeDt;
+      p.mesh.rotation.z += p.rotVel.z * safeDt;
+
+      if (p.mesh.position.y < 0.09) {
+        p.mesh.position.y = 0.09;
+        p.vel.y = Math.abs(p.vel.y) * 0.34;
+        p.vel.x *= 0.68;
+        p.vel.z *= 0.68;
+        p.rotVel.multiplyScalar(0.65);
+      }
+
+      const lifeLeft = 1 - p.age / p.maxAge;
+      if (lifeLeft < 0.25) {
+        p.mesh.scale.setScalar(Math.max(0.01, lifeLeft * 4));
+      }
+    }
+  }
+
   public update(dt: number, playerPos: THREE.Vector3): void {
     const safeDt = Math.min(dt, 0.05);
     this.elapsedTime += safeDt;
+    this.updatedFromGameLoop = true;
+
+    if (this.pendingRoofDamage > 0 && !this.roofDestroyed) {
+      const dmg = this.pendingRoofDamage;
+      this.pendingRoofDamage = 0;
+      this.damageJailRoof(dmg);
+    }
 
     // 1. Animate dangling golden keyring bob & glow
     if (this.keyringGroup.visible) {
@@ -931,65 +1386,23 @@ export class JailbreakController {
       }
     }
 
-    // 5. Update brick debris particles
-    for (let i = 0; i < this.brickParticles.length; i++) {
-      const p = this.brickParticles[i];
-      if (!p.active) continue;
-      p.age += safeDt;
-      if (p.age >= p.maxAge) {
-        p.active = false;
-        p.mesh.visible = false;
-        continue;
-      }
-      p.vel.y -= 17.5 * safeDt;
-      p.mesh.position.addScaledVector(p.vel, safeDt);
-      p.mesh.rotation.x += p.rotVel.x * safeDt;
-      p.mesh.rotation.y += p.rotVel.y * safeDt;
-      p.mesh.rotation.z += p.rotVel.z * safeDt;
+    // 5. Update destructible roof shake/cracks & brick debris particles
+    this.updateRoofEffects(safeDt);
+    this.updateBrickParticles(safeDt);
 
-      if (p.mesh.position.y < 0.09) {
-        p.mesh.position.y = 0.09;
-        p.vel.y = Math.abs(p.vel.y) * 0.34;
-        p.vel.x *= 0.68;
-        p.vel.z *= 0.68;
-        p.rotVel.multiplyScalar(0.65);
-      }
-
-      const lifeLeft = 1 - p.age / p.maxAge;
-      if (lifeLeft < 0.25) {
-        p.mesh.scale.setScalar(Math.max(0.01, lifeLeft * 4));
-      }
-    }
-
-    // 6. Detect if the player exited cellBounds by any means
+    // 6. Detect if the player exited cellBounds by any means (including out the shattered roof!)
+    // Intact walls remain solid physical bodies in the world even after escaping.
     const margin = 0.75;
     const isOutsideBounds =
       playerPos.x < this.bounds.minX - margin ||
       playerPos.x > this.bounds.maxX + margin ||
       playerPos.z < this.bounds.minZ - margin ||
       playerPos.z > this.bounds.maxZ + margin;
+    const escapedOutRoof = this.roofDestroyed && playerPos.y > ROOF_Y + 0.15;
 
-    if (this.isJailed && isOutsideBounds) {
+    if (this.isJailed && (isOutsideBounds || escapedOutRoof)) {
       this.isJailed = false;
-      this.removeAllWallBodies();
-      this.callbacks.onEscapedJail?.('keys');
-    } else if (!this.isJailed) {
-      // Once escaped and well clear of the cell, ensure no temporary static cell walls linger
-      const clearMargin = 2.0;
-      const wellClear =
-        playerPos.x < this.bounds.minX - clearMargin ||
-        playerPos.x > this.bounds.maxX + clearMargin ||
-        playerPos.z < this.bounds.minZ - clearMargin ||
-        playerPos.z > this.bounds.maxZ + clearMargin;
-      if (
-        wellClear &&
-        (this.northWallActive ||
-          this.southWallActive ||
-          this.westWallActive ||
-          this.eastWallActive)
-      ) {
-        this.removeAllWallBodies();
-      }
+      this.callbacks.onEscapedJail?.(escapedOutRoof || this.roofDestroyed ? 'wall' : 'keys');
     }
   }
 }

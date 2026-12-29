@@ -1987,6 +1987,12 @@ export class SuburbanSpecialsManager {
     for (let i = 0; i < this.ibises.length; i++) {
       const ibis = this.ibises[i];
       const { entity, rig } = ibis;
+      if (ibis.state === 'hoppered' && !entity.isInHopper) {
+        ibis.state = 'tumbled';
+        ibis.tumbleTimer = 0;
+        entity.body.angularFactor.set(1, 1, 1);
+        entity.body.wakeUp();
+      }
       if (ibis.state === 'hoppered' || entity.isInHopper) continue;
 
       const body = entity.body;
@@ -2637,6 +2643,12 @@ export class SuburbanSpecialsManager {
     for (let i = 0; i < this.ducks.length; i++) {
       const duck = this.ducks[i];
       const { entity, rig } = duck;
+      if (duck.state === 'hoppered' && !entity.isInHopper) {
+        duck.state = 'tumbled';
+        duck.tumbleTimer = 0;
+        entity.body.angularFactor.set(1, 1, 1);
+        entity.body.wakeUp();
+      }
       if (duck.state === 'hoppered' || entity.isInHopper) continue;
 
       const body = entity.body;
@@ -3174,6 +3186,11 @@ export class SuburbanSpecialsManager {
     for (let i = 0; i < this.sunbathers.length; i++) {
       const sb = this.sunbathers[i];
       const { entity, rig } = sb;
+      if (sb.state === 'hoppered' && !entity.isInHopper) {
+        sb.state = 'tumbled';
+        entity.body.angularFactor.set(1, 1, 1);
+        entity.body.wakeUp();
+      }
       if (sb.state === 'hoppered' || entity.isInHopper) continue;
 
       sb.animTime += dt;

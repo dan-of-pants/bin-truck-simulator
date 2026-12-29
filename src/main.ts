@@ -2,6 +2,7 @@ import './style.css';
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import {
+  type DepotModalData,
   type GameHudState,
   type GrabbableEntity,
   type NeighborhoodId,
@@ -29,8 +30,9 @@ import {
   getPlayerMaxHp,
   hasExistingSave,
   loadProgress,
-  resetSavedProgress,
+  loadUserSettings,
   saveProgress,
+  saveUserSettings,
 } from './game/progression';
 import { createSuburb } from './world/suburb';
 import { PropsManager } from './world/props';
@@ -42,6 +44,7 @@ import { SideJobsManager } from './world/jobs';
 import { CyclistsManager } from './world/cyclists';
 import { JailbreakController, RadioSkyDropController } from './world/jail';
 import { BlackHoleManager } from './world/blackhole';
+import { GoreEffectsManager } from './world/gore';
 import { AtmosphereController } from './world/atmosphere';
 import { ProceduralAudioSynth } from './audio/synth';
 import { HudOverlay } from './ui/hud';
@@ -60,6 +63,9 @@ interface ExhaustPuff {
 const COMBO_WINDOW_SEC = 5.5;
 const SERVO_MEAL_COST = 15;
 const SERVO_MEAL_HEAL = 60;
+const WITNESS_BRIBE_COST = 25;
+const LATE_CURFEW_FEE = 120;
+const TOTALLED_TRUCK_FEE = 180;
 
 const INTERIOR_OCCUPANT_QUOTES = [
   'HEY! I WAS WATCHING THE FOOTY!',
@@ -87,6 +93,7 @@ function bootstrap(): void {
   }
 
   let saveData = loadProgress();
+  let userSettings = loadUserSettings();
   const startedInJail = saveData.startInJailNextShift;
   if (startedInJail) {
     saveData.startInJailNextShift = false;
@@ -187,13 +194,16 @@ function bootstrap(): void {
   let popupCounter = 0;
   let dropOffCooldown = 0;
   let servoBuyCooldown = 0;
+  let truckDamageToastCooldown = 0;
   let isPaused = false;
   let announcedNightClosed = false;
+  let shiftEndedByCurfewOrWreck = false;
   let pollutionToastCooldown = 0;
   let blackHoleAbsorbToastCooldown = 0;
   let underwaterTintActive = false;
   const underwaterBgColor = new THREE.Color(0x0c4a6e);
   let tipDumpModal: TipDumpModalData | null = null;
+  let depotModal: DepotModalData | null = null;
   let upgradeShopModal: UpgradeShopModalData | null = null;
   const activePopups: WorldPopupSource[] = [];
 
@@ -244,24 +254,58 @@ function bootstrap(): void {
     };
   }
 
+  function buildDepotModalData(): DepotModalData {
+    const payCalc = computeShiftPayout(binsEmptied, totalTownBins);
+    return {
+      bankCash: saveData.bankCash,
+      upgrades: { ...saveData.upgrades },
+      truckHp: truckController.getTruckHp(),
+      truckMaxHp: truckController.getTruckMaxHp(),
+      repairCost: truckController.getRepairCost(),
+      binsCollected: binsEmptied,
+      totalTownBins,
+      allBinsCollected: binsEmptied >= totalTownBins,
+      projectedShiftPay: payCalc.payout,
+      earlyPenaltyApplies: payCalc.earlyPenaltyApplies,
+      tipClosedForNight: atmosphere.isTipClosedForNight(),
+    };
+  }
+
+  function refreshDepotModal(): void {
+    if (!depotModal) return;
+    depotModal = buildDepotModalData();
+  }
+
   function applyAllUpgrades(): void {
     armSystem.applyUpgrades(saveData.upgrades);
+    armSystem.setShowRangeCircles(userSettings.showArmRangeCircles);
     truckController.applyTurboUpgrade(saveData.upgrades.turboTier);
+    truckController.applyArmorUpgrade(saveData.upgrades.truckArmorTier);
     truckController.setAmphibiousMode(saveData.upgrades.amphibiousUnlocked >= 1);
     mechController.setJetpackUnlocked(saveData.upgrades.mechJetpackUnlocked >= 1);
     onFootPlayer.setMaxHp(getPlayerMaxHp(saveData.upgrades.vestTier));
+    onFootPlayer.applyStaminaUpgrade(saveData.upgrades.staminaTier);
+    onFootPlayer.applyCombatUpgrade(saveData.upgrades.combatTier);
   }
 
-  function openEndOfShiftGarage(wasArrested: boolean): void {
+  function openEndOfShiftGarage(
+    wasArrested: boolean,
+    penaltyFee = 0,
+    penaltyReason: string | null = null
+  ): void {
     tipDumpModal = null;
+    depotModal = null;
+    isPaused = false;
     const { payout } = computeShiftPayout(binsEmptied, totalTownBins);
-    const finalPayout = wasArrested ? Math.round(payout * 0.5) : payout;
-    saveData.bankCash += finalPayout;
+    const grossPayout = wasArrested ? Math.round(payout * 0.5) : payout;
+    const appliedPenalty = Math.max(0, Math.round(penaltyFee));
+    saveData.bankCash = Math.max(0, saveData.bankCash + grossPayout - appliedPenalty);
     saveData.totalBinsAllTime += binsEmptied;
 
     let newlyUnlocked: NeighborhoodId | null = null;
     if (
       !wasArrested &&
+      appliedPenalty === 0 &&
       binsEmptied >= totalTownBins &&
       !saveData.unlockedNeighborhoods.includes('bayside')
     ) {
@@ -274,14 +318,14 @@ function bootstrap(): void {
     }
 
     saveProgress(saveData);
-    if (finalPayout > 0 && !wasArrested) {
+    if (grossPayout > appliedPenalty && !wasArrested) {
       audio.playCashRegister();
     }
 
     upgradeShopModal = {
       bankCash: saveData.bankCash,
       shiftNumber: saveData.shiftNumber,
-      lastShiftEarnings: finalPayout,
+      lastShiftEarnings: grossPayout,
       lastShiftBins: binsEmptied,
       lastShiftTotalBins: totalTownBins,
       upgrades: { ...saveData.upgrades },
@@ -289,6 +333,8 @@ function bootstrap(): void {
       selectedNeighborhood: saveData.selectedNeighborhood,
       newlyUnlockedNeighborhood: newlyUnlocked,
       wasArrested,
+      penaltyFee: appliedPenalty,
+      penaltyReason,
       savedFlash: false,
     };
   }
@@ -310,9 +356,59 @@ function bootstrap(): void {
       postFx.setEnabled(!postFx.isEnabled());
       hud.showToast(`Bloom: ${postFx.isEnabled() ? 'ON' : 'OFF'}`, 'info');
     },
+    onToggleArmRangeCircles: () => {
+      userSettings = {
+        ...userSettings,
+        showArmRangeCircles: !userSettings.showArmRangeCircles,
+      };
+      saveUserSettings(userSettings);
+      armSystem.setShowRangeCircles(userSettings.showArmRangeCircles);
+      titleMenu.setShowArmRangeCircles(userSettings.showArmRangeCircles);
+      hud.showToast(
+        `Arm Range Circles: ${userSettings.showArmRangeCircles ? 'ON' : 'OFF'}`,
+        'info'
+      );
+    },
+    onToggleBloodAndGore: () => {
+      userSettings = {
+        ...userSettings,
+        bloodAndGore: !userSettings.bloodAndGore,
+      };
+      saveUserSettings(userSettings);
+      goreFx.setEnabled(userSettings.bloodAndGore);
+      hopperContents.setGoreEnabled(userSettings.bloodAndGore);
+      titleMenu.setBloodAndGore(userSettings.bloodAndGore);
+      hud.showToast(
+        `Blood & Gore: ${userSettings.bloodAndGore ? 'ON 🩸' : 'OFF'}`,
+        'info'
+      );
+    },
     onTogglePause: () => {
-      if (tipDumpModal || upgradeShopModal) return;
+      if (tipDumpModal || depotModal || upgradeShopModal) return;
       isPaused = !isPaused;
+    },
+    onDepotRepair: () => {
+      const cost = truckController.getRepairCost();
+      if (cost <= 0) {
+        hud.showToast('✓ Bin Truck is already at 100% durability!', 'info');
+        return;
+      }
+      if (saveData.bankCash < cost) {
+        hud.showToast(`Need $${cost} to repair the Bin Truck!`, 'info');
+        return;
+      }
+      saveData.bankCash -= cost;
+      truckController.repairToFull();
+      saveProgress(saveData);
+      audio.playRepairWrench();
+      hud.showToast(`🔧 Bin Truck repaired to 100% (-$${cost})!`, 'cash');
+      refreshDepotModal();
+    },
+    onDepotClose: () => {
+      depotModal = null;
+    },
+    onDepotEndShift: () => {
+      openEndOfShiftGarage(false);
     },
     onReturnToMainMenu: () => {
       saveProgress(saveData);
@@ -344,20 +440,15 @@ function bootstrap(): void {
       saveData.upgrades[upgradeId] = curLvl + 1;
       applyAllUpgrades();
       saveProgress(saveData);
-      audio.playCashRegister();
+      audio.playRepairWrench();
       hud.showToast(`UPGRADED: ${def.name} → ${def.levelLabels[curLvl]}!`, 'cash');
+      refreshDepotModal();
       refreshShopModal();
     },
     onSelectNeighborhood: (id: NeighborhoodId) => {
       if (!saveData.unlockedNeighborhoods.includes(id)) return;
       saveData.selectedNeighborhood = id;
       saveProgress(saveData);
-      refreshShopModal();
-    },
-    onResetSave: () => {
-      saveData = resetSavedProgress();
-      applyAllUpgrades();
-      hud.showToast('Save data reset to Shift #1.', 'info');
       refreshShopModal();
     },
     onStartNextShift: () => {
@@ -442,6 +533,10 @@ function bootstrap(): void {
     menace = Math.min(100, Math.max(0, menace + delta));
   }
 
+  // --- Gore VFX Manager (Strictly OFF by default; toggled in Settings / Pause Menu) ---
+  const goreFx = new GoreEffectsManager(scene);
+  goreFx.setEnabled(userSettings.bloodAndGore);
+
   // --- Jailbreak & Radio Truck Sky-Drop Controllers ---
   const jailbreak = new JailbreakController(scene, world, layout, {
     onEscapedJail: (method) => {
@@ -497,6 +592,34 @@ function bootstrap(): void {
         spawnWorldPopup(`BIG AIR ${airSeconds.toFixed(1)}s!${c >= 2 ? ` ×${c}` : ''}`, pos, 'cyan');
         hud.showToast(`BIG AIR! ${airSeconds.toFixed(1)}s Airtime!`, 'info');
       },
+      onTruckDamaged: (damage, hp, maxHp) => {
+        audio.playCrash('metal', Math.min(1, 0.35 + damage / 18));
+        if (hp / maxHp < 0.45 && truckDamageToastCooldown <= 0) {
+          truckDamageToastCooldown = 5.5;
+          hud.showToast(
+            `⚠ TRUCK DAMAGED (${Math.round(hp)}/${maxHp} HP) — Visit the Council Depot for repairs!`,
+            'menace'
+          );
+        }
+      },
+      onTruckTotalled: () => {
+        if (shiftEndedByCurfewOrWreck) return;
+        shiftEndedByCurfewOrWreck = true;
+        audio.playExplosion();
+        truckController.triggerCameraShake(1.1, 0.65);
+        hud.showToast(
+          `💥 BIN TRUCK TOTALLED! -$${TOTALLED_TRUCK_FEE} Council Tow & Recovery Fee!`,
+          'menace'
+        );
+        openEndOfShiftGarage(
+          false,
+          TOTALLED_TRUCK_FEE,
+          'Bin Truck Totalled — Tow & Wreck Recovery Fee'
+        );
+      },
+      onBloodyTireMark: (pos, yaw, opacity) => {
+        goreFx.spawnBloodTireTrack(pos, yaw, 0.36, 0.96, opacity);
+      },
     }
   );
 
@@ -548,13 +671,38 @@ function bootstrap(): void {
         );
       }
     },
-    onPunch: (hitPos) => {
+    onPunch: (hitPos, forwardDir, damage, knockback) => {
       audio.playGrabClank();
       jailbreak.handlePlayerPunch(hitPos, (p) => onFootPlayer.teleportTo(p));
+      const punchRes = localsManager.applyPlayerPunch(hitPos, forwardDir, damage, knockback);
+      if (punchRes.hitCount > 0) {
+        audio.playPunchHit();
+        truckController.triggerCameraShake(0.24, 0.16);
+        if (goreFx.isEnabled()) {
+          goreFx.spawnBloodBurst(hitPos, punchRes.koCount > 0 ? 18 : 9, 4.8);
+          if (punchRes.koCount > 0) {
+            goreFx.spawnRoadBloodSplat(hitPos, 0.95);
+            audio.playGoreSquish(0.7);
+          }
+        }
+        spawnWorldPopup(
+          punchRes.koCount > 0 ? 'K.O.!! 💫' : `WHACK! -${damage}`,
+          hitPos,
+          punchRes.koCount > 0 ? 'cyan' : 'gold'
+        );
+        if (punchRes.policeHitCount > 0) {
+          trafficManager.applyPlayerShoveBreakaway(punchRes.policeHitCount);
+          adjustMenace(4);
+        }
+      }
     },
   });
 
-  const borrowedVehicle = new BorrowedVehicleController(scene);
+  const borrowedVehicle = new BorrowedVehicleController(scene, {
+    onBloodyTireMark: (pos, yaw) => {
+      goreFx.spawnBloodTireTrack(pos, yaw, 0.28, 0.88, 0.85);
+    },
+  });
 
   // --- World Managers ---
   const stolenPropIds = new Set<string>();
@@ -592,6 +740,7 @@ function bootstrap(): void {
       audio.playProjectileHit();
       truckController.triggerHopperBounce(damageBounce);
       truckController.triggerCameraShake(0.24, 0.22);
+      truckController.takeDamage(3, 'Thrown Rock');
       spawnWorldPopup('BONK!', pos, 'red');
       if (projectileToastCooldown <= 0) {
         projectileToastCooldown = 3.0;
@@ -601,6 +750,46 @@ function bootstrap(): void {
     onAttackPlayer: (damage, attackerLabel) => {
       if (onFootPlayer.isActive()) {
         onFootPlayer.takeDamage(damage, attackerLabel);
+      }
+    },
+    onCouncilReportStarted: (witnessLabel) => {
+      audio.playPhoneRing();
+      hud.showToast(
+        `📞 ${witnessLabel.toUpperCase()} IS CALLING THE COUNCIL! Stop them or Bribe ($${WITNESS_BRIBE_COST})!`,
+        'menace'
+      );
+    },
+    onCouncilReportCompleted: (fineAmount, witnessLabel, pos) => {
+      const deducted = Math.min(saveData.bankCash, fineAmount);
+      saveData.bankCash = Math.max(0, saveData.bankCash - fineAmount);
+      saveProgress(saveData);
+      audio.playCompactorMaxed();
+      spawnWorldPopup(`COUNCIL FINE -$${fineAmount}!`, pos, 'red');
+      hud.showToast(
+        `📞 ${witnessLabel} reported your illegal dump! COUNCIL FINE: -$${deducted > 0 ? deducted : fineAmount}!`,
+        'menace'
+      );
+    },
+    onCouncilReportCancelled: (reason, witnessLabel) => {
+      hud.showToast(
+        `✓ Silenced ${witnessLabel} (${reason}) — Council call cancelled!`,
+        'cash'
+      );
+    },
+    onOfficerKnockedOut: (entityId, pos) => {
+      trafficManager.notifyOfficerIncapacitated(entityId);
+      spawnWorldPopup('OFFICER K.O.! 💫', pos, 'cyan');
+      hud.showToast('🥊 POLICE OFFICER KNOCKED OUT!', 'menace');
+    },
+    onLocalRunOver: (pos, _entity, byTruck, impactSpeed) => {
+      if (!goreFx.isEnabled()) return;
+      goreFx.spawnBloodBurst(pos, Math.min(28, 10 + Math.round(impactSpeed * 1.4)), 5.8);
+      goreFx.spawnRoadBloodSplat(pos, 1.15);
+      audio.playGoreSquish(0.85);
+      if (byTruck) {
+        truckController.triggerBloodyTires(4.8);
+      } else if (borrowedVehicle.isActive()) {
+        borrowedVehicle.triggerBloodyTires(4.8);
       }
     },
   });
@@ -633,7 +822,18 @@ function bootstrap(): void {
       bumpChaosCombo();
       adjustMenace(5);
       audio.playBinClatter(0.8);
-      spawnWorldPopup('PELOTON SCATTER!', new THREE.Vector3(entity.body.position.x, entity.body.position.y, entity.body.position.z), 'red');
+      const cPos = new THREE.Vector3(entity.body.position.x, entity.body.position.y, entity.body.position.z);
+      if (goreFx.isEnabled()) {
+        goreFx.spawnBloodBurst(cPos, 16, 5.5);
+        goreFx.spawnRoadBloodSplat(cPos, 1.05);
+        audio.playGoreSquish(0.8);
+        if (borrowedVehicle.isActive()) {
+          borrowedVehicle.triggerBloodyTires(4.5);
+        } else {
+          truckController.triggerBloodyTires(4.5);
+        }
+      }
+      spawnWorldPopup('PELOTON SCATTER!', cPos, 'red');
     },
     onCyclistHoppered: (entity) => {
       bumpChaosCombo();
@@ -726,6 +926,10 @@ function bootstrap(): void {
       audio.playExplosion();
       truckController.triggerCameraShake(0.75, 0.45);
       truckController.triggerHopperBounce(1.3);
+      const bp = truckController.getBody().position;
+      if (Math.hypot(bp.x - pos.x, bp.z - pos.z) < 9.5) {
+        truckController.takeDamage(14, 'Explosion');
+      }
       spawnWorldPopup('KABOOM!', pos, 'red');
       hud.showToast('BBQ KABOOM! +10 MENACE', 'menace');
     },
@@ -807,6 +1011,9 @@ function bootstrap(): void {
         if (!causedByPlayer) return;
         truckController.triggerHopperBounce(collapsed ? 1.45 : 0.8);
         truckController.triggerCameraShake(collapsed ? 0.85 : 0.42, collapsed ? 0.5 : 0.28);
+        if (collapsed && !onFootPlayer.isActive() && !mechController.isActive() && !borrowedVehicle.isActive()) {
+          truckController.takeDamage(8, 'Falling Rubble');
+        }
         const p = truckController.getBody().position;
         localsManager.notifyDisturbance(houseIndex, 'lawn_driven', new THREE.Vector3(p.x, p.y, p.z));
       },
@@ -843,12 +1050,18 @@ function bootstrap(): void {
         if (!causedByPlayer) return;
         truckController.triggerHopperBounce(0.45 + intensity * 0.55);
         truckController.triggerCameraShake(0.25 + intensity * 0.45, 0.3);
+        if (!onFootPlayer.isActive() && !mechController.isActive() && !borrowedVehicle.isActive() && intensity > 0.52) {
+          truckController.takeDamage(
+            Math.round(intensity * (isPolice ? 9 : 6)),
+            isPolice ? 'Police Ram' : 'Vehicle Crash'
+          );
+        }
         bumpChaosCombo();
         adjustMenace(isPolice ? 8 : 4);
         spawnWorldPopup(isPolice ? 'COP RAM!' : 'FENDER BENDER!', pos, isPolice ? 'red' : 'gold');
       },
-      onCarHorn: () => {
-        audio.playCarHorn();
+      onCarHorn: (style) => {
+        audio.playCarHorn(style);
       },
       onDriverEject: (pos, driverLabel, quote, truckPos) => {
         const driver = localsManager.spawnAngryLocal(pos, {
@@ -895,6 +1108,13 @@ function bootstrap(): void {
         } else {
           hud.showToast('🚨 POLICE CRUISERS DISABLED! PURSUIT ENDED!', 'cash');
         }
+      },
+      onPoliceForceExhausted: () => {
+        audio.playCashRegister();
+        hud.showToast(
+          '🏆 LOCAL POLICE FORCE EXHAUSTED! No more police left in this neighbourhood!',
+          'cash'
+        );
       },
       onDriverPulledFromTruck: (doorPos) => {
         if (!onFootPlayer.isActive() && !mechController.isActive()) {
@@ -983,7 +1203,19 @@ function bootstrap(): void {
       spawnWorldPopup('DROWNED!', new THREE.Vector3(p.x, p.y + 1.5, p.z), 'red');
       hud.showToast(`💀 ${entity.label.toUpperCase()} DROWNED IN THE HOPPER! (+15 Menace)`, 'menace');
     },
+    onGoreCompactGush: (hopperWorldPos, peopleCount, incapacitatedCount) => {
+      if (!goreFx.isEnabled()) return;
+      const bq = truckController.getBody().quaternion;
+      goreFx.spawnHopperBloodGush(
+        hopperWorldPos,
+        new THREE.Quaternion(bq.x, bq.y, bq.z, bq.w),
+        peopleCount,
+        incapacitatedCount
+      );
+      audio.playGoreSquish(Math.min(2.0, 0.75 + peopleCount * 0.45));
+    },
   });
+  hopperContents.setGoreEnabled(userSettings.bloodAndGore);
 
   // --- Miniature Black Hole Manager (Lv 3 Compactor Singularity) ---
   const blackHole = new BlackHoleManager(scene, world, truckRig, {
@@ -999,9 +1231,24 @@ function bootstrap(): void {
       if (entity.kind === 'police_officer') {
         trafficManager.notifyOfficerBinned(entity.id);
       }
+      const bhPos = blackHole.getClosestPosition(truckController.getBody().position as unknown as THREE.Vector3);
+      if (
+        goreFx.isEnabled() &&
+        bhPos &&
+        (entity.kind === 'local' ||
+          entity.kind === 'police_officer' ||
+          entity.kind === 'school_child' ||
+          entity.kind === 'patient' ||
+          entity.kind === 'swimmer' ||
+          entity.kind === 'taxi_passenger' ||
+          entity.kind === 'sunbather' ||
+          entity.kind === 'cyclist')
+      ) {
+        goreFx.spawnBloodBurst(new THREE.Vector3(bhPos.x, 2.2, bhPos.z), 20, 6.5);
+        audio.playGoreSquish(0.95);
+      }
       if (blackHoleAbsorbToastCooldown <= 0) {
         blackHoleAbsorbToastCooldown = 2.6;
-        const bhPos = blackHole.getClosestPosition(truckController.getBody().position as unknown as THREE.Vector3);
         if (bhPos) {
           spawnWorldPopup(`ABSORBED ${entity.label.toUpperCase()}!`, new THREE.Vector3(bhPos.x, 2.2, bhPos.z), 'red');
         }
@@ -1095,7 +1342,7 @@ function bootstrap(): void {
         const p = truckController.getBody().position;
         spawnWorldPopup('🕳️ SINGULARITY!!', new THREE.Vector3(p.x, p.y + 2.4, p.z), 'red');
         hud.showToast(
-          '🕳️ MINIATURE BLACK HOLE IN HOPPER! PRESS [Q] / [X] IMMEDIATELY TO EJECT!',
+          '🕳️ MINIATURE BLACK HOLE IN HOPPER! PRESS [Shift+Q] / [LB+X] TO EJECT!',
           'menace'
         );
       },
@@ -1134,8 +1381,11 @@ function bootstrap(): void {
     saveData,
     hasSaveOnLaunch,
     {
+      initialShowArmRangeCircles: userSettings.showArmRangeCircles,
+      initialBloodAndGore: userSettings.bloodAndGore,
       onStartGame: (chosenNeighborhood) => {
         unlockAudio();
+        audio.setMenuMusic(false);
         if (chosenNeighborhood !== saveData.selectedNeighborhood) {
           saveData.selectedNeighborhood = chosenNeighborhood;
           saveProgress(saveData);
@@ -1164,17 +1414,38 @@ function bootstrap(): void {
       onToggleBloom: () => {
         postFx.setEnabled(!postFx.isEnabled());
       },
+      onToggleArmRangeCircles: () => {
+        userSettings = {
+          ...userSettings,
+          showArmRangeCircles: !userSettings.showArmRangeCircles,
+        };
+        saveUserSettings(userSettings);
+        armSystem.setShowRangeCircles(userSettings.showArmRangeCircles);
+        return userSettings.showArmRangeCircles;
+      },
+      onToggleBloodAndGore: () => {
+        userSettings = {
+          ...userSettings,
+          bloodAndGore: !userSettings.bloodAndGore,
+        };
+        saveUserSettings(userSettings);
+        goreFx.setEnabled(userSettings.bloodAndGore);
+        hopperContents.setGoreEnabled(userSettings.bloodAndGore);
+        return userSettings.bloodAndGore;
+      },
     }
   );
 
   if (showTitleOnLaunch) {
     hudEl.style.display = 'none';
     menuBackdrop.setActive(true);
+    audio.setMenuMusic(true);
     truckController.updateIdle(0.016);
     menuBackdrop.update(0.016, camera);
   } else {
     titleMenu.hide();
     menuBackdrop.setActive(false);
+    audio.setMenuMusic(false);
     hudEl.style.display = '';
     activateJailIfNeeded();
   }
@@ -1293,6 +1564,7 @@ function bootstrap(): void {
     projectileToastCooldown = Math.max(0, projectileToastCooldown - dt);
     dropOffCooldown = Math.max(0, dropOffCooldown - dt);
     servoBuyCooldown = Math.max(0, servoBuyCooldown - dt);
+    truckDamageToastCooldown = Math.max(0, truckDamageToastCooldown - dt);
     pollutionToastCooldown = Math.max(0, pollutionToastCooldown - dt);
     blackHoleAbsorbToastCooldown = Math.max(0, blackHoleAbsorbToastCooldown - dt);
 
@@ -1360,11 +1632,11 @@ function bootstrap(): void {
       unlockAudio();
     }
 
-    if (!tipDumpModal && !upgradeShopModal && input.pausePressed) {
+    if (!tipDumpModal && !depotModal && !upgradeShopModal && input.pausePressed) {
       isPaused = !isPaused;
     }
 
-    const modalOpen = isPaused || tipDumpModal !== null || upgradeShopModal !== null;
+    const modalOpen = isPaused || tipDumpModal !== null || depotModal !== null || upgradeShopModal !== null;
     atmosphere.setClockPaused(modalOpen);
 
     // Full Gamepad / Arrow Modal Navigation (Bug 2 Fix!)
@@ -1394,11 +1666,35 @@ function bootstrap(): void {
     if (tipClosedForNight && !announcedNightClosed) {
       announcedNightClosed = true;
       hud.showToast(
-        '🌙 NIGHTFALL! Tip Gate Closing — Return to Tip for final drop-off & End Shift!',
+        '🌙 8:00 PM! Tip Closing — Return your truck to the Council Depot before 9:00 PM!',
         'menace'
       );
     } else if (!tipClosedForNight) {
       announcedNightClosed = false;
+    }
+
+    // Hard 9:00 PM Curfew Deadline!
+    if (!modalOpen && !shiftEndedByCurfewOrWreck && atmosphere.isShiftTimeExpired()) {
+      shiftEndedByCurfewOrWreck = true;
+      const bp = truckController.getBody().position;
+      const atDepot =
+        Math.hypot(bp.x - layout.depotZone.center.x, bp.z - layout.depotZone.center.z) <=
+        layout.depotZone.radius + 3.0;
+      if (atDepot) {
+        hud.showToast('🕘 9:00 PM! Truck returned to Council Depot right on time!', 'cash');
+        openEndOfShiftGarage(false);
+      } else {
+        audio.playCompactorMaxed();
+        hud.showToast(
+          `🕘 9:00 PM SHIFT CURFEW EXPIRED! -$${LATE_CURFEW_FEE} Council Truck Retrieval Fee!`,
+          'menace'
+        );
+        openEndOfShiftGarage(
+          false,
+          LATE_CURFEW_FEE,
+          'Missed 9:00 PM Council Depot Curfew — Truck Retrieval Fee'
+        );
+      }
     }
 
     // Query ocean/pond water depth at truck position early for submersion exit lock & seabed driving
@@ -1517,7 +1813,7 @@ function bootstrap(): void {
           new THREE.Quaternion(bq.x, bq.y, bq.z, bq.w)
         );
         armSystem.clearHopperFill();
-        mechController.enterMech(truckController.getBody(), truckRig);
+        mechController.enterMech(truckController.getBody(), truckRig, layout);
         audio.playMechTransform(true);
         truckController.triggerCameraShake(0.5, 0.35);
         const spilledSomething = spilled.spilledRubbishCount > 0 || spilled.spilledPeopleCount > 0;
@@ -1558,6 +1854,10 @@ function bootstrap(): void {
     const bodyPos = truckController.getBody().position;
     const isDrivingBinTruck = !onFootPlayer.isActive() && !mechController.isActive() && !borrowedVehicle.isActive();
     const inTipZone = isDrivingBinTruck && layout.isInTipZone(bodyPos.x, bodyPos.z);
+    const inDepotZone =
+      isDrivingBinTruck &&
+      Math.hypot(bodyPos.x - layout.depotZone.center.x, bodyPos.z - layout.depotZone.center.z) <=
+        layout.depotZone.radius;
     const inSchoolZone =
       layout.hasSchool &&
       isDrivingBinTruck &&
@@ -1592,40 +1892,105 @@ function bootstrap(): void {
         ? borrowedVehicle.getWorldPosition().z
         : bodyPos.z;
     const inServoZone = layout.isInServoZone(activePlayerX, activePlayerZ);
+    const nearbyWitness =
+      onFootPlayer.isActive() && !modalOpen
+        ? localsManager.findNearestReportingWitness(onFootPlayer.getWorldPosition(), 4.2)
+        : null;
 
     let armInput = modalOpen
-      ? { ...input, armActionPressed: false, yeetPressed: false, compactPressed: false }
+      ? {
+          ...input,
+          armActionPressed: false,
+          yeetPressed: false,
+          compactPressed: false,
+          dumpHopperComboPressed: false,
+        }
       : input;
     let suppressOnFootJump = false;
 
-    // --- Eject Miniature Black Hole from Hopper ([Q] / [X]) ---
-    if (
-      !modalOpen &&
-      !onFootPlayer.isActive() &&
-      !mechController.isActive() &&
-      blackHole.isInHopper() &&
-      armInput.yeetPressed
-    ) {
+    // --- Bribe Nearby Calling Witness on Foot ([E] / [Space]) ---
+    if (!modalOpen && onFootPlayer.isActive() && nearbyWitness && armInput.armActionPressed) {
+      suppressOnFootJump = true;
+      armInput = { ...armInput, armActionPressed: false };
+      if (saveData.bankCash >= WITNESS_BRIBE_COST) {
+        saveData.bankCash -= WITNESS_BRIBE_COST;
+        saveProgress(saveData);
+        localsManager.bribeNearestWitness(onFootPlayer.getWorldPosition(), 4.2);
+        audio.playCashRegister();
+        spawnWorldPopup(`BRIBED -$${WITNESS_BRIBE_COST} 🤫`, nearbyWitness.pos, 'gold');
+      } else {
+        hud.showToast(
+          `Need $${WITNESS_BRIBE_COST} to bribe ${nearbyWitness.label}! Punch [F] to stop the call!`,
+          'info'
+        );
+      }
+    }
+
+    // --- Open Council Depot Workshop (Upgrades, Repairs & End Shift) ---
+    if (!modalOpen && inDepotZone && armInput.armActionPressed) {
+      depotModal = buildDepotModalData();
+      armInput = { ...armInput, armActionPressed: false };
+    }
+
+    // --- Dual-Button Combo ([Shift+Q] / [LB+X]): Eject Black Hole OR Illegal Dump Anywhere! ---
+    if (!modalOpen && isDrivingBinTruck && armInput.dumpHopperComboPressed) {
       const bp = truckController.getBody().position;
       const bq = truckController.getBody().quaternion;
       const wPos = new THREE.Vector3(bp.x, bp.y, bp.z);
       const wQuat = new THREE.Quaternion(bq.x, bq.y, bq.z, bq.w);
-      if (blackHole.ejectFromHopper(wPos, wQuat)) {
-        armSystem.clearHopperFill();
-        hopperContents.clearAllAtTip();
-        audio.playBlackHoleEject();
-        truckController.triggerCameraShake(0.55, 0.35);
-        spawnWorldPopup('🕳️ BLACK HOLE EJECTED!', wPos, 'cyan');
-        hud.showToast(
-          '🕳️ BLACK HOLE EJECTED ONTO THE ROAD! Keep clear — it stays active all shift!',
-          'menace'
-        );
+
+      if (blackHole.isInHopper()) {
+        if (blackHole.ejectFromHopper(wPos, wQuat)) {
+          armSystem.clearHopperFill();
+          hopperContents.clearAllAtTip();
+          audio.playBlackHoleEject();
+          truckController.triggerCameraShake(0.55, 0.35);
+          spawnWorldPopup('🕳️ BLACK HOLE EJECTED!', wPos, 'cyan');
+          hud.showToast(
+            '🕳️ BLACK HOLE EJECTED ONTO THE ROAD! Keep clear — use Turbo Boost [F] to escape its pull!',
+            'menace'
+          );
+        }
+      } else if (!inTipZone) {
+        const curManifest = hopperContents.getManifest();
+        const peopleInside =
+          curManifest.kids +
+          curManifest.patients +
+          curManifest.swimmers +
+          curManifest.taxiPassengers +
+          curManifest.locals +
+          curManifest.cops;
+        const { dumpedFill } = armSystem.dumpHopperAnywhere();
+        if (dumpedFill > 2 || peopleInside > 0) {
+          const rearDir = new THREE.Vector3(0, 0, 1).applyQuaternion(wQuat).normalize();
+          const dumpOrigin = wPos.clone().addScaledVector(rearDir, 4.2);
+          hopperContents.dumpAllRubbishToRoad(wPos, wQuat);
+          if (dumpedFill > 2) {
+            propsManager.spawnIllegalDumpPile(dumpOrigin, dumpedFill);
+            propsManager.spawnRubbishBurst(dumpOrigin, 20, 4.8);
+          }
+          audio.playRubbishSpill();
+          truckController.triggerHopperBounce(0.95);
+          const witnessCount = localsManager.notifyIllegalDump(
+            dumpOrigin,
+            Math.max(15, dumpedFill)
+          );
+          if (witnessCount > 0) {
+            adjustMenace(6);
+            spawnWorldPopup('ILLEGAL DUMPING!', dumpOrigin, 'red');
+          } else {
+            spawnWorldPopup('SNEAKY DUMP 😎', dumpOrigin, 'gold');
+            hud.showToast('🗑 Dumped rubbish on the street — nobody saw a thing!', 'info');
+          }
+        } else {
+          hud.showToast('Hopper is already empty!', 'info');
+        }
       }
-      armInput = { ...armInput, yeetPressed: false };
+      armInput = { ...armInput, dumpHopperComboPressed: false };
     }
 
-    // --- Jail Cell Interact ([E] / [Space]) ---
-    if (!modalOpen && onFootPlayer.isActive() && jailbreak.isPlayerInJail() && input.armActionPressed) {
+    // --- Jail Cell Interact ([E] / [Space], works both while jailed AND in free roam!) ---
+    if (!modalOpen && onFootPlayer.isActive() && input.armActionPressed) {
       if (jailbreak.tryInteract(onFootPlayer.getWorldPosition(), (p) => onFootPlayer.teleportTo(p))) {
         suppressOnFootJump = true;
         armInput = { ...armInput, armActionPressed: false };
@@ -1699,7 +2064,8 @@ function bootstrap(): void {
         dt,
         modalOpen ? { ...input, throttle: 0, steer: 0, boost: false, armActionPressed: false, yeetPressed: false } : input,
         truckBody,
-        camera
+        camera,
+        layout
       );
     } else if (borrowedVehicle.isActive()) {
       truckController.updateIdle(dt, truckFloorY);
@@ -1828,7 +2194,8 @@ function bootstrap(): void {
           dt,
           onFootTelemetry.worldPosition,
           onFootTelemetry.isHidden,
-          officerPositions
+          officerPositions,
+          onFootTelemetry.isSprinting
         );
       }
 
@@ -1853,6 +2220,7 @@ function bootstrap(): void {
       if (activeHoles.length > 0) {
         destructiblesManager.applyBlackHolePull(activeHoles, dt);
       }
+      goreFx.update(dt);
     }
 
     // 7. Update Physical Visible Hopper Contents (including ocean rubbish pollution & underwater passengers!)
@@ -2058,8 +2426,10 @@ function bootstrap(): void {
     );
     audio.setReverseBeep(isDrivingBinTruck && !isPaused && activeTelemetry.isReversing);
     const carHonking = borrowedVehicle.isActive() && !borrowedVehicle.isPoliceCar() && activeTelemetry.isHonking;
-    audio.setHorn(!isPaused && ((isDrivingBinTruck && activeTelemetry.isHonking) || carHonking));
-    audio.setTurboBoost(!onFootTelemetry.active && !isPaused && activeTelemetry.isBoosting);
+    audio.setHorn(!isPaused && isDrivingBinTruck && activeTelemetry.isHonking);
+    audio.setVehicleHorn(!isPaused && carHonking, borrowedVehicle.getHornStyle());
+    const vehicleHasTurbo = !borrowedVehicle.isActive() || borrowedVehicle.hasTurbo();
+    audio.setTurboBoost(!onFootTelemetry.active && !isPaused && vehicleHasTurbo && activeTelemetry.isBoosting);
     audio.setHydraulicWhine(
       isDrivingBinTruck && !isPaused
         ? armTelemetry.isMoving
@@ -2107,6 +2477,7 @@ function bootstrap(): void {
       highlighted: manifest.taxiDestinations.includes(z.id),
     }));
 
+    const policeForce = trafficManager.getPoliceForceStatus();
     const hudState: GameHudState = {
       hopperFill: armTelemetry.hopperFill,
       compactedFloor: armTelemetry.compactedFloor,
@@ -2146,12 +2517,18 @@ function bootstrap(): void {
           ? armTelemetry.leftHeldEntity.label
           : null,
       inTipZone,
+      inDepotZone,
       inSchoolZone,
       inHospitalZone,
       inLifeguardZone,
       inTaxiZoneLabel: activeTaxiZone ? activeTaxiZone.label : null,
       inServoZone,
       isPaused,
+      showArmRangeCircles: userSettings.showArmRangeCircles,
+      bloodAndGore: userSettings.bloodAndGore,
+      hasTurboBoost: !borrowedVehicle.isActive() || borrowedVehicle.hasTurbo(),
+      truckHp: truckController.getTruckHp(),
+      truckMaxHp: truckController.getTruckMaxHp(),
       drivingVehicleLabel: borrowedVehicle.isActive() ? borrowedVehicle.getVehicleLabel() : null,
       canHijackVehicleLabel: preferHijackCar && nearbyDriveableVehicle ? nearbyDriveableVehicle.label : null,
       isDrivingPoliceCar: borrowedVehicle.isActive() && borrowedVehicle.isPoliceCar(),
@@ -2165,6 +2542,10 @@ function bootstrap(): void {
       jailPrompt: onFootTelemetry.active ? jailbreak.getActivePrompt(onFootTelemetry.worldPosition) : null,
       playerHp: onFootTelemetry.hp,
       playerMaxHp: onFootTelemetry.maxHp,
+      playerStamina: onFootTelemetry.stamina,
+      playerMaxStamina: onFootTelemetry.maxStamina,
+      canBribeWitnessCost: nearbyWitness ? WITNESS_BRIBE_COST : null,
+      witnessCallingCount: localsManager.getActiveWitnessCount(),
       canEnterTruck: canEnterTruckNow && !preferHijackCar,
       isMechMode: mechController.isActive(),
       mechUnlocked: saveData.upgrades.mechUnlocked >= 1,
@@ -2178,13 +2559,18 @@ function bootstrap(): void {
       neighborhoodName: layout.neighborhoodName,
       policeActive: trafficManager.isPoliceActive(),
       policeCount: trafficManager.getPoliceCount(),
+      policeForceRemaining: policeForce.remaining,
+      policeForceTotal: policeForce.total,
+      policeExhausted: policeForce.exhausted,
       policeArrestProgress: trafficManager.getArrestProgress(),
+      policeGrabbingCount: trafficManager.getGrabbingOfficerCount(),
       gamepadConnected: truckController.isGamepadConnected(),
       audioMuted: audio.isMuted(),
       bloomEnabled: postFx.isEnabled(),
       objectives,
       shiftSummary: null,
       tipDumpModal,
+      depotModal,
       upgradeShopModal,
       minimap: {
         worldHalfExtent: layout.worldHalfExtent,
@@ -2193,12 +2579,17 @@ function bootstrap(): void {
         truckYaw: displayYaw,
         tipX: layout.tipZone.center.x,
         tipZ: layout.tipZone.center.z,
+        depotX: layout.depotZone.center.x,
+        depotZ: layout.depotZone.center.z,
+        policeStationX: layout.policeStation.center.x,
+        policeStationZ: layout.policeStation.center.z,
         schoolX: layout.hasSchool ? layout.schoolZone.center.x : undefined,
         schoolZ: layout.hasSchool ? layout.schoolZone.center.z : undefined,
         hospitalX: layout.hasHospital ? layout.hospitalZone.center.x : undefined,
         hospitalZ: layout.hasHospital ? layout.hospitalZone.center.z : undefined,
         lifeguardX: layout.lifeguardZone?.center.x,
         lifeguardZ: layout.lifeguardZone?.center.z,
+        oceanShoreX: layout.ocean?.enabled ? layout.ocean.shoreX : undefined,
         taxiZones: minimapTaxiZones,
         blackHole: blackHole.getClosestPosition(focusPos),
         parkedTruckX: onFootTelemetry.active || borrowedVehicle.isActive() ? truckBody.position.x : undefined,

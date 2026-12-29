@@ -697,6 +697,149 @@ export function createTruckModel(): TruckVisualRig {
   });
 
   // =========================================================
+  // 3B. STAGED VISUAL DAMAGE DECALS (SCUFFS, DENTS, SCORCH & CRACKS)
+  // =========================================================
+  const damageSmokeAnchor = new THREE.Object3D();
+  damageSmokeAnchor.name = 'TruckDamageSmokeAnchor';
+  damageSmokeAnchor.position.set(0, 1.45, -2.55);
+  bodyGroup.add(damageSmokeAnchor);
+
+  const scuffCharcoalMat = makeFlatMat(0x1f2329, { roughness: 0.94, metalness: 0.08 });
+  const scrapeMetalMat = makeFlatMat(0x6e7782, { roughness: 0.48, metalness: 0.62 });
+  const scorchBlackMat = makeFlatMat(0x111317, { roughness: 0.98, metalness: 0.04 });
+  const crackGlassMat = makeFlatMat(0xd6ecff, {
+    roughness: 0.25,
+    metalness: 0.15,
+    emissive: 0x89b4d8,
+    emissiveIntensity: 0.35,
+  });
+
+  const addDamagePatch = (
+    parent: THREE.Group,
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material,
+    pos: [number, number, number],
+    rot: [number, number, number] = [0, 0, 0],
+  ): void => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(pos[0], pos[1], pos[2]);
+    m.rotation.set(rot[0], rot[1], rot[2]);
+    m.castShadow = false;
+    m.receiveShadow = false;
+    parent.add(m);
+  };
+
+  // Stage 1 (HP < 75%): dark charcoal scuff strips, bent bumper scrape plates & side-panel dents
+  const damageStage1 = new THREE.Group();
+  damageStage1.name = 'TruckDamageStage1';
+  damageStage1.visible = false;
+
+  // Front bumper scrape plates & tilted bumper scuff
+  addDamagePatch(damageStage1, new THREE.BoxGeometry(0.68, 0.16, 0.05), scrapeMetalMat, [-0.62, 0.75, -3.31], [0.05, 0.08, -0.14]);
+  addDamagePatch(damageStage1, new THREE.BoxGeometry(0.56, 0.13, 0.05), scuffCharcoalMat, [0.58, 0.69, -3.31], [-0.04, -0.06, 0.12]);
+  addDamagePatch(damageStage1, new THREE.BoxGeometry(0.82, 0.09, 0.04), scuffCharcoalMat, [-0.15, 1.02, -3.12], [0, 0, 0.07]);
+  addDamagePatch(damageStage1, new THREE.BoxGeometry(0.44, 0.07, 0.04), scrapeMetalMat, [0.46, 1.62, -3.12], [0, 0, -0.18]);
+
+  // Cab door scuffs & dents (both flanks)
+  for (const side of [-1, 1] as const) {
+    addDamagePatch(
+      damageStage1,
+      new THREE.BoxGeometry(0.04, 0.14, 0.86),
+      scuffCharcoalMat,
+      [side * 1.15, 1.32, -2.18],
+      [0.12 * side, 0, 0],
+    );
+    addDamagePatch(
+      damageStage1,
+      new THREE.BoxGeometry(0.04, 0.22, 0.42),
+      scrapeMetalMat,
+      [side * 1.155, 1.54, -2.62],
+      [-0.18 * side, 0, 0],
+    );
+    // Hopper flank dents & scuff streaks (positioned cleanly between vertical ribs)
+    addDamagePatch(
+      damageStage1,
+      new THREE.BoxGeometry(0.04, 0.18, 0.62),
+      scuffCharcoalMat,
+      [side * 1.205, 1.68, 0.0],
+      [0.2 * side, 0, 0],
+    );
+    addDamagePatch(
+      damageStage1,
+      new THREE.BoxGeometry(0.04, 0.14, 0.58),
+      scrapeMetalMat,
+      [side * 1.205, 2.04, 1.62],
+      [-0.16 * side, 0, 0],
+    );
+    addDamagePatch(
+      damageStage1,
+      new THREE.BoxGeometry(0.04, 0.16, 0.54),
+      scuffCharcoalMat,
+      [side * 1.205, 1.48, 2.42],
+      [0.14 * side, 0, 0],
+    );
+  }
+  // Rear tailgate scuff visible from follow camera
+  addDamagePatch(damageStage1, new THREE.BoxGeometry(0.76, 0.14, 0.04), scuffCharcoalMat, [-0.42, 1.66, 3.12], [0, 0, 0.12]);
+  addDamagePatch(damageStage1, new THREE.BoxGeometry(0.48, 0.1, 0.04), scrapeMetalMat, [0.54, 1.42, 3.12], [0, 0, -0.15]);
+
+  mergeStaticChildren(damageStage1, { castShadow: false, receiveShadow: false });
+  bodyGroup.add(damageStage1);
+
+  // Stage 2 (HP < 45%): heavier dark burn/scorch marks, crooked grille crack bars & cracked windshield streaks
+  const damageStage2 = new THREE.Group();
+  damageStage2.name = 'TruckDamageStage2';
+  damageStage2.visible = false;
+
+  // Heavy hood/nose burn & scorch marks
+  addDamagePatch(damageStage2, new THREE.BoxGeometry(1.18, 0.34, 0.045), scorchBlackMat, [-0.08, 1.68, -3.125], [0, 0, -0.05]);
+  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.72, 0.26, 0.05), scorchBlackMat, [0.45, 1.15, -3.13], [0, 0, 0.18]);
+  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.86, 0.22, 0.06), scorchBlackMat, [0.05, 0.74, -3.315], [0.08, 0.04, -0.09]);
+
+  // Crooked grille crack bars
+  addDamagePatch(damageStage2, new THREE.BoxGeometry(1.18, 0.065, 0.07), scuffCharcoalMat, [-0.06, 1.32, -3.16], [0, 0.06, -0.26]);
+  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.84, 0.055, 0.07), scrapeMetalMat, [0.18, 1.21, -3.165], [0, -0.05, 0.34]);
+  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.54, 0.05, 0.065), scorchBlackMat, [-0.32, 1.44, -3.155], [0, 0, 0.42]);
+
+  // Cracked windshield streaks across front glass
+  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.68, 0.028, 0.03), crackGlassMat, [-0.36, 2.26, -3.005], [-0.06, 0, 0.54]);
+  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.52, 0.024, 0.03), crackGlassMat, [-0.18, 2.34, -3.01], [-0.06, 0, -0.46]);
+  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.44, 0.022, 0.03), crackGlassMat, [-0.52, 2.15, -3.00], [-0.06, 0, -0.24]);
+  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.58, 0.026, 0.03), crackGlassMat, [0.42, 2.22, -3.005], [-0.06, 0, -0.62]);
+  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.36, 0.022, 0.03), crackGlassMat, [0.56, 2.34, -3.01], [-0.06, 0, 0.32]);
+
+  // Side cab & hopper heavy scorch patches
+  for (const side of [-1, 1] as const) {
+    addDamagePatch(
+      damageStage2,
+      new THREE.BoxGeometry(0.045, 0.32, 0.72),
+      scorchBlackMat,
+      [side * 1.158, 1.46, -1.86],
+      [-0.08 * side, 0, 0],
+    );
+    addDamagePatch(
+      damageStage2,
+      new THREE.BoxGeometry(0.045, 0.36, 0.74),
+      scorchBlackMat,
+      [side * 1.21, 1.84, 0.78],
+      [0.14 * side, 0, 0],
+    );
+    addDamagePatch(
+      damageStage2,
+      new THREE.BoxGeometry(0.045, 0.28, 0.64),
+      scorchBlackMat,
+      [side * 1.21, 2.18, 2.38],
+      [-0.18 * side, 0, 0],
+    );
+  }
+  // Rear heavy scorch & bent dent plate visible from chase cam
+  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.92, 0.32, 0.045), scorchBlackMat, [0.18, 1.88, 3.125], [0, 0, -0.09]);
+  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.64, 0.16, 0.05), scuffCharcoalMat, [-0.56, 1.32, 3.13], [0, 0, 0.22]);
+
+  mergeStaticChildren(damageStage2, { castShadow: false, receiveShadow: false });
+  bodyGroup.add(damageStage2);
+
+  // =========================================================
   // 4. FOUR CHUNKY WHEELS [FL, FR, RL, RR] + FRONT STEER PIVOTS
   // =========================================================
   const wheelRadius = 0.52;

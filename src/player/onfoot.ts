@@ -9,7 +9,7 @@ import {
 export interface OnFootCallbacks {
   onPlayerHurt?: (damage: number, newHp: number, source: string) => void;
   onPlayerHospitalized?: () => void;
-  onPunch?: (hitPos: THREE.Vector3, forwardDir: THREE.Vector3) => void;
+  onPunch?: (hitPos: THREE.Vector3, forwardDir: THREE.Vector3, damage: number, knockback: number) => void;
 }
 
 export interface OnFootTelemetry {
@@ -19,6 +19,9 @@ export interface OnFootTelemetry {
   speedKmh: number;
   hp: number;
   maxHp: number;
+  stamina: number;
+  maxStamina: number;
+  isSprinting: boolean;
   isHidden: boolean;
   isCrouching: boolean;
   isSwimming: boolean;
@@ -61,11 +64,11 @@ interface DustPuff {
 }
 
 const PLAYER_HALF_HEIGHT = 0.84;
-const WALK_SPEED = 5.5;
-const SPRINT_SPEED = 9.2;
+const WALK_SPEED = 4.6;
+const SPRINT_SPEED = 12.6;
 const CROUCH_SPEED = 3.0;
-const SWIM_SPEED = 4.4;
-const SWIM_SPRINT_SPEED = 5.8;
+const SWIM_SPEED = 4.2;
+const SWIM_SPRINT_SPEED = 7.4;
 const WADE_SPEED_MULT = 0.78;
 const JUMP_VELOCITY = 7.6;
 const COYOTE_TIME = 0.12;
@@ -75,6 +78,17 @@ const PUNCH_COOLDOWN = 0.42;
 const PUNCH_RANGE = 2.4;
 const PUNCH_HIT_FORWARD = 1.35;
 const PUNCH_HIT_Y_OFFSET = 0.9;
+
+const STAMINA_MAX_TABLE = [100, 140, 185, 240] as const;
+const STAMINA_REGEN_TABLE = [22, 27, 33, 40] as const;
+const STAMINA_SPRINT_DRAIN = 25;
+const STAMINA_SPRINT_REGEN_DELAY = 0.75;
+const STAMINA_PUNCH_REGEN_DELAY = 0.85;
+const STAMINA_EXHAUSTED_UNLOCK = 15;
+
+const PUNCH_DAMAGE_TABLE = [28, 42, 60, 88] as const;
+const PUNCH_KNOCKBACK_TABLE = [8.5, 11.5, 14.5, 18.5] as const;
+const PUNCH_STAMINA_COST_TABLE = [18, 14, 10, 7] as const;
 
 const DUST_POOL_SIZE = 18;
 
@@ -86,7 +100,7 @@ const CAM_PITCH_MAX = 0.85;
 const CAM_ZOOM_MIN = 0.72;
 const CAM_ZOOM_MAX = 1.48;
 const BASE_CAMERA_FOV = 60.0;
-const SPRINT_CAMERA_FOV = 63.2;
+const SPRINT_CAMERA_FOV = 69.0;
 
 const INVULN_DURATION = 0.75;
 const HURT_FLASH_DURATION = 0.36;
@@ -406,6 +420,17 @@ export class OnFootPlayerController {
   private invulnTimer = 0;
   private hurtFlashTimer = 0;
 
+  // Stamina & upgraded combat state
+  private maxStamina = 100;
+  private stamina = 100;
+  private staminaRegenRate = 22;
+  private staminaRegenDelay = 0;
+  private staminaExhausted = false;
+  private isSprinting = false;
+  private punchDamage = 28;
+  private punchKnockback = 8.5;
+  private punchStaminaCost = 18;
+
   private yaw = 0;
   private walkPhase = 0;
   private swimPhase = 0;
@@ -448,6 +473,7 @@ export class OnFootPlayerController {
 
   // Direct key state for crouch & sprint while on foot
   private readonly keysDown = new Set<string>();
+  private shiftHeld = false;
 
   // Scratch vectors to avoid per-frame allocations
   private readonly tmpCamFwd = new THREE.Vector3();
@@ -562,6 +588,7 @@ export class OnFootPlayerController {
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
+    this.shiftHeld = e.shiftKey;
     const target = e.target as HTMLElement | null;
     if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
       return;
@@ -570,11 +597,13 @@ export class OnFootPlayerController {
   }
 
   private handleKeyUp(e: KeyboardEvent): void {
+    this.shiftHeld = e.shiftKey;
     this.keysDown.delete(e.code);
   }
 
   private handleWindowBlur(): void {
     this.keysDown.clear();
+    this.shiftHeld = false;
     this.isDraggingCamera = false;
     this.activePointerId = null;
   }
@@ -690,6 +719,11 @@ export class OnFootPlayerController {
     this.punchTimer = 0;
     this.punchCooldown = 0;
     this.sprintDustTimer = 0;
+    this.isSprinting = false;
+    this.staminaRegenDelay = 0;
+    if (this.stamina >= STAMINA_EXHAUSTED_UNLOCK) {
+      this.staminaExhausted = false;
+    }
 
     this.active = true;
     this.body.collisionFilterMask = PLAYER_COLLISION_MASK;
@@ -748,6 +782,10 @@ export class OnFootPlayerController {
     this.sprintDustTimer = 0;
     this.invulnTimer = 0;
     this.hurtFlashTimer = 0;
+    this.isSprinting = false;
+    this.stamina = this.maxStamina;
+    this.staminaRegenDelay = 0;
+    this.staminaExhausted = false;
     if (this.hp <= 0) {
       this.hp = this.maxHp;
     }
@@ -782,6 +820,7 @@ export class OnFootPlayerController {
     this.activePointerId = null;
     this.punchTimer = 0;
     this.punchCooldown = 0;
+    this.isSprinting = false;
 
     this.rig.root.visible = false;
     this.resetHurtTint();
@@ -820,8 +859,39 @@ export class OnFootPlayerController {
     if (this.hp <= 0) {
       this.callbacks?.onPlayerHospitalized?.();
       this.hp = this.maxHp;
+      this.stamina = this.maxStamina;
+      this.staminaExhausted = false;
+      this.staminaRegenDelay = 0;
       this.invulnTimer = 1.0;
     }
+  }
+
+  public applyStaminaUpgrade(tier: number): void {
+    const idx = THREE.MathUtils.clamp(Math.round(tier), 0, 3);
+    const prevMax = this.maxStamina;
+    this.maxStamina = STAMINA_MAX_TABLE[idx];
+    this.staminaRegenRate = STAMINA_REGEN_TABLE[idx];
+    if (this.maxStamina > prevMax) {
+      this.stamina = this.maxStamina;
+      this.staminaExhausted = false;
+    } else {
+      this.stamina = Math.min(this.stamina, this.maxStamina);
+    }
+  }
+
+  public applyCombatUpgrade(tier: number): void {
+    const idx = THREE.MathUtils.clamp(Math.round(tier), 0, 3);
+    this.punchDamage = PUNCH_DAMAGE_TABLE[idx];
+    this.punchKnockback = PUNCH_KNOCKBACK_TABLE[idx];
+    this.punchStaminaCost = PUNCH_STAMINA_COST_TABLE[idx];
+  }
+
+  public getStamina(): number {
+    return this.stamina;
+  }
+
+  public getMaxStamina(): number {
+    return this.maxStamina;
   }
 
   public heal(amount: number): number {
@@ -904,6 +974,17 @@ export class OnFootPlayerController {
     this.updateDustPuffs(safeDt);
 
     if (!this.active) {
+      // Passively recover stamina while riding in the truck or mech
+      this.isSprinting = false;
+      if (this.staminaRegenDelay > 0) {
+        this.staminaRegenDelay = Math.max(0, this.staminaRegenDelay - safeDt);
+      } else if (this.stamina < this.maxStamina) {
+        this.stamina = Math.min(this.maxStamina, this.stamina + this.staminaRegenRate * safeDt);
+        if (this.staminaExhausted && this.stamina >= STAMINA_EXHAUSTED_UNLOCK) {
+          this.staminaExhausted = false;
+        }
+      }
+
       this.body.position.set(0, -40, 0);
       this.body.velocity.set(0, 0, 0);
       this.body.angularVelocity.set(0, 0, 0);
@@ -917,6 +998,9 @@ export class OnFootPlayerController {
         speedKmh: 0,
         hp: this.hp,
         maxHp: this.maxHp,
+        stamina: this.stamina,
+        maxStamina: this.maxStamina,
+        isSprinting: false,
         isHidden: false,
         isCrouching: false,
         isSwimming: false,
@@ -1002,18 +1086,13 @@ export class OnFootPlayerController {
     }
     this.wasGrounded = isGrounded;
 
-    // --- Crouch & Sprint State ---
+    // --- Crouch & Camera-Relative Movement ---
     this.isCrouching =
       !this.swimming &&
       (this.keysDown.has('KeyC') ||
         this.keysDown.has('ControlLeft') ||
         this.keysDown.has('ControlRight'));
 
-    const wantsSprint =
-      !this.isCrouching &&
-      (this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight') || input.boost);
-
-    // --- Camera-Relative Movement ---
     // Camera looks horizontally along (sin(camYaw), 0, cos(camYaw)); right is (-cos(camYaw), 0, sin(camYaw))
     this.tmpCamFwd.set(Math.sin(this.camYaw), 0, Math.cos(this.camYaw));
     this.tmpCamRight.set(-Math.cos(this.camYaw), 0, Math.sin(this.camYaw));
@@ -1034,14 +1113,47 @@ export class OnFootPlayerController {
       this.tmpMoveDir.set(0, 0, 0);
     }
 
+    // --- Stamina-Gated Sprinting (Works Like Truck Boost!) ---
+    if (this.staminaExhausted && this.stamina >= STAMINA_EXHAUSTED_UNLOCK) {
+      this.staminaExhausted = false;
+    }
+
+    const wantsSprint =
+      !this.isCrouching &&
+      (this.keysDown.has('ShiftLeft') ||
+        this.keysDown.has('ShiftRight') ||
+        this.shiftHeld ||
+        input.boost);
+    const minSprintStamina = this.isSprinting ? 0.01 : 2.0;
+
+    if (wantsSprint && moveMag > 0.04 && !this.staminaExhausted && this.stamina > minSprintStamina) {
+      this.isSprinting = true;
+      this.stamina = Math.max(0, this.stamina - STAMINA_SPRINT_DRAIN * safeDt);
+      this.staminaRegenDelay = STAMINA_SPRINT_REGEN_DELAY;
+      if (this.stamina <= 0) {
+        this.staminaExhausted = true;
+        this.isSprinting = false;
+      }
+    } else {
+      this.isSprinting = false;
+      if (this.staminaRegenDelay > 0) {
+        this.staminaRegenDelay = Math.max(0, this.staminaRegenDelay - safeDt);
+      } else if (this.stamina < this.maxStamina) {
+        this.stamina = Math.min(this.maxStamina, this.stamina + this.staminaRegenRate * safeDt);
+        if (this.staminaExhausted && this.stamina >= STAMINA_EXHAUSTED_UNLOCK) {
+          this.staminaExhausted = false;
+        }
+      }
+    }
+
     let targetSpeed: number;
     if (this.swimming) {
-      const swimBaseSpeed = wantsSprint ? SWIM_SPRINT_SPEED : SWIM_SPEED;
+      const swimBaseSpeed = this.isSprinting ? SWIM_SPRINT_SPEED : SWIM_SPEED;
       targetSpeed = swimBaseSpeed * moveMag;
     } else {
       const baseMaxSpeed = this.isCrouching
         ? CROUCH_SPEED
-        : wantsSprint
+        : this.isSprinting
           ? SPRINT_SPEED
           : WALK_SPEED;
       targetSpeed = baseMaxSpeed * (isShallowWading ? WADE_SPEED_MULT : 1.0) * moveMag;
@@ -1052,13 +1164,19 @@ export class OnFootPlayerController {
 
     const accelLambda = this.swimming
       ? moveMag > 0.04
-        ? 6.8
+        ? this.isSprinting
+          ? 9.2
+          : 6.8
         : 4.4
       : isGrounded
         ? moveMag > 0.04
-          ? 14.5
+          ? this.isSprinting
+            ? 18.5
+            : 14.0
           : 12.5
-        : 4.5;
+        : this.isSprinting
+          ? 6.5
+          : 4.5;
     const velBlend = 1 - Math.exp(-accelLambda * safeDt);
     this.body.velocity.x += (targetVx - this.body.velocity.x) * velBlend;
     this.body.velocity.z += (targetVz - this.body.velocity.z) * velBlend;
@@ -1105,7 +1223,12 @@ export class OnFootPlayerController {
     }
 
     // --- On-Foot Punch / Shove (F / Left-Click / Gamepad X) ---
-    if (input.punchPressed && this.punchCooldown <= 0) {
+    if (input.punchPressed && this.punchCooldown <= 0 && this.stamina >= this.punchStaminaCost * 0.5) {
+      this.stamina = Math.max(0, this.stamina - Math.min(this.stamina, this.punchStaminaCost));
+      this.staminaRegenDelay = Math.max(this.staminaRegenDelay, STAMINA_PUNCH_REGEN_DELAY);
+      if (this.stamina <= 0) {
+        this.staminaExhausted = true;
+      }
       this.performPunch();
     }
 
@@ -1168,13 +1291,13 @@ export class OnFootPlayerController {
 
     const actualSpeed = Math.hypot(this.body.velocity.x, this.body.velocity.z);
     const isActivelySprinting =
-      !this.swimming && wantsSprint && !this.isCrouching && actualSpeed > WALK_SPEED + 0.5;
+      !this.swimming && this.isSprinting && !this.isCrouching && actualSpeed > WALK_SPEED + 0.5;
 
     // Sprint footstep dust puffs behind alternating boots
     if (isGrounded && !inWater && isActivelySprinting) {
       this.sprintDustTimer -= safeDt;
       if (this.sprintDustTimer <= 0) {
-        this.sprintDustTimer = 0.095;
+        this.sprintDustTimer = 0.075;
         this.sprintFootSide = this.sprintFootSide === 1 ? -1 : 1;
         const fwdX = Math.sin(this.yaw);
         const fwdZ = Math.cos(this.yaw);
@@ -1205,7 +1328,7 @@ export class OnFootPlayerController {
       isShallowWading,
       isActivelySprinting,
       this.swimming,
-      wantsSprint,
+      this.isSprinting,
     );
     this.updateHurtFeedback();
 
@@ -1226,6 +1349,9 @@ export class OnFootPlayerController {
       speedKmh: actualSpeed * 3.6,
       hp: this.hp,
       maxHp: this.maxHp,
+      stamina: this.stamina,
+      maxStamina: this.maxStamina,
+      isSprinting: this.isSprinting,
       isHidden: this.isHidden,
       isCrouching: this.isCrouching,
       isSwimming: this.swimming,
@@ -1288,7 +1414,7 @@ export class OnFootPlayerController {
       pz + forwardDir.z * PUNCH_HIT_FORWARD,
     );
 
-    this.callbacks?.onPunch?.(punchPos, forwardDir);
+    this.callbacks?.onPunch?.(punchPos, forwardDir, this.punchDamage, this.punchKnockback);
 
     // Subtle punch air-puff at the fist
     this.spawnDustPuff(
@@ -1346,8 +1472,8 @@ export class OnFootPlayerController {
       }
 
       const closeFactor = 1 - Math.min(1, horizDist / PUNCH_RANGE);
-      const outwardSpeed = 10.5 + closeFactor * 3.5; // 10.5 - 14.0 m/s crisp shove
-      const upwardSpeed = 3.5;
+      const outwardSpeed = this.punchKnockback * (0.9 + closeFactor * 0.35);
+      const upwardSpeed = 2.8 + (this.punchKnockback / 18.5) * 2.2;
 
       b.wakeUp();
       this.tmpImpulse.set(
@@ -1624,32 +1750,32 @@ export class OnFootPlayerController {
       this.rig.torsoGroup.position.y = 0.6;
     } else if (isMoving) {
       const speedNorm = THREE.MathUtils.clamp(actualSpeed / SPRINT_SPEED, 0.15, 1.0);
-      const baseFreq = isWading ? 5.8 : isSprinting ? 8.6 : 7.2;
-      const strideFreq = baseFreq + speedNorm * (isSprinting ? 8.0 : 6.0);
+      const baseFreq = isWading ? 5.8 : isSprinting ? 11.2 : 7.4;
+      const strideFreq = baseFreq + speedNorm * (isSprinting ? 9.8 : 5.2);
       this.walkPhase += dt * strideFreq;
 
       const maxSwing = this.isCrouching
         ? 0.45
         : isSprinting
-          ? 0.62 + speedNorm * 0.46
-          : 0.5 + speedNorm * 0.36;
+          ? 0.78 + speedNorm * 0.44
+          : 0.48 + speedNorm * 0.32;
       const swing = Math.sin(this.walkPhase) * maxSwing;
-      const bobAmp = this.isCrouching ? 0.025 : isSprinting ? 0.06 : 0.042;
+      const bobAmp = this.isCrouching ? 0.025 : isSprinting ? 0.075 : 0.04;
       const bob = Math.abs(Math.sin(this.walkPhase)) * bobAmp;
-      const armMult = isSprinting ? 0.98 : 0.84;
+      const armMult = isSprinting ? 1.12 : 0.84;
 
       this.rig.leftLegPivot.rotation.x = swing;
       this.rig.rightLegPivot.rotation.x = -swing;
       this.rig.leftArmPivot.rotation.x = -swing * armMult;
       this.rig.rightArmPivot.rotation.x = swing * armMult;
-      this.rig.leftArmPivot.rotation.z = isSprinting ? 0.12 : 0.06;
-      this.rig.rightArmPivot.rotation.z = isSprinting ? -0.12 : -0.06;
+      this.rig.leftArmPivot.rotation.z = isSprinting ? 0.14 : 0.06;
+      this.rig.rightArmPivot.rotation.z = isSprinting ? -0.14 : -0.06;
 
       const forwardLean = this.isCrouching
         ? 0.28
         : isSprinting
-          ? 0.22 + speedNorm * 0.06
-          : 0.06 + speedNorm * 0.09;
+          ? 0.26 + speedNorm * 0.06
+          : 0.05 + speedNorm * 0.08;
       const moveAlpha = 1 - Math.exp(-13.0 * dt);
       this.rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(
         this.rig.torsoGroup.rotation.x,
@@ -1845,10 +1971,11 @@ export class OnFootPlayerController {
       this.camLookTarget.lerp(this.tmpDesiredLook, lookAlpha);
     }
 
-    // Smoothly widen FOV slightly while sprinting, or settle back to normal 60 deg
+    // Smoothly widen FOV while sprinting for exhilarating speed feel, or settle back to 60 deg
     const desiredFov = isSprinting ? SPRINT_CAMERA_FOV : BASE_CAMERA_FOV;
     if (Math.abs(camera.fov - desiredFov) > 0.05) {
-      camera.fov = THREE.MathUtils.lerp(camera.fov, desiredFov, 1 - Math.exp(-6.5 * dt));
+      const fovLambda = isSprinting ? 8.5 : 6.5;
+      camera.fov = THREE.MathUtils.lerp(camera.fov, desiredFov, 1 - Math.exp(-fovLambda * dt));
       camera.updateProjectionMatrix();
     }
 

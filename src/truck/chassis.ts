@@ -30,6 +30,10 @@ const CAM_AUTO_RECENTER_DELAY = 3.5;
 const BASE_CAMERA_FOV = 60.0;
 const MAX_BOOST_FOV = 73.0;
 const WHEEL_PARTICLE_POOL_SIZE = 28;
+const DAMAGE_SMOKE_POOL_SIZE = 18;
+const TRUCK_ARMOR_MAX_HP = [100, 145, 200, 275] as const;
+const TRUCK_ARMOR_CRASH_MULT = [1.0, 0.9, 0.82, 0.78] as const;
+const CRASH_IMPACT_THRESHOLD = 9.5;
 const AIRTIME_STUNT_THRESHOLD = 0.65;
 const SKID_POOL_SIZE = 180;
 const SKID_EMIT_DISTANCE = 0.65;
@@ -43,12 +47,33 @@ const LOCAL_RIGHT = new THREE.Vector3(1, 0, 0);
 
 export interface TruckControllerCallbacks {
   onAirtimeLanded?: (airSeconds: number, pos: THREE.Vector3) => void;
+  onTruckDamaged?: (damage: number, hp: number, maxHp: number, source: string) => void;
+  onTruckTotalled?: () => void;
+  onBloodyTireMark?: (worldPos: THREE.Vector3, yaw: number, opacity: number) => void;
+}
+
+export type TruckChassisCallbacks = TruckControllerCallbacks;
+
+interface TruckCollideEventLike {
+  body: CANNON.Body;
+  contact: CANNON.ContactEquation;
 }
 
 interface WheelParticle {
   mesh: THREE.Mesh;
   active: boolean;
   kind: 'grass' | 'dirt' | 'smoke';
+  vel: THREE.Vector3;
+  rotVel: THREE.Vector3;
+  age: number;
+  maxAge: number;
+  baseScale: number;
+}
+
+interface DamageSmokeParticle {
+  mesh: THREE.Mesh;
+  active: boolean;
+  isSpark: boolean;
   vel: THREE.Vector3;
   rotVel: THREE.Vector3;
   age: number;
@@ -82,6 +107,7 @@ const NEUTRAL_TRUCK_INPUT: TruckInputState = {
   toggleMechPressed: false,
   punchPressed: false,
   radioDropPressed: false,
+  dumpHopperComboPressed: false,
   pausePressed: false,
   uiNavX: 0,
   uiNavY: 0,
@@ -125,6 +151,7 @@ export class TruckController {
     toggleMech: false,
     punch: false,
     radioDrop: false,
+    dumpHopperCombo: false,
     pause: false,
     uiConfirm: false,
     uiCancel: false,
@@ -180,6 +207,25 @@ export class TruckController {
   private boostDrainRate = BOOST_DRAIN_RATE;
   private boostRechargeRate = BOOST_RECHARGE_RATE;
 
+  // Bin truck durability, visual damage stages & hood smoke/spark emitter
+  private truckMaxHp = 100;
+  private truckHp = 100;
+  private truckArmorTier = 0;
+  private damageCooldown = 0;
+  private isTotalled = false;
+  private damageStage1: THREE.Object3D | null = null;
+  private damageStage2: THREE.Object3D | null = null;
+  private readonly damageSmokeAnchorLocal = new THREE.Vector3(0, 1.45, -2.55);
+  private readonly damageSmokeGroup = new THREE.Group();
+  private readonly damageSmokeParticles: DamageSmokeParticle[] = [];
+  private readonly damageSmokeGeo: THREE.DodecahedronGeometry;
+  private readonly damageSmokeGreyMat: THREE.MeshStandardMaterial;
+  private readonly damageSmokeBlackMat: THREE.MeshStandardMaterial;
+  private readonly damageSparkMat: THREE.MeshStandardMaterial;
+  private damageSmokeCursor = 0;
+  private damageSmokeEmitAccum = 0;
+  private damageSparkEmitAccum = 0;
+
   // Amphibious snorkel upgrade state & attached visual assembly
   private amphibiousUnlocked = false;
   private readonly snorkelGroup = new THREE.Group();
@@ -214,6 +260,10 @@ export class TruckController {
   private readonly skidMesh: THREE.InstancedMesh;
   private skidCursor = 0;
   private skidDistAccum = 0;
+
+  // Optional bloody tire tracks timer & distance accumulator (triggered when running over pedestrians)
+  private bloodyTireTimer = 0;
+  private bloodyTireAccum = 0;
 
   // Second-order bouncy suspension springs
   private springBounceY = 0;
@@ -258,6 +308,7 @@ export class TruckController {
   private readonly onPointerUpBound: (e: PointerEvent) => void;
   private readonly onWheelBound: (e: WheelEvent) => void;
   private readonly onContextMenuBound: (e: MouseEvent) => void;
+  private readonly onBodyCollideBound: (ev: TruckCollideEventLike) => void;
 
   constructor(
     scene: THREE.Scene,
@@ -284,6 +335,63 @@ export class TruckController {
     this.buildAmphibiousSnorkel();
     this.snorkelGroup.visible = false;
     this.rig.bodyGroup.add(this.snorkelGroup);
+
+    // Cache staged damage decal groups and smoke anchor built in createTruckModel()
+    this.damageStage1 = this.rig.bodyGroup.getObjectByName('TruckDamageStage1') ?? null;
+    this.damageStage2 = this.rig.bodyGroup.getObjectByName('TruckDamageStage2') ?? null;
+    const smokeAnchorObj = this.rig.bodyGroup.getObjectByName('TruckDamageSmokeAnchor');
+    if (smokeAnchorObj) {
+      this.damageSmokeAnchorLocal.copy(smokeAnchorObj.position);
+    }
+
+    // Initialize lightweight pooled hood damage smoke & sparks (castShadow = false)
+    this.damageSmokeGroup.name = 'TruckDamageSmoke';
+    this.damageSmokeGeo = new THREE.DodecahedronGeometry(0.22, 0);
+    this.damageSmokeGreyMat = new THREE.MeshStandardMaterial({
+      color: 0x6f7780,
+      flatShading: true,
+      roughness: 0.94,
+      metalness: 0.0,
+      transparent: true,
+      opacity: 0.64,
+      depthWrite: false,
+    });
+    this.damageSmokeBlackMat = new THREE.MeshStandardMaterial({
+      color: 0x25282e,
+      flatShading: true,
+      roughness: 0.96,
+      metalness: 0.0,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    });
+    this.damageSparkMat = new THREE.MeshStandardMaterial({
+      color: 0xffa020,
+      emissive: 0xff5a00,
+      emissiveIntensity: 2.6,
+      flatShading: true,
+      roughness: 0.25,
+      metalness: 0.0,
+    });
+
+    for (let i = 0; i < DAMAGE_SMOKE_POOL_SIZE; i++) {
+      const mesh = new THREE.Mesh(this.damageSmokeGeo, this.damageSmokeGreyMat);
+      mesh.visible = false;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      this.damageSmokeGroup.add(mesh);
+      this.damageSmokeParticles.push({
+        mesh,
+        active: false,
+        isSpark: false,
+        vel: new THREE.Vector3(),
+        rotVel: new THREE.Vector3(),
+        age: 0,
+        maxAge: 0.85,
+        baseScale: 1,
+      });
+    }
+    this.scene.add(this.damageSmokeGroup);
 
     // Initialize lean 28-piece pooled rear wheel particle emitter with 4 shared materials
     // (lawn clods, dirt & drift smoke; shadows disabled on all particles)
@@ -405,6 +513,9 @@ export class TruckController {
 
     this.world.addBody(this.body);
 
+    this.onBodyCollideBound = this.handleBodyCollide.bind(this);
+    this.body.addEventListener('collide', this.onBodyCollideBound);
+
     // Initialize position & visual sync
     this.resetTruck(this.spawnPos, this.spawnYaw);
 
@@ -457,7 +568,21 @@ export class TruckController {
 
     if (!wasDown && !e.repeat) {
       if (code === 'Space' || code === 'KeyE') this.pendingEdges.arm = true;
-      if (code === 'KeyQ') this.pendingEdges.yeet = true;
+      if (code === 'KeyQ') {
+        const dumpModifierHeld =
+          e.shiftKey ||
+          e.ctrlKey ||
+          this.keysDown.has('ShiftLeft') ||
+          this.keysDown.has('ShiftRight') ||
+          this.keysDown.has('ControlLeft') ||
+          this.keysDown.has('ControlRight') ||
+          this.keysDown.has('KeyR');
+        if (dumpModifierHeld) {
+          this.pendingEdges.dumpHopperCombo = true;
+        } else {
+          this.pendingEdges.yeet = true;
+        }
+      }
       if (code === 'KeyR') {
         this.pendingEdges.compact = true;
         this.pendingEdges.radioDrop = true;
@@ -636,6 +761,7 @@ export class TruckController {
     let toggleMechPressed = this.pendingEdges.toggleMech;
     let punchPressed = this.pendingEdges.punch;
     let radioDropPressed = this.pendingEdges.radioDrop;
+    let dumpHopperComboPressed = this.pendingEdges.dumpHopperCombo;
     let pausePressed = this.pendingEdges.pause;
     let uiConfirmPressed = this.pendingEdges.uiConfirm;
     let uiCancelPressed = this.pendingEdges.uiCancel;
@@ -654,6 +780,7 @@ export class TruckController {
     this.pendingEdges.toggleMech = false;
     this.pendingEdges.punch = false;
     this.pendingEdges.radioDrop = false;
+    this.pendingEdges.dumpHopperCombo = false;
     this.pendingEdges.pause = false;
     this.pendingEdges.uiConfirm = false;
     this.pendingEdges.uiCancel = false;
@@ -735,7 +862,13 @@ export class TruckController {
         uiConfirmPressed = true;
       }
       if (currYeet && !this.prevGamepadButtons.yeet) {
-        yeetPressed = true;
+        const holdingShoulder = Boolean(pad.buttons[4]?.pressed || pad.buttons[5]?.pressed);
+        if (holdingShoulder) {
+          dumpHopperComboPressed = true;
+          yeetPressed = false;
+        } else {
+          yeetPressed = true;
+        }
         punchPressed = true;
       }
       if (currCompact && !this.prevGamepadButtons.compact) {
@@ -810,6 +943,10 @@ export class TruckController {
     }
     this.prevUiNavY = rawUiY;
 
+    if (dumpHopperComboPressed) {
+      yeetPressed = false;
+    }
+
     const throttle = THREE.MathUtils.clamp(kbThrottle + gpThrottle, -1, 1);
     const steer = THREE.MathUtils.clamp(kbSteer + gpSteer, -1, 1);
 
@@ -833,6 +970,7 @@ export class TruckController {
       toggleMechPressed,
       punchPressed,
       radioDropPressed,
+      dumpHopperComboPressed,
       pausePressed,
       uiNavX,
       uiNavY,
@@ -919,6 +1057,9 @@ export class TruckController {
     this.isRecenteringCamera = false;
     this.cameraInitialized = false;
     this.skidDistAccum = 0;
+    this.bloodyTireTimer = 0;
+    this.bloodyTireAccum = 0;
+    this.damageCooldown = 0.5;
 
     if (this.rig.boostFlameMeshes) {
       for (let i = 0; i < this.rig.boostFlameMeshes.length; i++) {
@@ -929,10 +1070,16 @@ export class TruckController {
       this.wheelParticles[i].active = false;
       this.wheelParticles[i].mesh.visible = false;
     }
+    this.clearDamageSmokeParticles();
 
     this.syncVisualRigRoot();
     this.rig.bodyGroup.position.set(0, 0, 0);
     this.rig.bodyGroup.rotation.set(0, 0, 0);
+    this.updateDamageVisuals();
+  }
+
+  public triggerBloodyTires(durationSeconds = 4.8): void {
+    this.bloodyTireTimer = Math.max(this.bloodyTireTimer, durationSeconds);
   }
 
   public getBody(): CANNON.Body {
@@ -941,6 +1088,224 @@ export class TruckController {
 
   public getRig(): TruckVisualRig {
     return this.rig;
+  }
+
+  public applyArmorUpgrade(tier: number): void {
+    const clampedTier = THREE.MathUtils.clamp(Math.round(tier), 0, 3);
+    const newMaxHp = TRUCK_ARMOR_MAX_HP[clampedTier];
+    const prevMax = Math.max(1, this.truckMaxHp);
+    const upgraded = newMaxHp > this.truckMaxHp;
+    this.truckArmorTier = clampedTier;
+    this.truckMaxHp = newMaxHp;
+    if (upgraded) {
+      this.truckHp = newMaxHp;
+      this.isTotalled = false;
+    } else {
+      this.truckHp = Math.min(newMaxHp, Math.round((this.truckHp / prevMax) * newMaxHp));
+    }
+    this.updateDamageVisuals();
+  }
+
+  public takeDamage(amount: number, source = 'Crash'): void {
+    if (!Number.isFinite(amount) || amount < 1) return;
+    if (this.isTotalled) return;
+    if (this.damageCooldown > 0 && source !== 'Explosion') return;
+
+    this.damageCooldown = source === 'Explosion' ? 0.15 : 0.35;
+    const dmg = Math.max(1, Math.round(amount));
+    this.truckHp = Math.max(0, this.truckHp - dmg);
+    this.updateDamageVisuals();
+
+    this.triggerCameraShake(Math.min(0.85, 0.18 + dmg * 0.025), 0.24);
+    this.triggerHopperBounce(Math.min(1.5, 0.35 + dmg * 0.035));
+
+    this.callbacks?.onTruckDamaged?.(dmg, this.truckHp, this.truckMaxHp, source);
+
+    if (this.truckHp <= 0 && !this.isTotalled) {
+      this.isTotalled = true;
+      this.isBoosting = false;
+      this.callbacks?.onTruckTotalled?.();
+    }
+  }
+
+  public repairToFull(): void {
+    this.truckHp = this.truckMaxHp;
+    this.isTotalled = false;
+    this.damageCooldown = 0;
+    this.updateDamageVisuals();
+    this.clearDamageSmokeParticles();
+  }
+
+  public getTruckHp(): number {
+    return this.truckHp;
+  }
+
+  public getTruckMaxHp(): number {
+    return this.truckMaxHp;
+  }
+
+  public getRepairCost(): number {
+    if (this.truckHp >= this.truckMaxHp) return 0;
+    return Math.max(15, Math.round((1 - this.truckHp / Math.max(1, this.truckMaxHp)) * 140));
+  }
+
+  private handleBodyCollide(ev: TruckCollideEventLike): void {
+    if (this.isTotalled || this.damageCooldown > 0) return;
+    const other = ev.body;
+    if (!other) return;
+
+    const otherGroup = other.collisionFilterGroup;
+    const isSolidWorld = (otherGroup & COLLISION_GROUPS.STATIC) !== 0;
+    const isVehicle = (otherGroup & COLLISION_GROUPS.VEHICLE) !== 0;
+    const isHeavyDebris = (otherGroup & COLLISION_GROUPS.DEBRIS) !== 0 && other.mass >= 250;
+
+    // Ignore ground, wheelie bins, tiny props, locals, rubbish, and light debris
+    if (!isSolidWorld && !isVehicle && !isHeavyDebris) return;
+    if (other.mass > 0 && other.mass < 250) return;
+
+    // Ignore predominantly vertical ramp / floor bumps against static geometry
+    if (isSolidWorld && Math.abs(ev.contact.ni.y) > 0.72) return;
+
+    const impactSpeed = Math.abs(ev.contact.getImpactVelocityAlongNormal());
+    if (impactSpeed <= CRASH_IMPACT_THRESHOLD) return;
+
+    const rawDamage = Math.min(18, (impactSpeed - 9.0) * 1.45);
+    const armorMult = TRUCK_ARMOR_CRASH_MULT[this.truckArmorTier] ?? 1.0;
+    const scaledDamage = rawDamage * armorMult;
+    if (scaledDamage < 1) return;
+
+    const source = isVehicle ? 'Vehicle Crash' : isHeavyDebris ? 'Falling Rubble' : 'Crash';
+    this.takeDamage(scaledDamage, source);
+  }
+
+  private updateDamageVisuals(): void {
+    const ratio = this.truckMaxHp > 0 ? this.truckHp / this.truckMaxHp : 1;
+    if (this.damageStage1) {
+      this.damageStage1.visible = ratio < 0.75;
+    }
+    if (this.damageStage2) {
+      this.damageStage2.visible = ratio < 0.45;
+    }
+  }
+
+  private clearDamageSmokeParticles(): void {
+    this.damageSmokeEmitAccum = 0;
+    this.damageSparkEmitAccum = 0;
+    for (let i = 0; i < this.damageSmokeParticles.length; i++) {
+      this.damageSmokeParticles[i].active = false;
+      this.damageSmokeParticles[i].mesh.visible = false;
+    }
+  }
+
+  private updateDamageSmoke(dt: number): void {
+    const ratio = this.truckMaxHp > 0 ? this.truckHp / this.truckMaxHp : 1;
+
+    if (ratio < 0.45) {
+      const critical = ratio < 0.22 || this.isTotalled;
+      const smokeRate = critical ? 14.0 : 7.5;
+      this.damageSmokeEmitAccum += smokeRate * dt;
+      while (this.damageSmokeEmitAccum >= 1) {
+        this.damageSmokeEmitAccum -= 1;
+        this.spawnDamageSmokeParticle(false, critical);
+      }
+
+      if (critical) {
+        this.damageSparkEmitAccum += 5.5 * dt;
+        while (this.damageSparkEmitAccum >= 1) {
+          this.damageSparkEmitAccum -= 1;
+          this.spawnDamageSmokeParticle(true, true);
+        }
+      } else {
+        this.damageSparkEmitAccum = 0;
+      }
+    } else {
+      this.damageSmokeEmitAccum = 0;
+      this.damageSparkEmitAccum = 0;
+    }
+
+    for (let i = 0; i < this.damageSmokeParticles.length; i++) {
+      const p = this.damageSmokeParticles[i];
+      if (!p.active) continue;
+      p.age += dt;
+      if (p.age >= p.maxAge) {
+        p.active = false;
+        p.mesh.visible = false;
+        continue;
+      }
+
+      const t = p.age / p.maxAge;
+      if (p.isSpark) {
+        p.vel.y -= 9.5 * dt;
+        const sparkScale = p.baseScale * (1 - t * 0.85);
+        p.mesh.scale.setScalar(Math.max(0.04, sparkScale));
+      } else {
+        p.vel.x *= Math.exp(-1.8 * dt);
+        p.vel.z *= Math.exp(-1.8 * dt);
+        p.vel.y += 1.2 * dt;
+        const puffScale = p.baseScale * (0.55 + t * 1.9) * (1 - t * t * 0.55);
+        p.mesh.scale.setScalar(Math.max(0.05, puffScale));
+      }
+
+      p.mesh.position.addScaledVector(p.vel, dt);
+      p.mesh.rotation.x += p.rotVel.x * dt;
+      p.mesh.rotation.y += p.rotVel.y * dt;
+      p.mesh.rotation.z += p.rotVel.z * dt;
+    }
+  }
+
+  private spawnDamageSmokeParticle(isSpark: boolean, critical: boolean): void {
+    const p = this.damageSmokeParticles[this.damageSmokeCursor];
+    this.damageSmokeCursor = (this.damageSmokeCursor + 1) % this.damageSmokeParticles.length;
+
+    // Emit from cab hood / front grille seam so rising smoke plumes clear the cab roof cleanly
+    this.tmpWheelLocal.set(
+      this.damageSmokeAnchorLocal.x + (Math.random() - 0.5) * 0.95,
+      this.damageSmokeAnchorLocal.y + 0.35 + Math.random() * 0.25,
+      this.damageSmokeAnchorLocal.z - 0.52 + (Math.random() - 0.5) * 0.18,
+    );
+    this.tmpWheelWorld
+      .copy(this.tmpWheelLocal)
+      .applyQuaternion(this.rig.root.quaternion)
+      .add(this.rig.root.position);
+
+    p.active = true;
+    p.isSpark = isSpark;
+    p.age = 0;
+
+    if (isSpark) {
+      p.mesh.material = this.damageSparkMat;
+      p.maxAge = 0.26 + Math.random() * 0.22;
+      p.baseScale = 0.26 + Math.random() * 0.2;
+      p.vel.set(
+        this.body.velocity.x * 0.25 + (Math.random() - 0.5) * 3.8 + this.tmpForwardXZ.x * 1.4,
+        2.2 + Math.random() * 2.6,
+        this.body.velocity.z * 0.25 + (Math.random() - 0.5) * 3.8 + this.tmpForwardXZ.z * 1.4,
+      );
+      p.rotVel.set(
+        (Math.random() - 0.5) * 14.0,
+        (Math.random() - 0.5) * 14.0,
+        (Math.random() - 0.5) * 14.0,
+      );
+    } else {
+      p.mesh.material = critical && Math.random() < 0.72 ? this.damageSmokeBlackMat : this.damageSmokeGreyMat;
+      p.maxAge = (critical ? 0.95 : 0.75) + Math.random() * 0.45;
+      p.baseScale = (critical ? 1.05 : 0.78) + Math.random() * 0.48;
+      p.vel.set(
+        this.body.velocity.x * 0.25 - this.tmpForwardXZ.x * 0.8 + (Math.random() - 0.5) * 1.1,
+        (critical ? 2.8 : 2.1) + Math.random() * 1.1,
+        this.body.velocity.z * 0.25 - this.tmpForwardXZ.z * 0.8 + (Math.random() - 0.5) * 1.1,
+      );
+      p.rotVel.set(
+        (Math.random() - 0.5) * 2.6,
+        (Math.random() - 0.5) * 2.6,
+        (Math.random() - 0.5) * 2.6,
+      );
+    }
+
+    p.mesh.position.copy(this.tmpWheelWorld);
+    p.mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+    p.mesh.scale.setScalar(p.baseScale * 0.55);
+    p.mesh.visible = true;
   }
 
   public applyTurboUpgrade(turboTier: number): void {
@@ -1117,6 +1482,10 @@ export class TruckController {
     const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
     this.elapsedTime += safeDt;
 
+    if (this.damageCooldown > 0) {
+      this.damageCooldown = Math.max(0, this.damageCooldown - safeDt);
+    }
+
     if (input.cameraTogglePressed) {
       this.cameraMode = this.cameraMode === 'follow' ? 'arm' : 'follow';
     }
@@ -1156,8 +1525,13 @@ export class TruckController {
     const isGrounded =
       this.body.position.y < groundFloorY + BODY_CENTER_Y + 0.65 && this.tmpUp.y > 0.45;
 
+    // --- Damage Limp-Mode Speed Scaling ---
+    const hpRatio = this.truckMaxHp > 0 ? this.truckHp / this.truckMaxHp : 1;
+    const limpSpeedMult = this.isTotalled ? 0 : hpRatio < 0.22 ? 0.58 : hpRatio < 0.45 ? 0.82 : 1.0;
+    const effectiveInputThrottle = this.isTotalled ? 0 : input.throttle;
+
     // --- Turbo Diesel Nitro Boost ---
-    const wantsBoost = input.boost && input.throttle >= -0.05 && !input.brake;
+    const wantsBoost = !this.isTotalled && input.boost && effectiveInputThrottle >= -0.05 && !input.brake;
     const minBoostThreshold = this.isBoosting ? 0.1 : 2.0;
     if (wantsBoost && this.boostLevel > minBoostThreshold) {
       this.isBoosting = true;
@@ -1182,15 +1556,18 @@ export class TruckController {
         } else {
           forwardSpeed -= Math.sign(forwardSpeed) * brakeDecel;
         }
-      } else if (this.isBoosting || input.throttle > 0.02) {
+      } else if (this.isBoosting || effectiveInputThrottle > 0.02) {
         if (forwardSpeed < -0.5) {
           // Braking from reverse before going forward
           isBraking = true;
           const reverseBrakeRate = this.isBoosting ? 24.0 : 17.0;
           forwardSpeed = Math.min(0, forwardSpeed + reverseBrakeRate * safeDt);
         } else {
-          const maxForward = this.isBoosting ? this.boostForwardSpeed : MAX_FORWARD_SPEED;
-          const effectiveThrottle = this.isBoosting ? Math.max(input.throttle, 1.0) : input.throttle;
+          const maxForward =
+            (this.isBoosting ? this.boostForwardSpeed : MAX_FORWARD_SPEED) * limpSpeedMult;
+          const effectiveThrottle = this.isBoosting
+            ? Math.max(effectiveInputThrottle, 1.0)
+            : effectiveInputThrottle;
           const target = effectiveThrottle * maxForward;
           const accelRate = this.isBoosting
             ? BOOST_ACCEL
@@ -1201,21 +1578,21 @@ export class TruckController {
           const step = THREE.MathUtils.clamp(delta, -accelRate * safeDt, accelRate * safeDt);
           forwardSpeed += step;
         }
-      } else if (input.throttle < -0.02) {
+      } else if (effectiveInputThrottle < -0.02) {
         if (forwardSpeed > 0.5) {
           // Braking from forward before entering reverse
           isBraking = true;
           forwardSpeed = Math.max(0, forwardSpeed - 17.0 * safeDt);
         } else {
-          const target = input.throttle * MAX_REVERSE_SPEED;
+          const target = effectiveInputThrottle * MAX_REVERSE_SPEED * limpSpeedMult;
           const accelRate = forwardSpeed > target ? 8.5 : 5.0;
           const delta = target - forwardSpeed;
           const step = THREE.MathUtils.clamp(delta, -accelRate * safeDt, accelRate * safeDt);
           forwardSpeed += step;
         }
       } else {
-        // Gentle rolling resistance / diesel engine braking
-        const coastDecel = 3.8 * safeDt;
+        // Gentle rolling resistance / diesel engine braking (stronger roll-stop if totalled)
+        const coastDecel = (this.isTotalled ? 8.5 : 3.8) * safeDt;
         if (Math.abs(forwardSpeed) <= coastDecel) {
           forwardSpeed = 0;
         } else {
@@ -1290,12 +1667,14 @@ export class TruckController {
     // --- Simulated Diesel RPM ---
     const speedRatio = Math.min(Math.abs(forwardSpeed) / MAX_FORWARD_SPEED, 1);
     const gearMod = (speedRatio * 3.0) % 1.0;
-    const throttleBoost = Math.abs(input.throttle) * 0.42 + (this.isBoosting ? 0.32 : 0);
-    const targetRpm = THREE.MathUtils.clamp(
-      0.15 + speedRatio * 0.35 + gearMod * 0.22 + throttleBoost,
-      0.12,
-      1.0,
-    );
+    const throttleBoost = Math.abs(effectiveInputThrottle) * 0.42 + (this.isBoosting ? 0.32 : 0);
+    const targetRpm = this.isTotalled
+      ? 0.05
+      : THREE.MathUtils.clamp(
+          0.15 + speedRatio * 0.35 + gearMod * 0.22 + throttleBoost,
+          0.12,
+          1.0,
+        );
     this.rpmNormalized += (targetRpm - this.rpmNormalized) * (1 - Math.exp(-7.0 * safeDt));
 
     // --- Bouncy Arcade Suspension Animation on bodyGroup ---
@@ -1363,10 +1742,12 @@ export class TruckController {
       }
     }
 
-    // --- Rear Wheel Dust / Lawn Grass Clod / Drift Smoke Emitter & Skid Marks ---
+    // --- Rear Wheel Dust / Lawn Grass Clod / Drift Smoke Emitter, Hood Damage Smoke & Skid Marks ---
     const horizontalSpeed = Math.hypot(this.body.velocity.x, this.body.velocity.z);
     this.updateWheelParticles(safeDt, isGrounded, horizontalSpeed, lateralSpeed, input.brake, groundFloorY);
+    this.updateDamageSmoke(safeDt);
     this.updateSkidMarks(safeDt, isGrounded, forwardSpeed, horizontalSpeed, lateralSpeed, input.brake, groundFloorY);
+    this.updateBloodyTireMarks(safeDt, !this.isAirborne && isGrounded, forwardSpeed, groundFloorY);
 
     // --- Wheel Spin, Front Steering, Beacon & Lights ---
     // Forward is -Z => top of wheel moves toward -Z => negative rotation.x
@@ -1617,6 +1998,61 @@ export class TruckController {
     }
   }
 
+  private updateBloodyTireMarks(
+    dt: number,
+    isGroundedDryCapable: boolean,
+    forwardSpeed: number,
+    groundFloorY: number,
+  ): void {
+    if (this.bloodyTireTimer <= 0) {
+      this.bloodyTireAccum = 0;
+      return;
+    }
+
+    this.bloodyTireTimer = Math.max(0, this.bloodyTireTimer - dt);
+
+    if (
+      !isGroundedDryCapable ||
+      Math.abs(forwardSpeed) <= 1.2 ||
+      groundFloorY < -0.2
+    ) {
+      return;
+    }
+
+    this.bloodyTireAccum += Math.abs(forwardSpeed) * dt;
+    if (this.bloodyTireAccum < 0.78) {
+      return;
+    }
+
+    const truckPos = this.rig.root.position;
+    const truckYaw = Math.atan2(-this.tmpForwardXZ.x, -this.tmpForwardXZ.z);
+    const opacity = Math.min(0.92, this.bloodyTireTimer / 3.5);
+    const markY = groundFloorY + 0.032;
+
+    // 4 wheels in horizontal truck basis: FL/FR at forward +2.05 (local z = -2.05), RL/RR at forward -1.75 (local z = +1.75)
+    const wheelOffsets: ReadonlyArray<readonly [number, number]> = [
+      [-1.18, 2.05], // FL
+      [1.18, 2.05], // FR
+      [-1.18, -1.75], // RL
+      [1.18, -1.75], // RR
+    ];
+
+    while (this.bloodyTireAccum >= 0.78) {
+      this.bloodyTireAccum -= 0.78;
+      if (!this.callbacks?.onBloodyTireMark) continue;
+
+      for (let i = 0; i < wheelOffsets.length; i++) {
+        const [sideOff, fwdOff] = wheelOffsets[i];
+        const wheelPos = new THREE.Vector3(
+          truckPos.x + this.tmpRightXZ.x * sideOff + this.tmpForwardXZ.x * fwdOff,
+          markY,
+          truckPos.z + this.tmpRightXZ.z * sideOff + this.tmpForwardXZ.z * fwdOff,
+        );
+        this.callbacks.onBloodyTireMark(wheelPos, truckYaw, opacity);
+      }
+    }
+  }
+
   private syncVisualRigRoot(): void {
     this.tmpQuat.set(
       this.body.quaternion.x,
@@ -1822,6 +2258,7 @@ export class TruckController {
     this.activePointerId = null;
     this.pointerDownButton = null;
     this.pointerTotalDrag = 0;
+    this.body.removeEventListener('collide', this.onBodyCollideBound);
     this.world.removeBody(this.body);
     this.scene.remove(this.rig.root);
     this.scene.remove(this.wheelParticleGroup);
@@ -1830,6 +2267,11 @@ export class TruckController {
     this.dirtMat.dispose();
     this.smokeLightMat.dispose();
     this.smokeDarkMat.dispose();
+    this.scene.remove(this.damageSmokeGroup);
+    this.damageSmokeGeo.dispose();
+    this.damageSmokeGreyMat.dispose();
+    this.damageSmokeBlackMat.dispose();
+    this.damageSparkMat.dispose();
     this.scene.remove(this.skidMesh);
     this.skidGeo.dispose();
     this.skidMat.dispose();

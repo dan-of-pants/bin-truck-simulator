@@ -1855,6 +1855,14 @@ export class SideJobsManager {
         agent.speechCooldown = Math.max(0, agent.speechCooldown - stepDt);
       }
 
+      // If ejected from hopper (e.g. Mech transform or illegal dump), resume dynamic tumble immediately!
+      if (agent.state === 'hoppered' && !agent.entity.isInHopper) {
+        agent.state = 'tumbled';
+        agent.tumbleTimer = 0;
+        body.angularFactor.set(1, 1, 1);
+        body.wakeUp();
+      }
+
       if (agent.state === 'waiting') {
         this.updateWaiting(agent, stepDt, truckPos);
       } else if (agent.state === 'going_home') {

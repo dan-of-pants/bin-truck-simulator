@@ -6,6 +6,10 @@ export interface TitleMenuCallbacks {
   onResetSave: () => SaveProgressData;
   onToggleMute?: () => void;
   onToggleBloom?: () => void;
+  onToggleArmRangeCircles?: () => boolean;
+  initialShowArmRangeCircles?: boolean;
+  onToggleBloodAndGore?: () => boolean;
+  initialBloodAndGore?: boolean;
 }
 
 type MenuView = 'main' | 'neighborhood' | 'settings';
@@ -266,6 +270,16 @@ const MENU_CSS = `
   text-transform: uppercase;
 }
 
+.bts-menu-toggle-pill.off {
+  background: #e2e8f0;
+  color: #475569;
+}
+
+.bts-menu-toggle-pill.gore-on {
+  background: #ef4444;
+  color: #ffffff;
+}
+
 .bts-menu-btn-danger {
   padding: 12px 16px;
   font-size: 14.5px;
@@ -490,6 +504,8 @@ export class TitleMenuOverlay {
   private showDeletedConfirmation = false;
   private muteLabelState = false;
   private bloomLabelState = true;
+  private armRangeCirclesState: boolean;
+  private bloodAndGoreState: boolean;
 
   // Dynamic elements
   private readonly saveBadgeEl: HTMLDivElement;
@@ -502,6 +518,8 @@ export class TitleMenuOverlay {
   private readonly hoodListEl: HTMLDivElement;
 
   // Settings View elements
+  private readonly armRangeTogglePill: HTMLSpanElement;
+  private readonly bloodAndGoreTogglePill: HTMLSpanElement;
   private readonly resetSaveBtn: HTMLButtonElement;
   private readonly deletedFlashEl: HTMLDivElement;
 
@@ -521,6 +539,8 @@ export class TitleMenuOverlay {
     this.saveData = initialSave;
     this.hasSave = hasSave;
     this.callbacks = callbacks;
+    this.armRangeCirclesState = callbacks.initialShowArmRangeCircles ?? true;
+    this.bloodAndGoreState = callbacks.initialBloodAndGore ?? false;
 
     this.injectStyles();
 
@@ -651,6 +671,40 @@ export class TitleMenuOverlay {
       settingsBox.appendChild(bloomToggleBtn);
     }
 
+    const armRangeToggleBtn = document.createElement('button');
+    armRangeToggleBtn.type = 'button';
+    armRangeToggleBtn.className = 'bts-menu-btn bts-menu-btn-toggle';
+    const armRangeLbl = document.createElement('span');
+    armRangeLbl.textContent = '🎯 Arm Range Circles';
+    this.armRangeTogglePill = document.createElement('span');
+    this.armRangeTogglePill.className = 'bts-menu-toggle-pill';
+    this.updateArmRangeTogglePill();
+    armRangeToggleBtn.append(armRangeLbl, this.armRangeTogglePill);
+    armRangeToggleBtn.addEventListener('click', () => {
+      const next = this.callbacks.onToggleArmRangeCircles
+        ? this.callbacks.onToggleArmRangeCircles()
+        : !this.armRangeCirclesState;
+      this.setShowArmRangeCircles(next);
+    });
+    settingsBox.appendChild(armRangeToggleBtn);
+
+    const bloodAndGoreToggleBtn = document.createElement('button');
+    bloodAndGoreToggleBtn.type = 'button';
+    bloodAndGoreToggleBtn.className = 'bts-menu-btn bts-menu-btn-toggle';
+    const bloodAndGoreLbl = document.createElement('span');
+    bloodAndGoreLbl.textContent = '🩸 Blood & Gore';
+    this.bloodAndGoreTogglePill = document.createElement('span');
+    this.bloodAndGoreTogglePill.className = 'bts-menu-toggle-pill';
+    this.updateBloodAndGoreTogglePill();
+    bloodAndGoreToggleBtn.append(bloodAndGoreLbl, this.bloodAndGoreTogglePill);
+    bloodAndGoreToggleBtn.addEventListener('click', () => {
+      const next = this.callbacks.onToggleBloodAndGore
+        ? this.callbacks.onToggleBloodAndGore()
+        : !this.bloodAndGoreState;
+      this.setBloodAndGore(next);
+    });
+    settingsBox.appendChild(bloodAndGoreToggleBtn);
+
     const futureRow1 = document.createElement('div');
     futureRow1.className = 'bts-menu-settings-note';
     futureRow1.innerHTML = '<span>🎨 Graphics & Camera Presets</span><span>Soon</span>';
@@ -738,6 +792,16 @@ export class TitleMenuOverlay {
     return this.visible;
   }
 
+  public setShowArmRangeCircles(val: boolean): void {
+    this.armRangeCirclesState = Boolean(val);
+    this.updateArmRangeTogglePill();
+  }
+
+  public setBloodAndGore(val: boolean): void {
+    this.bloodAndGoreState = Boolean(val);
+    this.updateBloodAndGoreTogglePill();
+  }
+
   public hide(): void {
     this.visible = false;
     this.container.classList.add('hidden');
@@ -823,6 +887,17 @@ export class TitleMenuOverlay {
     this.refreshStateUI();
     this.applyViewClasses();
     this.syncFocus(true);
+  }
+
+  private updateArmRangeTogglePill(): void {
+    this.armRangeTogglePill.textContent = this.armRangeCirclesState ? 'ON' : 'OFF';
+    this.armRangeTogglePill.classList.toggle('off', !this.armRangeCirclesState);
+  }
+
+  private updateBloodAndGoreTogglePill(): void {
+    this.bloodAndGoreTogglePill.textContent = this.bloodAndGoreState ? 'ON' : 'OFF';
+    this.bloodAndGoreTogglePill.classList.toggle('off', !this.bloodAndGoreState);
+    this.bloodAndGoreTogglePill.classList.toggle('gore-on', this.bloodAndGoreState);
   }
 
   private applyViewClasses(): void {
