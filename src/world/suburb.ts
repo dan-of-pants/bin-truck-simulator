@@ -3117,25 +3117,127 @@ function createCornerShopPlazaBlock(
   }
 
   // --- Mini Skate Plaza Quarter-Pipe & Grind Rail (SW quadrant: x in -63..-39, z in 48..64) ---
-  const rampMat = flatMat(isBayside ? 0xdcc59b : 0x8d99ae, 0.82);
-  const copingMat = flatMat(isBayside ? 0x22d3ee : 0xf9c74f, 0.4, 0.4);
-  const rampDeck = new THREE.Mesh(new THREE.BoxGeometry(9.0, 1.35, 3.2), rampMat);
-  rampDeck.position.set(-55, 0.68, 61);
+  const rampMat = flatMat(isBayside ? 0xdcc59b : 0x94a3b8, 0.82);
+  const rampWallMat = flatMat(isBayside ? 0xcab082 : 0x7b889c, 0.86);
+  const copingMat = flatMat(isBayside ? 0x22d3ee : 0xfacc15, 0.35, 0.48);
+  const skateAccentA = flatMat(isBayside ? 0x06b6d4 : 0xff595e, 0.55);
+  const skateAccentB = flatMat(isBayside ? 0xff7b6b : 0x00bbf9, 0.55);
+  const skateAccentC = flatMat(0xfacc15, 0.5);
+
+  const skateRampGroup = new THREE.Group();
+
+  // Solid rear deck: x in [-59.5, -50.5], y in [0, 1.35], z in [59.6, 62.6]
+  const rampDeck = new THREE.Mesh(new THREE.BoxGeometry(9.0, 1.35, 3.0), rampMat);
+  rampDeck.position.set(-55, 0.675, 61.1);
   rampDeck.castShadow = true;
   rampDeck.receiveShadow = true;
-  plazaCastersGroup.add(rampDeck);
+  skateRampGroup.add(rampDeck);
 
-  const rampSlope = new THREE.Mesh(new THREE.BoxGeometry(9.0, 0.22, 3.8), rampMat);
-  rampSlope.position.set(-55, 0.68, 57.8);
-  rampSlope.rotation.x = 0.36;
-  rampSlope.castShadow = true;
-  plazaCastersGroup.add(rampSlope);
+  // Downward-sloping front ramp surface: rotation.x = -0.35, flush from coping (y=1.35, z=59.6) down to (y=0.05, z=56.0)
+  const rampTilt = -0.35;
+  const rampSlabHalfT = 0.11;
+  const rampSlab = new THREE.Mesh(new THREE.BoxGeometry(9.0, rampSlabHalfT * 2, 3.84), rampMat);
+  rampSlab.position.set(
+    -55,
+    0.70 - rampSlabHalfT * Math.cos(Math.abs(rampTilt)),
+    57.8 + rampSlabHalfT * Math.sin(Math.abs(rampTilt))
+  );
+  rampSlab.rotation.x = rampTilt;
+  rampSlab.castShadow = true;
+  rampSlab.receiveShadow = true;
+  skateRampGroup.add(rampSlab);
 
-  const coping = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 9.0, 6), copingMat);
+  // Solid inner concrete wedge fill underneath the sloped surface (zero hollow gaps!)
+  const rampProfileShape = new THREE.Shape();
+  rampProfileShape.moveTo(0, 0);
+  rampProfileShape.lineTo(3.6, 0);
+  rampProfileShape.lineTo(3.6, 1.33);
+  rampProfileShape.lineTo(0, 0.04);
+  rampProfileShape.closePath();
+
+  const innerWedgeGeo = new THREE.ExtrudeGeometry(rampProfileShape, {
+    depth: 8.5,
+    bevelEnabled: false,
+  });
+  innerWedgeGeo.translate(0, 0, -4.25);
+  const innerWedge = new THREE.Mesh(innerWedgeGeo, rampWallMat);
+  innerWedge.rotation.y = -Math.PI / 2;
+  innerWedge.position.set(-55, 0, 56.0);
+  innerWedge.castShadow = true;
+  innerWedge.receiveShadow = true;
+  skateRampGroup.add(innerWedge);
+
+  // Solid concrete side cheek walls on both left (x = -59.4) & right (x = -50.6) ends spanning slope + deck
+  const cheekShape = new THREE.Shape();
+  cheekShape.moveTo(0, 0);
+  cheekShape.lineTo(6.6, 0);
+  cheekShape.lineTo(6.6, 1.42);
+  cheekShape.lineTo(3.6, 1.42);
+  cheekShape.lineTo(0, 0.12);
+  cheekShape.closePath();
+  const cheekGeo = new THREE.ExtrudeGeometry(cheekShape, {
+    depth: 0.32,
+    bevelEnabled: false,
+  });
+  cheekGeo.translate(0, 0, -0.16);
+
+  for (const side of [-1, 1] as const) {
+    const wallX = side < 0 ? -59.4 : -50.6;
+    const cheekWall = new THREE.Mesh(cheekGeo, rampWallMat);
+    cheekWall.rotation.y = -Math.PI / 2;
+    cheekWall.position.set(wallX, 0, 56.0);
+    cheekWall.castShadow = true;
+    cheekWall.receiveShadow = true;
+    skateRampGroup.add(cheekWall);
+
+    // Bright colorful painted skate-park chevron/stripe trim along each outer side wall
+    const outerFaceX = wallX + side * 0.18;
+    const stripeSpecs: Array<{ y: number; z: number; len: number; h: number; mat: THREE.MeshStandardMaterial; tilt: number }> = [
+      { y: 0.42, z: 60.8, len: 3.1, h: 0.18, mat: skateAccentA, tilt: 0 },
+      { y: 0.68, z: 60.95, len: 2.8, h: 0.16, mat: skateAccentB, tilt: 0 },
+      { y: 0.94, z: 61.1, len: 2.5, h: 0.14, mat: skateAccentC, tilt: 0 },
+      // Angled chevron stripes hugging the front ramp slope
+      { y: 0.56, z: 58.15, len: 2.6, h: 0.16, mat: skateAccentA, tilt: rampTilt },
+      { y: 0.80, z: 58.45, len: 2.2, h: 0.14, mat: skateAccentB, tilt: rampTilt },
+      { y: 1.04, z: 58.75, len: 1.8, h: 0.12, mat: skateAccentC, tilt: rampTilt },
+    ];
+    for (const s of stripeSpecs) {
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.05, s.h, s.len), s.mat);
+      stripe.position.set(outerFaceX, s.y, s.z);
+      stripe.rotation.x = s.tilt;
+      skateRampGroup.add(stripe);
+    }
+  }
+
+  // Yellow metal coping bar at top lip (z = 59.6, y = 1.38) + steel bottom entry transition plate (z = 56.0)
+  const coping = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 9.16, 8), copingMat);
   coping.rotation.z = Math.PI / 2;
-  coping.position.set(-55, 1.38, 59.4);
-  plazaCastersGroup.add(coping);
-  addStaticBox(world, -55, 0.68, 60.4, 4.5, 0.68, 2.2);
+  coping.position.set(-55, 1.38, 59.6);
+  coping.castShadow = true;
+  skateRampGroup.add(coping);
+
+  const entryPlate = new THREE.Mesh(new THREE.BoxGeometry(8.9, 0.04, 0.42), copingMat);
+  entryPlate.position.set(-55, 0.025, 55.98);
+  skateRampGroup.add(entryPlate);
+
+  plazaCastersGroup.add(skateRampGroup);
+
+  // Matching physics colliders: solid rear deck + sloped front ramp collider so trucks ride right up cleanly!
+  addStaticBox(world, -55, 0.675, 61.1, 4.5, 0.675, 1.5);
+  const skateSlopeHalfT = 0.16;
+  const skateRampBody = new CANNON.Body({
+    mass: 0,
+    shape: new CANNON.Box(new CANNON.Vec3(4.5, skateSlopeHalfT, 1.94)),
+    position: new CANNON.Vec3(
+      -55,
+      0.70 - skateSlopeHalfT * Math.cos(Math.abs(rampTilt)),
+      57.8 + skateSlopeHalfT * Math.sin(Math.abs(rampTilt))
+    ),
+    collisionFilterGroup: COLLISION_GROUPS.GROUND,
+    collisionFilterMask: -1,
+  });
+  skateRampBody.quaternion.setFromAxisAngle(new CANNON.Vec3(1, 0, 0), rampTilt);
+  world.addBody(skateRampBody);
 
   // Funbox & grind rail
   const rail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 7.5), copingMat);
@@ -7409,8 +7511,9 @@ function createAlpineVillageSquareBlock(
 }
 
 /**
- * Builds the entire East Alpine Ski Mountain Slope (x = 96..216, rising to +22m Summit Plateau),
- * groomed pistes, slalom race gates, rocky alpine cliff flanks, Ski Lift Base & Summit Terminals,
+ * Builds the entire East Alpine Ski Mountain Slope (x = 96..228, rising steeply to +42m Summit Plateau),
+ * groomed pistes, slalom race gates, 4 snowy ski jump kickers, 6 slalom boulder/log chicanes,
+ * 3 snow-making cannons, orange safety net fences, rocky alpine cliff flanks, Ski Lift boarding pad,
  * Ski Patrol First Aid Lodge (`skiPatrolZone`), Summit Après-Ski Lodge (`summitLodgeZone`),
  * 4 destructible `'ski_hut'` towers, 8 Black Ice Patches + NW Frozen Skating Rink (`iceZones`),
  * and 8 Sculpted Roadside Snowbanks (`snowbankZones`)!
@@ -7430,10 +7533,10 @@ function createAlpineSkiMountainAndHazards(
   const mtnCasters = new THREE.Group();
 
   const slopeStartX = 96;
-  const summitStartX = 178;
-  const summitY = 22.0;
+  const summitStartX = 228;
+  const summitY = 42.0;
   const liftBasePos = new THREE.Vector3(95, 0, -10);
-  const liftSummitPos = new THREE.Vector3(181, 22, -10);
+  const liftSummitPos = new THREE.Vector3(231, 42, -10);
 
   const snowSlopeMat = flatMat(0xf1f5f9, 0.84);
   const pisteBlueMat = flatMat(0xdbeafe, 0.72);
@@ -7445,6 +7548,10 @@ function createAlpineSkiMountainAndHazards(
   const darkTimberMat = flatMat(0x452b1a, 0.9);
   const redPatrolMat = flatMat(0xdc2626, 0.6);
   const blueGateMat = flatMat(0x2563eb, 0.6);
+  const orangeSafetyMat = flatMat(0xff5a1f, 0.52);
+  const yellowCannonMat = flatMat(0xfacc15, 0.45, 0.18);
+  const blueCannonMat = flatMat(0x0284c7, 0.45, 0.2);
+  const darkSteelMat = flatMat(0x1e293b, 0.5, 0.55);
   const warmWinMat = new THREE.MeshStandardMaterial({
     color: 0xffe19c,
     emissive: 0xfbbf24,
@@ -7453,22 +7560,22 @@ function createAlpineSkiMountainAndHazards(
     flatShading: true,
   });
 
-  // --- 1. Visual Snowy Ski Mountain Slope (x = 96..178, y = 0..+22.0) + Summit Plateau (y = +22.0) ---
-  const slopeDx = summitStartX - slopeStartX; // 82
-  const slopeDy = summitY; // +22.0
+  // --- 1. Visual Snowy Ski Mountain Slope (x = 96..228, y = 0..+42.0) + Summit Plateau (y = +42.0) ---
+  const slopeDx = summitStartX - slopeStartX; // 132
+  const slopeDy = summitY; // +42.0
   const slopeLen = Math.hypot(slopeDx, slopeDy);
-  const slopeTheta = Math.atan2(slopeDy, slopeDx); // +15.02 deg around +Z!
+  const slopeTheta = Math.atan2(slopeDy, slopeDx); // +17.65 deg around +Z!
 
   const slopedGroup = new THREE.Group();
   slopedGroup.position.set((slopeStartX + summitStartX) / 2, slopeDy / 2, 0);
   slopedGroup.rotation.z = slopeTheta;
 
-  const slopeMesh = new THREE.Mesh(new THREE.PlaneGeometry(slopeLen + 0.16, 720), snowSlopeMat);
+  const slopeMesh = new THREE.Mesh(new THREE.PlaneGeometry(slopeLen + 0.18, 720), snowSlopeMat);
   slopeMesh.rotation.x = -Math.PI / 2;
   slopeMesh.receiveShadow = true;
   slopedGroup.add(slopeMesh);
 
-  // 3 Groomed Blue-White Ski Piste Strips running cleanly down the mountain slope!
+  // 3 Groomed Blue-White Ski Piste Strips running cleanly down the longer mountain slope!
   const pisteRuns: Array<{ z: number; width: number }> = [
     { z: -76, width: 24 },
     { z: -30, width: 22 },
@@ -7490,22 +7597,22 @@ function createAlpineSkiMountainAndHazards(
   }
   mtnGround.add(slopedGroup);
 
-  // Snow-Covered Summit Plateau Visual Mesh (x in [177.5..288], y = +22.0)
-  const summitMesh = new THREE.Mesh(new THREE.PlaneGeometry(112, 720), snowSlopeMat);
+  // Snow-Covered Summit Plateau Visual Mesh (x in [227.5..343.5], y = +42.0)
+  const summitMesh = new THREE.Mesh(new THREE.PlaneGeometry(116, 720), snowSlopeMat);
   summitMesh.rotation.x = -Math.PI / 2;
-  summitMesh.position.set(233.5, summitY, 0);
+  summitMesh.position.set(285.5, summitY, 0);
   summitMesh.receiveShadow = true;
   mtnGround.add(summitMesh);
 
-  // --- 2. Red / Blue Slalom Race Gates zigzagging down the pistes (merged cleanly!) ---
+  // --- 2. Red / Blue Slalom Race Gates zigzagging down the longer pistes (merged cleanly!) ---
   const gateGroup = new THREE.Group();
   const slalomCourses: Array<{ baseZ: number; swing: number }> = [
-    { baseZ: 26, swing: 6.2 },
-    { baseZ: -76, swing: 5.5 },
+    { baseZ: 26, swing: 6.4 },
+    { baseZ: -76, swing: 5.8 },
   ];
   for (const course of slalomCourses) {
-    for (let g = 0; g < 6; g++) {
-      const gx = 108 + g * 11.8;
+    for (let g = 0; g < 9; g++) {
+      const gx = 108 + g * 13.0;
       const gz = course.baseZ + (g % 2 === 0 ? -course.swing : course.swing);
       const gy = getTerrainHeightAt(gx, gz);
       const isRed = g % 2 === 0;
@@ -7523,30 +7630,325 @@ function createAlpineSkiMountainAndHazards(
   mergeStaticChildren(gateGroup, { castShadow: true, receiveShadow: true });
   mtnCasters.add(gateGroup);
 
-  // --- 3. Rocky Alpine Cliff Edges along North & South Mountain Flanks + Towering Summit Peaks ---
+  // --- 2b. 4 Snowy Ski Jump Kickers along the Downhill Pistes (x = 122..196) ---
+  // Smooth entry apron -> upward-angled launch deck facing downhill (-X) for HUGE truck airtime!
+  const kickerGroup = new THREE.Group();
+  const kickerSpecs: Array<[number, number]> = [
+    [196, -34],
+    [164, 18],
+    [136, -28],
+    [122, 32],
+  ];
+  const kickerW = 9.4;
+
+  for (let i = 0; i < kickerSpecs.length; i++) {
+    const [kx, kz] = kickerSpecs[i];
+    const xIn = kx + 7.6;
+    const xMid = kx + 4.4;
+    const xLip = kx - 4.4;
+
+    const ySlopeIn = getTerrainHeightAt(xIn, kz);
+    const ySlopeMid = getTerrainHeightAt(xMid, kz);
+    const ySlopeLip = getTerrainHeightAt(xLip, kz);
+
+    const yIn = ySlopeIn - 0.04;
+    const yMid = ySlopeMid + 0.42;
+    const yLip = yMid + 0.96; // +6.22 deg upward launch in world space (~23.9 deg above downhill slope!)
+
+    // Sculpted solid snow-ramp wedge mesh sunk beneath the mountain slope (zero floating edges!)
+    const wedgeShape = new THREE.Shape();
+    wedgeShape.moveTo(xIn, yIn);
+    wedgeShape.lineTo(xMid, yMid);
+    wedgeShape.lineTo(xLip, yLip);
+    wedgeShape.lineTo(xLip, ySlopeLip - 1.6);
+    wedgeShape.lineTo(xIn, ySlopeIn - 1.6);
+    wedgeShape.closePath();
+
+    const wedgeGeo = new THREE.ExtrudeGeometry(wedgeShape, {
+      depth: kickerW,
+      bevelEnabled: false,
+    });
+    wedgeGeo.translate(0, 0, -kickerW / 2);
+    const wedgeMesh = new THREE.Mesh(wedgeGeo, snowCapMat);
+    wedgeMesh.position.set(0, 0, kz);
+    wedgeMesh.castShadow = true;
+    wedgeMesh.receiveShadow = true;
+    kickerGroup.add(wedgeMesh);
+
+    // Bright orange-and-white checkered takeoff lip strips flush along the launch edge!
+    const deckDx = xMid - xLip; // 8.8
+    const deckDy = yMid - yLip; // -0.96
+    const deckTheta = Math.atan2(deckDy, deckDx); // -0.1087 rad around +Z
+    const deckNormalX = -Math.sin(deckTheta);
+    const deckNormalY = Math.cos(deckTheta);
+    const checkerCount = 8;
+    const tileW = kickerW / checkerCount;
+    const stripX = xLip + 0.62;
+
+    for (let c = 0; c < checkerCount; c++) {
+      const tileZ = kz - kickerW / 2 + (c + 0.5) * tileW;
+      for (let row = 0; row < 2; row++) {
+        const isOrange = (c + row) % 2 === 0;
+        const rx = stripX + row * 0.58;
+        const ry = yLip + (rx - xLip) * (deckDy / deckDx);
+        const tile = new THREE.Mesh(
+          new THREE.BoxGeometry(0.56, 0.06, tileW - 0.04),
+          isOrange ? orangeSafetyMat : snowCapMat
+        );
+        tile.position.set(rx + deckNormalX * 0.03, ry + deckNormalY * 0.03, tileZ);
+        tile.rotation.z = deckTheta;
+        kickerGroup.add(tile);
+      }
+    }
+
+    // Orange takeoff corner marker flags on left & right lip edges for downhill visibility
+    for (const side of [-1, 1] as const) {
+      const postZ = kz + side * (kickerW / 2 + 0.25);
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 2.3, 6), orangeSafetyMat);
+      post.position.set(xLip + 0.25, yLip + 1.05, postZ);
+      kickerGroup.add(post);
+
+      const pennant = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.45, 0.08), orangeSafetyMat);
+      pennant.position.set(xLip + 0.62, yLip + 1.9, postZ);
+      kickerGroup.add(pennant);
+    }
+
+    // Matching angled CANNON.Body static ramp wedges (entry apron + launch deck + front support wall)
+    const apronDx = xIn - xMid; // 3.2
+    const apronDy = yIn - yMid; // +0.56
+    const apronLen = Math.hypot(apronDx, apronDy);
+    const apronTheta = Math.atan2(apronDy, apronDx);
+    const apronHalfY = 0.45;
+    const apronNX = -Math.sin(apronTheta);
+    const apronNY = Math.cos(apronTheta);
+    const apronBody = new CANNON.Body({
+      mass: 0,
+      shape: new CANNON.Box(new CANNON.Vec3(apronLen / 2 + 0.08, apronHalfY, kickerW / 2)),
+      position: new CANNON.Vec3(
+        (xIn + xMid) / 2 - apronNX * apronHalfY,
+        (yIn + yMid) / 2 - apronNY * apronHalfY,
+        kz
+      ),
+      collisionFilterGroup: COLLISION_GROUPS.GROUND,
+      collisionFilterMask: -1,
+    });
+    apronBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 0, 1), apronTheta);
+    world.addBody(apronBody);
+
+    const deckLen = Math.hypot(deckDx, deckDy);
+    const deckHalfY = 0.65;
+    const deckBody = new CANNON.Body({
+      mass: 0,
+      shape: new CANNON.Box(new CANNON.Vec3(deckLen / 2 + 0.06, deckHalfY, kickerW / 2)),
+      position: new CANNON.Vec3(
+        (xMid + xLip) / 2 - deckNormalX * deckHalfY,
+        (yMid + yLip) / 2 - deckNormalY * deckHalfY,
+        kz
+      ),
+      collisionFilterGroup: COLLISION_GROUPS.GROUND,
+      collisionFilterMask: -1,
+    });
+    deckBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 0, 1), deckTheta);
+    world.addBody(deckBody);
+
+    // Solid downhill face blocker so driving uphill doesn't clip underneath the kicker
+    const lipDropH = Math.max(1.2, yLip - ySlopeLip);
+    addStaticBox(world, xLip + 0.55, ySlopeLip + lipDropH * 0.5 - 0.1, kz, 0.55, lipDropH * 0.5, kickerW / 2);
+  }
+  mergeStaticChildren(kickerGroup, { castShadow: true, receiveShadow: true });
+  mtnCasters.add(kickerGroup);
+
+  // --- 2c. 6 Slalom Boulder & Fallen-Log Chicane Obstacles across the Pistes (x = 148..214) ---
+  const obstacleGroup = new THREE.Group();
+  const obstacleSpecs: Array<{
+    kind: 'boulder' | 'log';
+    x: number;
+    z: number;
+    yaw: number;
+    isRed: boolean;
+  }> = [
+    { kind: 'boulder', x: 214, z: -74, yaw: 0.4, isRed: true },
+    { kind: 'log', x: 184, z: -78, yaw: 0.28, isRed: false },
+    { kind: 'boulder', x: 148, z: -72, yaw: 1.1, isRed: true },
+    { kind: 'log', x: 208, z: 24, yaw: -0.32, isRed: false },
+    { kind: 'boulder', x: 182, z: 31, yaw: 0.85, isRed: true },
+    { kind: 'log', x: 150, z: 30, yaw: 0.25, isRed: false },
+  ];
+
+  for (let i = 0; i < obstacleSpecs.length; i++) {
+    const obs = obstacleSpecs[i];
+    const gy = getTerrainHeightAt(obs.x, obs.z);
+    const flagMat = obs.isRed ? redPatrolMat : blueGateMat;
+
+    if (obs.kind === 'boulder') {
+      const rock = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(1.75, 0),
+        i % 2 === 0 ? rockMatA : rockMatB
+      );
+      rock.position.set(obs.x, gy + 0.85, obs.z);
+      rock.scale.set(1.15, 0.82, 1.35);
+      rock.rotation.set(0.2, obs.yaw, 0.15);
+      obstacleGroup.add(rock);
+
+      const snowCap = new THREE.Mesh(new THREE.DodecahedronGeometry(1.35, 0), snowCapMat);
+      snowCap.position.set(obs.x + 0.12, gy + 1.55, obs.z);
+      snowCap.scale.set(1.05, 0.42, 1.18);
+      snowCap.rotation.y = obs.yaw;
+      obstacleGroup.add(snowCap);
+
+      addStaticBox(world, obs.x, gy + 0.9, obs.z, 1.55, 1.0, 1.8, obs.yaw);
+    } else {
+      // Fallen timber snow-deflector chicane
+      const logMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.48, 5.2, 7), timberMat);
+      logMesh.rotation.x = Math.PI / 2;
+      logMesh.rotation.z = obs.yaw;
+      logMesh.position.set(obs.x, gy + 0.36, obs.z);
+      obstacleGroup.add(logMesh);
+
+      const logSnow = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.22, 4.7), snowCapMat);
+      logSnow.rotation.y = -obs.yaw;
+      logSnow.position.set(obs.x + 0.08, gy + 0.72, obs.z);
+      obstacleGroup.add(logSnow);
+
+      for (const ez of [-2.0, 2.0]) {
+        const stake = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.1, 1.1, 5), darkTimberMat);
+        stake.position.set(obs.x - Math.sin(obs.yaw) * ez, gy + 0.45, obs.z + Math.cos(obs.yaw) * ez);
+        obstacleGroup.add(stake);
+      }
+
+      addStaticBox(world, obs.x, gy + 0.48, obs.z, 0.65, 0.52, 2.45, -obs.yaw);
+    }
+
+    // Slalom warning flag flanking the obstacle
+    const flagPole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 2.5, 6), flagMat);
+    flagPole.position.set(obs.x, gy + 1.25, obs.z + (obs.isRed ? -2.3 : 2.3));
+    const flagBanner = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.55, 0.95), flagMat);
+    flagBanner.position.set(obs.x, gy + 2.15, obs.z + (obs.isRed ? -1.85 : 1.85));
+    obstacleGroup.add(flagPole, flagBanner);
+  }
+  mergeStaticChildren(obstacleGroup, { castShadow: true, receiveShadow: true });
+  mtnCasters.add(obstacleGroup);
+
+  // --- 2d. 3 Snow-Making Cannon Props & Orange Ski-Course Safety Net Fences ---
+  const pistePropsGroup = new THREE.Group();
+  const cannonSpecs: Array<{ x: number; z: number; aimYaw: number }> = [
+    { x: 116, z: -44, aimYaw: 0.45 },
+    { x: 160, z: 42, aimYaw: -2.45 },
+    { x: 204, z: -56, aimYaw: -0.55 },
+  ];
+  for (const c of cannonSpecs) {
+    const gy = getTerrainHeightAt(c.x, c.z);
+    const cannon = new THREE.Group();
+    cannon.position.set(c.x, gy, c.z);
+    cannon.rotation.y = c.aimYaw;
+
+    // 3 sturdy tripod legs + central pedestal
+    for (let l = 0; l < 3; l++) {
+      const a = (l / 3) * Math.PI * 2;
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 1.55, 5), darkSteelMat);
+      leg.position.set(Math.cos(a) * 0.55, 0.52, Math.sin(a) * 0.55);
+      leg.rotation.z = Math.cos(a) * 0.48;
+      leg.rotation.x = -Math.sin(a) * 0.48;
+      cannon.add(leg);
+    }
+    const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 1.2, 6), darkSteelMat);
+    pedestal.position.y = 0.72;
+    cannon.add(pedestal);
+
+    // Bright yellow turbine snow-blower barrel + blue intake cowl & control box
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.36, 1.65, 8), yellowCannonMat);
+    barrel.rotation.x = Math.PI / 2 - 0.38;
+    barrel.position.set(0, 1.65, 0.22);
+    cannon.add(barrel);
+
+    const cowl = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.48, 0.55, 8), blueCannonMat);
+    cowl.rotation.x = Math.PI / 2 - 0.38;
+    cowl.position.set(0, 1.38, -0.52);
+    cannon.add(cowl);
+
+    const ctrlBox = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.52, 0.32), blueCannonMat);
+    ctrlBox.position.set(0.36, 1.05, -0.15);
+    cannon.add(ctrlBox);
+
+    pistePropsGroup.add(cannon);
+    addStaticBox(world, c.x, gy + 1.0, c.z, 0.85, 1.0, 0.85);
+  }
+
+  // Orange Ski-Course Safety Net Fences flanking the outer downhill runs (x = 108..218)
+  const fenceLines: Array<{ z: number; startX: number; endX: number; step: number }> = [
+    { z: -90.5, startX: 108, endX: 220, step: 14 },
+    { z: -43.5, startX: 124, endX: 218, step: 15.5 },
+    { z: 41.5, startX: 108, endX: 220, step: 14 },
+  ];
+  for (const line of fenceLines) {
+    for (let fx = line.startX; fx < line.endX; fx += line.step) {
+      const nextX = Math.min(line.endX, fx + line.step);
+      const midX = (fx + nextX) * 0.5;
+      const segDx = nextX - fx;
+      const yA = getTerrainHeightAt(fx, line.z);
+      const yB = getTerrainHeightAt(nextX, line.z);
+      const segLen = Math.hypot(segDx, yB - yA);
+      const segTheta = Math.atan2(yB - yA, segDx);
+      const midY = (yA + yB) * 0.5;
+
+      // Left flex pole
+      const poleA = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 1.65, 5), darkSteelMat);
+      poleA.position.set(fx, yA + 0.78, line.z);
+      pistePropsGroup.add(poleA);
+
+      // Orange safety net horizontal bands (top, mid, bottom) following exact mountain slope!
+      for (const bandY of [0.55, 0.96, 1.36]) {
+        const band = new THREE.Mesh(new THREE.BoxGeometry(segLen, 0.16, 0.08), orangeSafetyMat);
+        band.position.set(midX, midY + bandY, line.z);
+        band.rotation.z = segTheta;
+        pistePropsGroup.add(band);
+      }
+
+      // Vertical netting slats every ~3.5m for unmistakable ski-course netting silhouette
+      const slats = 3;
+      for (let s = 1; s <= slats; s++) {
+        const sx = THREE.MathUtils.lerp(fx, nextX, s / (slats + 1));
+        const sy = getTerrainHeightAt(sx, line.z);
+        const slat = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.95, 0.07), orangeSafetyMat);
+        slat.position.set(sx, sy + 0.95, line.z);
+        pistePropsGroup.add(slat);
+      }
+    }
+    // End pole
+    const endY = getTerrainHeightAt(line.endX, line.z);
+    const endPole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 1.65, 5), darkSteelMat);
+    endPole.position.set(line.endX, endY + 0.78, line.z);
+    pistePropsGroup.add(endPole);
+  }
+  mergeStaticChildren(pistePropsGroup, { castShadow: true, receiveShadow: true });
+  mtnCasters.add(pistePropsGroup);
+
+  // --- 3. Rocky Alpine Cliff Edges along North & South Mountain Flanks + Towering Summit Peaks (x > 268) ---
   const cliffSpecs: Array<[number, number, number, number]> = [
     // North mountain cliff flank (z in -165..-142)
-    [110, -158, 12, 16],
-    [134, -160, 15, 22],
-    [160, -158, 16, 26],
-    [188, -156, 18, 24],
-    [206, -142, 16, 26],
+    [110, -158, 12, 18],
+    [140, -160, 15, 24],
+    [172, -158, 17, 28],
+    [206, -156, 18, 30],
+    [238, -154, 19, 32],
+    [260, -142, 18, 32],
     // South mountain cliff flank (z in +112..+132)
-    [112, 122, 12, 16],
-    [138, 124, 15, 22],
-    [164, 122, 16, 26],
-    [190, 120, 18, 25],
-    [206, 108, 16, 24],
-    // Majestic towering jagged alpine mountain peaks rising behind Summit Plateau (x > 214)
-    [226, -120, 26, 42],
-    [232, -62, 28, 48],
-    [234, 0, 30, 52],
-    [230, 58, 27, 46],
-    [226, 112, 24, 38],
+    [112, 122, 12, 18],
+    [144, 124, 15, 24],
+    [176, 122, 17, 28],
+    [210, 120, 18, 30],
+    [240, 118, 19, 32],
+    [260, 108, 18, 30],
+    // Majestic towering jagged alpine mountain peaks rising behind Summit Plateau (x > 268)
+    [278, -124, 28, 48],
+    [284, -64, 30, 56],
+    [288, 0, 34, 62],
+    [282, 62, 30, 54],
+    [276, 116, 26, 46],
   ];
   for (let i = 0; i < cliffSpecs.length; i++) {
     const [cx, cz, rad, h] = cliffSpecs[i];
-    const baseY = getTerrainHeightAt(Math.min(cx, 200), cz);
+    const baseY = getTerrainHeightAt(Math.min(cx, 250), cz);
     const cliff = new THREE.Mesh(
       new THREE.ConeGeometry(rad, h, 6),
       i % 2 === 0 ? rockMatA : rockMatB
@@ -7715,13 +8117,13 @@ function createAlpineSkiMountainAndHazards(
   mtnCasters.add(patrolLodge);
   addStaticBox(world, 90.5, 2.6, -34, 3.7, 2.6, 5.3);
 
-  // --- 6. Summit Après-Ski Lodge (`summitLodgeZone`: center (190, 22, -8), radius 9.5) ---
+  // --- 6. Summit Après-Ski Lodge (`summitLodgeZone`: center (242, 42, -8), radius 9.5) ---
   const summitLodgeZone: TipZoneInfo = {
-    center: new THREE.Vector3(190, summitY, -8),
+    center: new THREE.Vector3(242, summitY, -8),
     radius: 9.5,
   };
 
-  // Pulsing Golden VIP Après-Ski Bay Ring on Summit Plateau at (190, 22.075, -8)
+  // Pulsing Golden VIP Après-Ski Bay Ring on Summit Plateau at (242, 42.078, -8)
   const summitOuterMat = new THREE.MeshBasicMaterial({
     color: 0xfacc15,
     transparent: true,
@@ -7768,9 +8170,9 @@ function createAlpineSkiMountainAndHazards(
   summitPad.position.set(summitLodgeZone.center.x, summitY + 0.064, summitLodgeZone.center.z);
   mtnGround.add(summitPad);
 
-  // Grand Wooden Summit Après-Ski Lodge perched at (201, 22, -8), facing West (-X)!
+  // Grand Wooden Summit Après-Ski Lodge perched at (252, 42, -8), facing West (-X)!
   const summitLodge = new THREE.Group();
-  summitLodge.position.set(201, summitY, -8);
+  summitLodge.position.set(252, summitY, -8);
   const sD = 10.0;
   const sW = 19.0;
   const sH = 6.8;
@@ -7875,14 +8277,14 @@ function createAlpineSkiMountainAndHazards(
   summitLodge.add(summitSign);
 
   mtnCasters.add(summitLodge);
-  addStaticBox(world, 201, summitY + 3.8, -8, sD / 2 + 0.2, 3.8, sW / 2 + 0.2);
+  addStaticBox(world, 252, summitY + 3.8, -8, sD / 2 + 0.2, 3.8, sW / 2 + 0.2);
 
   // --- 7. 4 Destructible & Doc-Ock Grabbable Alpine Ski Patrol Huts ('ski_hut') ---
   const skiHutSpawns: Array<[number, number, number, number]> = [
     [92, 24, Math.PI / 2, 0xdc2626],
-    [132, -48, Math.PI / 2, 0x2563eb],
-    [144, 36, Math.PI / 2, 0xdc2626],
-    [192, 32, Math.PI / 2, 0x059669],
+    [144, -49, Math.PI / 2, 0x2563eb],
+    [186, 47, Math.PI / 2, 0xdc2626],
+    [240, 32, Math.PI / 2, 0x059669],
   ];
   for (const [hx, hz, yaw, color] of skiHutSpawns) {
     destructibleSpawns.push({
@@ -7895,30 +8297,37 @@ function createAlpineSkiMountainAndHazards(
     });
   }
 
-  // --- 8. Evergreen Snow-Dusted Pine Trees lining the Mountain Slope Flanks & Summit ---
+  // --- 8. Evergreen Snow-Dusted Pine Trees lining the Mountain Slope Flanks & Summit (x = 104..240) ---
   const mountainPines: Array<[number, number]> = [
     [104, -120],
-    [122, -124],
-    [144, -122],
-    [166, -118],
-    [188, -112],
+    [126, -124],
+    [150, -122],
+    [176, -118],
+    [204, -114],
+    [232, -110],
+    [240, -76],
     [108, -54],
-    [126, -56],
-    [154, -52],
-    [172, -46],
-    [194, -54],
+    [134, -56],
+    [164, -52],
+    [192, -52],
+    [220, -54],
+    [238, -48],
     [106, 2],
-    [130, 4],
-    [156, 2],
+    [134, 4],
+    [166, 2],
+    [198, 4],
+    [222, 3],
     [108, 60],
-    [128, 66],
-    [150, 62],
-    [170, 58],
-    [192, 62],
+    [134, 66],
+    [162, 62],
+    [190, 58],
+    [216, 62],
+    [238, 60],
     [114, 92],
-    [142, 94],
-    [168, 88],
-    [190, 86],
+    [146, 94],
+    [178, 88],
+    [210, 86],
+    [236, 86],
     [90, -88],
     [90, -114],
     [90, 52],
@@ -8160,17 +8569,17 @@ function createPerimeterWorld(
     rail.position.set(x, 0.32, z);
     staticCastersGroup.add(rail);
 
-    addStaticBox(world, x, isAlpine ? 22.5 : 3.2, z, lenX / 2, isAlpine ? 22.5 : 3.2, lenZ / 2);
+    addStaticBox(world, x, isAlpine ? 32.5 : 3.2, z, lenX / 2, isAlpine ? 32.5 : 3.2, lenZ / 2);
   };
 
   addPerimeterEdge(centerX, minZ, spanX + 2.4, 2.4);
   addPerimeterEdge(centerX, maxZ, spanX + 2.4, 2.4);
   addPerimeterEdge(minX, centerZ, 2.4, spanZ + 2.4);
   if (isAlpine) {
-    // Tall 45m invisible mountain perimeter walls along North (z = -168), South (z = 128) & East Summit edge (x = 208)!
-    addStaticBox(world, 152, 22.5, minZ, 58, 22.5, 1.5);
-    addStaticBox(world, 152, 22.5, maxZ, 58, 22.5, 1.5);
-    addStaticBox(world, 208, 22.5, centerZ, 1.5, 22.5, spanZ / 2 + 2.4);
+    // Tall 65m invisible mountain perimeter walls along North (z = -168), South (z = 128) & East Summit edge (x = 266)!
+    addStaticBox(world, 181, 32.5, minZ, 87, 32.5, 1.5);
+    addStaticBox(world, 181, 32.5, maxZ, 87, 32.5, 1.5);
+    addStaticBox(world, 266, 32.5, centerZ, 1.5, 32.5, spanZ / 2 + 2.4);
   } else if (isBayside) {
     // Invisible deep-water North & South perimeter walls spanning shoreline (x = 111) to deep-sea wall (x = 200)
     addStaticBox(world, 155.5, 2.0, minZ, 44.5, 14.0, 1.2);
@@ -8464,12 +8873,12 @@ export function createSuburb(
   const staticGroundGroup = new THREE.Group();
   const staticCastersGroup = new THREE.Group();
 
-  // Exact terrain elevation lookup (0 everywhere in Sunnyvale/Bayside; drivable +22m ski mountain in Alpine!)
+  // Exact terrain elevation lookup (0 everywhere in Sunnyvale/Bayside; drivable +42m ski mountain in Alpine!)
   const getTerrainHeightAt = (x: number, _z: number): number => {
     if (!isAlpine) return 0;
     if (x <= 96) return 0;
-    if (x >= 178) return 22.0;
-    return ((x - 96) / 82) * 22.0;
+    if (x >= 228) return 42.0;
+    return ((x - 96) / 132) * 42.0;
   };
 
   // 1. Physics ground:
@@ -8477,7 +8886,7 @@ export function createSuburb(
   // - Bayside: flat land box (x in [-220, 112], top at y=0) + sloped ocean floor ramp (x=112..164, y=0..-5.4)
   //   + deep ocean seabed flat box (x=163.5..225, top at y=-5.4) so vehicles genuinely drive into the sea!
   // - Alpine: flat village snow ground box (x in [-220, 96], top at y=0) + sloped ski mountain ramp
-  //   (x=96..178, y=0..+22.0, tilted +atan2(22, 82) around +Z) + flat Summit Plateau box (x in [177.5, 224], top at y=+22.0)!
+  //   (x=96..228, y=0..+42.0, tilted +atan2(42, 132) around +Z) + flat Summit Plateau box (x in [227.5, 276], top at y=+42.0)!
   if (isBayside) {
     // Flat Land Box: x in [-220, 112], z in [-260, 260], top surface exactly at y = 0
     const landBoxBody = new CANNON.Body({
@@ -8535,12 +8944,12 @@ export function createSuburb(
     });
     world.addBody(villageBoxBody);
 
-    // 1b. Sloped Ski Mountain Ramp Box: rises cleanly from (x = 96, y = 0) to (x = 178, y = +22.0)
+    // 1b. Sloped Ski Mountain Ramp Box: rises cleanly from (x = 96, y = 0) to (x = 228, y = +42.0)
     // Right-handed +theta rotation around +Z tilts +X end UPWARD (+Y): (dx, 0) -> (dx*cos(a), +dx*sin(a))!
-    const slopeDx = 178 - 96; // 82
-    const slopeDy = 22.0;
+    const slopeDx = 228 - 96; // 132
+    const slopeDy = 42.0;
     const slopeLen = Math.hypot(slopeDx, slopeDy);
-    const slopeTheta = Math.atan2(slopeDy, slopeDx); // +15.02°
+    const slopeTheta = Math.atan2(slopeDy, slopeDx); // +17.65°
     const rampHalfY = 3.0;
     const normalX = -Math.sin(slopeTheta);
     const normalY = Math.cos(slopeTheta);
@@ -8549,8 +8958,8 @@ export function createSuburb(
       material: groundMaterial,
       shape: new CANNON.Box(new CANNON.Vec3(slopeLen / 2, rampHalfY, 260)),
       position: new CANNON.Vec3(
-        137 - normalX * rampHalfY,
-        11.0 - normalY * rampHalfY,
+        162 - normalX * rampHalfY,
+        21.0 - normalY * rampHalfY,
         0
       ),
       collisionFilterGroup: COLLISION_GROUPS.GROUND,
@@ -8559,12 +8968,12 @@ export function createSuburb(
     mountainRampBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 0, 1), slopeTheta);
     world.addBody(mountainRampBody);
 
-    // 1c. Flat Summit Plateau Box: x in [177.5, 224], z in [-260, 260], top surface at y = +22.0
+    // 1c. Flat Summit Plateau Box: x in [227.5, 276], z in [-260, 260], top surface at y = +42.0
     const summitPlateauBody = new CANNON.Body({
       mass: 0,
       material: groundMaterial,
-      shape: new CANNON.Box(new CANNON.Vec3(23.25, 5, 260)),
-      position: new CANNON.Vec3(200.75, 17.0, 0),
+      shape: new CANNON.Box(new CANNON.Vec3(24.25, 5, 260)),
+      position: new CANNON.Vec3(251.75, 37.0, 0),
       collisionFilterGroup: COLLISION_GROUPS.GROUND,
       collisionFilterMask: -1,
     });
@@ -9229,9 +9638,9 @@ export function createSuburb(
     if (isInPond(x, z)) {
       return {
         inWater: true,
-        depth: 1.05,
+        depth: 0.46,
         surfaceY: pondZone.waterLevel,
-        floorY: pondZone.waterLevel - 1.05,
+        floorY: pondZone.waterLevel - 0.46,
         isOcean: false,
       };
     }

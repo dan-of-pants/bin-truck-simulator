@@ -8,7 +8,6 @@ import type {
   ShiftObjective,
   ShiftSummaryData,
   SpeechBubbleSource,
-  TimeOfDayMode,
   TipDumpModalData,
   UpgradeId,
   UpgradeShopModalData,
@@ -36,6 +35,7 @@ export interface HudCallbacks {
   onSaveProgress?: () => void;
   onResetSave?: () => void;
   onStartNextShift?: () => void;
+  onSetWaypoint?: (pos: { x: number; z: number } | null) => void;
 }
 
 interface BubbleDomEntry {
@@ -58,7 +58,7 @@ const MAX_VISIBLE_TOASTS = 5;
 
 function getMenaceTitle(menace: number): string {
   if (menace < 20) return 'Model Citizen';
-  if (menace < 40) return 'Kerb Nuance';
+  if (menace < 40) return 'Kerb Nuisance';
   if (menace < 60) return 'Bin Bandit';
   if (menace < 80) return 'Council Nightmare';
   return 'Suburban Menace';
@@ -75,22 +75,6 @@ function getComboSpiceLabel(comboCount: number): string {
   if (comboCount >= 5) return 'UNHINGED!';
   if (comboCount >= 3) return 'SPICY!';
   return '';
-}
-
-function getTimeOfDayPillText(
-  mode: TimeOfDayMode,
-  clockLabel: string,
-  tipClosedForNight: boolean,
-): string {
-  const clock = clockLabel && clockLabel.trim().length > 0 ? clockLabel.trim() : null;
-  if (mode === 'night') {
-    const base = clock ? `🌙 ${clock}` : '🌙 Night';
-    return tipClosedForNight ? `${base} • TIP CLOSED` : `${base} [T]`;
-  }
-  if (mode === 'sunset') {
-    return clock ? `🌅 ${clock} [T]` : '🌅 Sunset [T]';
-  }
-  return clock ? `☀️ ${clock} [T]` : '☀️ Day [T]';
 }
 
 const HUD_CSS = `
@@ -2835,10 +2819,14 @@ const HUD_CSS = `
   box-shadow: 3px 3px 0 #1b1f2a;
 }
 
-.bts-shop-body {
+.bts-shop-body,
+.bts-depot-body {
   padding: 16px 18px;
   overflow-y: auto;
   flex: 1 1 auto;
+  min-height: 0;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .bts-shop-grid {
@@ -2950,16 +2938,17 @@ const HUD_CSS = `
   transition: transform 0.08s ease, box-shadow 0.08s ease, filter 0.12s ease;
 }
 
-.bts-upgrade-buy-btn:hover:not(:disabled) {
+.bts-upgrade-buy-btn:hover:not(:disabled):not(.is-unaffordable):not(.is-maxed) {
   filter: brightness(1.06);
 }
 
-.bts-upgrade-buy-btn:active:not(:disabled) {
+.bts-upgrade-buy-btn:active:not(:disabled):not(.is-unaffordable):not(.is-maxed) {
   transform: translate(2px, 2px);
   box-shadow: 1px 1px 0 #1b1f2a;
 }
 
-.bts-upgrade-buy-btn.is-dimmed {
+.bts-upgrade-buy-btn.is-dimmed,
+.bts-upgrade-buy-btn.is-unaffordable {
   background: #e2e8f0;
   color: #64748b;
   opacity: 0.72;
@@ -3040,9 +3029,9 @@ const HUD_CSS = `
   padding: 12px 18px;
 }
 
-/* In-Game Pause Menu Modal (Two-Column Layout + Full Neighbourhood Map) */
+/* In-Game Pause Menu Modal (Two-Column Layout + Huge Interactive Neighbourhood Map) */
 .bts-pause-card {
-  width: min(760px, 96vw);
+  width: min(1160px, 95vw);
   max-height: 92vh;
   display: flex;
   flex-direction: column;
@@ -3072,14 +3061,16 @@ const HUD_CSS = `
 
 .bts-pause-layout {
   display: grid;
-  grid-template-columns: 248px 1fr;
-  gap: 16px;
+  grid-template-columns: 260px 1fr;
+  gap: 18px;
   align-items: start;
-  padding: 16px 18px 18px;
+  padding: 16px 20px 20px;
   overflow-y: auto;
+  min-height: 0;
+  overscroll-behavior: contain;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 820px) {
   .bts-pause-layout {
     grid-template-columns: 1fr;
   }
@@ -3101,8 +3092,8 @@ const HUD_CSS = `
 .bts-pause-map-panel {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
+  gap: 10px;
+  padding: 12px 14px;
   border-radius: 14px;
   border: 3px solid #1b1f2a;
   background: #0f172a;
@@ -3115,7 +3106,7 @@ const HUD_CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 900;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -3123,25 +3114,79 @@ const HUD_CSS = `
 }
 
 .bts-pause-map-bins {
-  padding: 2px 8px;
+  padding: 3px 10px;
   border-radius: 999px;
   background: #1e293b;
   border: 1.5px solid #4ade80;
   color: #86efac;
-  font-size: 11px;
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
 }
 
 .bts-pause-map-canvas {
   display: block;
   width: 100%;
-  max-width: 400px;
+  max-width: 820px;
   height: auto;
-  aspect-ratio: 400 / 340;
+  aspect-ratio: 700 / 560;
   margin: 0 auto;
   border-radius: 10px;
   border: 2.5px solid #334155;
   background: #1e293b;
+  cursor: crosshair;
+}
+
+.bts-pause-map-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(30, 41, 59, 0.85);
+  border: 1.5px solid rgba(56, 189, 248, 0.35);
+}
+
+.bts-pause-map-hint {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #bae6fd;
+  letter-spacing: 0.01em;
+}
+
+.bts-btn-clear-waypoint {
+  pointer-events: auto;
+  cursor: pointer;
+  padding: 5px 11px;
+  border-radius: 8px;
+  border: 2px solid #1b1f2a;
+  background: linear-gradient(180deg, #fecaca 0%, #f87171 100%);
+  color: #7f1d1d;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 900;
+  box-shadow: 2px 2px 0 #1b1f2a;
+  white-space: nowrap;
+  transition: transform 0.08s ease, opacity 0.15s ease, filter 0.12s ease;
+}
+
+.bts-btn-clear-waypoint:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.bts-btn-clear-waypoint:active:not(:disabled) {
+  transform: translate(1px, 1px);
+  box-shadow: 1px 1px 0 #1b1f2a;
+}
+
+.bts-btn-clear-waypoint:disabled {
+  background: #334155;
+  color: #94a3b8;
+  border-color: #475569;
+  opacity: 0.65;
+  cursor: not-allowed;
+  box-shadow: none;
 }
 
 .bts-pause-map-legend {
@@ -3149,10 +3194,10 @@ const HUD_CSS = `
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 6px 10px;
+  gap: 6px 12px;
   padding-top: 4px;
   border-top: 1.5px solid rgba(148, 163, 184, 0.25);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 800;
   color: #e2e8f0;
 }
@@ -3363,13 +3408,12 @@ export class HudOverlay {
   // Top-left elements
   private readonly cashValueEl: HTMLSpanElement;
   private readonly muteBtn: HTMLButtonElement;
-  private readonly timePillBtn: HTMLButtonElement;
-  private readonly bloomPillBtn: HTMLButtonElement;
   private readonly menuBtn: HTMLButtonElement;
   private readonly menaceRankEl: HTMLSpanElement;
   private readonly menaceFillEl: HTMLDivElement;
   private readonly menacePctEl: HTMLSpanElement;
   private readonly truckHpCardEl: HTMLDivElement;
+  private readonly truckHpLabelEl: HTMLSpanElement;
   private readonly truckHpValEl: HTMLSpanElement;
   private readonly truckHpHintEl: HTMLSpanElement;
   private readonly truckHpFillEl: HTMLDivElement;
@@ -3525,6 +3569,8 @@ export class HudOverlay {
   private readonly pauseMapBinsEl: HTMLSpanElement;
   private readonly pauseMapCanvas: HTMLCanvasElement;
   private readonly pauseMapCtx: CanvasRenderingContext2D | null;
+  private readonly pauseClearWaypointBtn: HTMLButtonElement;
+  private lastMinimapData: MinimapState | null = null;
 
   // Modal gamepad/keyboard focus state
   private activeModalKind: 'pause' | 'tip' | 'depot' | 'shop' | 'summary' | null = null;
@@ -3562,8 +3608,6 @@ export class HudOverlay {
   private lastCompactAlertMode = '';
   private lastComboCount = 0;
   private lastComboTimerPct = -1;
-  private lastTimePillSig = '';
-  private lastBloomEnabled: boolean | null = null;
   private lastMinimapDrawMs = 0;
   private lastPauseMapDrawMs = 0;
   private lastMinimapVisible = false;
@@ -3640,25 +3684,6 @@ export class HudOverlay {
       this.callbacks.onToggleMute?.();
     });
 
-    this.timePillBtn = document.createElement('button');
-    this.timePillBtn.type = 'button';
-    this.timePillBtn.className = 'bts-time-pill';
-    this.timePillBtn.title = 'Cycle Time of Day [T]';
-    this.timePillBtn.textContent = '☀️ Day [T]';
-    this.timePillBtn.addEventListener('click', () => {
-      this.callbacks.onCycleTimeOfDay?.();
-    });
-
-    this.bloomPillBtn = document.createElement('button');
-    this.bloomPillBtn.type = 'button';
-    this.bloomPillBtn.className = 'bts-bloom-pill';
-    this.bloomPillBtn.title = 'Toggle Selective Bloom';
-    this.bloomPillBtn.textContent = '✨ Bloom: ON';
-    this.bloomPillBtn.setAttribute('aria-pressed', 'true');
-    this.bloomPillBtn.addEventListener('click', () => {
-      this.callbacks.onToggleBloom?.();
-    });
-
     this.menuBtn = document.createElement('button');
     this.menuBtn.type = 'button';
     this.menuBtn.className = 'bts-menu-pill';
@@ -3668,7 +3693,7 @@ export class HudOverlay {
       this.callbacks.onTogglePause?.();
     });
 
-    cashRow.append(cashCard, this.muteBtn, this.timePillBtn, this.bloomPillBtn, this.menuBtn);
+    cashRow.append(cashCard, this.muteBtn, this.menuBtn);
 
     const menaceCard = document.createElement('div');
     menaceCard.className = 'bts-card bts-menace-card';
@@ -3694,14 +3719,14 @@ export class HudOverlay {
 
     menaceCard.append(menaceHeader, menaceTrack);
 
-    // Bin Truck Durability Bar (shown while driving Bin Truck)
+    // Bin Truck / Borrowed Car Durability Bar
     this.truckHpCardEl = document.createElement('div');
     this.truckHpCardEl.className = 'bts-card bts-truck-hp-card';
     const truckHpHeader = document.createElement('div');
     truckHpHeader.className = 'bts-truck-hp-header';
-    const truckHpLabel = document.createElement('span');
-    truckHpLabel.className = 'bts-truck-hp-label';
-    truckHpLabel.textContent = '🚛 Truck Durability';
+    this.truckHpLabelEl = document.createElement('span');
+    this.truckHpLabelEl.className = 'bts-truck-hp-label';
+    this.truckHpLabelEl.textContent = '🚛 TRUCK CONDITION';
     const truckHpRight = document.createElement('div');
     truckHpRight.className = 'bts-truck-hp-right';
     this.truckHpHintEl = document.createElement('span');
@@ -3711,7 +3736,7 @@ export class HudOverlay {
     this.truckHpValEl.className = 'bts-truck-hp-val';
     this.truckHpValEl.textContent = '100 / 100';
     truckHpRight.append(this.truckHpHintEl, this.truckHpValEl);
-    truckHpHeader.append(truckHpLabel, truckHpRight);
+    truckHpHeader.append(this.truckHpLabelEl, truckHpRight);
 
     const truckHpTrack = document.createElement('div');
     truckHpTrack.className = 'bts-bar-track';
@@ -4439,7 +4464,7 @@ export class HudOverlay {
     depotBanner.append(depotTitle, depotMetaRow);
 
     const depotBody = document.createElement('div');
-    depotBody.className = 'bts-shop-body';
+    depotBody.className = 'bts-shop-body bts-depot-body';
 
     // Truck Repair Card at top of Depot modal
     const repairCard = document.createElement('div');
@@ -4514,7 +4539,16 @@ export class HudOverlay {
       const buyBtn = document.createElement('button');
       buyBtn.type = 'button';
       buyBtn.className = 'bts-upgrade-buy-btn';
+      buyBtn.dataset.state = 'buy';
       buyBtn.addEventListener('click', () => {
+        const btnState = buyBtn.dataset.state;
+        if (btnState === 'maxed') {
+          return;
+        }
+        if (btnState === 'unaffordable') {
+          this.showToast('Not enough cash for this upgrade!', 'info');
+          return;
+        }
         this.callbacks.onBuyUpgrade?.(def.id);
       });
 
@@ -4645,7 +4679,7 @@ export class HudOverlay {
       this.pauseMainMenuBtn,
     );
 
-    // Right Column: Full Neighbourhood Map Canvas (400x340) + Legend
+    // Right Column: Huge Interactive Neighbourhood Map Canvas (700x560) + Waypoint Controls + Legend
     const pauseMapPanel = document.createElement('div');
     pauseMapPanel.className = 'bts-pause-map-panel';
 
@@ -4661,18 +4695,86 @@ export class HudOverlay {
     this.pauseMapCanvas = document.createElement('canvas');
     this.pauseMapCanvas.className = 'bts-pause-map-canvas';
     const pauseMapDpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.pauseMapCanvas.width = Math.round(400 * pauseMapDpr);
-    this.pauseMapCanvas.height = Math.round(340 * pauseMapDpr);
+    this.pauseMapCanvas.width = Math.round(700 * pauseMapDpr);
+    this.pauseMapCanvas.height = Math.round(560 * pauseMapDpr);
     this.pauseMapCtx = this.pauseMapCanvas.getContext('2d');
     if (this.pauseMapCtx) {
       this.pauseMapCtx.scale(pauseMapDpr, pauseMapDpr);
     }
+
+    // Interactive click-to-place / click-pin-to-clear Waypoint
+    this.pauseMapCanvas.addEventListener('click', (e: MouseEvent) => {
+      if (!this.lastMinimapData) return;
+      const rect = this.pauseMapCanvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      const xform = this.getFullMapTransform(this.lastMinimapData);
+      const px = ((e.clientX - rect.left) / rect.width) * xform.width;
+      const py = ((e.clientY - rect.top) / rect.height) * xform.height;
+
+      const existing = this.lastMinimapData.waypoint;
+      if (existing) {
+        const wpX = xform.toMapX(existing.x);
+        const wpY = xform.toMapY(existing.z);
+        if (Math.hypot(px - wpX, py - wpY) <= 16) {
+          this.callbacks.onSetWaypoint?.(null);
+          this.lastMinimapData = { ...this.lastMinimapData, waypoint: null };
+          this.pauseClearWaypointBtn.disabled = true;
+          this.drawFullMap(this.lastMinimapData, performance.now());
+          return;
+        }
+      }
+
+      const maxExt = Math.max(10, this.lastMinimapData.worldHalfExtent);
+      const wx = Math.max(-maxExt, Math.min(maxExt, xform.toWorldX(px)));
+      const wz = Math.max(-maxExt, Math.min(maxExt, xform.toWorldZ(py)));
+      const nextWp = { x: wx, z: wz };
+      this.callbacks.onSetWaypoint?.(nextWp);
+      this.lastMinimapData = { ...this.lastMinimapData, waypoint: nextWp };
+      this.pauseClearWaypointBtn.disabled = false;
+      this.drawFullMap(this.lastMinimapData, performance.now());
+    });
+
+    // Right-click map to clear active Waypoint
+    this.pauseMapCanvas.addEventListener('contextmenu', (e: MouseEvent) => {
+      e.preventDefault();
+      if (!this.lastMinimapData) return;
+      this.callbacks.onSetWaypoint?.(null);
+      this.lastMinimapData = { ...this.lastMinimapData, waypoint: null };
+      this.pauseClearWaypointBtn.disabled = true;
+      this.drawFullMap(this.lastMinimapData, performance.now());
+    });
+
+    const pauseMapToolbar = document.createElement('div');
+    pauseMapToolbar.className = 'bts-pause-map-toolbar';
+
+    const pauseMapHint = document.createElement('span');
+    pauseMapHint.className = 'bts-pause-map-hint';
+    pauseMapHint.textContent =
+      '📍 Click anywhere on the map to place/move a Waypoint (right-click or click pin to clear)';
+
+    this.pauseClearWaypointBtn = document.createElement('button');
+    this.pauseClearWaypointBtn.type = 'button';
+    this.pauseClearWaypointBtn.className = 'bts-btn-clear-waypoint';
+    this.pauseClearWaypointBtn.textContent = '✖ Clear Waypoint';
+    this.pauseClearWaypointBtn.disabled = true;
+    this.pauseClearWaypointBtn.addEventListener('click', () => {
+      this.callbacks.onSetWaypoint?.(null);
+      if (this.lastMinimapData) {
+        this.lastMinimapData = { ...this.lastMinimapData, waypoint: null };
+        this.drawFullMap(this.lastMinimapData, performance.now());
+      }
+      this.pauseClearWaypointBtn.disabled = true;
+    });
+
+    pauseMapToolbar.append(pauseMapHint, this.pauseClearWaypointBtn);
 
     const pauseMapLegend = document.createElement('div');
     pauseMapLegend.className = 'bts-pause-map-legend';
     const legendItems: Array<{ dotColor?: string; icon?: string; label: string }> = [
       { dotColor: '#a3e635', label: 'Uncollected Bin' },
       { dotColor: '#94a3b8', label: 'Collected' },
+      { icon: '📍', label: 'Waypoint' },
       { icon: '🔵D', label: 'Depot' },
       { icon: '♻', label: 'Tip' },
       { icon: '🛡️P', label: 'Police' },
@@ -4695,11 +4797,25 @@ export class HudOverlay {
       pauseMapLegend.appendChild(span);
     }
 
-    pauseMapPanel.append(pauseMapHead, this.pauseMapCanvas, pauseMapLegend);
+    pauseMapPanel.append(pauseMapHead, this.pauseMapCanvas, pauseMapToolbar, pauseMapLegend);
     pauseLayout.append(pauseActions, pauseMapPanel);
     pauseCard.append(pauseBanner, pauseLayout);
     this.pauseBackdropEl.appendChild(pauseCard);
     this.container.appendChild(this.pauseBackdropEl);
+
+    // Prevent mouse-wheel scrolling inside any open modal from bubbling to window camera-zoom listeners
+    const stopModalWheelBubble = (e: WheelEvent): void => {
+      e.stopPropagation();
+    };
+    for (const backdrop of [
+      this.modalBackdropEl,
+      this.tipBackdropEl,
+      this.shopBackdropEl,
+      this.depotBackdropEl,
+      this.pauseBackdropEl,
+    ]) {
+      backdrop.addEventListener('wheel', stopModalWheelBubble, { passive: true });
+    }
 
     // Mount into host root
     this.rootElement.appendChild(this.container);
@@ -4728,32 +4844,12 @@ export class HudOverlay {
       this.lastCash = cashRounded;
     }
 
-    // 2. Audio mute button & Time-of-Day toggle pill
+    // 2. Audio mute button
     if (state.audioMuted !== this.lastAudioMuted) {
       this.lastAudioMuted = state.audioMuted;
       this.muteBtn.classList.toggle('muted', state.audioMuted);
       this.muteBtn.textContent = state.audioMuted ? '🔇' : '🔊';
       this.muteBtn.setAttribute('aria-label', state.audioMuted ? 'Unmute audio' : 'Mute audio');
-    }
-
-    const timePillSig = `${state.timeOfDay}|${state.shiftClockLabel}|${state.tipClosedForNight ? 1 : 0}`;
-    if (timePillSig !== this.lastTimePillSig) {
-      this.lastTimePillSig = timePillSig;
-      this.timePillBtn.textContent = getTimeOfDayPillText(
-        state.timeOfDay,
-        state.shiftClockLabel,
-        state.tipClosedForNight,
-      );
-      this.timePillBtn.className = state.tipClosedForNight
-        ? `bts-time-pill mode-${state.timeOfDay} tip-closed`
-        : `bts-time-pill mode-${state.timeOfDay}`;
-    }
-
-    if (state.bloomEnabled !== this.lastBloomEnabled) {
-      this.lastBloomEnabled = state.bloomEnabled;
-      this.bloomPillBtn.textContent = state.bloomEnabled ? '✨ Bloom: ON' : '✨ Bloom: OFF';
-      this.bloomPillBtn.classList.toggle('bloom-off', !state.bloomEnabled);
-      this.bloomPillBtn.setAttribute('aria-pressed', state.bloomEnabled ? 'true' : 'false');
     }
 
     // 3. Menace meter & dynamic title
@@ -5068,6 +5164,7 @@ export class HudOverlay {
 
     // 8. Live Canvas Mini-Map / Radar (throttled to ~15 Hz)
     if (state.minimap) {
+      this.lastMinimapData = state.minimap;
       if (!this.lastMinimapVisible) {
         this.minimapCardEl.classList.add('visible');
         this.lastMinimapVisible = true;
@@ -5079,6 +5176,7 @@ export class HudOverlay {
         this.drawMinimap(state.minimap, now);
       }
     } else if (this.lastMinimapVisible) {
+      this.lastMinimapData = null;
       this.minimapCardEl.classList.remove('visible');
       this.lastMinimapVisible = false;
     }
@@ -6289,6 +6387,100 @@ export class HudOverlay {
       ctx.restore();
     }
 
+    // 6c. Active Waypoint Target Ring + Crosshair + Subtle Directional Edge Pointer
+    if (
+      minimap.waypoint &&
+      Number.isFinite(minimap.waypoint.x) &&
+      Number.isFinite(minimap.waypoint.z)
+    ) {
+      const wpX = toMapX(minimap.waypoint.x);
+      const wpY = toMapY(minimap.waypoint.z);
+      const pX = toMapX(minimap.truckX);
+      const pY = toMapY(minimap.truckZ);
+      const dx = wpX - pX;
+      const dy = wpY - pY;
+      const mapDist = Math.hypot(dx, dy);
+
+      // Subtle dashed cyan guide line when waypoint is far
+      if (mapDist > 26) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(34, 211, 238, 0.45)';
+        ctx.lineWidth = 1.3;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(pX, pY);
+        ctx.lineTo(wpX, wpY);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Clamp directional pointer to minimap edge if waypoint lies near/beyond edge or far away
+      const edgePad = 9;
+      const isOutOfBounds =
+        wpX < edgePad || wpX > size - edgePad || wpY < edgePad || wpY > size - edgePad;
+
+      if (isOutOfBounds || mapDist > 42) {
+        const angle = Math.atan2(dy, dx);
+        const clampedX = Math.max(edgePad, Math.min(size - edgePad, wpX));
+        const clampedY = Math.max(edgePad, Math.min(size - edgePad, wpY));
+        const ptrX = isOutOfBounds ? clampedX : pX + Math.cos(angle) * 20;
+        const ptrY = isOutOfBounds ? clampedY : pY + Math.sin(angle) * 20;
+
+        ctx.save();
+        ctx.translate(ptrX, ptrY);
+        ctx.rotate(angle);
+        ctx.beginPath();
+        ctx.moveTo(5.5, 0);
+        ctx.lineTo(-3.5, -3.8);
+        ctx.lineTo(-1.5, 0);
+        ctx.lineTo(-3.5, 3.8);
+        ctx.closePath();
+        ctx.fillStyle = '#22d3ee';
+        ctx.fill();
+        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = '#fde047';
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Pulsing cyan/gold crosshair + target ring at waypoint position
+      if (!isOutOfBounds) {
+        ctx.save();
+        ctx.translate(wpX, wpY);
+
+        ctx.beginPath();
+        ctx.arc(0, 0, 8.2 + pulse * 3.0, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(34, 211, 238, ${(0.22 + pulse * 0.24).toFixed(2)})`;
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(0, 0, 5.4 + pulse * 0.8, 0, Math.PI * 2);
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+
+        // Crosshair ticks
+        ctx.strokeStyle = '#22d3ee';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(-8.5, 0);
+        ctx.lineTo(-3.5, 0);
+        ctx.moveTo(3.5, 0);
+        ctx.lineTo(8.5, 0);
+        ctx.moveTo(0, -8.5);
+        ctx.lineTo(0, -3.5);
+        ctx.moveTo(0, 3.5);
+        ctx.lineTo(0, 8.5);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(0, 0, 2.3, 0, Math.PI * 2);
+        ctx.fillStyle = '#fde047';
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
     // 7. Player Truck directional yellow arrow
     const tx = toMapX(minimap.truckX);
     const ty = toMapY(minimap.truckZ);
@@ -6309,23 +6501,45 @@ export class HudOverlay {
     ctx.restore();
   }
 
+  private getFullMapTransform(minimap: MinimapState): {
+    width: number;
+    height: number;
+    scale: number;
+    centerX: number;
+    centerY: number;
+    toMapX: (wx: number) => number;
+    toMapY: (wz: number) => number;
+    toWorldX: (px: number) => number;
+    toWorldZ: (py: number) => number;
+  } {
+    const width = 700;
+    const height = 560;
+    const padX = 28;
+    const padY = 24;
+    const span = Math.max(1, minimap.worldHalfExtent * 2);
+    const scale = Math.min((width - padX * 2) / span, (height - padY * 2) / span);
+    const centerX = width * 0.5;
+    const centerY = height * 0.5;
+    return {
+      width,
+      height,
+      scale,
+      centerX,
+      centerY,
+      toMapX: (wx: number) => centerX + wx * scale,
+      toMapY: (wz: number) => centerY + wz * scale,
+      toWorldX: (px: number) => (px - centerX) / scale,
+      toWorldZ: (py: number) => (py - centerY) / scale,
+    };
+  }
+
   private drawFullMap(minimap: MinimapState, nowMs = performance.now()): void {
     const ctx = this.pauseMapCtx;
     if (!ctx) {
       return;
     }
 
-    const width = 400;
-    const height = 340;
-    const padX = 22;
-    const padY = 20;
-    const span = Math.max(1, minimap.worldHalfExtent * 2);
-    const scale = Math.min((width - padX * 2) / span, (height - padY * 2) / span);
-    const centerX = width * 0.5;
-    const centerY = height * 0.5;
-
-    const toMapX = (wx: number): number => centerX + wx * scale;
-    const toMapY = (wz: number): number => centerY + wz * scale;
+    const { width, height, scale, toMapX, toMapY } = this.getFullMapTransform(minimap);
     const pulse = 0.5 + 0.5 * Math.sin(nowMs * 0.007);
 
     // 1. Lush suburban backdrop + subtle map grid
@@ -6907,6 +7121,87 @@ export class HudOverlay {
       ctx.restore();
     }
 
+    // 8b. Active Waypoint Pulsing Cyan/Gold Target Ring + Crosshair + 📍 Pin
+    if (
+      minimap.waypoint &&
+      Number.isFinite(minimap.waypoint.x) &&
+      Number.isFinite(minimap.waypoint.z)
+    ) {
+      const wpX = toMapX(minimap.waypoint.x);
+      const wpY = toMapY(minimap.waypoint.z);
+      const pX = toMapX(minimap.truckX);
+      const pY = toMapY(minimap.truckZ);
+
+      // Dashed cyan route guideline from player to waypoint
+      ctx.save();
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.52)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([7, 6]);
+      ctx.beginPath();
+      ctx.moveTo(pX, pY);
+      ctx.lineTo(wpX, wpY);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(wpX, wpY);
+
+      // Outer pulsing cyan glow ring
+      ctx.beginPath();
+      ctx.arc(0, 0, 18 + pulse * 6.5, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(34, 211, 238, ${(0.22 + pulse * 0.22).toFixed(2)})`;
+      ctx.fill();
+
+      // Golden target ring
+      ctx.beginPath();
+      ctx.arc(0, 0, 12.5 + pulse * 1.5, 0, Math.PI * 2);
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+
+      // Crisp cyan crosshair ticks
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(-20, 0);
+      ctx.lineTo(-9, 0);
+      ctx.moveTo(9, 0);
+      ctx.lineTo(20, 0);
+      ctx.moveTo(0, -20);
+      ctx.lineTo(0, -9);
+      ctx.moveTo(0, 9);
+      ctx.lineTo(0, 20);
+      ctx.stroke();
+
+      // Pin badge
+      ctx.beginPath();
+      ctx.arc(0, 0, 9.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#0f172a';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#22d3ee';
+      ctx.stroke();
+
+      ctx.font = '900 12px "Segoe UI Emoji", "Trebuchet MS", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('📍', 0, 0.5);
+
+      // Label pill below pin
+      ctx.font = '900 9.5px "Trebuchet MS", sans-serif';
+      const wpLabel = 'WAYPOINT';
+      const tw = ctx.measureText(wpLabel).width;
+      const bw = tw + 10;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+      ctx.fillRect(-bw * 0.5, 14, bw, 13);
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(-bw * 0.5, 14, bw, 13);
+      ctx.fillStyle = '#fde047';
+      ctx.fillText(wpLabel, 0, 20.5);
+      ctx.restore();
+    }
+
     // 9. Player Directional Arrow
     const tx = toMapX(minimap.truckX);
     const ty = toMapY(minimap.truckZ);
@@ -7093,7 +7388,9 @@ export class HudOverlay {
       text = '🔧 [E] / [Space] Open Council Depot (Upgrades, Repairs & End Shift)';
       modeClass = 'mode-depot';
     } else if (!state.isOnFoot && state.inTipZone) {
-      text = `PRESS [${grabKey}] TO DUMP LOAD AT TIP!`;
+      text = state.gamepadConnected
+        ? '♻️ TIP ZONE — Stop & press [LB+X] to dump rubbish!'
+        : '♻️ TIP ZONE — Stop & press [Shift+Q] to dump rubbish!';
       modeClass = 'mode-tip';
     } else if (!state.isOnFoot && state.inSchoolZone && kidsInHopper > 0) {
       text = `STOP & HONK [${hornKey}] TO DROP OFF KIDS AT SCHOOL!`;
@@ -7196,30 +7493,43 @@ export class HudOverlay {
   }
 
   private updateTruckDurability(state: GameHudState): void {
+    const isBorrowedCar =
+      !state.isOnFoot &&
+      Boolean(state.drivingVehicleLabel) &&
+      state.drivingVehicleHp !== undefined &&
+      state.drivingVehicleMaxHp !== undefined &&
+      state.drivingVehicleMaxHp > 0;
     const showTruckHp = !state.isOnFoot && !state.drivingVehicleLabel;
-    const maxHp = Math.max(1, Math.round(state.truckMaxHp));
-    const hp = Math.max(0, Math.min(maxHp, Math.round(state.truckHp)));
+    const showBar = showTruckHp || isBorrowedCar;
+
+    const rawMaxHp = isBorrowedCar ? state.drivingVehicleMaxHp! : state.truckMaxHp;
+    const rawHp = isBorrowedCar ? state.drivingVehicleHp! : state.truckHp;
+    const maxHp = Math.max(1, Math.round(rawMaxHp));
+    const hp = Math.max(0, Math.min(maxHp, Math.round(rawHp)));
     const pct = Math.max(0, Math.min(100, (hp / maxHp) * 100));
     const tier = pct < 35 ? 'crit' : pct < 65 ? 'warn' : 'ok';
-    const damaged = hp < maxHp;
-    const sig = showTruckHp ? `1|${hp}/${maxHp}|${tier}|${damaged ? 1 : 0}` : '0';
+    const showDepotHint = !isBorrowedCar && hp < maxHp;
+    const sig = showBar
+      ? `${isBorrowedCar ? 'car' : 'truck'}|${hp}/${maxHp}|${tier}|${showDepotHint ? 1 : 0}`
+      : '0';
 
     if (sig === this.lastTruckHpSig) {
       return;
     }
     this.lastTruckHpSig = sig;
-    this.truckHpCardEl.classList.toggle('visible', showTruckHp);
-    if (!showTruckHp) {
+    this.truckHpCardEl.classList.toggle('visible', showBar);
+    if (!showBar) {
       return;
     }
 
+    this.truckHpLabelEl.textContent = isBorrowedCar ? '🚗 CAR CONDITION' : '🚛 TRUCK CONDITION';
     this.truckHpValEl.textContent = `${hp} / ${maxHp}`;
     this.truckHpFillEl.style.width = `${pct.toFixed(1)}%`;
     this.truckHpFillEl.classList.toggle('hp-warn', tier === 'warn');
     this.truckHpFillEl.classList.toggle('hp-crit', tier === 'crit');
     this.truckHpCardEl.classList.toggle('hp-warn', tier === 'warn');
     this.truckHpCardEl.classList.toggle('hp-crit', tier === 'crit');
-    this.truckHpHintEl.classList.toggle('visible', damaged);
+    this.truckHpHintEl.classList.toggle('visible', showDepotHint);
     this.truckHpHintEl.classList.toggle('crit', tier === 'crit');
   }
 
@@ -7507,16 +7817,18 @@ export class HudOverlay {
 
       if (isMaxed) {
         refs.nextLabelEl.textContent = '★ Max Level Reached!';
-        refs.buyBtn.disabled = true;
+        refs.buyBtn.disabled = false;
+        refs.buyBtn.dataset.state = 'maxed';
         refs.buyBtn.className = 'bts-upgrade-buy-btn is-maxed';
         refs.buyBtn.textContent = 'MAXED';
       } else {
         const nextTierLabel = def.levelLabels[level] ?? `Level ${level + 1}`;
         refs.nextLabelEl.textContent = `Next (Lv ${level + 1}): ${nextTierLabel}`;
-        refs.buyBtn.disabled = !canAfford;
+        refs.buyBtn.disabled = false;
+        refs.buyBtn.dataset.state = canAfford ? 'buy' : 'unaffordable';
         refs.buyBtn.className = canAfford
           ? 'bts-upgrade-buy-btn'
-          : 'bts-upgrade-buy-btn is-dimmed';
+          : 'bts-upgrade-buy-btn is-dimmed is-unaffordable';
         refs.buyBtn.textContent = `Buy (${formatMoney(nextCost)})`;
       }
     }
@@ -7677,6 +7989,7 @@ export class HudOverlay {
     }
 
     // Keep Full Neighbourhood Map live & crisp whenever paused (~12 Hz)
+    this.pauseClearWaypointBtn.disabled = !state.minimap?.waypoint;
     if (state.minimap) {
       const now = performance.now();
       if (wasHidden || now - this.lastPauseMapDrawMs >= 80) {
@@ -7725,9 +8038,10 @@ export class HudOverlay {
       if (!this.depotRepairBtn.disabled && this.depotRepairBtn.style.display !== 'none') {
         list.push(this.depotRepairBtn);
       }
+      // Include ALL 12 upgrades so D-pad / Arrow keys scroll cleanly through every single one
       for (const def of UPGRADE_CATALOG) {
         const refs = this.depotUpgradeCards.get(def.id);
-        if (refs && !refs.buyBtn.disabled) {
+        if (refs) {
           list.push(refs.buyBtn);
         }
       }

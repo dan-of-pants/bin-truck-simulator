@@ -1,19 +1,46 @@
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
-import type { TruckInputState, TruckTelemetry, VehicleHornStyle } from '../types';
+import {
+  COLLISION_GROUPS,
+  type TruckInputState,
+  type TruckTelemetry,
+  type VehicleHornStyle,
+} from '../types';
 import type { HijackableVehicleHandle } from '../world/traffic';
 
 export interface BorrowedVehicleTelemetry extends TruckTelemetry {
   isPolice: boolean;
   sirenOn: boolean;
   vehicleLabel: string;
+  hp: number;
+  maxHp: number;
 }
 
 export interface BorrowedVehicleCallbacks {
   onBloodyTireMark?: (pos: THREE.Vector3, yaw: number) => void;
+  onVehicleDamaged?: (damage: number, hp: number, maxHp: number, source: string) => void;
+  onVehicleDestroyed?: (label: string, exitPos: THREE.Vector3) => void;
+}
+
+interface CarCollideEventLike {
+  body: CANNON.Body;
+  contact?: CANNON.ContactEquation;
+}
+
+interface CarSmokeParticle {
+  mesh: THREE.Mesh;
+  active: boolean;
+  isSpark: boolean;
+  vel: THREE.Vector3;
+  rotVel: THREE.Vector3;
+  age: number;
+  maxAge: number;
+  baseScale: number;
 }
 
 const CAR_CENTER_Y = 0.72;
+const CAR_SMOKE_POOL_SIZE = 12;
+const CAR_CRASH_IMPACT_THRESHOLD = 7.0;
 const MAX_REVERSE_SPEED = 8.5;
 const BOOST_SPEED_BONUS = 7.5;
 const BOOST_ACCEL = 23.5;
@@ -39,6 +66,7 @@ function wrapAngleRad(angle: number): number {
 }
 
 export class BorrowedVehicleController {
+  private readonly scene: THREE.Scene;
   private readonly callbacks: BorrowedVehicleCallbacks;
   private activeHandle: HijackableVehicleHandle | null = null;
   private vehicleHasTurbo = false;
@@ -46,6 +74,23 @@ export class BorrowedVehicleController {
   private sirenOn = false;
   private prevHornDown = false;
   private strobePhase = 0;
+
+  // Durability & damage state
+  private carHp = 55;
+  private carMaxHp = 55;
+  private damageCooldown = 0;
+  private isWrecked = false;
+
+  // Pooled rising hood smoke puffs & sparks (12 meshes, castShadow = false)
+  private readonly damageSmokeGroup = new THREE.Group();
+  private readonly damageSmokeParticles: CarSmokeParticle[] = [];
+  private readonly damageSmokeGeo: THREE.DodecahedronGeometry;
+  private readonly damageSmokeGreyMat: THREE.MeshStandardMaterial;
+  private readonly damageSmokeBlackMat: THREE.MeshStandardMaterial;
+  private readonly damageSparkMat: THREE.MeshStandardMaterial;
+  private damageSmokeCursor = 0;
+  private damageSmokeEmitAccum = 0;
+  private damageSparkEmitAccum = 0;
 
   // Driving state
   private currentSteer = 0;
@@ -86,21 +131,75 @@ export class BorrowedVehicleController {
   private readonly tmpDesiredCamPos = new THREE.Vector3();
   private readonly tmpDesiredLook = new THREE.Vector3();
   private readonly tmpWheelPos = new THREE.Vector3();
+  private readonly tmpSmokeLocal = new THREE.Vector3();
+  private readonly tmpSmokeWorld = new THREE.Vector3();
 
-  // Bound event listeners for smooth camera orbit while driving hijacked cars
+  // Bound event listeners for smooth camera orbit & collision damage while driving hijacked cars
   private readonly onPointerDownBound: (e: PointerEvent) => void;
   private readonly onPointerMoveBound: (e: PointerEvent) => void;
   private readonly onPointerUpBound: (e: PointerEvent) => void;
   private readonly onWheelBound: (e: WheelEvent) => void;
   private readonly onBlurBound: () => void;
+  private readonly onBodyCollideBound: (ev: CarCollideEventLike) => void;
 
-  constructor(_scene: THREE.Scene, callbacks: BorrowedVehicleCallbacks = {}) {
+  constructor(scene: THREE.Scene, callbacks: BorrowedVehicleCallbacks = {}) {
+    this.scene = scene;
     this.callbacks = callbacks;
     this.onPointerDownBound = this.handlePointerDown.bind(this);
     this.onPointerMoveBound = this.handlePointerMove.bind(this);
     this.onPointerUpBound = this.handlePointerUp.bind(this);
     this.onWheelBound = this.handleWheel.bind(this);
     this.onBlurBound = this.handleBlur.bind(this);
+    this.onBodyCollideBound = this.handleBodyCollide.bind(this);
+
+    // Initialize pooled rising hood smoke & orange spark meshes (castShadow = false)
+    this.damageSmokeGroup.name = 'HijackedCarDamageSmoke';
+    this.damageSmokeGeo = new THREE.DodecahedronGeometry(0.18, 0);
+    this.damageSmokeGreyMat = new THREE.MeshStandardMaterial({
+      color: 0x767e88,
+      flatShading: true,
+      roughness: 0.94,
+      metalness: 0.0,
+      transparent: true,
+      opacity: 0.64,
+      depthWrite: false,
+    });
+    this.damageSmokeBlackMat = new THREE.MeshStandardMaterial({
+      color: 0x22262c,
+      flatShading: true,
+      roughness: 0.96,
+      metalness: 0.0,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    });
+    this.damageSparkMat = new THREE.MeshStandardMaterial({
+      color: 0xffa020,
+      emissive: 0xff5a00,
+      emissiveIntensity: 2.6,
+      flatShading: true,
+      roughness: 0.25,
+      metalness: 0.0,
+    });
+
+    for (let i = 0; i < CAR_SMOKE_POOL_SIZE; i++) {
+      const mesh = new THREE.Mesh(this.damageSmokeGeo, this.damageSmokeGreyMat);
+      mesh.visible = false;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      this.damageSmokeGroup.add(mesh);
+      this.damageSmokeParticles.push({
+        mesh,
+        active: false,
+        isSpark: false,
+        vel: new THREE.Vector3(),
+        rotVel: new THREE.Vector3(),
+        age: 0,
+        maxAge: 0.75,
+        baseScale: 1,
+      });
+    }
+    this.scene.add(this.damageSmokeGroup);
 
     if (typeof window !== 'undefined') {
       window.addEventListener('pointerdown', this.onPointerDownBound);
@@ -165,8 +264,12 @@ export class BorrowedVehicleController {
 
   private handleWheel(e: WheelEvent): void {
     if (!this.activeHandle) return;
-    const target = e.target as HTMLElement | null;
-    if (target && target.closest('.bts-modal') !== null) return;
+    if (
+      e.target instanceof Element &&
+      e.target.closest('.bts-modal, .bts-modal-backdrop, .bts-depot-card, .bts-pause-card')
+    ) {
+      return;
+    }
     const zoomDelta = THREE.MathUtils.clamp(e.deltaY * 0.0012, -0.14, 0.14);
     this.userCamZoom = THREE.MathUtils.clamp(
       this.userCamZoom + zoomDelta,
@@ -182,6 +285,10 @@ export class BorrowedVehicleController {
   }
 
   public enterVehicle(handle: HijackableVehicleHandle): void {
+    if (this.activeHandle) {
+      this.activeHandle.body.removeEventListener('collide', this.onBodyCollideBound);
+    }
+
     this.activeHandle = handle;
     this.vehicleHasTurbo = handle.hasTurbo;
     this.vehicleHornStyle = handle.hornStyle;
@@ -197,6 +304,12 @@ export class BorrowedVehicleController {
     this.bloodyTireTimer = 0;
     this.bloodyTireAccum = 0;
 
+    this.carMaxHp = handle.maxHp > 0 ? handle.maxHp : handle.isPolice ? 82 : 55;
+    this.carHp = THREE.MathUtils.clamp(handle.hp, 0, this.carMaxHp);
+    this.damageCooldown = 0.25;
+    this.isWrecked = this.carHp <= 0;
+    this.clearDamageSmokeParticles();
+
     this.userCamYawOffset = 0;
     this.userCamPitchOffset = 0;
     this.userCamZoom = 1.0;
@@ -206,6 +319,7 @@ export class BorrowedVehicleController {
 
     const body = handle.body;
     body.wakeUp();
+    body.addEventListener('collide', this.onBodyCollideBound);
     // If vehicle was flipped or tilted on entry, right it smoothly so player can drive right away!
     this.extractBasis(body);
     if (this.tmpUp.y < 0.65) {
@@ -225,6 +339,8 @@ export class BorrowedVehicleController {
     if (!handle) return null;
 
     const body = handle.body;
+    body.removeEventListener('collide', this.onBodyCollideBound);
+    handle.hp = this.carHp;
     this.extractBasis(body);
 
     // Safe driver-side exit ~2.4m to the left (-tmpRightXZ) of the car
@@ -249,8 +365,202 @@ export class BorrowedVehicleController {
     this.bloodyTireAccum = 0;
     this.isDraggingCamera = false;
     this.activePointerId = null;
+    this.clearDamageSmokeParticles();
 
     return exitPos;
+  }
+
+  public getHp(): number {
+    return this.carHp;
+  }
+
+  public getMaxHp(): number {
+    return this.carMaxHp;
+  }
+
+  public takeDamage(amount: number, source = 'Crash'): void {
+    const handle = this.activeHandle;
+    if (!handle || !Number.isFinite(amount) || amount < 1) return;
+    if (this.isWrecked) return;
+    if (this.damageCooldown > 0 && source !== 'Explosion') return;
+
+    this.damageCooldown = source === 'Explosion' ? 0.15 : 0.35;
+    const dmg = Math.max(1, Math.round(amount));
+    this.carHp = Math.max(0, this.carHp - dmg);
+    handle.hp = this.carHp;
+
+    this.callbacks.onVehicleDamaged?.(dmg, this.carHp, this.carMaxHp, source);
+
+    if (this.carHp <= 0 && !this.isWrecked) {
+      this.isWrecked = true;
+      this.isBoosting = false;
+      const label = handle.label;
+      const exitPos = this.exitVehicle() ?? new THREE.Vector3(
+        handle.body.position.x,
+        Math.max(0, handle.body.position.y - CAR_CENTER_Y),
+        handle.body.position.z,
+      );
+      this.callbacks.onVehicleDestroyed?.(label, exitPos);
+    }
+  }
+
+  private handleBodyCollide(ev: CarCollideEventLike): void {
+    if (!this.activeHandle || this.isWrecked || this.damageCooldown > 0) return;
+    const other = ev.body;
+    if (!other || !ev.contact) return;
+
+    const otherGroup = other.collisionFilterGroup;
+    if (otherGroup === COLLISION_GROUPS.GROUND) return;
+
+    const validMask =
+      COLLISION_GROUPS.TRUCK |
+      COLLISION_GROUPS.VEHICLE |
+      COLLISION_GROUPS.STATIC |
+      COLLISION_GROUPS.DEBRIS;
+    if ((otherGroup & validMask) === 0) return;
+
+    // Ignore tiny props & lightweight scatter
+    if (other.mass > 0 && other.mass < 25) return;
+
+    // Ignore predominantly vertical floor/slope bumps against static geometry
+    if ((otherGroup & COLLISION_GROUPS.STATIC) !== 0 && Math.abs(ev.contact.ni.y) > 0.72) {
+      return;
+    }
+
+    const impact = Math.abs(ev.contact.getImpactVelocityAlongNormal());
+    if (impact <= CAR_CRASH_IMPACT_THRESHOLD) return;
+
+    const rawDamage = Math.min(24, (impact - 6.5) * 2.2);
+    if (rawDamage < 1) return;
+
+    const source =
+      (otherGroup & COLLISION_GROUPS.TRUCK) !== 0
+        ? 'Truck Impact'
+        : (otherGroup & COLLISION_GROUPS.VEHICLE) !== 0
+          ? 'Vehicle Crash'
+          : (otherGroup & COLLISION_GROUPS.DEBRIS) !== 0
+            ? 'Debris Hit'
+            : 'Crash';
+    this.takeDamage(rawDamage, source);
+  }
+
+  private clearDamageSmokeParticles(): void {
+    this.damageSmokeEmitAccum = 0;
+    this.damageSparkEmitAccum = 0;
+    for (let i = 0; i < this.damageSmokeParticles.length; i++) {
+      this.damageSmokeParticles[i].active = false;
+      this.damageSmokeParticles[i].mesh.visible = false;
+    }
+  }
+
+  private updateDamageSmoke(dt: number, handle: HijackableVehicleHandle): void {
+    const ratio = this.carMaxHp > 0 ? this.carHp / this.carMaxHp : 1;
+
+    if (ratio < 0.5) {
+      const critical = ratio < 0.25 || this.isWrecked;
+      const smokeRate = critical ? 11.0 : 5.8;
+      this.damageSmokeEmitAccum += smokeRate * dt;
+      while (this.damageSmokeEmitAccum >= 1) {
+        this.damageSmokeEmitAccum -= 1;
+        this.spawnDamageSmokeParticle(handle, false, critical);
+      }
+
+      if (critical) {
+        this.damageSparkEmitAccum += 5.0 * dt;
+        while (this.damageSparkEmitAccum >= 1) {
+          this.damageSparkEmitAccum -= 1;
+          this.spawnDamageSmokeParticle(handle, true, true);
+        }
+      } else {
+        this.damageSparkEmitAccum = 0;
+      }
+    } else {
+      this.damageSmokeEmitAccum = 0;
+      this.damageSparkEmitAccum = 0;
+    }
+
+    for (let i = 0; i < this.damageSmokeParticles.length; i++) {
+      const p = this.damageSmokeParticles[i];
+      if (!p.active) continue;
+      p.age += dt;
+      if (p.age >= p.maxAge) {
+        p.active = false;
+        p.mesh.visible = false;
+        continue;
+      }
+
+      const t = p.age / p.maxAge;
+      if (p.isSpark) {
+        p.vel.y -= 9.5 * dt;
+        const sparkScale = p.baseScale * (1 - t * 0.85);
+        p.mesh.scale.setScalar(Math.max(0.04, sparkScale));
+      } else {
+        p.vel.x *= Math.exp(-1.8 * dt);
+        p.vel.z *= Math.exp(-1.8 * dt);
+        p.vel.y += 1.2 * dt;
+        const puffScale = p.baseScale * (0.55 + t * 1.8) * (1 - t * t * 0.55);
+        p.mesh.scale.setScalar(Math.max(0.05, puffScale));
+      }
+
+      p.mesh.position.addScaledVector(p.vel, dt);
+      p.mesh.rotation.x += p.rotVel.x * dt;
+      p.mesh.rotation.y += p.rotVel.y * dt;
+      p.mesh.rotation.z += p.rotVel.z * dt;
+    }
+  }
+
+  private spawnDamageSmokeParticle(
+    handle: HijackableVehicleHandle,
+    isSpark: boolean,
+    critical: boolean,
+  ): void {
+    const p = this.damageSmokeParticles[this.damageSmokeCursor];
+    this.damageSmokeCursor = (this.damageSmokeCursor + 1) % this.damageSmokeParticles.length;
+
+    // Emit from the front hood (-Z) of the car
+    this.tmpSmokeLocal.set(
+      (Math.random() - 0.5) * 0.72,
+      0.38 + Math.random() * 0.16,
+      -1.65 + (Math.random() - 0.5) * 0.35,
+    );
+    this.tmpSmokeWorld
+      .copy(this.tmpSmokeLocal)
+      .applyQuaternion(handle.rigRoot.quaternion)
+      .add(handle.rigRoot.position);
+
+    p.active = true;
+    p.isSpark = isSpark;
+    p.age = 0;
+
+    if (isSpark) {
+      p.mesh.material = this.damageSparkMat;
+      p.maxAge = 0.24 + Math.random() * 0.2;
+      p.baseScale = 0.25 + Math.random() * 0.2;
+      p.vel.set(
+        handle.body.velocity.x * 0.25 + (Math.random() - 0.5) * 3.6 + this.tmpForwardXZ.x * 1.2,
+        2.6 + Math.random() * 2.4,
+        handle.body.velocity.z * 0.25 + (Math.random() - 0.5) * 3.6 + this.tmpForwardXZ.z * 1.2,
+      );
+      p.rotVel.set(8, 10, 8);
+    } else {
+      p.mesh.material = critical ? this.damageSmokeBlackMat : this.damageSmokeGreyMat;
+      p.maxAge = critical ? 0.85 + Math.random() * 0.35 : 0.65 + Math.random() * 0.28;
+      p.baseScale = critical ? 0.72 + Math.random() * 0.32 : 0.55 + Math.random() * 0.25;
+      p.vel.set(
+        handle.body.velocity.x * 0.18 + (Math.random() - 0.5) * 0.85,
+        1.7 + Math.random() * 1.15,
+        handle.body.velocity.z * 0.18 + (Math.random() - 0.5) * 0.85,
+      );
+      p.rotVel.set(
+        (Math.random() - 0.5) * 2.2,
+        (Math.random() - 0.5) * 2.2,
+        (Math.random() - 0.5) * 2.2,
+      );
+    }
+
+    p.mesh.position.copy(this.tmpSmokeWorld);
+    p.mesh.scale.setScalar(p.baseScale * 0.55);
+    p.mesh.visible = true;
   }
 
   public isActive(): boolean {
@@ -333,7 +643,13 @@ export class BorrowedVehicleController {
         isPolice: false,
         sirenOn: false,
         vehicleLabel: '',
+        hp: this.carHp,
+        maxHp: this.carMaxHp,
       };
+    }
+
+    if (this.damageCooldown > 0) {
+      this.damageCooldown = Math.max(0, this.damageCooldown - safeDt);
     }
 
     const body = handle.body;
@@ -369,8 +685,14 @@ export class BorrowedVehicleController {
     this.currentSteer +=
       (input.steer - this.currentSteer) * (1 - Math.exp(-steerSmoothRate * safeDt));
 
-    const maxForwardBase = handle.maxSpeedMs > 0 ? handle.maxSpeedMs : handle.isPolice ? 23.0 : 19.0;
-    const maxBoostSpeed = handle.hasTurbo ? maxForwardBase + BOOST_SPEED_BONUS : maxForwardBase;
+    // Limp-mode speed scaling as hijacked vehicle takes damage
+    const hpRatio = this.carMaxHp > 0 ? this.carHp / this.carMaxHp : 1;
+    const limpMult = hpRatio < 0.25 ? 0.55 : hpRatio < 0.45 ? 0.8 : 1.0;
+    const baseTopSpeed = handle.maxSpeedMs > 0 ? handle.maxSpeedMs : handle.isPolice ? 23.0 : 19.0;
+    const maxForwardBase = baseTopSpeed * limpMult;
+    const maxBoostSpeed = handle.hasTurbo
+      ? maxForwardBase + BOOST_SPEED_BONUS * limpMult
+      : maxForwardBase;
 
     // --- Punchy Arcade Car Driving Physics ---
     if (isGrounded) {
@@ -477,6 +799,9 @@ export class BorrowedVehicleController {
       body.quaternion.z,
       body.quaternion.w,
     );
+
+    // --- Pooled Hood Damage Smoke & Sparks ---
+    this.updateDamageSmoke(safeDt, handle);
 
     // --- Police Siren Toggle & Beacon Strobe vs Civilian Horn ---
     const hornRisingEdge = input.horn && !this.prevHornDown;
@@ -591,6 +916,8 @@ export class BorrowedVehicleController {
       isPolice: handle.isPolice,
       sirenOn: this.isSirenOn(),
       vehicleLabel: handle.label,
+      hp: this.carHp,
+      maxHp: this.carMaxHp,
     };
   }
 
@@ -741,6 +1068,10 @@ export class BorrowedVehicleController {
   }
 
   public dispose(): void {
+    if (this.activeHandle) {
+      this.activeHandle.body.removeEventListener('collide', this.onBodyCollideBound);
+      this.activeHandle.hp = this.carHp;
+    }
     if (typeof window !== 'undefined') {
       window.removeEventListener('pointerdown', this.onPointerDownBound);
       window.removeEventListener('pointermove', this.onPointerMoveBound);
@@ -749,6 +1080,14 @@ export class BorrowedVehicleController {
       window.removeEventListener('wheel', this.onWheelBound);
       window.removeEventListener('blur', this.onBlurBound);
     }
+    this.clearDamageSmokeParticles();
+    if (this.damageSmokeGroup.parent) {
+      this.damageSmokeGroup.parent.remove(this.damageSmokeGroup);
+    }
+    this.damageSmokeGeo.dispose();
+    this.damageSmokeGreyMat.dispose();
+    this.damageSmokeBlackMat.dispose();
+    this.damageSparkMat.dispose();
     this.activeHandle = null;
     this.isDraggingCamera = false;
     this.activePointerId = null;

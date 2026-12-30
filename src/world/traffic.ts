@@ -26,6 +26,8 @@ export interface HijackableVehicleHandle {
   blueHaloMesh?: THREE.Mesh;
   sirenBroken?: boolean;
   maxSpeedMs: number;
+  maxHp: number;
+  hp: number;
 }
 
 export interface TrafficCallbacks {
@@ -40,7 +42,8 @@ export interface TrafficCallbacks {
     pos: THREE.Vector3,
     driverLabel: string,
     quote: string,
-    truckPos: THREE.Vector3
+    truckPos: THREE.Vector3,
+    causedByPlayer?: boolean
   ) => void;
   onPoliceDispatched?: (count: number) => void;
   onPoliceSpeak?: (bubble: SpeechBubbleSource) => void;
@@ -64,6 +67,7 @@ interface CollideEventLike {
 
 interface PendingImpact {
   otherGroup: number;
+  otherBody?: CANNON.Body;
   impactSpeed: number;
 }
 
@@ -94,6 +98,8 @@ interface ParkedCarEntity {
   body: CANNON.Body;
   rig: VehicleVisualRig;
   grabbable: GrabbableEntity;
+  hp: number;
+  maxHp: number;
   pendingImpacts: PendingImpact[];
   prevVel: THREE.Vector3;
   crashCooldown: number;
@@ -111,6 +117,8 @@ interface TrafficCarEntity {
   body: CANNON.Body;
   rig: VehicleVisualRig;
   grabbable: GrabbableEntity;
+  hp: number;
+  maxHp: number;
   state: TrafficAIState;
   prevNodeId: number;
   targetNodeId: number;
@@ -128,6 +136,7 @@ interface TrafficCarEntity {
   stuckTimer: number;
   reverseTimer: number;
   reverseSteerDir: number;
+  lastPlayerContactTimer: number;
   driverEjected: boolean;
   smokeSpawnAccum: number;
   headlightFlashTimer: number;
@@ -144,6 +153,8 @@ interface PoliceCruiserEntity {
   crashCooldown: number;
   damageCooldown: number;
   hp: number;
+  driveHp: number;
+  driveMaxHp: number;
   sirenBroken: boolean;
   disabled: boolean;
   driverless: boolean;
@@ -340,6 +351,21 @@ const SHARED_BLUE_HALO_MAT = new THREE.MeshBasicMaterial({
   blending: THREE.AdditiveBlending,
   depthWrite: false,
 });
+
+function getVehicleMaxHp(style: CivilianCarStyle | 'police'): number {
+  switch (style) {
+    case 'police':
+      return 82;
+    case 'ute':
+    case 'van':
+      return 68;
+    case 'hatchback':
+    case 'sedan':
+    case 'wagon':
+    default:
+      return 55;
+  }
+}
 
 function getHornStyleForVehicle(style: CivilianCarStyle | 'police'): VehicleHornStyle {
   switch (style) {
@@ -954,6 +980,7 @@ export class TrafficAndPoliceManager {
   private policeForceExhaustedNotified = false;
   private readonly activeOfficerIds = new Set<string>();
   private playerControlledVehicleId: string | null = null;
+  private playerControlledVehicleBody: CANNON.Body | null = null;
   private readonly lastTruckPos = new THREE.Vector3();
 
   // Scratch vectors & quaternions to avoid per-frame allocations
@@ -1222,7 +1249,12 @@ export class TrafficAndPoliceManager {
       grabbable: GrabbableEntity
     ): void => {
       if (idx >= this.maxShadowInstances) return;
-      if (grabbable.mesh.userData.blackHoleAbsorbed || !rig.root.visible || body.position.y < -10) {
+      if (
+        grabbable.mesh.userData.blackHoleAbsorbed ||
+        grabbable.isInHopper ||
+        !rig.root.visible ||
+        body.position.y < -10
+      ) {
         return;
       }
       this.tmpQuat.set(
@@ -1287,7 +1319,12 @@ export class TrafficAndPoliceManager {
       steer: number,
       wheelSpin: number
     ): void => {
-      if (grabbable.mesh.userData.blackHoleAbsorbed || !rig.root.visible || body.position.y < -10) {
+      if (
+        grabbable.mesh.userData.blackHoleAbsorbed ||
+        grabbable.isInHopper ||
+        !rig.root.visible ||
+        body.position.y < -10
+      ) {
         return;
       }
       const mounts = rig.wheelMounts;
@@ -1592,12 +1629,15 @@ export class TrafficAndPoliceManager {
         grabOffsetY: 0.2,
       };
 
+      const maxHp = getVehicleMaxHp(style);
       const entity: ParkedCarEntity = {
         id: `parked_car_${i}`,
         style,
         body,
         rig,
         grabbable,
+        hp: maxHp,
+        maxHp,
         pendingImpacts: [],
         prevVel: new THREE.Vector3(),
         crashCooldown: 0,
@@ -1618,6 +1658,14 @@ export class TrafficAndPoliceManager {
         grabbable.isGrabbed = false;
         body.wakeUp();
       };
+      grabbable.onHoppered = () => {
+        grabbable.isInHopper = true;
+        entity.alarmTimer = 0;
+        entity.smokeTimer = 0;
+        for (const m of rig.hazardMats) {
+          m.emissiveIntensity = 0;
+        }
+      };
 
       body.addEventListener('collide', (event: CollideEventLike) => {
         const otherGroup = event.body ? event.body.collisionFilterGroup : 0;
@@ -1626,7 +1674,7 @@ export class TrafficAndPoliceManager {
           ? Math.abs(event.contact.getImpactVelocityAlongNormal())
           : 0;
         if (impactSpeed > 1.8) {
-          entity.pendingImpacts.push({ otherGroup, impactSpeed });
+          entity.pendingImpacts.push({ otherGroup, otherBody: event.body, impactSpeed });
         }
       });
 
@@ -1640,7 +1688,7 @@ export class TrafficAndPoliceManager {
       const car = this.parkedCars[i];
       const { body, rig } = car;
 
-      if (car.grabbable.mesh.userData.blackHoleAbsorbed) continue;
+      if (car.grabbable.mesh.userData.blackHoleAbsorbed || car.grabbable.isInHopper) continue;
 
       if (car.id === this.playerControlledVehicleId) {
         car.pendingImpacts.length = 0;
@@ -1672,11 +1720,15 @@ export class TrafficAndPoliceManager {
       // Process queued collision events safely outside cannon-es step
       let maxImpact = 0;
       let hitByTruckOrVehicle = false;
-      let hitByTruck = false;
+      let hitByPlayer = false;
       for (let j = 0; j < car.pendingImpacts.length; j++) {
         const imp = car.pendingImpacts[j];
-        if (imp.otherGroup === COLLISION_GROUPS.TRUCK) {
-          hitByTruck = true;
+        if (
+          imp.otherGroup === COLLISION_GROUPS.TRUCK ||
+          (this.playerControlledVehicleBody !== null &&
+            imp.otherBody === this.playerControlledVehicleBody)
+        ) {
+          hitByPlayer = true;
         }
         if (
           imp.otherGroup === COLLISION_GROUPS.TRUCK ||
@@ -1704,7 +1756,7 @@ export class TrafficAndPoliceManager {
           const pos = new THREE.Vector3(body.position.x, body.position.y, body.position.z);
           const distToTruck = Math.hypot(pos.x - truckPos.x, pos.z - truckPos.z);
           if (distToTruck <= CRASH_HEAR_RADIUS) {
-            this.callbacks.onVehicleCrash?.(pos, intensity, false, hitByTruck);
+            this.callbacks.onVehicleCrash?.(pos, intensity, false, hitByPlayer);
           }
 
           // Trigger car alarm & horn chirp!
@@ -1850,12 +1902,15 @@ export class TrafficAndPoliceManager {
         grabOffsetY: 0.2,
       };
 
+      const maxHp = getVehicleMaxHp(spec.style);
       const entity: TrafficCarEntity = {
         id: `traffic_car_${i}`,
         style: spec.style,
         body,
         rig,
         grabbable,
+        hp: maxHp,
+        maxHp,
         state: 'driving',
         prevNodeId: chosen.from.id,
         targetNodeId: chosen.to.id,
@@ -1873,6 +1928,7 @@ export class TrafficAndPoliceManager {
         stuckTimer: 0,
         reverseTimer: 0,
         reverseSteerDir: 1,
+        lastPlayerContactTimer: 0,
         driverEjected: false,
         smokeSpawnAccum: 0,
         headlightFlashTimer: 0,
@@ -1884,11 +1940,20 @@ export class TrafficAndPoliceManager {
         entity.state = 'wrecked';
         entity.wreckTimer = Math.max(entity.wreckTimer, 8.0);
         entity.respawnTimer = Math.max(entity.respawnTimer, 16.0);
+        entity.lastPlayerContactTimer = 6.0;
       };
       grabbable.onGrabEnd = () => {
         grabbable.isGrabbed = false;
         body.wakeUp();
         entity.wreckTimer = Math.max(entity.wreckTimer, 5.0);
+        entity.lastPlayerContactTimer = 6.0;
+      };
+      grabbable.onHoppered = () => {
+        grabbable.isInHopper = true;
+        entity.state = 'wrecked';
+        for (const m of rig.hazardMats) {
+          m.emissiveIntensity = 0;
+        }
       };
 
       body.addEventListener('collide', (event: CollideEventLike) => {
@@ -1898,7 +1963,7 @@ export class TrafficAndPoliceManager {
           ? Math.abs(event.contact.getImpactVelocityAlongNormal())
           : 0;
         if (impactSpeed > 2.0) {
-          entity.pendingImpacts.push({ otherGroup, impactSpeed });
+          entity.pendingImpacts.push({ otherGroup, otherBody: event.body, impactSpeed });
         }
       });
 
@@ -1980,7 +2045,7 @@ export class TrafficAndPoliceManager {
       const car = this.trafficCars[i];
       const { body, rig } = car;
 
-      if (car.grabbable.mesh.userData.blackHoleAbsorbed) continue;
+      if (car.grabbable.mesh.userData.blackHoleAbsorbed || car.grabbable.isInHopper) continue;
 
       if (car.id === this.playerControlledVehicleId) {
         car.pendingImpacts.length = 0;
@@ -2010,6 +2075,9 @@ export class TrafficAndPoliceManager {
       if (car.spawnGraceTimer > 0) car.spawnGraceTimer = Math.max(0, car.spawnGraceTimer - dt);
       if (car.crashCooldown > 0) car.crashCooldown = Math.max(0, car.crashCooldown - dt);
       if (car.hornCooldown > 0) car.hornCooldown = Math.max(0, car.hornCooldown - dt);
+      if (car.lastPlayerContactTimer > 0) {
+        car.lastPlayerContactTimer = Math.max(0, car.lastPlayerContactTimer - dt);
+      }
       if (car.headlightFlashTimer > 0) {
         car.headlightFlashTimer = Math.max(0, car.headlightFlashTimer - dt);
       }
@@ -2020,17 +2088,24 @@ export class TrafficAndPoliceManager {
 
       // Process queued collision events & delta-V check
       let maxImpact = 0;
-      let hitByTruck = false;
+      let hitByPlayer = false;
       for (let j = 0; j < car.pendingImpacts.length; j++) {
         const imp = car.pendingImpacts[j];
-        if (imp.otherGroup === COLLISION_GROUPS.TRUCK) {
-          hitByTruck = true;
+        if (
+          imp.otherGroup === COLLISION_GROUPS.TRUCK ||
+          (this.playerControlledVehicleBody !== null &&
+            imp.otherBody === this.playerControlledVehicleBody)
+        ) {
+          hitByPlayer = true;
         }
         if (imp.impactSpeed > maxImpact) {
           maxImpact = imp.impactSpeed;
         }
       }
       car.pendingImpacts.length = 0;
+      if (hitByPlayer) {
+        car.lastPlayerContactTimer = 5.0;
+      }
 
       const deltaV = Math.hypot(
         body.velocity.x - car.prevVel.x,
@@ -2041,7 +2116,7 @@ export class TrafficAndPoliceManager {
 
       const hardHit =
         car.spawnGraceTimer <= 0 &&
-        ((hitByTruck && (maxImpact > 3.2 || deltaV > 3.5)) || deltaV > 4.5 || maxImpact > 5.8);
+        ((hitByPlayer && (maxImpact > 3.2 || deltaV > 3.5)) || deltaV > 4.5 || maxImpact > 5.8);
 
       if (hardHit) {
         const intensity = THREE.MathUtils.clamp(
@@ -2060,7 +2135,7 @@ export class TrafficAndPoliceManager {
               new THREE.Vector3(body.position.x, body.position.y, body.position.z),
               intensity,
               false,
-              hitByTruck
+              hitByPlayer
             );
           }
           this.emitHoodSmoke(body, rig.hoodLocalZ, true);
@@ -2078,7 +2153,13 @@ export class TrafficAndPoliceManager {
           const doorPos = this.computeDoorWorldPos(body, -1.45);
           const label = pickRandom(DRIVER_LABELS);
           const quote = pickRandom(DRIVER_EJECT_QUOTES);
-          this.callbacks.onDriverEject?.(doorPos, label, quote, truckPos.clone());
+          this.callbacks.onDriverEject?.(
+            doorPos,
+            label,
+            quote,
+            truckPos.clone(),
+            hitByPlayer
+          );
         }
       }
 
@@ -2096,7 +2177,8 @@ export class TrafficAndPoliceManager {
               doorPos,
               pickRandom(DRIVER_LABELS),
               pickRandom(DRIVER_EJECT_QUOTES),
-              truckPos.clone()
+              truckPos.clone(),
+              car.lastPlayerContactTimer > 0
             );
           }
         }
@@ -2173,7 +2255,7 @@ export class TrafficAndPoliceManager {
     }
 
     // If upright and wreck timer finished (and still near truck), gently resume driving
-    if (car.wreckTimer <= 0 && isUpright && body.position.y < CAR_CENTER_Y + 0.5) {
+    if (car.wreckTimer <= 0 && car.hp > 0 && isUpright && body.position.y < CAR_CENTER_Y + 0.5) {
       car.state = 'driving';
       car.stuckTimer = 0;
       car.reverseTimer = 0;
@@ -2219,8 +2301,10 @@ export class TrafficAndPoliceManager {
     this.placeCarOnEdge(car.body, bestFrom, bestTo, 0.35);
     car.prevNodeId = bestFrom.id;
     car.targetNodeId = bestTo.id;
+    car.hp = car.maxHp;
     car.state = 'driving';
     car.driverEjected = false;
+    car.lastPlayerContactTimer = 0;
     car.wreckTimer = 0;
     car.respawnTimer = 0;
     car.flippedTimer = 0;
@@ -2445,16 +2529,19 @@ export class TrafficAndPoliceManager {
     checkPoint(truckPos.x, truckPos.z, 1.8, true);
 
     for (let i = 0; i < this.trafficCars.length; i++) {
+      if (this.trafficCars[i].grabbable.isInHopper) continue;
       const other = this.trafficCars[i].body;
       if (other === selfBody) continue;
       checkPoint(other.position.x, other.position.z, 1.0, false);
     }
     for (let i = 0; i < this.policeCars.length; i++) {
+      if (this.policeCars[i].grabbable.isInHopper) continue;
       const other = this.policeCars[i].body;
       if (other === selfBody) continue;
       checkPoint(other.position.x, other.position.z, 1.0, false);
     }
     for (let i = 0; i < this.parkedCars.length; i++) {
+      if (this.parkedCars[i].grabbable.isInHopper) continue;
       const other = this.parkedCars[i].body;
       if (other === selfBody) continue;
       // Only treat kerb-parked cars as obstacles if knocked into the active travel lane
@@ -2478,6 +2565,7 @@ export class TrafficAndPoliceManager {
       !cruiser.driverless &&
       !cruiser.disengaging &&
       cruiser.id !== this.playerControlledVehicleId &&
+      !cruiser.grabbable.isInHopper &&
       !cruiser.grabbable.mesh.userData.blackHoleAbsorbed
     );
   }
@@ -2550,6 +2638,7 @@ export class TrafficAndPoliceManager {
   private disableCruiser(cruiser: PoliceCruiserEntity, quote: string): void {
     if (cruiser.disabled) return;
     cruiser.hp = 0;
+    cruiser.driveHp = 0;
     cruiser.disabled = true;
     cruiser.pinTimer = 0;
     cruiser.wreckCleanupTimer = Math.max(cruiser.wreckCleanupTimer, 22.0);
@@ -2778,6 +2867,8 @@ export class TrafficAndPoliceManager {
       crashCooldown: 0,
       damageCooldown: 0,
       hp: 3,
+      driveHp: getVehicleMaxHp('police'),
+      driveMaxHp: getVehicleMaxHp('police'),
       sirenBroken: false,
       disabled: false,
       driverless: false,
@@ -2819,6 +2910,7 @@ export class TrafficAndPoliceManager {
       cruiser.disabled = true;
       cruiser.sirenBroken = true;
       cruiser.hp = 0;
+      cruiser.driveHp = 0;
       cruiser.pinTimer = 0;
       this.turnOffCruiserSirenVisuals(cruiser);
       this.markCruiserNeutralized(cruiser);
@@ -2832,7 +2924,7 @@ export class TrafficAndPoliceManager {
         ? Math.abs(event.contact.getImpactVelocityAlongNormal())
         : 0;
       if (impactSpeed > 2.2) {
-        cruiser.pendingImpacts.push({ otherGroup, impactSpeed });
+        cruiser.pendingImpacts.push({ otherGroup, otherBody: event.body, impactSpeed });
       }
     });
 
@@ -2940,6 +3032,7 @@ export class TrafficAndPoliceManager {
           cruiser.disabled = true;
           cruiser.sirenBroken = true;
           cruiser.hp = 0;
+          cruiser.driveHp = 0;
           this.turnOffCruiserSirenVisuals(cruiser);
           this.markCruiserNeutralized(cruiser);
           this.checkAllCruisersNeutralized('disabled');
@@ -3020,6 +3113,7 @@ export class TrafficAndPoliceManager {
           cruiser.disabled = true;
           cruiser.sirenBroken = true;
           cruiser.hp = 0;
+          cruiser.driveHp = 0;
           cruiser.pinTimer = 0;
           cruiser.wreckCleanupTimer = Math.max(cruiser.wreckCleanupTimer, 22.0);
           body.velocity.x = 0;
@@ -3143,6 +3237,10 @@ export class TrafficAndPoliceManager {
         ) {
           cruiser.damageCooldown = 0.85;
           cruiser.hp = Math.max(0, cruiser.hp - 1);
+          cruiser.driveHp = Math.min(
+            cruiser.driveHp,
+            Math.round((cruiser.hp / 3) * cruiser.driveMaxHp)
+          );
           if (cruiser.hp <= 0) {
             this.disableCruiser(cruiser, 'CRUISER DISABLED! ENGINE FRIED!');
           } else if (cruiser.hp <= 1 && !cruiser.sirenBroken) {
@@ -4046,6 +4144,7 @@ export class TrafficAndPoliceManager {
     for (let i = this.policeCars.length - 1; i >= 0; i--) {
       if (this.policeCars[i].id === this.playerControlledVehicleId) {
         this.playerControlledVehicleId = null;
+        this.playerControlledVehicleBody = null;
       }
       this.despawnPoliceCruiser(i, true);
     }
@@ -4252,6 +4351,13 @@ export class TrafficAndPoliceManager {
       rigRoot: car.rig.root,
       wheelMounts: car.rig.wheelMounts,
       maxSpeedMs: 19.0,
+      maxHp: car.maxHp,
+      get hp(): number {
+        return car.hp;
+      },
+      set hp(val: number) {
+        car.hp = THREE.MathUtils.clamp(val, 0, car.maxHp);
+      },
     };
   }
 
@@ -4266,6 +4372,13 @@ export class TrafficAndPoliceManager {
       rigRoot: car.rig.root,
       wheelMounts: car.rig.wheelMounts,
       maxSpeedMs: car.style === 'van' ? 18.0 : 19.5,
+      maxHp: car.maxHp,
+      get hp(): number {
+        return car.hp;
+      },
+      set hp(val: number) {
+        car.hp = THREE.MathUtils.clamp(val, 0, car.maxHp);
+      },
     };
   }
 
@@ -4285,6 +4398,17 @@ export class TrafficAndPoliceManager {
       blueHaloMesh: cruiser.rig.blueHaloMesh,
       sirenBroken: cruiser.sirenBroken,
       maxSpeedMs: 23.0,
+      maxHp: cruiser.driveMaxHp,
+      get hp(): number {
+        return cruiser.driveHp;
+      },
+      set hp(val: number) {
+        cruiser.driveHp = THREE.MathUtils.clamp(val, 0, cruiser.driveMaxHp);
+        if (cruiser.driveHp <= 0) {
+          cruiser.disabled = true;
+          cruiser.hp = 0;
+        }
+      },
     };
   }
 
@@ -4306,6 +4430,7 @@ export class TrafficAndPoliceManager {
 
     for (let i = 0; i < this.parkedCars.length; i++) {
       const car = this.parkedCars[i];
+      if (car.hp <= 0) continue;
       if (!isEligible(car.grabbable, car.body, car.id)) continue;
       const dx = car.body.position.x - worldPos.x;
       const dz = car.body.position.z - worldPos.z;
@@ -4318,7 +4443,7 @@ export class TrafficAndPoliceManager {
 
     for (let i = 0; i < this.trafficCars.length; i++) {
       const car = this.trafficCars[i];
-      if (car.state === 'wrecked') continue;
+      if (car.state === 'wrecked' || car.hp <= 0) continue;
       if (!isEligible(car.grabbable, car.body, car.id)) continue;
       const dx = car.body.position.x - worldPos.x;
       const dz = car.body.position.z - worldPos.z;
@@ -4331,7 +4456,7 @@ export class TrafficAndPoliceManager {
 
     for (let i = 0; i < this.policeCars.length; i++) {
       const cruiser = this.policeCars[i];
-      if (cruiser.disabled) continue;
+      if (cruiser.disabled || cruiser.driveHp <= 0) continue;
       if (!isEligible(cruiser.grabbable, cruiser.body, cruiser.id)) continue;
       const dx = cruiser.body.position.x - worldPos.x;
       const dz = cruiser.body.position.z - worldPos.z;
@@ -4353,6 +4478,7 @@ export class TrafficAndPoliceManager {
       const car = this.parkedCars[i];
       if (car.id === vehicleId) {
         this.playerControlledVehicleId = vehicleId;
+        this.playerControlledVehicleBody = car.body;
         car.body.wakeUp();
         car.alarmTimer = 0;
         for (const m of car.rig.hazardMats) {
@@ -4366,6 +4492,7 @@ export class TrafficAndPoliceManager {
       const car = this.trafficCars[i];
       if (car.id === vehicleId) {
         this.playerControlledVehicleId = vehicleId;
+        this.playerControlledVehicleBody = car.body;
         car.body.wakeUp();
         if (!car.driverEjected) {
           car.driverEjected = true;
@@ -4374,7 +4501,8 @@ export class TrafficAndPoliceManager {
             doorPos,
             pickRandom(DRIVER_LABELS),
             "HEY! THAT'S MY CAR!! GET BACK HERE!",
-            playerPos.clone()
+            playerPos.clone(),
+            true
           );
         }
         return this.makeTrafficHandle(car);
@@ -4385,6 +4513,7 @@ export class TrafficAndPoliceManager {
       const cruiser = this.policeCars[i];
       if (cruiser.id === vehicleId) {
         this.playerControlledVehicleId = vehicleId;
+        this.playerControlledVehicleBody = cruiser.body;
         cruiser.body.wakeUp();
         cruiser.driverless = true;
         cruiser.pinTimer = 0;
@@ -4404,6 +4533,7 @@ export class TrafficAndPoliceManager {
     if (!vehicleId) return;
 
     this.playerControlledVehicleId = null;
+    this.playerControlledVehicleBody = null;
 
     for (let i = 0; i < this.parkedCars.length; i++) {
       const car = this.parkedCars[i];
@@ -4412,6 +4542,9 @@ export class TrafficAndPoliceManager {
         car.body.velocity.z *= 0.25;
         car.body.angularVelocity.set(0, 0, 0);
         car.currentSteer = 0;
+        if (car.hp <= 0) {
+          car.smokeTimer = Math.max(car.smokeTimer, 20.0);
+        }
         return;
       }
     }
@@ -4439,6 +4572,11 @@ export class TrafficAndPoliceManager {
         cruiser.currentSteer = 0;
         cruiser.driverless = true;
         cruiser.pinTimer = 0;
+        if (cruiser.driveHp <= 0) {
+          cruiser.disabled = true;
+          cruiser.sirenBroken = true;
+          cruiser.hp = 0;
+        }
         cruiser.wreckCleanupTimer = Math.max(cruiser.wreckCleanupTimer, 30.0);
         this.turnOffCruiserSirenVisuals(cruiser);
         return;

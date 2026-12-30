@@ -9,7 +9,6 @@ import {
   type ShiftObjective,
   type SpeechBubbleSource,
   type TaxiZoneInfo,
-  type TipDumpModalData,
   type TruckTelemetry,
   type UpgradeId,
   type UpgradeShopModalData,
@@ -43,6 +42,8 @@ import { SuburbanSpecialsManager } from './world/specials';
 import { SideJobsManager } from './world/jobs';
 import { CyclistsManager } from './world/cyclists';
 import { AlpineResortManager } from './world/alpine';
+import { TipWorkersManager } from './world/tipWorkers';
+import { WaypointBeacon } from './world/waypoint';
 import { JailbreakController, RadioSkyDropController } from './world/jail';
 import { BlackHoleManager } from './world/blackhole';
 import { GoreEffectsManager } from './world/gore';
@@ -196,6 +197,8 @@ function bootstrap(): void {
   let dropOffCooldown = 0;
   let servoBuyCooldown = 0;
   let truckDamageToastCooldown = 0;
+  let carDamageToastCooldown = 0;
+  let recentPlayerActionTimer = 0;
   let isPaused = false;
   let announcedNightClosed = false;
   let shiftEndedByCurfewOrWreck = false;
@@ -203,13 +206,13 @@ function bootstrap(): void {
   let blackHoleAbsorbToastCooldown = 0;
   let underwaterTintActive = false;
   const underwaterBgColor = new THREE.Color(0x0c4a6e);
-  let tipDumpModal: TipDumpModalData | null = null;
   let depotModal: DepotModalData | null = null;
   let upgradeShopModal: UpgradeShopModalData | null = null;
   const activePopups: WorldPopupSource[] = [];
 
-  // Build selected neighbourhood (Sunnyvale Suburbs or Bayside Heights!)
+  // Build selected neighbourhood (Sunnyvale Suburbs, Bayside Heights, or Mt. Snowy Alpine Resort!)
   const layout = createSuburb(scene, world, groundMaterial, saveData.selectedNeighborhood);
+  const waypointBeacon = new WaypointBeacon(scene);
   const truckRig = createTruckModel();
   const initialTruckPos = startedInJail
     ? layout.policeStation.truckOutsidePos.clone()
@@ -296,7 +299,6 @@ function bootstrap(): void {
     penaltyFee = 0,
     penaltyReason: string | null = null
   ): void {
-    tipDumpModal = null;
     depotModal = null;
     isPaused = false;
     const { payout } = computeShiftPayout(binsEmptied, totalTownBins);
@@ -353,14 +355,6 @@ function bootstrap(): void {
       unlockAudio();
       audio.setMuted(!audio.isMuted());
     },
-    onCycleTimeOfDay: () => {
-      unlockAudio();
-      const next = atmosphere.cycleMode();
-      hud.showToast(
-        `Sky: ${next === 'day' ? 'Sunny Day' : next === 'sunset' ? 'Golden Sunset' : 'Neon Night (Tip Closing!)'}`,
-        'info'
-      );
-    },
     onToggleBloom: () => {
       postFx.setEnabled(!postFx.isEnabled());
       hud.showToast(`Bloom: ${postFx.isEnabled() ? 'ON' : 'OFF'}`, 'info');
@@ -393,8 +387,18 @@ function bootstrap(): void {
       );
     },
     onTogglePause: () => {
-      if (tipDumpModal || depotModal || upgradeShopModal) return;
+      if (depotModal || upgradeShopModal) return;
       isPaused = !isPaused;
+    },
+    onSetWaypoint: (pos) => {
+      if (pos) {
+        const groundY = layout.getTerrainHeightAt?.(pos.x, pos.z) ?? 0;
+        waypointBeacon.setWaypoint(pos.x, groundY, pos.z);
+        hud.showToast('📍 WAYPOINT SET! Follow the glowing sky-beam!', 'info');
+      } else {
+        waypointBeacon.clearWaypoint();
+        hud.showToast('📍 Waypoint cleared.', 'info');
+      }
     },
     onDepotRepair: () => {
       const cost = truckController.getRepairCost();
@@ -427,13 +431,6 @@ function bootstrap(): void {
         // Ignore storage restrictions
       }
       window.location.reload();
-    },
-    onTipContinueShift: () => {
-      if (atmosphere.isTipClosedForNight()) return;
-      tipDumpModal = null;
-    },
-    onTipEndShift: () => {
-      openEndOfShiftGarage(false);
     },
     onBuyUpgrade: (upgradeId: UpgradeId) => {
       const def = UPGRADE_CATALOG.find((u) => u.id === upgradeId);
@@ -471,7 +468,7 @@ function bootstrap(): void {
       window.location.reload();
     },
     onContinueShift: () => {
-      tipDumpModal = null;
+      depotModal = null;
       upgradeShopModal = null;
     },
     onRestartShift: () => {
@@ -542,6 +539,30 @@ function bootstrap(): void {
     menace = Math.min(100, Math.max(0, menace + delta));
   }
 
+  function isPlayerResponsibleAt(pos: THREE.Vector3, causedByPlayer?: boolean): boolean {
+    if (causedByPlayer === false) return false;
+    const tPos = truckController.getBody().position;
+    const truckThreshold = recentPlayerActionTimer > 0 ? 32 : 16.5;
+    if (Math.hypot(pos.x - tPos.x, pos.z - tPos.z) <= truckThreshold) {
+      return true;
+    }
+    if (onFootPlayer.isActive()) {
+      const fp = onFootPlayer.getWorldPosition();
+      const footThreshold = recentPlayerActionTimer > 0 ? 22 : 11;
+      if (Math.hypot(pos.x - fp.x, pos.z - fp.z) <= footThreshold) {
+        return true;
+      }
+    }
+    if (borrowedVehicle.isActive()) {
+      const bp = borrowedVehicle.getWorldPosition();
+      const carThreshold = recentPlayerActionTimer > 0 ? 28 : 15;
+      if (Math.hypot(pos.x - bp.x, pos.z - bp.z) <= carThreshold) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // --- Gore VFX Manager (Strictly OFF by default; toggled in Settings / Pause Menu) ---
   const goreFx = new GoreEffectsManager(scene);
   goreFx.setEnabled(userSettings.bloodAndGore);
@@ -572,6 +593,7 @@ function bootstrap(): void {
       hud.showToast('📡 RADIO CALL SENT — STAND CLEAR OF DROP ZONE!', 'info');
     },
     onDropImpact: (impactPos, crushedCount) => {
+      recentPlayerActionTimer = Math.max(recentPlayerActionTimer, 4.5);
       audio.playExplosion();
       truckController.triggerCameraShake(0.85, 0.45);
       truckController.triggerHopperBounce(1.8);
@@ -638,6 +660,7 @@ function bootstrap(): void {
       truckController.triggerCameraShake(0.22, 0.16);
     },
     onSmashPunch: (pos) => {
+      recentPlayerActionTimer = Math.max(recentPlayerActionTimer, 4.5);
       bumpChaosCombo();
       adjustMenace(6);
       audio.playCrash('car', 0.9);
@@ -683,6 +706,16 @@ function bootstrap(): void {
     onPunch: (hitPos, forwardDir, damage, knockback) => {
       audio.playGrabClank();
       jailbreak.handlePlayerPunch(hitPos, (p) => onFootPlayer.teleportTo(p));
+      const tipPunchRes = tipWorkers.applyPlayerPunch(hitPos, forwardDir, damage, knockback);
+      if (tipPunchRes.hitCount > 0) {
+        audio.playPunchHit();
+        truckController.triggerCameraShake(0.2, 0.14);
+        spawnWorldPopup(
+          tipPunchRes.koCount > 0 ? 'SICKIE TIME! 😴' : 'GOOD BANTER! 😄',
+          hitPos,
+          'gold'
+        );
+      }
       const punchRes = localsManager.applyPlayerPunch(hitPos, forwardDir, damage, knockback);
       if (punchRes.hitCount > 0) {
         audio.playPunchHit();
@@ -710,6 +743,40 @@ function bootstrap(): void {
   const borrowedVehicle = new BorrowedVehicleController(scene, {
     onBloodyTireMark: (pos, yaw) => {
       goreFx.spawnBloodTireTrack(pos, yaw, 0.28, 0.88, 0.85);
+    },
+    onVehicleDamaged: (damage, hp, maxHp, source) => {
+      audio.playCrash('car', Math.min(1, 0.35 + damage / 14));
+      if (hp / maxHp < 0.45 && carDamageToastCooldown <= 0) {
+        carDamageToastCooldown = 4.5;
+        hud.showToast(
+          `⚠ ${borrowedVehicle.getVehicleLabel()} smoking (${Math.round(hp)}/${maxHp} HP) — ${source}!`,
+          'menace'
+        );
+      }
+    },
+    onVehicleDestroyed: (label, exitPos) => {
+      trafficManager.releasePlayerVehicle();
+      audio.playExplosion();
+      truckController.triggerCameraShake(0.65, 0.38);
+      onFootPlayer.enterOnFoot(exitPos, new THREE.Vector3(0, 0, 0));
+      onFootPlayer.teleportTo(new THREE.Vector3(exitPos.x, Math.max(0.2, exitPos.y), exitPos.z));
+      spawnWorldPopup('CAR WRECKED! 💥', exitPos, 'red');
+      hud.showToast(
+        `💥 ${label.toUpperCase()} BROKE DOWN! Bailed out on foot — steal another car or return to your Bin Truck!`,
+        'menace'
+      );
+    },
+  });
+
+  const tipWorkers = new TipWorkersManager(scene, world, layout, propMaterial, {
+    onWorkerSpeak: () => {
+      audio.playAngryGibberish(false);
+    },
+    onWorkerGrabbed: (entity) => {
+      hud.showToast(`😄 Picked up ${entity.label} — they think it's a top prank!`, 'info');
+    },
+    onWorkerHoppered: (entity) => {
+      hud.showToast(`😄 ${entity.label} is laughing it up in the hopper! (0 Menace)`, 'info');
     },
   });
 
@@ -837,16 +904,17 @@ function bootstrap(): void {
 
   const alpineManager = new AlpineResortManager(scene, world, layout, propMaterial, {
     onSnowmanSmashed: (pos) => {
+      audio.playSnowCrunch();
+      if (!isPlayerResponsibleAt(pos, true)) return;
       bumpChaosCombo();
       adjustMenace(3);
-      audio.playSnowCrunch();
       spawnWorldPopup('SNOWMAN SMASH! ☃️', pos, 'cyan');
     },
     onSkierSpeak: (_bubble, isPanic) => {
       audio.playAngryGibberish(isPanic);
     },
     onSkierHit: (_entity, pos, causedByPlayer) => {
-      if (!causedByPlayer) return;
+      if (!isPlayerResponsibleAt(pos, causedByPlayer)) return;
       bumpChaosCombo();
       adjustMenace(6);
       audio.playSnowCrunch();
@@ -891,11 +959,11 @@ function bootstrap(): void {
       audio.playAngryGibberish(isPanic);
     },
     onCyclistHit: (entity, causedByPlayer) => {
-      if (!causedByPlayer) return;
+      const cPos = new THREE.Vector3(entity.body.position.x, entity.body.position.y, entity.body.position.z);
+      if (!isPlayerResponsibleAt(cPos, causedByPlayer)) return;
       bumpChaosCombo();
       adjustMenace(5);
       audio.playBinClatter(0.8);
-      const cPos = new THREE.Vector3(entity.body.position.x, entity.body.position.y, entity.body.position.z);
       if (goreFx.isEnabled()) {
         goreFx.spawnBloodBurst(cPos, 16, 5.5);
         goreFx.spawnRoadBloodSplat(cPos, 1.05);
@@ -917,17 +985,17 @@ function bootstrap(): void {
 
   const propsManager = new PropsManager(scene, world, layout, propMaterial, {
     onBinTipped: (entity, causedByPlayer) => {
-      if (!causedByPlayer) return;
-      if (tippedBinIds.has(entity.id)) return;
-      tippedBinIds.add(entity.id);
-      adjustMenace(4);
-      bumpChaosCombo();
-      incrementObjective('knock_bins', 1);
       const bPos = new THREE.Vector3(
         entity.body.position.x,
         entity.body.position.y,
         entity.body.position.z
       );
+      if (!isPlayerResponsibleAt(bPos, causedByPlayer)) return;
+      if (tippedBinIds.has(entity.id)) return;
+      tippedBinIds.add(entity.id);
+      adjustMenace(4);
+      bumpChaosCombo();
+      incrementObjective('knock_bins', 1);
       spawnWorldPopup('BIN SPILLED!', bPos, 'red');
       hud.showToast(`+4 MENACE! ${entity.label} Spilled!`, 'menace');
       const truckPos = truckController.getBody().position;
@@ -971,10 +1039,11 @@ function bootstrap(): void {
   }
 
   const specialsManager = new SuburbanSpecialsManager(scene, world, layout, propMaterial, {
-    onHydrantErupt: (pos) => {
+    onHydrantErupt: (pos, causedByPlayer) => {
+      audio.playHydrantGeyser();
+      if (!isPlayerResponsibleAt(pos, causedByPlayer)) return;
       bumpChaosCombo();
       adjustMenace(5);
-      audio.playHydrantGeyser();
       truckController.triggerCameraShake(0.35, 0.28);
       spawnWorldPopup('GEYSER!', pos, 'cyan');
       hud.showToast('HYDRANT BUSTED! +5 MENACE', 'menace');
@@ -993,16 +1062,23 @@ function bootstrap(): void {
         spawnWorldPopup('BOING!', pos, 'green');
       }
     },
-    onBbqExplode: (pos) => {
-      bumpChaosCombo();
-      adjustMenace(10);
+    onBbqExplode: (pos, causedByPlayer) => {
       audio.playExplosion();
-      truckController.triggerCameraShake(0.75, 0.45);
-      truckController.triggerHopperBounce(1.3);
       const bp = truckController.getBody().position;
       if (Math.hypot(bp.x - pos.x, bp.z - pos.z) < 9.5) {
         truckController.takeDamage(14, 'Explosion');
       }
+      if (borrowedVehicle.isActive()) {
+        const cp = borrowedVehicle.getWorldPosition();
+        if (Math.hypot(cp.x - pos.x, cp.z - pos.z) < 9.5) {
+          borrowedVehicle.takeDamage(18, 'Explosion');
+        }
+      }
+      if (!isPlayerResponsibleAt(pos, causedByPlayer)) return;
+      bumpChaosCombo();
+      adjustMenace(10);
+      truckController.triggerCameraShake(0.75, 0.45);
+      truckController.triggerHopperBounce(1.3);
       spawnWorldPopup('KABOOM!', pos, 'red');
       hud.showToast('BBQ KABOOM! +10 MENACE', 'menace');
     },
@@ -1049,7 +1125,7 @@ function bootstrap(): void {
     propMaterial,
     {
       onDestroyed: (kind, pos, houseIndex, causedByPlayer = true) => {
-        if (!causedByPlayer) return;
+        if (!isPlayerResponsibleAt(pos, causedByPlayer)) return;
         bumpChaosCombo();
         incrementObjective('wreck_stuff', 1);
         if (kind === 'fence') {
@@ -1120,7 +1196,7 @@ function bootstrap(): void {
     {
       onVehicleCrash: (pos, intensity, isPolice, causedByPlayer = true) => {
         audio.playCrash('car', intensity);
-        if (!causedByPlayer) return;
+        if (!isPlayerResponsibleAt(pos, causedByPlayer)) return;
         truckController.triggerHopperBounce(0.45 + intensity * 0.55);
         truckController.triggerCameraShake(0.25 + intensity * 0.45, 0.3);
         if (!onFootPlayer.isActive() && !mechController.isActive() && !borrowedVehicle.isActive() && intensity > 0.52) {
@@ -1136,15 +1212,17 @@ function bootstrap(): void {
       onCarHorn: (style) => {
         audio.playCarHorn(style);
       },
-      onDriverEject: (pos, driverLabel, quote, truckPos) => {
+      onDriverEject: (pos, driverLabel, quote, truckPos, causedByPlayer) => {
         const driver = localsManager.spawnAngryLocal(pos, {
           label: driverLabel,
           quote,
           truckPos,
         });
         dynamicGrabbables.push(driver);
-        adjustMenace(4);
-        hud.showToast(`${driverLabel.toUpperCase()} GOT OUT FURIOUS!`, 'menace');
+        if (isPlayerResponsibleAt(pos, causedByPlayer)) {
+          adjustMenace(4);
+          hud.showToast(`${driverLabel.toUpperCase()} GOT OUT FURIOUS!`, 'menace');
+        }
       },
       onPoliceDispatched: (count) => {
         hud.showToast(
@@ -1251,6 +1329,9 @@ function bootstrap(): void {
     },
     onOfficerBinned: (entityId) => {
       trafficManager.notifyOfficerBinned(entityId);
+    },
+    onTipWorkerIncapacitated: (entityId) => {
+      tipWorkers.notifyWorkerIncapacitated(entityId);
     },
     onNonJobEscaped: (entity, pos) => {
       spawnWorldPopup('ESCAPED!', pos, 'cyan');
@@ -1372,9 +1453,21 @@ function bootstrap(): void {
       },
       onEntityHoppered: (entity) => {
         audio.playBinClatter(0.95);
-        if (
+        if (entity.kind === 'vehicle') {
+          bumpChaosCombo();
+          adjustMenace(12);
+          const p = truckController.getBody().position;
+          spawnWorldPopup('CAR HOPPERED! 🚗', new THREE.Vector3(p.x, p.y + 1.8, p.z), 'cyan');
+          hud.showToast(
+            saveData.upgrades.compactorTier >= 1
+              ? `🚗 ${entity.label.toUpperCase()} LOADED IN HOPPER! Press [R] to crush into a scrap cube!`
+              : `🚗 ${entity.label.toUpperCase()} LOADED IN HOPPER! Upgrade Compactor at Depot to crush cars into cubes!`,
+            'menace'
+          );
+        } else if (
           entity.kind !== 'local' &&
           entity.kind !== 'police_officer' &&
+          entity.kind !== 'tip_worker' &&
           entity.kind !== 'ibis' &&
           entity.kind !== 'duck' &&
           entity.kind !== 'cyclist' &&
@@ -1393,6 +1486,7 @@ function bootstrap(): void {
         }
       },
       onYeet: (entity, launchSpeed) => {
+        recentPlayerActionTimer = Math.max(recentPlayerActionTimer, 4.5);
         bumpChaosCombo();
         adjustMenace(entity.kind === 'house_chunk' ? 14 : entity.kind === 'vehicle' ? 9 : 3);
         incrementObjective('yeet_props', 1);
@@ -1545,6 +1639,7 @@ function bootstrap(): void {
     ...specialsManager.getGrabbables(),
     ...localsManager.getGrabbables(),
     ...cyclistsManager.getGrabbables(),
+    ...tipWorkers.getGrabbables(),
   ];
   const minimapBins = binGrabbables.map((b) => ({
     x: b.body.position.x,
@@ -1654,6 +1749,8 @@ function bootstrap(): void {
     dropOffCooldown = Math.max(0, dropOffCooldown - dt);
     servoBuyCooldown = Math.max(0, servoBuyCooldown - dt);
     truckDamageToastCooldown = Math.max(0, truckDamageToastCooldown - dt);
+    carDamageToastCooldown = Math.max(0, carDamageToastCooldown - dt);
+    recentPlayerActionTimer = Math.max(0, recentPlayerActionTimer - dt);
     pollutionToastCooldown = Math.max(0, pollutionToastCooldown - dt);
     blackHoleAbsorbToastCooldown = Math.max(0, blackHoleAbsorbToastCooldown - dt);
 
@@ -1721,11 +1818,11 @@ function bootstrap(): void {
       unlockAudio();
     }
 
-    if (!tipDumpModal && !depotModal && !upgradeShopModal && input.pausePressed) {
+    if (!depotModal && !upgradeShopModal && input.pausePressed) {
       isPaused = !isPaused;
     }
 
-    const modalOpen = isPaused || tipDumpModal !== null || depotModal !== null || upgradeShopModal !== null;
+    const modalOpen = isPaused || depotModal !== null || upgradeShopModal !== null;
     atmosphere.setClockPaused(modalOpen);
 
     // Full Gamepad / Arrow Modal Navigation (Bug 2 Fix!)
@@ -1740,14 +1837,6 @@ function bootstrap(): void {
 
     if (!modalOpen && input.checklistTogglePressed) {
       hud.toggleChecklist();
-    }
-
-    if (!modalOpen && input.timeCyclePressed) {
-      const next = atmosphere.cycleMode();
-      hud.showToast(
-        `Sky: ${next === 'day' ? 'Sunny Day' : next === 'sunset' ? 'Golden Sunset' : 'Neon Night (Tip Closing!)'}`,
-        'info'
-      );
     }
 
     // Announce Nightfall Tip Closure once automatically when clock crosses 20:00
@@ -2050,7 +2139,7 @@ function bootstrap(): void {
       armInput = { ...armInput, armActionPressed: false };
     }
 
-    // --- Dual-Button Combo ([Shift+Q] / [LB+X]): Eject Black Hole OR Illegal Dump Anywhere! ---
+    // --- Dual-Button Combo ([Shift+Q] / [LB+X]): Eject Black Hole, Dump at Tip, Dump-Deliver Side Jobs, OR Illegal Dump Anywhere! ---
     if (!modalOpen && isDrivingBinTruck && armInput.dumpHopperComboPressed) {
       const bp = truckController.getBody().position;
       const bq = truckController.getBody().quaternion;
@@ -2059,6 +2148,7 @@ function bootstrap(): void {
 
       if (blackHole.isInHopper()) {
         if (blackHole.ejectFromHopper(wPos, wQuat)) {
+          recentPlayerActionTimer = Math.max(recentPlayerActionTimer, 4.5);
           armSystem.clearHopperFill();
           hopperContents.clearAllAtTip();
           audio.playBlackHoleEject();
@@ -2069,17 +2159,182 @@ function bootstrap(): void {
             'menace'
           );
         }
-      } else if (!inTipZone) {
+      } else if (inTipZone) {
+        const curSpeedKmh = Math.hypot(
+          truckController.getBody().velocity.x,
+          truckController.getBody().velocity.z
+        ) * 3.6;
+        if (curSpeedKmh > 8.0) {
+          hud.showToast('🛑 Bring the Bin Truck to a stop inside the Tip Bay before dumping!', 'info');
+        } else {
+          const curManifest = hopperContents.getManifest();
+          const peopleInside =
+            curManifest.kids +
+            curManifest.patients +
+            curManifest.swimmers +
+            curManifest.taxiPassengers +
+            (curManifest.strandedSkiers ?? 0) +
+            (curManifest.vipSkiers ?? 0) +
+            curManifest.locals +
+            curManifest.cops;
+          const dumped = armSystem.dumpHopperAtTip();
+          if (dumped.dumpedFill > 0.5 || peopleInside > 0) {
+            adjustMenace(-15);
+            incrementObjective('dump_tip', 1);
+            truckController.triggerHopperBounce(1.3);
+            truckController.triggerCameraShake(0.35, 0.3);
+            audio.playTipDumpFanfare();
+            const dumpPos = new THREE.Vector3(layout.tipZone.center.x, 1.8, layout.tipZone.center.z);
+            propsManager.spawnRubbishBurst(dumpPos, 32, 6.0);
+            tipWorkers.notifyRubbishDumpedAtTip(dumpPos);
+            spawnWorldPopup('HOPPER EMPTIED! (-15 MENACE)', dumpPos, 'green');
+            if (binsEmptied >= totalTownBins) {
+              hud.showToast(
+                `✅ HOPPER DUMPED AT TIP! All ${binsEmptied}/${totalTownBins} bins collected — head to the Council Depot to finish your shift!`,
+                'cash'
+              );
+            } else {
+              hud.showToast(
+                `✅ HOPPER DUMPED AT TIP! (${binsEmptied}/${totalTownBins} bins collected — keep rolling, or end shift at the Council Depot!)`,
+                'cash'
+              );
+            }
+          } else {
+            hud.showToast(
+              'Hopper is already empty! Collect more bins — or head to the Council Depot to end your shift.',
+              'info'
+            );
+          }
+        }
+      } else {
+        // Check if dumping entire hopper inside a matching Side-Job drop-off zone (delivers even stuck/injured passengers!)
+        let dumpDelivered = false;
+        if (inSchoolZone && hopperContents.hasRelevantPassengers('school')) {
+          const dRes = hopperContents.dumpDeliverMatchingPassengers('school');
+          if (dRes.deliveredCount > 0) {
+            dumpDelivered = true;
+            const earned = dRes.deliveredCount * 120;
+            saveData.bankCash += earned;
+            sideJobPayThisShift += earned;
+            saveProgress(saveData);
+            adjustMenace(dRes.incapacitatedCount > 0 ? 12 : -8);
+            incrementObjective('side_jobs', 1);
+            sideJobsManager.scheduleRespawn('school');
+            audio.playSchoolBell();
+            audio.playCashRegister();
+            spawnWorldPopup(`SCHOOL DUMP-DELIVERY! +$${earned}`, wPos, 'gold');
+            hud.showToast(`🏫 DUMP-DELIVERED ${dRes.deliveredCount} SCHOOL KID(S) FOR +$${earned}!`, 'cash');
+          }
+        } else if (inHospitalZone && hopperContents.hasRelevantPassengers('hospital')) {
+          const dRes = hopperContents.dumpDeliverMatchingPassengers('hospital');
+          if (dRes.deliveredCount > 0) {
+            dumpDelivered = true;
+            const earned = dRes.deliveredCount * 150;
+            saveData.bankCash += earned;
+            sideJobPayThisShift += earned;
+            saveProgress(saveData);
+            adjustMenace(dRes.incapacitatedCount > 0 ? 14 : -10);
+            incrementObjective('side_jobs', 1);
+            sideJobsManager.scheduleRespawn('hospital');
+            audio.playTipDumpFanfare();
+            audio.playCashRegister();
+            spawnWorldPopup(`ER DUMP-DELIVERY! +$${earned}`, wPos, 'cyan');
+            hud.showToast(`🏥 DUMP-DELIVERED ${dRes.deliveredCount} PATIENT(S) AT ER FOR +$${earned}!`, 'cash');
+          }
+        } else if (inLifeguardZone && hopperContents.hasRelevantPassengers('lifeguard')) {
+          const dRes = hopperContents.dumpDeliverMatchingPassengers('lifeguard');
+          if (dRes.deliveredCount > 0) {
+            dumpDelivered = true;
+            const earned = dRes.deliveredCount * 165;
+            saveData.bankCash += earned;
+            sideJobPayThisShift += earned;
+            saveProgress(saveData);
+            adjustMenace(dRes.incapacitatedCount > 0 ? 12 : -8);
+            incrementObjective('side_jobs', 1);
+            sideJobsManager.scheduleRespawn('lifeguard');
+            audio.playTipDumpFanfare();
+            audio.playCashRegister();
+            spawnWorldPopup(`BEACH DUMP-RESCUE! +$${earned}`, wPos, 'cyan');
+            hud.showToast(`🛟 DUMP-DELIVERED ${dRes.deliveredCount} SWIMMER(S) ONTO SAFE SAND FOR +$${earned}!`, 'cash');
+          }
+        } else if (activeTaxiZone && hopperContents.hasRelevantPassengers('taxi', activeTaxiZone.id)) {
+          const dRes = hopperContents.dumpDeliverMatchingPassengers('taxi', activeTaxiZone.id);
+          if (dRes.deliveredCount > 0) {
+            dumpDelivered = true;
+            const earned = dRes.deliveredCount * 160;
+            saveData.bankCash += earned;
+            sideJobPayThisShift += earned;
+            saveProgress(saveData);
+            adjustMenace(dRes.incapacitatedCount > 0 ? 10 : -6);
+            incrementObjective('side_jobs', 1);
+            sideJobsManager.scheduleRespawn('taxi');
+            audio.playTaxiBell();
+            audio.playCashRegister();
+            spawnWorldPopup(`TAXI DUMP-DELIVERY! +$${earned}`, wPos, 'gold');
+            hud.showToast(`🚕 DUMP-DELIVERED ${dRes.deliveredCount} FARE(S) AT ${activeTaxiZone.label.toUpperCase()} FOR +$${earned}!`, 'cash');
+          }
+        } else if (inSkiPatrolZone && hopperContents.hasRelevantPassengers('ski_patrol')) {
+          const dRes = hopperContents.dumpDeliverMatchingPassengers('ski_patrol');
+          if (dRes.deliveredCount > 0) {
+            dumpDelivered = true;
+            const earned = dRes.deliveredCount * 170;
+            saveData.bankCash += earned;
+            sideJobPayThisShift += earned;
+            saveProgress(saveData);
+            adjustMenace(dRes.incapacitatedCount > 0 ? 14 : -8);
+            incrementObjective('side_jobs', 1);
+            sideJobsManager.scheduleRespawn('ski_patrol');
+            audio.playTipDumpFanfare();
+            audio.playCashRegister();
+            spawnWorldPopup(`SKI PATROL DUMP! +$${earned}`, wPos, 'cyan');
+            hud.showToast(`⛑️ DUMP-DELIVERED ${dRes.deliveredCount} SKIER(S) TO SKI PATROL FOR +$${earned}!`, 'cash');
+          }
+        } else if (inSummitLodgeZone && hopperContents.hasRelevantPassengers('alpine_shuttle', 'summit')) {
+          const dRes = hopperContents.dumpDeliverMatchingPassengers('alpine_shuttle', 'summit');
+          if (dRes.deliveredCount > 0) {
+            dumpDelivered = true;
+            const earned = dRes.deliveredCount * 205;
+            saveData.bankCash += earned;
+            sideJobPayThisShift += earned;
+            saveProgress(saveData);
+            adjustMenace(dRes.incapacitatedCount > 0 ? 12 : -8);
+            incrementObjective('side_jobs', 1);
+            sideJobsManager.scheduleRespawn('alpine_shuttle');
+            audio.playTaxiBell();
+            audio.playCashRegister();
+            spawnWorldPopup(`SUMMIT VIP DUMP! +$${earned}`, wPos, 'gold');
+            hud.showToast(`🏔️ DUMP-DELIVERED ${dRes.deliveredCount} VIP(S) AT SUMMIT LODGE FOR +$${earned}!`, 'cash');
+          }
+        } else if (inChaletShuttleZone && hopperContents.hasRelevantPassengers('alpine_shuttle', 'chalet')) {
+          const dRes = hopperContents.dumpDeliverMatchingPassengers('alpine_shuttle', 'chalet');
+          if (dRes.deliveredCount > 0) {
+            dumpDelivered = true;
+            const earned = dRes.deliveredCount * 170;
+            saveData.bankCash += earned;
+            sideJobPayThisShift += earned;
+            saveProgress(saveData);
+            adjustMenace(dRes.incapacitatedCount > 0 ? 10 : -6);
+            incrementObjective('side_jobs', 1);
+            sideJobsManager.scheduleRespawn('alpine_shuttle');
+            audio.playTaxiBell();
+            audio.playCashRegister();
+            spawnWorldPopup(`CHALET VIP DUMP! +$${earned}`, wPos, 'gold');
+            hud.showToast(`☕ DUMP-DELIVERED ${dRes.deliveredCount} VIP(S) AT CHALET FOR +$${earned}!`, 'cash');
+          }
+        }
+
         const curManifest = hopperContents.getManifest();
         const peopleInside =
           curManifest.kids +
           curManifest.patients +
           curManifest.swimmers +
           curManifest.taxiPassengers +
+          (curManifest.strandedSkiers ?? 0) +
+          (curManifest.vipSkiers ?? 0) +
           curManifest.locals +
           curManifest.cops;
         const { dumpedFill } = armSystem.dumpHopperAnywhere();
-        if (dumpedFill > 2 || peopleInside > 0) {
+        if (dumpedFill > 2 || peopleInside > 0 || dumpDelivered) {
           const rearDir = new THREE.Vector3(0, 0, 1).applyQuaternion(wQuat).normalize();
           const dumpOrigin = wPos.clone().addScaledVector(rearDir, 4.2);
           hopperContents.dumpAllRubbishToRoad(wPos, wQuat);
@@ -2089,16 +2344,18 @@ function bootstrap(): void {
           }
           audio.playRubbishSpill();
           truckController.triggerHopperBounce(0.95);
-          const witnessCount = localsManager.notifyIllegalDump(
-            dumpOrigin,
-            Math.max(15, dumpedFill)
-          );
-          if (witnessCount > 0) {
-            adjustMenace(6);
-            spawnWorldPopup('ILLEGAL DUMPING!', dumpOrigin, 'red');
-          } else {
-            spawnWorldPopup('SNEAKY DUMP 😎', dumpOrigin, 'gold');
-            hud.showToast('🗑 Dumped rubbish on the street — nobody saw a thing!', 'info');
+          if (dumpedFill > 2) {
+            const witnessCount = localsManager.notifyIllegalDump(
+              dumpOrigin,
+              Math.max(15, dumpedFill)
+            );
+            if (witnessCount > 0) {
+              adjustMenace(6);
+              spawnWorldPopup('ILLEGAL DUMPING!', dumpOrigin, 'red');
+            } else if (!dumpDelivered) {
+              spawnWorldPopup('SNEAKY DUMP 😎', dumpOrigin, 'gold');
+              hud.showToast('🗑 Dumped rubbish on the street — nobody saw a thing!', 'info');
+            }
           }
         } else {
           hud.showToast('Hopper is already empty!', 'info');
@@ -2133,35 +2390,6 @@ function bootstrap(): void {
         spawnWorldPopup(`🥧☕ +${healed} HP!`, new THREE.Vector3(activePlayerX, 1.8, activePlayerZ), 'green');
         hud.showToast(`PIE & ICED COFFEE (-$${SERVO_MEAL_COST})! Healed +${healed} HP!`, 'cash');
       }
-      armInput = { ...armInput, armActionPressed: false };
-    }
-
-    // --- Tip Zone Multi-Visit Dump & Shift Summary Modal (Enforces Night Closure!) ---
-    if (!modalOpen && inTipZone && armInput.armActionPressed) {
-      const dumped = armSystem.dumpHopperAtTip();
-      if (dumped.dumpedFill > 0) {
-        adjustMenace(-15);
-        incrementObjective('dump_tip', 1);
-        truckController.triggerHopperBounce(1.3);
-        truckController.triggerCameraShake(0.35, 0.3);
-        audio.playTipDumpFanfare();
-        const dumpPos = new THREE.Vector3(layout.tipZone.center.x, 1.8, layout.tipZone.center.z);
-        propsManager.spawnRubbishBurst(dumpPos, 32, 6.0);
-        spawnWorldPopup('HOPPER EMPTIED! (-15 MENACE)', dumpPos, 'green');
-      }
-
-      const payCalc = computeShiftPayout(binsEmptied, totalTownBins);
-      tipDumpModal = {
-        dumpedFill: dumped.dumpedFill,
-        binsCollected: binsEmptied,
-        totalTownBins,
-        allBinsCollected: binsEmptied >= totalTownBins,
-        projectedShiftPay: payCalc.payout,
-        fullShiftPay: payCalc.fullShiftPay,
-        sideJobPayThisShift,
-        earlyPenaltyApplies: payCalc.earlyPenaltyApplies,
-        tipClosedForNight,
-      };
       armInput = { ...armInput, armActionPressed: false };
     }
 
@@ -2297,6 +2525,7 @@ function bootstrap(): void {
         destructiblesManager.isHouseIntact(idx)
       );
       cyclistsManager.update(dt, focusPos);
+      tipWorkers.update(dt, truckBody, onFootTelemetry.active ? onFootTelemetry.worldPosition : null);
       if (!alpineManager.isTruckRidingLift()) {
         alpineManager.update(dt, truckBody, focusPos);
       }
@@ -2353,6 +2582,7 @@ function bootstrap(): void {
       }
       goreFx.update(dt);
     }
+    waypointBeacon.update(dt);
 
     // 7. Update Physical Visible Hopper Contents (including ocean rubbish pollution & underwater passengers!)
     const postWater = layout.getWaterDepthAt?.(
@@ -2399,7 +2629,7 @@ function bootstrap(): void {
       }
     }
 
-    // 8. Stop-and-Honk Side Job Drop-Offs (School, Hospital, Lifeguard & Taxi)
+    // 8. Stop-and-Honk Side Job Drop-Offs (Only pays for passengers who actually climb out! Stuck/incapacitated passengers require dumping the hopper [Shift+Q] / [LB+X])
     const hornJustPressed = !onFootTelemetry.active && !mechController.isActive() && activeTelemetry.isHonking && !wasHonking;
     if (!modalOpen && hornJustPressed && dropOffCooldown <= 0) {
       if (inSchoolZone && hopperContents.hasRelevantPassengers('school')) {
@@ -2410,23 +2640,29 @@ function bootstrap(): void {
             activeTelemetry.worldPosition,
             activeTelemetry.worldQuaternion
           );
-          const earned = res.relevantCount * 85 + res.escapedCount * 35;
-          saveData.bankCash += earned;
-          sideJobPayThisShift += earned;
-          saveProgress(saveData);
-          adjustMenace(res.incapacitatedCount > 0 ? 12 : -12);
-          incrementObjective('side_jobs', 1);
-          sideJobsManager.scheduleRespawn('school');
-          audio.playSchoolBell();
-          audio.playCashRegister();
-          spawnWorldPopup(`SCHOOL RUN! +$${earned}`, activeTelemetry.worldPosition, 'gold');
-          const detail =
-            res.incapacitatedCount > 0
-              ? `${res.escapedCount}/${res.relevantCount} climbed out (${res.incapacitatedCount} squished!)`
-              : res.stuckCount > 0
-                ? `${res.escapedCount}/${res.relevantCount} climbed out (${res.stuckCount} stuck!)`
+          if (res.escapedCount > 0) {
+            const earned = res.escapedCount * 120;
+            saveData.bankCash += earned;
+            sideJobPayThisShift += earned;
+            saveProgress(saveData);
+            adjustMenace(res.incapacitatedCount > 0 ? 8 : -12);
+            incrementObjective('side_jobs', 1);
+            sideJobsManager.scheduleRespawn('school');
+            audio.playSchoolBell();
+            audio.playCashRegister();
+            spawnWorldPopup(`SCHOOL RUN! +$${earned}`, activeTelemetry.worldPosition, 'gold');
+            const detail =
+              res.stuckCount > 0
+                ? `${res.escapedCount}/${res.relevantCount} climbed out (${res.stuckCount} stuck — dump hopper [Shift+Q] to deliver them!)`
                 : `All ${res.escapedCount} kids hopped out safely! (-12 Menace)`;
-          hud.showToast(`🏫 SCHOOL RUN PAID +$${earned}! ${detail}`, 'cash');
+            hud.showToast(`🏫 SCHOOL RUN PAID +$${earned}! ${detail}`, 'cash');
+          } else {
+            audio.playSchoolBell();
+            hud.showToast(
+              `⚠ Kid couldn't climb out! Dump the entire hopper [Shift+Q] / [LB+X] here to deliver them!`,
+              'info'
+            );
+          }
         } else {
           hud.showToast('SLOW DOWN & STOP TO LET THE KIDS OUT!', 'info');
         }
@@ -2438,22 +2674,27 @@ function bootstrap(): void {
             activeTelemetry.worldPosition,
             activeTelemetry.worldQuaternion
           );
-          const earned = res.relevantCount * 115 + res.escapedCount * 35;
-          saveData.bankCash += earned;
-          sideJobPayThisShift += earned;
-          saveProgress(saveData);
-          adjustMenace(res.incapacitatedCount > 0 ? 14 : -14);
-          incrementObjective('side_jobs', 1);
-          sideJobsManager.scheduleRespawn('hospital');
-          audio.playTipDumpFanfare();
-          spawnWorldPopup(`ER DROP-OFF! +$${earned}`, activeTelemetry.worldPosition, 'cyan');
-          const detail =
-            res.incapacitatedCount > 0
-              ? `${res.escapedCount}/${res.relevantCount} made it out (${res.incapacitatedCount} DOA!)`
-              : res.stuckCount > 0
-                ? `${res.escapedCount}/${res.relevantCount} scrambled out (${res.stuckCount} stuck!)`
+          if (res.escapedCount > 0) {
+            const earned = res.escapedCount * 150;
+            saveData.bankCash += earned;
+            sideJobPayThisShift += earned;
+            saveProgress(saveData);
+            adjustMenace(res.incapacitatedCount > 0 ? 10 : -14);
+            incrementObjective('side_jobs', 1);
+            sideJobsManager.scheduleRespawn('hospital');
+            audio.playTipDumpFanfare();
+            spawnWorldPopup(`ER DROP-OFF! +$${earned}`, activeTelemetry.worldPosition, 'cyan');
+            const detail =
+              res.stuckCount > 0
+                ? `${res.escapedCount}/${res.relevantCount} scrambled out (${res.stuckCount} stuck — dump hopper [Shift+Q] to deliver them!)`
                 : `Patients delivered! (-14 Menace)`;
-          hud.showToast(`🏥 AMBULANCE RUN PAID +$${earned}! ${detail}`, 'cash');
+            hud.showToast(`🏥 AMBULANCE RUN PAID +$${earned}! ${detail}`, 'cash');
+          } else {
+            hud.showToast(
+              `⚠ Patient couldn't climb out! Dump the entire hopper [Shift+Q] / [LB+X] at ER to deliver them!`,
+              'info'
+            );
+          }
         } else {
           hud.showToast('STOP THE TRUCK TO UNLOAD PATIENTS AT ER!', 'info');
         }
@@ -2465,21 +2706,28 @@ function bootstrap(): void {
             activeTelemetry.worldPosition,
             activeTelemetry.worldQuaternion
           );
-          const earned = res.relevantCount * 130 + res.escapedCount * 35;
-          saveData.bankCash += earned;
-          sideJobPayThisShift += earned;
-          saveProgress(saveData);
-          adjustMenace(res.incapacitatedCount > 0 ? 12 : -12);
-          incrementObjective('side_jobs', 1);
-          sideJobsManager.scheduleRespawn('lifeguard');
-          audio.playTipDumpFanfare();
-          audio.playCashRegister();
-          spawnWorldPopup(`LIFEGUARD RESCUE! +$${earned}`, activeTelemetry.worldPosition, 'cyan');
-          const detail =
-            res.incapacitatedCount > 0
-              ? `${res.escapedCount}/${res.relevantCount} reached sand (${res.incapacitatedCount} didn't make it!)`
-              : `Swimmer rescued back to dry sand! (-12 Menace)`;
-          hud.showToast(`🛟 LIFEGUARD RESCUE PAID +$${earned}! ${detail}`, 'cash');
+          if (res.escapedCount > 0) {
+            const earned = res.escapedCount * 165;
+            saveData.bankCash += earned;
+            sideJobPayThisShift += earned;
+            saveProgress(saveData);
+            adjustMenace(res.incapacitatedCount > 0 ? 8 : -12);
+            incrementObjective('side_jobs', 1);
+            sideJobsManager.scheduleRespawn('lifeguard');
+            audio.playTipDumpFanfare();
+            audio.playCashRegister();
+            spawnWorldPopup(`LIFEGUARD RESCUE! +$${earned}`, activeTelemetry.worldPosition, 'cyan');
+            const detail =
+              res.stuckCount > 0
+                ? `${res.escapedCount}/${res.relevantCount} reached sand (${res.stuckCount} stuck — dump hopper [Shift+Q] to deliver them!)`
+                : `Swimmer rescued back to dry sand! (-12 Menace)`;
+            hud.showToast(`🛟 LIFEGUARD RESCUE PAID +$${earned}! ${detail}`, 'cash');
+          } else {
+            hud.showToast(
+              `⚠ Swimmer couldn't climb out! Dump the entire hopper [Shift+Q] / [LB+X] on the safe beach to deliver them!`,
+              'info'
+            );
+          }
         } else {
           hud.showToast('STOP ON THE SAFE BEACH ZONE TO UNLOAD SWIMMERS!', 'info');
         }
@@ -2495,20 +2743,29 @@ function bootstrap(): void {
             activeTelemetry.worldQuaternion,
             activeTaxiZone.id
           );
-          const earned = res.relevantCount * 125 + res.escapedCount * 35;
-          saveData.bankCash += earned;
-          sideJobPayThisShift += earned;
-          saveProgress(saveData);
-          adjustMenace(res.incapacitatedCount > 0 ? 10 : -10);
-          incrementObjective('side_jobs', 1);
-          sideJobsManager.scheduleRespawn('taxi');
-          audio.playTaxiBell();
-          audio.playCashRegister();
-          spawnWorldPopup(`TAXI FARE! +$${earned}`, activeTelemetry.worldPosition, 'gold');
-          hud.showToast(
-            `🚕 ${activeTaxiZone.label.toUpperCase()} DROP-OFF PAID +$${earned}! (-10 Menace)`,
-            'cash'
-          );
+          if (res.escapedCount > 0) {
+            const earned = res.escapedCount * 160;
+            saveData.bankCash += earned;
+            sideJobPayThisShift += earned;
+            saveProgress(saveData);
+            adjustMenace(res.incapacitatedCount > 0 ? 8 : -10);
+            incrementObjective('side_jobs', 1);
+            sideJobsManager.scheduleRespawn('taxi');
+            audio.playTaxiBell();
+            audio.playCashRegister();
+            spawnWorldPopup(`TAXI FARE! +$${earned}`, activeTelemetry.worldPosition, 'gold');
+            hud.showToast(
+              res.stuckCount > 0
+                ? `🚕 ${activeTaxiZone.label.toUpperCase()} PAID +$${earned}! (${res.stuckCount} stuck — dump hopper [Shift+Q] to deliver!)`
+                : `🚕 ${activeTaxiZone.label.toUpperCase()} DROP-OFF PAID +$${earned}! (-10 Menace)`,
+              'cash'
+            );
+          } else {
+            hud.showToast(
+              `⚠ Taxi fare couldn't climb out! Dump the entire hopper [Shift+Q] / [LB+X] at ${activeTaxiZone.label} to deliver!`,
+              'info'
+            );
+          }
         } else {
           hud.showToast(`STOP AT ${activeTaxiZone.label.toUpperCase()} TO LET TAXI FARE OUT!`, 'info');
         }
@@ -2520,20 +2777,29 @@ function bootstrap(): void {
             activeTelemetry.worldPosition,
             activeTelemetry.worldQuaternion
           );
-          const earned = res.relevantCount * 135 + res.escapedCount * 35;
-          saveData.bankCash += earned;
-          sideJobPayThisShift += earned;
-          saveProgress(saveData);
-          adjustMenace(res.incapacitatedCount > 0 ? 14 : -12);
-          incrementObjective('side_jobs', 1);
-          sideJobsManager.scheduleRespawn('ski_patrol');
-          audio.playTipDumpFanfare();
-          audio.playCashRegister();
-          spawnWorldPopup(`SKI PATROL! +$${earned}`, activeTelemetry.worldPosition, 'cyan');
-          hud.showToast(
-            `⛑️ SKI PATROL RESCUE PAID +$${earned}! (${res.escapedCount}/${res.relevantCount} treated — -12 Menace)`,
-            'cash'
-          );
+          if (res.escapedCount > 0) {
+            const earned = res.escapedCount * 170;
+            saveData.bankCash += earned;
+            sideJobPayThisShift += earned;
+            saveProgress(saveData);
+            adjustMenace(res.incapacitatedCount > 0 ? 10 : -12);
+            incrementObjective('side_jobs', 1);
+            sideJobsManager.scheduleRespawn('ski_patrol');
+            audio.playTipDumpFanfare();
+            audio.playCashRegister();
+            spawnWorldPopup(`SKI PATROL! +$${earned}`, activeTelemetry.worldPosition, 'cyan');
+            hud.showToast(
+              res.stuckCount > 0
+                ? `⛑️ SKI PATROL PAID +$${earned}! (${res.stuckCount} stuck — dump hopper [Shift+Q] to deliver!)`
+                : `⛑️ SKI PATROL RESCUE PAID +$${earned}! (${res.escapedCount}/${res.relevantCount} treated — -12 Menace)`,
+              'cash'
+            );
+          } else {
+            hud.showToast(
+              `⚠ Injured skier couldn't climb out! Dump the entire hopper [Shift+Q] / [LB+X] at Ski Patrol to deliver!`,
+              'info'
+            );
+          }
         } else {
           hud.showToast('STOP AT SKI PATROL FIRST AID TO UNLOAD STRANDED SKIERS!', 'info');
         }
@@ -2549,20 +2815,29 @@ function bootstrap(): void {
             activeTelemetry.worldQuaternion,
             'summit'
           );
-          const earned = res.relevantCount * 165 + res.escapedCount * 40;
-          saveData.bankCash += earned;
-          sideJobPayThisShift += earned;
-          saveProgress(saveData);
-          adjustMenace(res.incapacitatedCount > 0 ? 12 : -12);
-          incrementObjective('side_jobs', 1);
-          sideJobsManager.scheduleRespawn('alpine_shuttle');
-          audio.playTaxiBell();
-          audio.playCashRegister();
-          spawnWorldPopup(`SUMMIT VIP! +$${earned}`, activeTelemetry.worldPosition, 'gold');
-          hud.showToast(
-            `🏔️ SUMMIT APRÈS-SKI VIP SHUTTLE PAID +$${earned}! (-12 Menace)`,
-            'cash'
-          );
+          if (res.escapedCount > 0) {
+            const earned = res.escapedCount * 205;
+            saveData.bankCash += earned;
+            sideJobPayThisShift += earned;
+            saveProgress(saveData);
+            adjustMenace(res.incapacitatedCount > 0 ? 8 : -12);
+            incrementObjective('side_jobs', 1);
+            sideJobsManager.scheduleRespawn('alpine_shuttle');
+            audio.playTaxiBell();
+            audio.playCashRegister();
+            spawnWorldPopup(`SUMMIT VIP! +$${earned}`, activeTelemetry.worldPosition, 'gold');
+            hud.showToast(
+              res.stuckCount > 0
+                ? `🏔️ SUMMIT VIP PAID +$${earned}! (${res.stuckCount} stuck — dump hopper [Shift+Q] to deliver!)`
+                : `🏔️ SUMMIT APRÈS-SKI VIP SHUTTLE PAID +$${earned}! (-12 Menace)`,
+              'cash'
+            );
+          } else {
+            hud.showToast(
+              `⚠ VIP skier couldn't climb out! Dump the entire hopper [Shift+Q] / [LB+X] at Summit Lodge to deliver!`,
+              'info'
+            );
+          }
         } else {
           hud.showToast('STOP AT THE SUMMIT LODGE TO LET VIPS OUT!', 'info');
         }
@@ -2578,20 +2853,29 @@ function bootstrap(): void {
             activeTelemetry.worldQuaternion,
             'chalet'
           );
-          const earned = res.relevantCount * 135 + res.escapedCount * 35;
-          saveData.bankCash += earned;
-          sideJobPayThisShift += earned;
-          saveProgress(saveData);
-          adjustMenace(res.incapacitatedCount > 0 ? 10 : -10);
-          incrementObjective('side_jobs', 1);
-          sideJobsManager.scheduleRespawn('alpine_shuttle');
-          audio.playTaxiBell();
-          audio.playCashRegister();
-          spawnWorldPopup(`CHALET VIP! +$${earned}`, activeTelemetry.worldPosition, 'gold');
-          hud.showToast(
-            `☕ HOT CHOC CHALET VIP SHUTTLE PAID +$${earned}! (-10 Menace)`,
-            'cash'
-          );
+          if (res.escapedCount > 0) {
+            const earned = res.escapedCount * 170;
+            saveData.bankCash += earned;
+            sideJobPayThisShift += earned;
+            saveProgress(saveData);
+            adjustMenace(res.incapacitatedCount > 0 ? 8 : -10);
+            incrementObjective('side_jobs', 1);
+            sideJobsManager.scheduleRespawn('alpine_shuttle');
+            audio.playTaxiBell();
+            audio.playCashRegister();
+            spawnWorldPopup(`CHALET VIP! +$${earned}`, activeTelemetry.worldPosition, 'gold');
+            hud.showToast(
+              res.stuckCount > 0
+                ? `☕ CHALET VIP PAID +$${earned}! (${res.stuckCount} stuck — dump hopper [Shift+Q] to deliver!)`
+                : `☕ HOT CHOC CHALET VIP SHUTTLE PAID +$${earned}! (-10 Menace)`,
+              'cash'
+            );
+          } else {
+            hud.showToast(
+              `⚠ VIP skier couldn't climb out! Dump the entire hopper [Shift+Q] / [LB+X] at Hot Choc Chalet to deliver!`,
+              'info'
+            );
+          }
         } else {
           hud.showToast('STOP AT THE HOT CHOC CHALET TO LET VIPS OUT!', 'info');
         }
@@ -2753,6 +3037,8 @@ function bootstrap(): void {
       truckHp: truckController.getTruckHp(),
       truckMaxHp: truckController.getTruckMaxHp(),
       drivingVehicleLabel: borrowedVehicle.isActive() ? borrowedVehicle.getVehicleLabel() : null,
+      drivingVehicleHp: borrowedVehicle.isActive() ? borrowedVehicle.getHp() : undefined,
+      drivingVehicleMaxHp: borrowedVehicle.isActive() ? borrowedVehicle.getMaxHp() : undefined,
       canHijackVehicleLabel: preferHijackCar && nearbyDriveableVehicle ? nearbyDriveableVehicle.label : null,
       isDrivingPoliceCar: borrowedVehicle.isActive() && borrowedVehicle.isPoliceCar(),
       policeSirenOn: borrowedVehicle.isActive() && borrowedVehicle.isSirenOn(),
@@ -2792,7 +3078,7 @@ function bootstrap(): void {
       bloomEnabled: postFx.isEnabled(),
       objectives,
       shiftSummary: null,
-      tipDumpModal,
+      tipDumpModal: null,
       depotModal,
       upgradeShopModal,
       minimap: {
@@ -2824,6 +3110,7 @@ function bootstrap(): void {
         skiLiftBaseZ: layout.alpine?.enabled ? layout.alpine.liftBasePos.z : undefined,
         taxiZones: minimapTaxiZones,
         blackHole: blackHole.getClosestPosition(focusPos),
+        waypoint: waypointBeacon.getPosition(),
         parkedTruckX: onFootTelemetry.active || borrowedVehicle.isActive() ? truckBody.position.x : undefined,
         parkedTruckZ: onFootTelemetry.active || borrowedVehicle.isActive() ? truckBody.position.z : undefined,
         servoX: layout.servoZone.center.x,
@@ -2848,6 +3135,8 @@ function bootstrap(): void {
     for (let i = 0; i < cyclistBubbles.length; i++) combinedBubbles.push(cyclistBubbles[i]);
     const alpineBubbles = alpineManager.getActiveBubbles();
     for (let i = 0; i < alpineBubbles.length; i++) combinedBubbles.push(alpineBubbles[i]);
+    const tipWorkerBubbles = tipWorkers.getActiveBubbles();
+    for (let i = 0; i < tipWorkerBubbles.length; i++) combinedBubbles.push(tipWorkerBubbles[i]);
 
     hud.update(hudState);
     hud.updateSpeechBubbles(combinedBubbles, camera);

@@ -26,16 +26,16 @@ interface CollideEventLike {
 // Ski Lift Constants & Types
 // ============================================================================
 
-const LIFT_CHAIR_COUNT = 6;
+const LIFT_CHAIR_COUNT = 8;
 const LIFT_HALF_GAUGE = 2.6; // uphill at base.z - 2.6, downhill at base.z + 2.6
-const LIFT_UPHILL_SPEED_MPS = 6.2; // ~14s scenic ride from base to summit
+const LIFT_UPHILL_SPEED_MPS = 9.6; // ~15s scenic ride up the 136m cable to the 42m summit
 const LIFT_UPHILL_END_PHASE = 0.46;
 const LIFT_SUMMIT_TURN_END = 0.50;
 const LIFT_DOWNHILL_END_PHASE = 0.96;
 const LIFT_BASE_CLEARANCE = 5.2;
 const LIFT_MID_EXTRA_CLEARANCE = 1.35; // gentle tower arch over mid-slope
 const LIFT_HANGER_DROP = 2.55; // chair safety bar ~2.65m above ground at base (reachable at arm tier 0!)
-const LIFT_TOWER_TS = [0.08, 0.36, 0.64, 0.92] as const;
+const LIFT_TOWER_TS = [0.07, 0.28, 0.50, 0.72, 0.93] as const;
 
 interface LiftChairRecord {
   index: number;
@@ -388,7 +388,7 @@ export class AlpineResortManager {
 
   // Ski lift state
   private liftBasePos = new THREE.Vector3(95, 0, -10);
-  private liftSummitPos = new THREE.Vector3(181, 22, -10);
+  private liftSummitPos = new THREE.Vector3(231, 42, -10);
   private liftPhaseSpeed = 0.032;
   private readonly liftChairs: LiftChairRecord[] = [];
   private readonly bullwheels: THREE.Object3D[] = [];
@@ -603,8 +603,8 @@ export class AlpineResortManager {
 
     if (isSummitAuto) {
       // Unload cleanly onto the wide-open snowy Summit Plateau apron, well clear of
-      // the Summit Terminal pillar (182.5, 22, -10), Operator booth (z=-5), and Summit Lodge (x>=195.8)
-      const dropX = this.liftSummitPos.x + 6.5; // 187.5
+      // the Summit Terminal pillar (232.5, 42, -10), Operator booth (z=-5), and Summit Lodge (x=252)
+      const dropX = this.liftSummitPos.x + 6.5; // 237.5
       const dropZ = this.liftSummitPos.z - 4.0; // -14.0
       const groundY = this.getTerrainY(dropX, dropZ);
       const dropY = Math.max(groundY + 1.15, this.liftSummitPos.y + 1.15);
@@ -612,7 +612,7 @@ export class AlpineResortManager {
       truckBody.position.set(dropX, dropY, dropZ);
       truckBody.velocity.set(0, 0, 0);
       truckBody.angularVelocity.set(0, 0, 0);
-      // Face South (yaw = Math.PI => local -Z points +Z toward Summit Lodge bay at (190, 22, -8))
+      // Face South (yaw = Math.PI => local -Z points +Z toward Summit Lodge bay at (242, 42, -8))
       truckBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), Math.PI);
       truckBody.wakeUp();
 
@@ -1106,8 +1106,8 @@ export class AlpineResortManager {
       [88, -22, -0.8],
       [88, 12, -2.2],
       // Summit Plateau (2)
-      [188, -24, -1.2],
-      [192, 8, -2.1],
+      [239, -24, -1.2],
+      [243, 8, -2.1],
     ];
 
     const scarfColors = [0xef4444, 0x2563eb, 0x10b981, 0xf59e0b, 0xec4899, 0x8b5cf6];
@@ -1364,7 +1364,7 @@ export class AlpineResortManager {
       this.createSkierAgent(i, 'road_crosser', sx, sz, yaw, spec, 0, 0, 0, 0, 0);
     }
 
-    // 4 Mountain Carvers carving S-turns down the Alpine ski slope (x = 176 -> 92)
+    // 4 Mountain Carvers carving S-turns down the longer steep Alpine ski slope (x = 224 -> 92)
     const carverSpecs: ReadonlyArray<{
       startX: number;
       laneZ: number;
@@ -1372,10 +1372,10 @@ export class AlpineResortManager {
       freq: number;
       speed: number;
     }> = [
-      { startX: 174, laneZ: -36, ampZ: 7.5, freq: 0.14, speed: 11.5 },
-      { startX: 152, laneZ: -20, ampZ: 5.2, freq: 0.16, speed: 12.6 },
-      { startX: 132, laneZ: 8, ampZ: 7.0, freq: 0.13, speed: 10.8 },
-      { startX: 112, laneZ: 24, ampZ: 6.5, freq: 0.15, speed: 12.0 },
+      { startX: 222, laneZ: -36, ampZ: 7.5, freq: 0.11, speed: 12.2 },
+      { startX: 188, laneZ: -22, ampZ: 5.2, freq: 0.13, speed: 13.4 },
+      { startX: 154, laneZ: 10, ampZ: 7.0, freq: 0.11, speed: 11.6 },
+      { startX: 122, laneZ: 26, ampZ: 6.5, freq: 0.12, speed: 12.8 },
     ];
 
     for (let k = 0; k < carverSpecs.length; k++) {
@@ -2163,7 +2163,7 @@ export class AlpineResortManager {
 
     // Loop smoothly back up to summit once reaching the bottom of the slope!
     if (body.position.x <= 92) {
-      const resetX = 176;
+      const resetX = 224;
       const resetZ = skier.carveLaneZ;
       const resetY = this.getTerrainY(resetX, resetZ) + 0.9;
       body.position.set(resetX, resetY, resetZ);
@@ -2175,7 +2175,7 @@ export class AlpineResortManager {
     }
 
     // Sinusoidal S-turn carving target Z as a function of X down the mountain
-    const angleArg = (176 - body.position.x) * skier.carveFreq + skier.carvePhase;
+    const angleArg = (224 - body.position.x) * skier.carveFreq + skier.carvePhase;
     const targetZ = skier.carveLaneZ + Math.sin(angleArg) * skier.carveAmpZ;
     const carveSlope = Math.cos(angleArg) * skier.carveAmpZ * skier.carveFreq;
 

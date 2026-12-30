@@ -40,7 +40,7 @@ function singleFileOfflinePlugin(): Plugin {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Bin Truck Simulator — 3D Mischief Edition</title>
+    <title>Bin Truck Simulator</title>
     <style>${safeCss}</style>
   </head>
   <body>

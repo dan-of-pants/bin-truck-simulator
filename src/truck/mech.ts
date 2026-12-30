@@ -1049,7 +1049,7 @@ export class BipedalMechController {
       maxX: layout?.ocean?.enabled
         ? MECH_BOUND_MAX_X_OCEAN
         : layout?.alpine?.enabled
-          ? 204
+          ? 266
           : MECH_BOUND_MAX_X_LAND,
       minZ: MECH_BOUND_MIN_Z,
       maxZ: MECH_BOUND_MAX_Z,

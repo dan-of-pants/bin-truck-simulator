@@ -102,7 +102,6 @@ const NEUTRAL_TRUCK_INPUT: TruckInputState = {
   camOrbitY: 0,
   camRecenterPressed: false,
   boost: false,
-  timeCyclePressed: false,
   toggleOnFootPressed: false,
   toggleMechPressed: false,
   punchPressed: false,
@@ -146,7 +145,6 @@ export class TruckController {
     reset: false,
     checklist: false,
     recenter: false,
-    timeCycle: false,
     toggleOnFoot: false,
     toggleMech: false,
     punch: false,
@@ -592,7 +590,6 @@ export class TruckController {
       if (code === 'Backspace') this.pendingEdges.reset = true;
       if (code === 'Tab') this.pendingEdges.checklist = true;
       if (code === 'KeyV') this.pendingEdges.recenter = true;
-      if (code === 'KeyT') this.pendingEdges.timeCycle = true;
       if (code === 'KeyG') this.pendingEdges.toggleOnFoot = true;
       if (code === 'KeyM') this.pendingEdges.toggleMech = true;
       if (code === 'Enter' || code === 'NumpadEnter') this.pendingEdges.uiConfirm = true;
@@ -691,8 +688,10 @@ export class TruckController {
   }
 
   private handleWheel(e: WheelEvent): void {
-    const target = e.target as HTMLElement | null;
-    if (target && target.closest('.bts-modal') !== null) {
+    if (
+      e.target instanceof Element &&
+      e.target.closest('.bts-modal, .bts-modal-backdrop, .bts-depot-card, .bts-pause-card')
+    ) {
       return;
     }
     e.preventDefault();
@@ -756,7 +755,6 @@ export class TruckController {
     let resetPressed = this.pendingEdges.reset;
     let checklistTogglePressed = this.pendingEdges.checklist;
     let camRecenterPressed = this.pendingEdges.recenter;
-    const timeCyclePressed = this.pendingEdges.timeCycle;
     let toggleOnFootPressed = this.pendingEdges.toggleOnFoot;
     let toggleMechPressed = this.pendingEdges.toggleMech;
     let punchPressed = this.pendingEdges.punch;
@@ -775,7 +773,6 @@ export class TruckController {
     this.pendingEdges.reset = false;
     this.pendingEdges.checklist = false;
     this.pendingEdges.recenter = false;
-    this.pendingEdges.timeCycle = false;
     this.pendingEdges.toggleOnFoot = false;
     this.pendingEdges.toggleMech = false;
     this.pendingEdges.punch = false;
@@ -965,7 +962,6 @@ export class TruckController {
       camOrbitY,
       camRecenterPressed,
       boost: kbBoost || gpBoost,
-      timeCyclePressed,
       toggleOnFootPressed,
       toggleMechPressed,
       punchPressed,

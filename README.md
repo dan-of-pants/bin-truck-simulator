@@ -1,4 +1,4 @@
-# 🚛 Bin Truck Simulator — 3D Mischief Edition
+# 🚛 Bin Truck Simulator
 
 A chaotic, physics-driven Australian suburban bin-truck sandbox built from scratch with **Three.js**, **cannon-es**, **TypeScript**, and the **Web Audio API**.
 

@@ -8,10 +8,10 @@ import {
 import { mergeStaticChildren } from '../utils/optimize';
 
 export interface SpecialsCallbacks {
-  onHydrantErupt?: (pos: THREE.Vector3) => void;
+  onHydrantErupt?: (pos: THREE.Vector3, causedByPlayer: boolean) => void;
   onHydrantLaunch?: (pos: THREE.Vector3) => void;
   onTrampolineBoing?: (pos: THREE.Vector3, isTruck: boolean) => void;
-  onBbqExplode?: (pos: THREE.Vector3) => void;
+  onBbqExplode?: (pos: THREE.Vector3, causedByPlayer: boolean) => void;
   onIbisSquawk?: (pos: THREE.Vector3) => void;
   onIbisHoppered?: (entity: GrabbableEntity) => void;
   onDuckQuack?: (pos: THREE.Vector3) => void;
@@ -127,6 +127,8 @@ interface BbqRecord {
   pendingExplode: boolean;
   chainDelay: number;
   armedFromYeet: boolean;
+  causedByPlayer: boolean;
+  hitByVehicle: boolean;
   smokeTimer: number;
   smokeAccum: number;
 }
@@ -864,7 +866,8 @@ export class SuburbanSpecialsManager {
   private triggerHydrantEruption(
     hydrant: HydrantRecord,
     ramVelX: number,
-    ramVelZ: number
+    ramVelZ: number,
+    causedByPlayer: boolean
   ): void {
     hydrant.erupted = true;
     hydrant.geyserTimer = 18.0;
@@ -890,7 +893,7 @@ export class SuburbanSpecialsManager {
       this.spawnWaterDroplet(hydrant.pos, true);
     }
 
-    this.callbacks.onHydrantErupt?.(hydrant.pos.clone());
+    this.callbacks.onHydrantErupt?.(hydrant.pos.clone(), causedByPlayer);
   }
 
   private updateHydrants(
@@ -914,7 +917,7 @@ export class SuburbanSpecialsManager {
         const tdx = truckPos.x - h.pos.x;
         const tdz = truckPos.z - h.pos.z;
         if (tdx * tdx + tdz * tdz < 2.2 * 2.2 && truckPos.y < 2.6 && truckSpeedSq > 9.0) {
-          this.triggerHydrantEruption(h, truckBody.velocity.x, truckBody.velocity.z);
+          this.triggerHydrantEruption(h, truckBody.velocity.x, truckBody.velocity.z, true);
         } else {
           // Also allow AI cars, police, or fast yeeted heavy props to bust hydrants!
           const bodies = this.world.bodies;
@@ -931,7 +934,11 @@ export class SuburbanSpecialsManager {
                 body.velocity.y * body.velocity.y +
                 body.velocity.z * body.velocity.z;
               if (spdSq > 9.0) {
-                this.triggerHydrantEruption(h, body.velocity.x, body.velocity.z);
+                const isTruckBody = (body.collisionFilterGroup & COLLISION_GROUPS.TRUCK) !== 0;
+                const isAiVehicle = (body.collisionFilterGroup & COLLISION_GROUPS.VEHICLE) !== 0;
+                const nearTruck = tdx * tdx + tdz * tdz < 9.0 * 9.0;
+                const causedByPlayer = isTruckBody || (!isAiVehicle && nearTruck);
+                this.triggerHydrantEruption(h, body.velocity.x, body.velocity.z, causedByPlayer);
                 break;
               }
             }
@@ -1453,6 +1460,8 @@ export class SuburbanSpecialsManager {
         pendingExplode: false,
         chainDelay: 0,
         armedFromYeet: false,
+        causedByPlayer: false,
+        hitByVehicle: false,
         smokeTimer: 0,
         smokeAccum: 0,
       };
@@ -1489,6 +1498,10 @@ export class SuburbanSpecialsManager {
         }
         const impact = Math.abs(ev.contact.getImpactVelocityAlongNormal());
         if (impact > 4.5 || (record.armedFromYeet && impact > 1.6)) {
+          const hitByTruck = (ev.body.collisionFilterGroup & COLLISION_GROUPS.TRUCK) !== 0;
+          const hitByVehicle = (ev.body.collisionFilterGroup & COLLISION_GROUPS.VEHICLE) !== 0;
+          record.causedByPlayer = hitByTruck || record.armedFromYeet;
+          record.hitByVehicle = hitByVehicle;
           record.pendingExplode = true;
           record.chainDelay = 0;
           this.pendingBbqExplosions.push(record);
@@ -1608,6 +1621,12 @@ export class SuburbanSpecialsManager {
       }
     }
 
+    const distToTruck = Math.hypot(
+      truckBody.position.x - blastPos.x,
+      truckBody.position.z - blastPos.z
+    );
+    const causedByPlayer = bbq.causedByPlayer || (!bbq.hitByVehicle && distToTruck < 9.0);
+
     // Chain-react any nearby intact gas BBQs!
     for (let i = 0; i < this.bbqs.length; i++) {
       const other = this.bbqs[i];
@@ -1617,13 +1636,15 @@ export class SuburbanSpecialsManager {
       const dx = other.entity.body.position.x - blastPos.x;
       const dz = other.entity.body.position.z - blastPos.z;
       if (dx * dx + dz * dz < 8.5 * 8.5) {
+        other.causedByPlayer = causedByPlayer;
+        other.hitByVehicle = !causedByPlayer;
         other.pendingExplode = true;
         other.chainDelay = 0.16;
         this.pendingBbqExplosions.push(other);
       }
     }
 
-    this.callbacks.onBbqExplode?.(blastPos);
+    this.callbacks.onBbqExplode?.(blastPos, causedByPlayer);
   }
 
   private updateBbqs(dt: number, truckBody: CANNON.Body): void {
@@ -2203,7 +2224,7 @@ export class SuburbanSpecialsManager {
         : undefined;
 
     if (w?.inWater && truckPos.y < w.surfaceY + 2.2) {
-      const dragRate = w.isOcean ? 2.1 : 2.4;
+      const dragRate = w.isOcean ? 2.1 : 1.1;
       const drag = Math.exp(-dragRate * dt);
       truckBody.velocity.x *= drag;
       truckBody.velocity.z *= drag;

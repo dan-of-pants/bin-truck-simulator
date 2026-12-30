@@ -93,22 +93,6 @@ const MENU_CSS = `
   gap: 8px;
 }
 
-.bts-menu-edition-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 12px;
-  border-radius: 999px;
-  border: 2.5px solid #1b1f2a;
-  background: linear-gradient(135deg, #fde047 0%, #fb923c 100%);
-  color: #1b1f2a;
-  font-size: 11.5px;
-  font-weight: 900;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  box-shadow: 3px 3px 0 #1b1f2a;
-}
-
 .bts-menu-logo {
   margin: 0;
   font-size: clamp(30px, 4.2vw, 40px);
@@ -554,10 +538,6 @@ export class TitleMenuOverlay {
     const header = document.createElement('div');
     header.className = 'bts-menu-header';
 
-    const editionBadge = document.createElement('span');
-    editionBadge.className = 'bts-menu-edition-badge';
-    editionBadge.textContent = '🚛 3D Mischief Edition';
-
     const logo = document.createElement('h1');
     logo.className = 'bts-menu-logo';
     logo.textContent = 'BIN TRUCK SIMULATOR';
@@ -566,7 +546,7 @@ export class TitleMenuOverlay {
     tagline.className = 'bts-menu-tagline';
     tagline.textContent = 'Collect bins. Yeet lawn gnomes. Outrun the council cops.';
 
-    header.append(editionBadge, logo, tagline);
+    header.append(logo, tagline);
 
     // Saved Money Badge (shown ONLY when hasSave === true)
     this.saveBadgeEl = document.createElement('div');

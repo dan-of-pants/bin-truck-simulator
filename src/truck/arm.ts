@@ -217,6 +217,7 @@ export class HydraulicArmSystem {
   // Upgrade levels & derived parameters
   private armTier = 0;
   private compactorTier = 0;
+  private hopperCapacityTier = 0;
   private hopperCapacityMultiplier = 1.0;
   private reachScanRadius: number = BASE_REACH_SCAN_RADIUS;
   private cycleSpeedMultiplier = 1.0;
@@ -1170,6 +1171,7 @@ export class HydraulicArmSystem {
   public applyUpgrades(upgrades: UpgradeLevels): void {
     const capTier = clamp(Math.floor(upgrades.hopperCapacity), 0, 3);
     const armTier = clamp(Math.floor(upgrades.armTier), 0, 4);
+    this.hopperCapacityTier = capTier;
     this.compactorTier = clamp(Math.floor(upgrades.compactorTier ?? 0), 0, 3);
     if (this.compactorTier < 3) {
       this.compactedDensity = 0;
@@ -1548,8 +1550,18 @@ export class HydraulicArmSystem {
     this.leftHasPrevGrabPos = false;
   }
 
-  private isSuperHeavy(entity: GrabbableEntity | null): boolean {
+  private isLargeHeavy(entity: GrabbableEntity | null): boolean {
     return entity !== null && (entity.kind === 'vehicle' || entity.kind === 'house_chunk');
+  }
+
+  private isSuperHeavy(entity: GrabbableEntity | null): boolean {
+    if (entity === null) return false;
+    if (entity.kind === 'house_chunk') return true;
+    if (entity.kind === 'vehicle') {
+      // Max-tier hopper + car-lifting arm can load cars right into the hopper instead of auto-flinging!
+      return !(this.hopperCapacityTier >= 3 && this.armTier >= 2);
+    }
+    return false;
   }
 
   private updateReticlePosition(dt: number): void {
@@ -1613,7 +1625,7 @@ export class HydraulicArmSystem {
 
       const maxVert = isSkiLiftChair
         ? 5.5 + this.armTier * 0.45
-        : this.isSuperHeavy(entity)
+        : this.isLargeHeavy(entity)
           ? 6.0
           : MAX_VERTICAL_REACH + this.armTier * 0.45;
       const refY = Math.max(reticlePos.y, this.truckBody.position.y - 0.95);
@@ -1870,7 +1882,7 @@ export class HydraulicArmSystem {
         const grabTol =
           entity.kind === 'ski_lift_chair'
             ? 4.8
-            : this.isSuperHeavy(entity)
+            : this.isLargeHeavy(entity)
               ? 3.6
               : 1.45 + this.armTier * 0.55;
         if (dist <= grabTol) {
@@ -1933,7 +1945,7 @@ export class HydraulicArmSystem {
   private enterLifting(): void {
     this.phase = 'lifting';
     this.phaseTime = 0;
-    this.phaseDuration = this.isSuperHeavy(this.heldEntity) ? 0.74 : 0.68;
+    this.phaseDuration = this.isLargeHeavy(this.heldEntity) ? 0.74 : 0.68;
     this.phaseSpeedBoost = 1;
     this.startPose = clonePose(this.currentPose);
     if (this.isSuperHeavy(this.heldEntity)) {
@@ -2029,7 +2041,10 @@ export class HydraulicArmSystem {
       entity.mesh.visible = false;
     }
 
-    const added = Math.max(0, entity.hopperFillValue) / this.hopperCapacityMultiplier;
+    const added =
+      entity.kind === 'vehicle'
+        ? Math.max(26, entity.hopperFillValue / this.hopperCapacityMultiplier)
+        : Math.max(0, entity.hopperFillValue) / this.hopperCapacityMultiplier;
     const wasFull = this.hopperFill >= 100;
     this.hopperFill = clamp(this.hopperFill + added, 0, 100);
     this.compactedFloor = clamp(
@@ -2044,7 +2059,7 @@ export class HydraulicArmSystem {
 
     entity.onHoppered?.();
     this.callbacks.onEntityHoppered?.(entity);
-    this.callbacks.onTruckBounce?.(0.9);
+    this.callbacks.onTruckBounce?.(entity.kind === 'vehicle' ? 1.35 : 0.9);
 
     if (!wasFull && this.hopperFill >= 100) {
       this.callbacks.onHopperFull?.();
@@ -2135,7 +2150,7 @@ export class HydraulicArmSystem {
     const entity = this.heldEntity;
     if (entity === null) return;
 
-    if (this.isSuperHeavy(entity)) {
+    if (this.isLargeHeavy(entity)) {
       this.performSuperHeavyFling(entity, true);
       this.enterReturning();
       return;
@@ -2210,7 +2225,8 @@ export class HydraulicArmSystem {
         entity.kind === 'cyclist' ||
         entity.kind === 'skier' ||
         entity.kind === 'stranded_skier' ||
-        entity.kind === 'vip_skier'
+        entity.kind === 'vip_skier' ||
+        entity.kind === 'tip_worker'
           ? COLLISION_GROUPS.LOCAL
           : COLLISION_GROUPS.PROP;
       entity.body.collisionFilterMask =
@@ -2746,6 +2762,7 @@ export class HydraulicArmSystem {
       const compactOutcome = this.hopperContents?.onCompactorTriggered(
         this.compactedFloor,
         this.hopperFill > 5,
+        this.compactorTier,
       );
       const hadNonBinItem =
         this.nonBinItemsInHopper > 0 ||
@@ -2879,7 +2896,7 @@ export class HydraulicArmSystem {
         lockY,
         this.targetedEntity.body.position.z,
       );
-      const lockBase = this.isSuperHeavy(this.targetedEntity) ? 2.2 : 1.0;
+      const lockBase = this.isLargeHeavy(this.targetedEntity) ? 2.2 : 1.0;
       const lockPulse = lockBase * (1 + 0.1 * Math.sin(this.elapsed * 9));
       this.lockRingGroup.scale.set(lockPulse, 1, lockPulse);
       this.lockRingGroup.rotation.y = -this.elapsed * 2.2;
@@ -3176,7 +3193,7 @@ export class HydraulicArmSystem {
         const grabTol =
           entity.kind === 'ski_lift_chair'
             ? 4.8
-            : this.isSuperHeavy(entity)
+            : this.isLargeHeavy(entity)
               ? 3.8
               : 1.55 + this.armTier * 0.55;
         if (dist <= grabTol) {
@@ -3235,7 +3252,7 @@ export class HydraulicArmSystem {
   private enterLeftLifting(): void {
     this.leftPhase = 'lifting';
     this.leftPhaseTime = 0;
-    this.leftPhaseDuration = this.isSuperHeavy(this.leftHeldEntity) ? 0.74 : 0.68;
+    this.leftPhaseDuration = this.isLargeHeavy(this.leftHeldEntity) ? 0.74 : 0.68;
     this.leftPhaseSpeedBoost = 1;
     this.leftStartTipPos.copy(this.leftTipPos);
     this.leftStartTipYaw = this.leftTipYaw;
@@ -3309,7 +3326,10 @@ export class HydraulicArmSystem {
       entity.mesh.visible = false;
     }
 
-    const added = Math.max(0, entity.hopperFillValue) / this.hopperCapacityMultiplier;
+    const added =
+      entity.kind === 'vehicle'
+        ? Math.max(26, entity.hopperFillValue / this.hopperCapacityMultiplier)
+        : Math.max(0, entity.hopperFillValue) / this.hopperCapacityMultiplier;
     const wasFull = this.hopperFill >= 100;
     this.hopperFill = clamp(this.hopperFill + added, 0, 100);
     this.compactedFloor = clamp(
@@ -3324,7 +3344,7 @@ export class HydraulicArmSystem {
 
     entity.onHoppered?.();
     this.callbacks.onEntityHoppered?.(entity);
-    this.callbacks.onTruckBounce?.(0.9);
+    this.callbacks.onTruckBounce?.(entity.kind === 'vehicle' ? 1.35 : 0.9);
 
     if (!wasFull && this.hopperFill >= 100) {
       this.callbacks.onHopperFull?.();
@@ -3412,7 +3432,7 @@ export class HydraulicArmSystem {
     const entity = this.leftHeldEntity;
     if (entity === null) return;
 
-    if (this.isSuperHeavy(entity)) {
+    if (this.isLargeHeavy(entity)) {
       this.performLeftSuperHeavyFling(entity, true);
       this.enterLeftReturning();
       return;
@@ -3655,7 +3675,7 @@ export class HydraulicArmSystem {
         lockY,
         this.leftTargetedEntity.body.position.z,
       );
-      const lockBase = this.isSuperHeavy(this.leftTargetedEntity) ? 2.2 : 1.0;
+      const lockBase = this.isLargeHeavy(this.leftTargetedEntity) ? 2.2 : 1.0;
       const lockPulse = lockBase * (1 + 0.1 * Math.sin(this.elapsed * 9 + 0.5));
       this.leftLockRingGroup.scale.set(lockPulse, 1, lockPulse);
       this.leftLockRingGroup.rotation.y = this.elapsed * 2.2;

@@ -133,6 +133,17 @@ interface PassengerAgent {
   tumbleTimer: number;
   walkHomeTimer: number;
   activeBubble: SpeechBubbleSource | null;
+  isBuriedInDrift?: boolean;
+  buriedDriftMesh?: THREE.Group | null;
+}
+
+interface SnowPopParticle {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  rotVel: THREE.Vector3;
+  age: number;
+  maxAge: number;
+  baseScale: number;
 }
 
 interface CollideEventLike {
@@ -517,8 +528,9 @@ const VIP_SKIER_STYLES: VipSkierStyle[] = [
 ];
 
 const STRANDED_SKIER_WAIT_QUOTES = [
+  "I'M BURIED IN SNOW! PULL ME OUT WITH THE ARM!",
+  'STUCK WAIST-DEEP IN A DRIFT! HELP!',
   'MY ANKLE! SKI PATROL!!',
-  'STUCK IN THIS SNOWBANK!',
   'HEEEELP! NEED FIRST AID!',
 ];
 
@@ -1552,6 +1564,58 @@ function createVipSkierRig(style: VipSkierStyle): PassengerRig {
   };
 }
 
+function createBuriedSnowdriftMesh(skiColor: number): THREE.Group {
+  const drift = new THREE.Group();
+  drift.name = 'BuriedSkierSnowdrift';
+
+  const snowBrightMat = flatMat(0xf8fafc, 0.9, 0.02);
+  const snowMidMat = flatMat(0xe2f1fb, 0.92, 0.02);
+  const snowIceMat = flatMat(0xdbeafe, 0.86, 0.04);
+  const skiMat = flatMat(skiColor, 0.35, 0.25);
+
+  // Fluffy stacked white icosahedron snowbank wrapping the skier's lower half
+  const puffs: Array<{
+    pos: [number, number, number];
+    scale: [number, number, number];
+    radius: number;
+    mat: THREE.MeshStandardMaterial;
+  }> = [
+    { pos: [0, 0.34, 0], scale: [1.35, 0.86, 1.3], radius: 0.62, mat: snowBrightMat },
+    { pos: [-0.46, 0.26, 0.24], scale: [1.12, 0.78, 1.08], radius: 0.48, mat: snowMidMat },
+    { pos: [0.48, 0.28, 0.18], scale: [1.15, 0.82, 1.05], radius: 0.5, mat: snowBrightMat },
+    { pos: [0.06, 0.24, -0.46], scale: [1.22, 0.76, 1.02], radius: 0.48, mat: snowIceMat },
+    { pos: [-0.32, 0.22, -0.34], scale: [1.0, 0.72, 1.0], radius: 0.44, mat: snowBrightMat },
+    { pos: [0.34, 0.2, -0.32], scale: [1.05, 0.7, 0.96], radius: 0.42, mat: snowMidMat },
+    { pos: [0.0, 0.56, 0.16], scale: [1.08, 0.62, 1.02], radius: 0.44, mat: snowBrightMat },
+  ];
+
+  for (let i = 0; i < puffs.length; i++) {
+    const p = puffs[i];
+    const mound = new THREE.Mesh(new THREE.IcosahedronGeometry(p.radius, 1), p.mat);
+    mound.position.set(p.pos[0], p.pos[1], p.pos[2]);
+    mound.scale.set(p.scale[0], p.scale[1], p.scale[2]);
+    mound.rotation.set(i * 0.6, i * 1.1, i * 0.4);
+    mound.castShadow = true;
+    mound.receiveShadow = true;
+    drift.add(mound);
+  }
+
+  // Crooked ski tips poking dramatically UP out of the snowdrift mound!
+  const skiTipL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.04, 1.15), skiMat);
+  skiTipL.position.set(-0.44, 0.68, 0.36);
+  skiTipL.rotation.set(-0.92, 0.38, 0.28);
+  skiTipL.castShadow = true;
+  drift.add(skiTipL);
+
+  const skiTipR = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.04, 1.18), skiMat);
+  skiTipR.position.set(0.46, 0.74, 0.28);
+  skiTipR.rotation.set(-1.08, -0.45, -0.24);
+  skiTipR.castShadow = true;
+  drift.add(skiTipR);
+
+  return drift;
+}
+
 export class SideJobsManager {
   private readonly scene: THREE.Scene;
   private readonly world: CANNON.World;
@@ -1567,6 +1631,9 @@ export class SideJobsManager {
   private readonly vipSkierSpots: SpawnSpot[] = [];
   private readonly agents: PassengerAgent[] = [];
   private readonly grabbables: GrabbableEntity[] = [];
+  private readonly snowPopParticles: SnowPopParticle[] = [];
+  private readonly snowPopGeo = new THREE.IcosahedronGeometry(0.16, 0);
+  private readonly snowPopMat = flatMat(0xf8fafc, 0.88, 0.02);
 
   private nextBusStopCursor = 0;
   private nextPatientSpotCursor = 0;
@@ -1795,14 +1862,14 @@ export class SideJobsManager {
 
     // 4. Alpine Ski Resort Exclusive Side Jobs: Ski Patrol Stranded Skiers + VIP Après-Ski Shuttle!
     if (isAlpine) {
-      // 4A. Stranded Skiers in snowdrifts & along the lower/mid ski slope!
+      // 4A. Stranded Skiers partially buried in snowdrifts across the longer, steeper ski slope!
       const rawStrandedCoords: ReadonlyArray<[number, number]> = [
-        [104, 18],
-        [124, -28],
-        [146, 12],
-        [112, -38],
-        [136, -18],
-        [158, -32],
+        [118, -22],
+        [146, 18],
+        [174, -16],
+        [198, 14],
+        [158, -34],
+        [130, 26],
       ];
       for (const [sx, sz] of rawStrandedCoords) {
         const groundY = this.layout.getTerrainHeightAt?.(sx, sz) ?? 0;
@@ -2037,7 +2104,9 @@ export class SideJobsManager {
     const terrainY = this.layout.getTerrainHeightAt?.(spot.pos.x, spot.pos.z) ?? spot.pos.y;
     const spawnY = isSwimmer
       ? (this.layout.ocean?.waterSurfaceY ?? 0.1)
-      : terrainY + halfH + 0.02;
+      : isStrandedSkier
+        ? terrainY + halfH - 0.18
+        : terrainY + halfH + 0.02;
 
     let label: string;
     let rig: PassengerRig;
@@ -2046,6 +2115,7 @@ export class SideJobsManager {
     let taxiDestLabel: string | undefined;
     let vipDestId: AlpineShuttleDestId | undefined;
     let vipDestLabel: string | undefined;
+    let buriedDriftMesh: THREE.Group | null = null;
 
     if (isChild) {
       const style = KID_STYLES[idx % KID_STYLES.length];
@@ -2071,8 +2141,12 @@ export class SideJobsManager {
       rig.root.userData.taxiDestinationLabel = dest.label;
     } else if (isStrandedSkier) {
       const style = STRANDED_SKIER_STYLES[idx % STRANDED_SKIER_STYLES.length];
-      label = 'Stranded Skier';
+      label = 'Buried Skier';
       rig = createStrandedSkierRig(style);
+      buriedDriftMesh = createBuriedSnowdriftMesh(style.skiColor);
+      buriedDriftMesh.position.set(spot.pos.x, terrainY - 0.04, spot.pos.z);
+      buriedDriftMesh.rotation.y = spot.yaw;
+      this.scene.add(buriedDriftMesh);
     } else {
       const style = VIP_SKIER_STYLES[idx % VIP_SKIER_STYLES.length];
       const dest = this.pickVipDestination();
@@ -2090,7 +2164,8 @@ export class SideJobsManager {
 
     const mass = isChild ? 36 : isSwimmer ? 58 : isTaxi ? 62 : isVipSkier ? 62 : 60;
     const body = new CANNON.Body({
-      mass,
+      mass: isStrandedSkier ? 0 : mass,
+      type: isStrandedSkier ? CANNON.Body.KINEMATIC : CANNON.Body.DYNAMIC,
       material: this.propMaterial,
       shape: new CANNON.Box(
         isChild ? new CANNON.Vec3(0.24, halfH, 0.22) : new CANNON.Vec3(0.3, halfH, 0.24)
@@ -2122,7 +2197,7 @@ export class SideJobsManager {
       isInHopper: false,
       isGrabbed: false,
       homeHouseIndex: spot.houseIndex,
-      grabOffsetY: isChild ? 0.08 : isSwimmer ? 0.22 : 0.1,
+      grabOffsetY: isChild ? 0.08 : isSwimmer ? 0.22 : isStrandedSkier ? 0.24 : 0.1,
     };
 
     const agent: PassengerAgent = {
@@ -2143,6 +2218,8 @@ export class SideJobsManager {
       tumbleTimer: 0,
       walkHomeTimer: 0,
       activeBubble: null,
+      isBuriedInDrift: isStrandedSkier,
+      buriedDriftMesh,
     };
 
     // Ragdoll tumble if bumped by the truck, then recover upright so they stay scoopable!
@@ -2158,6 +2235,17 @@ export class SideJobsManager {
       if (!hitByTruck) return;
       const impact = Math.abs(ev.contact.getImpactVelocityAlongNormal());
       if (impact > 3.0) {
+        if (agent.isBuriedInDrift) {
+          this.speak(
+            agent,
+            "I'M BURIED IN SNOW! PULL ME OUT WITH THE ARM!",
+            'panic',
+            true,
+            2.8,
+            true
+          );
+          return;
+        }
         agent.state = 'tumbled';
         agent.tumbleTimer = 0;
         body.angularFactor.set(1, 1, 1);
@@ -2181,6 +2269,19 @@ export class SideJobsManager {
       agent.state = 'grabbed';
       rig.beaconGroup.visible = false;
       if (rig.splashRing) rig.splashRing.visible = false;
+      if (agent.isBuriedInDrift) {
+        agent.isBuriedInDrift = false;
+        if (agent.buriedDriftMesh) {
+          const burstPos = agent.buriedDriftMesh.position.clone();
+          burstPos.y += 0.45;
+          agent.buriedDriftMesh.visible = false;
+          this.spawnSnowPopBurst(burstPos);
+        }
+        // Restore full dynamic gravity & mass the instant the arm yanks them out of the snowdrift!
+        body.type = CANNON.Body.DYNAMIC;
+        body.mass = mass;
+        body.updateMassProperties();
+      }
       body.collisionFilterMask = PASSENGER_COLLISION_MASK;
       body.wakeUp();
       body.angularFactor.set(1, 1, 1);
@@ -2381,6 +2482,59 @@ export class SideJobsManager {
     }
   }
 
+  private spawnSnowPopBurst(origin: THREE.Vector3): void {
+    const count = 16;
+    for (let i = 0; i < count; i++) {
+      const mesh = new THREE.Mesh(this.snowPopGeo, this.snowPopMat);
+      const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
+      const radialSpeed = 2.4 + Math.random() * 4.4;
+      const upSpeed = 3.8 + Math.random() * 4.2;
+      const baseScale = 0.65 + Math.random() * 1.15;
+      mesh.position.set(
+        origin.x + Math.cos(angle) * (0.15 + Math.random() * 0.35),
+        origin.y + Math.random() * 0.3,
+        origin.z + Math.sin(angle) * (0.15 + Math.random() * 0.35)
+      );
+      mesh.scale.setScalar(baseScale);
+      this.scene.add(mesh);
+      this.snowPopParticles.push({
+        mesh,
+        vel: new THREE.Vector3(
+          Math.cos(angle) * radialSpeed,
+          upSpeed,
+          Math.sin(angle) * radialSpeed
+        ),
+        rotVel: new THREE.Vector3(
+          (Math.random() - 0.5) * 9,
+          (Math.random() - 0.5) * 9,
+          (Math.random() - 0.5) * 9
+        ),
+        age: 0,
+        maxAge: 0.72 + Math.random() * 0.35,
+        baseScale,
+      });
+    }
+  }
+
+  private updateSnowPopParticles(dt: number): void {
+    for (let i = this.snowPopParticles.length - 1; i >= 0; i--) {
+      const p = this.snowPopParticles[i];
+      p.age += dt;
+      if (p.age >= p.maxAge) {
+        p.mesh.removeFromParent();
+        this.snowPopParticles.splice(i, 1);
+        continue;
+      }
+      p.vel.y -= 13.5 * dt;
+      p.mesh.position.addScaledVector(p.vel, dt);
+      p.mesh.rotation.x += p.rotVel.x * dt;
+      p.mesh.rotation.y += p.rotVel.y * dt;
+      p.mesh.rotation.z += p.rotVel.z * dt;
+      const lifeLeft = Math.max(0.01, 1 - p.age / p.maxAge);
+      p.mesh.scale.setScalar(p.baseScale * lifeLeft);
+    }
+  }
+
   private pruneFinishedAgents(): void {
     for (let i = this.agents.length - 1; i >= 0; i--) {
       const a = this.agents[i];
@@ -2390,6 +2544,10 @@ export class SideJobsManager {
         a.entity.mesh.parent === null &&
         a.activeBubble === null
       ) {
+        if (a.buriedDriftMesh) {
+          a.buriedDriftMesh.removeFromParent();
+          a.buriedDriftMesh = null;
+        }
         this.world.removeBody(a.entity.body);
         const gIdx = this.grabbables.indexOf(a.entity);
         if (gIdx !== -1) {
@@ -2409,6 +2567,9 @@ export class SideJobsManager {
     const stepDt = Math.min(Math.max(dt, 0.001), 0.05);
     this.elapsed += stepDt;
     this.lastIsEvening = isEvening;
+    if (this.snowPopParticles.length > 0) {
+      this.updateSnowPopParticles(stepDt);
+    }
 
     // 0. School Bus Evening Curfew (in Sunnyvale when layout.hasSchool)
     if (isEvening && this.layout.hasSchool) {
@@ -2491,6 +2652,9 @@ export class SideJobsManager {
       if (rig.root.userData.blackHoleAbsorbed) {
         agent.activeBubble = null;
         rig.beaconGroup.visible = false;
+        if (agent.buriedDriftMesh) {
+          agent.buriedDriftMesh.visible = false;
+        }
         continue;
       }
 
@@ -2809,31 +2973,56 @@ export class SideJobsManager {
         this.speak(agent, quote, 'cheer', false, 3.4, false);
       }
     } else if (agent.kind === 'stranded_skier') {
-      // Stranded skier stuck in snowdrift waving ski pole overhead!
-      rig.bodyPivot.position.y = -0.06;
-      rig.bodyPivot.rotation.set(0.18, 0, Math.sin(agent.animTime * 2.8) * 0.12);
+      if (agent.isBuriedInDrift) {
+        // Partially buried waist-deep in snowdrift: torso & both arms waving frantically above snow!
+        rig.bodyPivot.position.y = -0.14;
+        rig.bodyPivot.rotation.set(0.14, 0, Math.sin(agent.animTime * 4.2) * 0.14);
 
-      // Right arm waves ski pole high overhead for Ski Patrol!
-      const waveRate = dist < 26 ? 12.0 : 6.0;
-      rig.rightArmPivot.rotation.x = -2.85;
-      rig.rightArmPivot.rotation.z = 0.25 + Math.sin(agent.animTime * waveRate) * 0.45;
-      // Left arm clutches sore knee/hip
-      rig.leftArmPivot.rotation.x = -0.65;
-      rig.leftArmPivot.rotation.z = 0.22;
-      rig.leftLegPivot.rotation.x = 0.18;
-      rig.rightLegPivot.rotation.x = -0.22;
-      rig.headGroup.rotation.y = Math.sin(agent.animTime * 3.4) * 0.25;
+        const waveRate = dist < 28 ? 14.5 : 8.5;
+        rig.rightArmPivot.rotation.x = -2.85 + Math.sin(agent.animTime * waveRate) * 0.32;
+        rig.rightArmPivot.rotation.z = 0.28 + Math.sin(agent.animTime * waveRate) * 0.48;
+        rig.leftArmPivot.rotation.x = -2.55 + Math.cos(agent.animTime * waveRate * 1.05) * 0.4;
+        rig.leftArmPivot.rotation.z = -0.32 - Math.cos(agent.animTime * waveRate) * 0.38;
+        // Tuck legs angled inside the snowdrift while buried
+        rig.leftLegPivot.rotation.x = -0.35;
+        rig.rightLegPivot.rotation.x = -0.45;
+        rig.headGroup.rotation.y = Math.sin(agent.animTime * 4.4) * 0.3;
 
-      // Tether gently to snowdrift spot on sloped terrain so gravity never slides them downhill
-      const terrainY = this.layout.getTerrainHeightAt?.(agent.spot.pos.x, agent.spot.pos.z) ?? agent.spot.pos.y;
-      body.velocity.x = (agent.spot.pos.x - body.position.x) * 3.0;
-      body.velocity.z = (agent.spot.pos.z - body.position.z) * 3.0;
-      if (body.position.y < terrainY + 0.85) {
-        body.position.y = terrainY + 0.85;
-        if (body.velocity.y < 0) body.velocity.y = 0;
+        // Anchored gently in the snowdrift until yanked free by the Bin Truck Arm!
+        const terrainY =
+          this.layout.getTerrainHeightAt?.(agent.spot.pos.x, agent.spot.pos.z) ?? agent.spot.pos.y;
+        body.position.set(agent.spot.pos.x, terrainY + 0.67, agent.spot.pos.z);
+        body.velocity.set(0, 0, 0);
+        body.angularVelocity.set(0, 0, 0);
+        if (agent.buriedDriftMesh) {
+          agent.buriedDriftMesh.visible = true;
+          agent.buriedDriftMesh.position.set(agent.spot.pos.x, terrainY - 0.04, agent.spot.pos.z);
+        }
+      } else {
+        // Already popped free out of the snowdrift (e.g. dropped nearby) — hobbling/waving for pickup!
+        rig.bodyPivot.position.y = -0.06;
+        rig.bodyPivot.rotation.set(0.18, 0, Math.sin(agent.animTime * 2.8) * 0.12);
+
+        const waveRate = dist < 26 ? 12.0 : 6.0;
+        rig.rightArmPivot.rotation.x = -2.85;
+        rig.rightArmPivot.rotation.z = 0.25 + Math.sin(agent.animTime * waveRate) * 0.45;
+        rig.leftArmPivot.rotation.x = -0.65;
+        rig.leftArmPivot.rotation.z = 0.22;
+        rig.leftLegPivot.rotation.x = 0.18;
+        rig.rightLegPivot.rotation.x = -0.22;
+        rig.headGroup.rotation.y = Math.sin(agent.animTime * 3.4) * 0.25;
+
+        const terrainY =
+          this.layout.getTerrainHeightAt?.(body.position.x, body.position.z) ?? agent.spot.pos.y;
+        body.velocity.x *= 0.85;
+        body.velocity.z *= 0.85;
+        if (body.position.y < terrainY + 0.85) {
+          body.position.y = terrainY + 0.85;
+          if (body.velocity.y < 0) body.velocity.y = 0;
+        }
       }
 
-      if (dist < 26 && agent.speechCooldown <= 0) {
+      if (dist < 28 && agent.speechCooldown <= 0) {
         this.speak(agent, pickRandom(STRANDED_SKIER_WAIT_QUOTES), 'panic', true, 3.2, false);
       }
     } else if (agent.kind === 'vip_skier') {

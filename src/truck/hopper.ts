@@ -22,6 +22,7 @@ export interface HopperCallbacks {
     hadNonBin: boolean;
   }) => void;
   onOfficerBinned?: (entityId: string) => void;
+  onTipWorkerIncapacitated?: (entityId: string) => void;
   onNonJobEscaped?: (entity: GrabbableEntity, worldPos: THREE.Vector3) => void;
   onMechSpill?: (worldPos: THREE.Vector3, rubbishCount: number) => void;
   onWaterPolluted?: (worldPos: THREE.Vector3) => void;
@@ -104,6 +105,9 @@ interface HopperOccupant {
   statusHalo: THREE.Group | null;
   statusHaloKind: 'none' | 'injured' | 'incapacitated';
   dismemberedGroup: THREE.Group | null;
+  deliveredPaid: boolean;
+  carCrushedToCube: boolean;
+  crushedCubeMesh: THREE.Group | null;
   // Climb-out / escape animation fields
   stateTimer: number;
   stateDuration: number;
@@ -124,6 +128,15 @@ interface DetachedSpeechBubble {
   bubble: SpeechBubbleSource;
   followMesh?: THREE.Object3D;
   yOffset: number;
+}
+
+interface EjectedCubeVisual {
+  mesh: THREE.Group;
+  vel: THREE.Vector3;
+  rotVel: THREE.Vector3;
+  age: number;
+  maxAge: number;
+  baseScale: THREE.Vector3;
 }
 
 const RUBBISH_POOL_SIZE = 56;
@@ -197,6 +210,12 @@ const QUOTES_RIDE_COP = [
   "YOU'RE IN SO MUCH TROUBLE!",
   'DISPATCH! I AM INSIDE THE HOPPER!',
   'PULL OVER IMMEDIATELY!',
+];
+
+const QUOTES_RIDE_TIP_WORKER = [
+  'CRACKING PRANK, BOSS! GREAT VIEW FROM IN HERE!',
+  "HAHA! FAIR PLAY, SHOULD'VE WATCHED WHERE I WAS STANDING!",
+  'TOP-NOTCH SCOOP, MATE! STILL SMELLS LIKE WORK!',
 ];
 
 const QUOTES_ESCAPE_HEALTHY_KID = [
@@ -335,7 +354,8 @@ function isPersonKind(kind: GrabbableKind): boolean {
     kind === 'cyclist' ||
     kind === 'skier' ||
     kind === 'stranded_skier' ||
-    kind === 'vip_skier'
+    kind === 'vip_skier' ||
+    kind === 'tip_worker'
   );
 }
 
@@ -345,7 +365,8 @@ function isNonJobPersonKind(kind: GrabbableKind): boolean {
     kind === 'police_officer' ||
     kind === 'sunbather' ||
     kind === 'cyclist' ||
-    kind === 'skier'
+    kind === 'skier' ||
+    kind === 'tip_worker'
   );
 }
 
@@ -387,6 +408,7 @@ export class HopperContentsManager {
 
   private readonly occupants: HopperOccupant[] = [];
   private readonly detachedBubbles: DetachedSpeechBubble[] = [];
+  private readonly ejectedCubes: EjectedCubeVisual[] = [];
   private readonly compactedPeopleBumps: THREE.Group;
   private readonly goreStainGroup: THREE.Group;
   private readonly goreStainPatches: Array<{
@@ -568,6 +590,8 @@ export class HopperContentsManager {
         return { shirt: 0xf97316, pants: 0x334155, skin: 0xf1c29b };
       case 'vip_skier':
         return { shirt: 0xd946ef, pants: 0xf8fafc, skin: 0xf3c6a0 };
+      case 'tip_worker':
+        return { shirt: 0xa3e635, pants: 0x1e293b, skin: 0xf1c29b };
       default:
         return { shirt: 0xe63946, pants: 0x2b59c3, skin: 0xf2c29b };
     }
@@ -995,6 +1019,153 @@ export class HopperContentsManager {
     }
   }
 
+  private extractCarPaintColor(root: THREE.Object3D): number {
+    let fallbackColor: number | null = null;
+    const hsl = { h: 0, s: 0, l: 0 };
+    let vibrantColor: number | null = null;
+
+    root.traverse((obj) => {
+      if (vibrantColor !== null) return;
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+      if (!(mat instanceof THREE.MeshStandardMaterial)) return;
+      if (mat.transparent && mat.opacity < 0.85) return;
+
+      mat.color.getHSL(hsl);
+      // Prefer saturated mid-tone body paint over dark rubber tyres, black trim, or sky-blue glass
+      if (hsl.s > 0.28 && hsl.l > 0.18 && hsl.l < 0.82) {
+        vibrantColor = mat.color.getHex();
+      } else if (fallbackColor === null && hsl.l > 0.24 && hsl.l < 0.92) {
+        fallbackColor = mat.color.getHex();
+      }
+    });
+
+    return vibrantColor ?? fallbackColor ?? 0xdc2626;
+  }
+
+  private buildCrushedCarCube(paintColor: number): THREE.Group {
+    const group = new THREE.Group();
+    group.name = 'CrushedCarCube';
+
+    // 1. Crinkled 1.15 x 0.88 x 1.15 low-poly scrap-metal cube in the car's paint color
+    const cubeGeo = new THREE.BoxGeometry(1.15, 0.88, 1.15, 3, 2, 3);
+    const pos = cubeGeo.getAttribute('position');
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vy = pos.getY(i);
+      const vz = pos.getZ(i);
+      const h1 = hash3(vx * 7.1 + 1.3, vy * 5.7, vz * 6.3) - 0.5;
+      const h2 = hash3(vx * 4.9, vy * 8.3 + 2.1, vz * 5.1) - 0.5;
+      const h3 = hash3(vx * 6.1, vy * 4.3, vz * 7.9 + 3.7) - 0.5;
+      pos.setXYZ(i, vx + h1 * 0.11, vy + h2 * 0.08, vz + h3 * 0.11);
+    }
+    cubeGeo.computeVertexNormals();
+
+    const paintMat = new THREE.MeshStandardMaterial({
+      color: paintColor,
+      roughness: 0.44,
+      metalness: 0.58,
+      flatShading: true,
+    });
+    const darkMetalMat = makeFlatMat(0x252a33, 0.55, 0.72);
+    const chromeMat = makeFlatMat(0xdce4ee, 0.2, 0.88);
+    const tireMat = makeFlatMat(0x14171d, 0.9, 0.06);
+    const rimMat = makeFlatMat(0xcbd5e1, 0.28, 0.82);
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: 0x7dd3fc,
+      roughness: 0.16,
+      metalness: 0.35,
+      flatShading: true,
+      transparent: true,
+      opacity: 0.82,
+    });
+    const taillightMat = makeFlatMat(0xef4444, 0.3, 0.15, 0x991b1b, 0.25);
+    const headlightMat = makeFlatMat(0xfef08a, 0.25, 0.2, 0xfde047, 0.25);
+
+    const core = new THREE.Mesh(cubeGeo, paintMat);
+    core.castShadow = true;
+    core.receiveShadow = true;
+    group.add(core);
+
+    // 2. Compressed dark chassis fold layers & crumpled fender ribs
+    const fold1 = new THREE.Mesh(new THREE.BoxGeometry(1.21, 0.11, 1.06), darkMetalMat);
+    fold1.position.set(0, -0.24, 0.02);
+    fold1.rotation.set(0.05, 0.04, -0.07);
+    group.add(fold1);
+
+    const fold2 = new THREE.Mesh(new THREE.BoxGeometry(1.08, 0.09, 1.2), darkMetalMat);
+    fold2.position.set(0.02, 0.18, 0);
+    fold2.rotation.set(-0.08, -0.05, 0.06);
+    group.add(fold2);
+
+    // 3. Flattened wheel rims embedded into the side & front faces
+    const wheelSpecs: Array<{
+      pos: [number, number, number];
+      rot: [number, number, number];
+    }> = [
+      { pos: [-0.57, -0.14, 0.24], rot: [0.18, 0.08, Math.PI / 2] },
+      { pos: [0.57, 0.08, -0.22], rot: [-0.22, -0.1, Math.PI / 2] },
+      { pos: [-0.56, 0.2, -0.26], rot: [0.28, -0.12, Math.PI / 2] },
+      { pos: [0.56, -0.22, 0.28], rot: [-0.14, 0.12, Math.PI / 2] },
+    ];
+    for (let w = 0; w < wheelSpecs.length; w++) {
+      const ws = wheelSpecs[w];
+      const wheelGrp = new THREE.Group();
+      wheelGrp.position.set(ws.pos[0], ws.pos[1], ws.pos[2]);
+      wheelGrp.rotation.set(ws.rot[0], ws.rot[1], ws.rot[2]);
+      const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.21, 0.11, 10), tireMat);
+      tire.scale.set(1.08, 1, 0.84); // squashed oval tire!
+      const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.13, 8), rimMat);
+      rim.scale.set(1.05, 1, 0.85);
+      wheelGrp.add(tire, rim);
+      group.add(wheelGrp);
+    }
+
+    // 4. Crooked chrome bumper bars protruding across front & rear faces
+    const frontBumper = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.11, 0.12), chromeMat);
+    frontBumper.position.set(0.03, -0.28, 0.59);
+    frontBumper.rotation.set(0.1, 0.06, -0.16);
+    frontBumper.castShadow = true;
+    group.add(frontBumper);
+
+    const rearBumper = new THREE.Mesh(new THREE.BoxGeometry(1.04, 0.1, 0.11), chromeMat);
+    rearBumper.position.set(-0.04, 0.22, -0.59);
+    rearBumper.rotation.set(-0.08, -0.09, 0.2);
+    rearBumper.castShadow = true;
+    group.add(rearBumper);
+
+    // 5. Cracked windshield glass strips embedded into the top & front faces
+    const glassStripTop = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.05, 0.44), glassMat);
+    glassStripTop.position.set(-0.06, 0.445, 0.08);
+    glassStripTop.rotation.set(0.08, 0.24, -0.06);
+    group.add(glassStripTop);
+
+    const glassStripFront = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.28, 0.05), glassMat);
+    glassStripFront.position.set(0.08, 0.16, 0.585);
+    glassStripFront.rotation.set(-0.08, -0.05, 0.14);
+    group.add(glassStripFront);
+
+    // Dark jagged crack lines across the glass strips
+    const crack1 = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.02, 0.065), darkMetalMat);
+    crack1.position.set(0.06, 0.17, 0.59);
+    crack1.rotation.z = -0.45;
+    const crack2 = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.06, 0.025), darkMetalMat);
+    crack2.position.set(-0.05, 0.455, 0.1);
+    crack2.rotation.y = 0.72;
+    group.add(crack1, crack2);
+
+    // 6. Squished headlight & taillight corners
+    const headLamp = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.12, 0.08), headlightMat);
+    headLamp.position.set(-0.38, -0.04, 0.58);
+    headLamp.rotation.z = 0.22;
+    const tailLamp = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.11, 0.08), taillightMat);
+    tailLamp.position.set(0.36, -0.06, -0.58);
+    tailLamp.rotation.z = -0.18;
+    group.add(headLamp, tailLamp);
+
+    return group;
+  }
+
   public addEntity(
     entity: GrabbableEntity,
     initialHealth?: HopperPassengerHealth,
@@ -1019,6 +1190,7 @@ export class HopperContentsManager {
     entity.body.sleep();
 
     const isPerson = isPersonKind(entity.kind);
+    const isVehicle = entity.kind === 'vehicle';
     const health: HopperPassengerHealth =
       initialHealth ??
       (entity.kind === 'patient' || entity.kind === 'stranded_skier'
@@ -1035,11 +1207,13 @@ export class HopperContentsManager {
     this.truckRig.bodyGroup.add(entity.mesh);
     entity.mesh.visible = true;
 
-    const scaleFactor = isPerson
-      ? entity.kind === 'school_child'
-        ? 1.0
-        : 0.92
-      : 0.78;
+    const scaleFactor = isVehicle
+      ? 0.56
+      : isPerson
+        ? entity.kind === 'school_child'
+          ? 1.0
+          : 0.92
+        : 0.78;
     const baseScale = new THREE.Vector3(scaleFactor, scaleFactor, scaleFactor);
     entity.mesh.scale.copy(baseScale);
 
@@ -1047,9 +1221,13 @@ export class HopperContentsManager {
     const slotIndex = this.occupants.filter((o) => o.state === 'riding').length;
     const col = slotIndex % 2 === 0 ? -1 : 1;
     const row = Math.floor(slotIndex / 2) % 3;
-    const localX = clamp(col * 0.34 + (Math.random() - 0.5) * 0.16, -0.58, 0.58);
-    const localZ = clamp(0.45 + row * 0.78 + (Math.random() - 0.5) * 0.25, 0.05, 2.38);
-    const localY = isPerson ? 2.1 : 1.75;
+    const localX = isVehicle
+      ? clamp((Math.random() - 0.5) * 0.24, -0.2, 0.2)
+      : clamp(col * 0.34 + (Math.random() - 0.5) * 0.16, -0.58, 0.58);
+    const localZ = isVehicle
+      ? clamp(1.18 + (slotIndex % 2) * 0.42 + (Math.random() - 0.5) * 0.2, 0.75, 1.85)
+      : clamp(0.45 + row * 0.78 + (Math.random() - 0.5) * 0.25, 0.05, 2.38);
+    const localY = isVehicle ? 1.98 : isPerson ? 2.1 : 1.75;
 
     const occ: HopperOccupant = {
       entity,
@@ -1064,7 +1242,9 @@ export class HopperContentsManager {
       localPos: new THREE.Vector3(localX, localY, localZ),
       localVel: new THREE.Vector3((Math.random() - 0.5) * 0.5, -1.2, (Math.random() - 0.5) * 0.5),
       baseScale,
-      yaw: Math.PI + (Math.random() - 0.5) * 0.7, // Roughly facing rear/camera so player sees faces!
+      yaw: isVehicle
+        ? (Math.random() - 0.5) * 0.24
+        : Math.PI + (Math.random() - 0.5) * 0.7, // Roughly facing rear/camera so player sees faces!
       leanX: 0,
       leanZ: 0,
       flailPhase: Math.random() * Math.PI * 2,
@@ -1073,6 +1253,9 @@ export class HopperContentsManager {
       statusHalo: null,
       statusHaloKind: 'none',
       dismemberedGroup: null,
+      deliveredPaid: false,
+      carCrushedToCube: false,
+      crushedCubeMesh: null,
       stateTimer: 0,
       stateDuration: 1,
       startDelay: 0,
@@ -1090,7 +1273,7 @@ export class HopperContentsManager {
 
     this.applyStatusVisual(occ);
     occ.entity.mesh.position.copy(occ.localPos);
-    occ.entity.mesh.rotation.set(0, occ.yaw, 0);
+    occ.entity.mesh.rotation.set(isVehicle ? 0.32 : 0, occ.yaw, 0);
 
     this.occupants.push(occ);
 
@@ -1101,7 +1284,8 @@ export class HopperContentsManager {
 
   public onCompactorTriggered(
     compactedFloor: number,
-    hasRubbish: boolean
+    hasRubbish: boolean,
+    compactorTier = 0
   ): { injured: number; incapacitated: number; totalPeople: number } {
     const slabTopY = HOPPER_FLOOR_Y + clamp(compactedFloor / 100, 0, 1) * 0.85;
 
@@ -1128,7 +1312,7 @@ export class HopperContentsManager {
       this.hasCompactedRubbish = true;
     }
 
-    // 2. Process people & props inside hopper
+    // 2. Process people, cars & props inside hopper
     let injured = 0;
     let incapacitated = 0;
     let totalPeople = 0;
@@ -1146,6 +1330,29 @@ export class HopperContentsManager {
       occ.localPos.z = clamp(occ.localPos.z + 0.52, 0.25, HOPPER_MAX_Z - 0.32);
       occ.localVel.z += 1.6;
       occ.localVel.y += 1.0;
+
+      // Vehicles crushed into compact scrap-metal cubes at compactorTier >= 1!
+      if (occ.entity.kind === 'vehicle') {
+        if (compactorTier >= 1 && !occ.carCrushedToCube) {
+          const paintColor = this.extractCarPaintColor(occ.entity.mesh);
+          const cube = this.buildCrushedCarCube(paintColor);
+          cube.position.copy(occ.localPos);
+          cube.rotation.set(0, occ.yaw, 0);
+          this.truckRig.bodyGroup.add(cube);
+          occ.crushedCubeMesh = cube;
+          occ.carCrushedToCube = true;
+          occ.entity.mesh.visible = false;
+          hadNonBin = true;
+        } else if (!occ.carCrushedToCube) {
+          occ.baseScale.y = Math.max(0.32, occ.baseScale.y * 0.8);
+          occ.baseScale.x = Math.min(0.68, occ.baseScale.x * 1.05);
+          occ.baseScale.z = Math.min(0.68, occ.baseScale.z * 1.05);
+          occ.entity.mesh.scale.copy(occ.baseScale);
+        } else if (occ.crushedCubeMesh) {
+          occ.crushedCubeMesh.scale.y = Math.max(0.76, occ.crushedCubeMesh.scale.y * 0.94);
+        }
+        continue;
+      }
 
       if (!occ.isPerson) {
         occ.baseScale.y = Math.max(0.28, occ.baseScale.y * 0.68);
@@ -1176,6 +1383,10 @@ export class HopperContentsManager {
             occ.health = 'incapacitated';
             incapacitated++;
           }
+        }
+
+        if (occ.health === 'incapacitated' && occ.entity.kind === 'tip_worker') {
+          this.callbacks.onTipWorkerIncapacitated?.(occ.entity.id);
         }
 
         // Panicked scream if still conscious; silent if knocked out
@@ -1258,6 +1469,7 @@ export class HopperContentsManager {
     for (let i = 0; i < this.occupants.length; i++) {
       const occ = this.occupants[i];
       if (!occ.isPerson || occ.state !== 'riding') continue;
+      if (occ.deliveredPaid) continue;
 
       const isRelevant = this.isMatchingJobPassenger(occ, jobKind, destId);
       // Non-relevant locals & cops also try to escape when stopped & honking;
@@ -1273,7 +1485,7 @@ export class HopperContentsManager {
       }
 
       if (occ.health === 'incapacitated') {
-        // Does not move at all — stays squished inside the hopper!
+        // Does not move at all — stays squished inside the hopper (unpaid until dumped)!
         if (isRelevant) stuckCount++;
         continue;
       }
@@ -1282,8 +1494,12 @@ export class HopperContentsManager {
       const willEscape = Math.random() < escapeChance;
 
       if (isRelevant) {
-        if (willEscape) escapedCount++;
-        else stuckCount++;
+        if (willEscape) {
+          escapedCount++;
+          occ.deliveredPaid = true;
+        } else {
+          stuckCount++;
+        }
       }
 
       occ.state = 'climbing_up';
@@ -1327,6 +1543,39 @@ export class HopperContentsManager {
     };
   }
 
+  public dumpDeliverMatchingPassengers(
+    jobKind: 'school' | 'hospital' | 'lifeguard' | 'taxi' | 'ski_patrol' | 'alpine_shuttle',
+    destId?: TaxiDestinationId | AlpineShuttleDestId
+  ): { deliveredCount: number; injuredCount: number; incapacitatedCount: number } {
+    let deliveredCount = 0;
+    let injuredCount = 0;
+    let incapacitatedCount = 0;
+
+    for (let i = 0; i < this.occupants.length; i++) {
+      const occ = this.occupants[i];
+      if (!occ.isPerson || occ.deliveredPaid) continue;
+      if (
+        occ.state !== 'riding' &&
+        occ.state !== 'slipping_back' &&
+        !(occ.state === 'climbing_up' && !occ.willEscape)
+      ) {
+        continue;
+      }
+      if (!this.isMatchingJobPassenger(occ, jobKind, destId)) continue;
+
+      occ.deliveredPaid = true;
+      deliveredCount++;
+      if (occ.health === 'injured') injuredCount++;
+      else if (occ.health === 'incapacitated') incapacitatedCount++;
+    }
+
+    return {
+      deliveredCount,
+      injuredCount,
+      incapacitatedCount,
+    };
+  }
+
   public clearAllAtTip(): void {
     // Clear loose rubbish pieces
     for (let i = 0; i < this.rubbishPool.length; i++) {
@@ -1345,6 +1594,10 @@ export class HopperContentsManager {
       if (occ.dismemberedGroup) {
         occ.dismemberedGroup.removeFromParent();
         occ.dismemberedGroup = null;
+      }
+      if (occ.crushedCubeMesh) {
+        occ.crushedCubeMesh.removeFromParent();
+        occ.crushedCubeMesh = null;
       }
       occ.entity.mesh.visible = false;
       occ.entity.mesh.removeFromParent();
@@ -1451,6 +1704,46 @@ export class HopperContentsManager {
       occ.activeBubble = null;
       entity.mesh.userData.hopperHealth = undefined;
 
+      const lateralOffset = (Math.random() - 0.5) * 1.4;
+      const rearOffset = Math.random() * 0.9;
+      const spawnX = spillOrigin.x + sideDir.x * lateralOffset + rearDir.x * rearOffset;
+      const spawnY = Math.max(1.1, spillOrigin.y + (Math.random() - 0.3) * 0.6);
+      const spawnZ = spillOrigin.z + sideDir.z * lateralOffset + rearDir.z * rearOffset;
+      const outwardSpeed = 4.6 + Math.random() * 3.2;
+      const lateralSpeed = (Math.random() - 0.5) * 5.2;
+      const upSpeed = 3.2 + Math.random() * 2.6;
+
+      // Crushed car cube: toss visual scrap-metal cube briefly onto the road & clean up cleanly!
+      if (occ.carCrushedToCube && occ.crushedCubeMesh) {
+        const cube = occ.crushedCubeMesh;
+        occ.crushedCubeMesh = null;
+        this.scene.add(cube);
+        cube.position.set(spawnX, spawnY, spawnZ);
+        cube.visible = true;
+        this.ejectedCubes.push({
+          mesh: cube,
+          vel: new THREE.Vector3(
+            rearDir.x * outwardSpeed + sideDir.x * lateralSpeed,
+            upSpeed,
+            rearDir.z * outwardSpeed + sideDir.z * lateralSpeed
+          ),
+          rotVel: new THREE.Vector3(
+            (Math.random() - 0.5) * 8,
+            (Math.random() - 0.5) * 8,
+            (Math.random() - 0.5) * 8
+          ),
+          age: 0,
+          maxAge: 10.0,
+          baseScale: cube.scale.clone(),
+        });
+        entity.mesh.visible = false;
+        entity.mesh.removeFromParent();
+        continue;
+      } else if (occ.crushedCubeMesh) {
+        occ.crushedCubeMesh.removeFromParent();
+        occ.crushedCubeMesh = null;
+      }
+
       // Return mesh & physics body cleanly to the world
       this.scene.add(entity.mesh);
       entity.mesh.visible = true;
@@ -1466,7 +1759,9 @@ export class HopperContentsManager {
       entity.body.angularFactor.set(1, 1, 1);
       entity.body.collisionFilterGroup = occ.isPerson
         ? COLLISION_GROUPS.LOCAL
-        : COLLISION_GROUPS.PROP;
+        : entity.kind === 'vehicle'
+          ? COLLISION_GROUPS.VEHICLE
+          : COLLISION_GROUPS.PROP;
       entity.body.collisionFilterMask =
         COLLISION_GROUPS.GROUND |
         COLLISION_GROUPS.TRUCK |
@@ -1475,18 +1770,9 @@ export class HopperContentsManager {
         COLLISION_GROUPS.LOCAL |
         COLLISION_GROUPS.VEHICLE;
 
-      const lateralOffset = (Math.random() - 0.5) * 1.4;
-      const rearOffset = Math.random() * 0.9;
-      const spawnX = spillOrigin.x + sideDir.x * lateralOffset + rearDir.x * rearOffset;
-      const spawnY = Math.max(1.1, spillOrigin.y + (Math.random() - 0.3) * 0.6);
-      const spawnZ = spillOrigin.z + sideDir.z * lateralOffset + rearDir.z * rearOffset;
-
       entity.body.position.set(spawnX, spawnY, spawnZ);
       entity.mesh.position.set(spawnX, spawnY, spawnZ);
 
-      const outwardSpeed = 4.6 + Math.random() * 3.2;
-      const lateralSpeed = (Math.random() - 0.5) * 5.2;
-      const upSpeed = 3.2 + Math.random() * 2.6;
       entity.body.velocity.set(
         rearDir.x * outwardSpeed + sideDir.x * lateralSpeed,
         upSpeed,
@@ -1606,6 +1892,7 @@ export class HopperContentsManager {
       const occ = this.occupants[i];
       if (
         occ.state === 'riding' &&
+        !occ.deliveredPaid &&
         this.isMatchingJobPassenger(occ, jobKind, destId)
       ) {
         return true;
@@ -1706,8 +1993,48 @@ export class HopperContentsManager {
     // 4. Step visible people & props riding / climbing out of the hopper
     this.updateOccupants(stepDt, truckQuat, hopperFill, fillSurfaceY);
 
-    // 5. Bob and drift any ocean-surface floating litter pieces
+    // 5. Bob and drift any ocean-surface floating litter pieces & decay ejected crushed car cubes
     this.updateFloatingLitter(stepDt);
+    this.updateEjectedCubes(stepDt);
+  }
+
+  private updateEjectedCubes(dt: number): void {
+    for (let i = this.ejectedCubes.length - 1; i >= 0; i--) {
+      const c = this.ejectedCubes[i];
+      c.age += dt;
+      if (c.age >= c.maxAge) {
+        c.mesh.removeFromParent();
+        this.ejectedCubes.splice(i, 1);
+        continue;
+      }
+
+      c.vel.y -= 16.5 * dt;
+      c.mesh.position.addScaledVector(c.vel, dt);
+
+      const floorY = 0.44;
+      if (c.mesh.position.y < floorY) {
+        c.mesh.position.y = floorY;
+        if (c.vel.y < -1.2) {
+          c.vel.y = -c.vel.y * 0.3;
+        } else {
+          c.vel.y = 0;
+        }
+        const damp = Math.max(0, 1 - 6.0 * dt);
+        c.vel.x *= damp;
+        c.vel.z *= damp;
+        c.rotVel.multiplyScalar(Math.max(0, 1 - 7.0 * dt));
+      }
+
+      c.mesh.rotation.x += c.rotVel.x * dt;
+      c.mesh.rotation.y += c.rotVel.y * dt;
+      c.mesh.rotation.z += c.rotVel.z * dt;
+
+      const timeLeft = c.maxAge - c.age;
+      if (timeLeft < 1.8) {
+        const s = clamp(timeLeft / 1.8, 0.01, 1);
+        c.mesh.scale.copy(c.baseScale).multiplyScalar(s);
+      }
+    }
   }
 
   private updateOceanSubmersion(
@@ -1819,6 +2146,9 @@ export class HopperContentsManager {
           occ.health = 'incapacitated';
           occ.activeBubble = null;
           this.applyStatusVisual(occ);
+          if (occ.entity.kind === 'tip_worker') {
+            this.callbacks.onTipWorkerIncapacitated?.(occ.entity.id);
+          }
           this.callbacks.onPassengerDrowned?.(occ.entity);
         }
       }
@@ -2127,7 +2457,7 @@ export class HopperContentsManager {
     fillSurfaceY: number,
     isSmelly: boolean
   ): void {
-    // Ensure parent stays truckRig.bodyGroup & respect dismembered gore visibility
+    // Ensure parent stays truckRig.bodyGroup & respect dismembered gore / crushed cube visibility
     if (occ.entity.mesh.parent !== this.truckRig.bodyGroup) {
       this.truckRig.bodyGroup.add(occ.entity.mesh);
     }
@@ -2136,7 +2466,7 @@ export class HopperContentsManager {
       occ.isPerson &&
       occ.health === 'incapacitated' &&
       occ.dismemberedGroup !== null;
-    occ.entity.mesh.visible = !showingDismembered;
+    occ.entity.mesh.visible = !showingDismembered && !occ.carCrushedToCube;
 
     // Inertial jostling inside hopper
     const slideFactor = occ.isPerson ? 0.34 : 0.45;
@@ -2158,6 +2488,10 @@ export class HopperContentsManager {
         // Adults stand on hopper floor/heap with heads/shoulders peeking over rim
         targetFloorY = Math.max(2.04, fillSurfaceY + 0.78);
       }
+    } else if (occ.entity.kind === 'vehicle') {
+      targetFloorY = occ.carCrushedToCube
+        ? Math.max(HOPPER_FLOOR_Y + 0.44, fillSurfaceY + 0.26)
+        : Math.max(HOPPER_FLOOR_Y + 0.56, fillSurfaceY + 0.38);
     } else {
       targetFloorY = Math.max(HOPPER_FLOOR_Y + 0.38, fillSurfaceY + 0.32);
     }
@@ -2179,8 +2513,22 @@ export class HopperContentsManager {
       if (occ.localVel.y > 0) occ.localVel.y = 0;
     }
 
-    const padX = occ.isPerson ? 0.26 : 0.28;
-    const padZ = occ.isPerson ? 0.28 : 0.32;
+    const padX =
+      occ.entity.kind === 'vehicle'
+        ? occ.carCrushedToCube
+          ? 0.32
+          : 0.24
+        : occ.isPerson
+          ? 0.26
+          : 0.28;
+    const padZ =
+      occ.entity.kind === 'vehicle'
+        ? occ.carCrushedToCube
+          ? 0.45
+          : 0.68
+        : occ.isPerson
+          ? 0.28
+          : 0.32;
     if (occ.localPos.x < HOPPER_MIN_X + padX) {
       occ.localPos.x = HOPPER_MIN_X + padX;
       occ.localVel.x = Math.abs(occ.localVel.x) * 0.3;
@@ -2282,6 +2630,21 @@ export class HopperContentsManager {
           this.triggerOccupantBubble(occ, text, mood, isPanic, 3.0);
         }
       }
+    } else if (occ.entity.kind === 'vehicle') {
+      if (occ.carCrushedToCube && occ.crushedCubeMesh) {
+        if (occ.crushedCubeMesh.parent !== this.truckRig.bodyGroup) {
+          this.truckRig.bodyGroup.add(occ.crushedCubeMesh);
+        }
+        occ.crushedCubeMesh.visible = true;
+        occ.crushedCubeMesh.position.copy(occ.localPos);
+        this.tmpEuler.set(0.08 + occ.leanX * 0.5, occ.yaw, 0.06 + occ.leanZ * 0.5, 'YXZ');
+        occ.crushedCubeMesh.quaternion.setFromEuler(this.tmpEuler);
+      } else {
+        // Crammed intact car tilted slightly nose-up inside the hopper bed!
+        occ.entity.mesh.position.copy(occ.localPos);
+        this.tmpEuler.set(0.32 + occ.leanX * 0.5, occ.yaw, 0.08 + occ.leanZ * 0.5, 'YXZ');
+        occ.entity.mesh.quaternion.setFromEuler(this.tmpEuler);
+      }
     } else {
       occ.entity.mesh.position.copy(occ.localPos);
       this.tmpEuler.set(0.22 + occ.leanX, occ.yaw, 0.18 + occ.leanZ, 'YXZ');
@@ -2293,6 +2656,9 @@ export class HopperContentsManager {
     kind: GrabbableKind,
     isSmelly: boolean
   ): { text: string; mood: SpeechBubbleSource['mood']; isPanic: boolean } {
+    if (kind === 'tip_worker') {
+      return { text: pickRandom(QUOTES_RIDE_TIP_WORKER), mood: 'cheer', isPanic: false };
+    }
     if (isSmelly && Math.random() < 0.65) {
       if (kind === 'school_child') {
         return { text: pickRandom(QUOTES_SMELLY_KID), mood: 'annoyed', isPanic: false };

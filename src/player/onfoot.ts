@@ -662,7 +662,7 @@ export class OnFootPlayerController {
   private handleWheel(e: WheelEvent): void {
     if (!this.active) return;
     const target = e.target as HTMLElement | null;
-    if (target && target.closest('.bts-modal') !== null) return;
+    if (target && target.closest('.bts-modal, .bts-modal-backdrop, .bts-depot-card, .bts-pause-card') !== null) return;
     const delta = THREE.MathUtils.clamp(e.deltaY * 0.001, -0.12, 0.12);
     this.camZoom = THREE.MathUtils.clamp(this.camZoom + delta, CAM_ZOOM_MIN, CAM_ZOOM_MAX);
   }

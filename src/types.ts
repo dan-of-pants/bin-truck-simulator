@@ -47,6 +47,7 @@ export type GrabbableKind =
   | 'stranded_skier'
   | 'vip_skier'
   | 'ski_lift_chair'
+  | 'tip_worker'
   | 'cyclist'
   | 'ibis'
   | 'duck'
@@ -102,8 +103,6 @@ export interface TruckInputState {
   camRecenterPressed: boolean;
   /** Turbo Nitro Boost held (F / Gamepad LB) */
   boost: boolean;
-  /** Cycle Time of Day rising edge (T) */
-  timeCyclePressed: boolean;
   /** Toggle On-Foot / Exit-Enter Truck rising edge (G / Gamepad D-Pad Up) */
   toggleOnFootPressed: boolean;
   /** Toggle Bipedal Mech Transform rising edge (M / Gamepad D-Pad Down) */
@@ -434,6 +433,7 @@ export interface MinimapState {
   bins: Array<{ x: number; z: number; emptied: boolean }>;
   police: Array<{ x: number; z: number }>;
   blackHole?: { x: number; z: number; radius?: number } | null;
+  waypoint?: { x: number; z: number } | null;
   parkedTruckX?: number;
   parkedTruckZ?: number;
   passengers?: Array<{
@@ -606,6 +606,8 @@ export interface GameHudState {
   truckHp: number;
   truckMaxHp: number;
   drivingVehicleLabel: string | null;
+  drivingVehicleHp?: number;
+  drivingVehicleMaxHp?: number;
   canHijackVehicleLabel: string | null;
   isDrivingPoliceCar: boolean;
   policeSirenOn: boolean;
