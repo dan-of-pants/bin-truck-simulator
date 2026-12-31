@@ -31,7 +31,8 @@ type PassengerState =
   | 'hoppered'
   | 'going_home'
   | 'went_home'
-  | 'homeless_angry';
+  | 'homeless_angry'
+  | 'dead';
 type PatientVariant = 'bandaged' | 'queasy';
 type TaxiOutfitVariant = 'hawaiian' | 'resort' | 'gym';
 
@@ -134,6 +135,7 @@ interface PassengerAgent {
   tumbleTimer: number;
   walkHomeTimer: number;
   activeBubble: SpeechBubbleSource | null;
+  isDead: boolean;
   isBuriedInDrift?: boolean;
   buriedDriftMesh?: THREE.Group | null;
   isDistanceCulled: boolean;
@@ -2291,6 +2293,7 @@ export class SideJobsManager {
       tumbleTimer: 0,
       walkHomeTimer: 0,
       activeBubble: null,
+      isDead: false,
       isBuriedInDrift: isStrandedSkier,
       buriedDriftMesh,
       isDistanceCulled: false,
@@ -2299,6 +2302,8 @@ export class SideJobsManager {
     // Ragdoll tumble if bumped by the truck, then recover upright so they stay scoopable!
     body.addEventListener('collide', (ev: CollideEventLike) => {
       if (
+        this.isEntityDead(agent) ||
+        agent.state === 'dead' ||
         agent.state === 'grabbed' ||
         agent.state === 'hoppered' ||
         agent.state === 'went_home'
@@ -2359,31 +2364,56 @@ export class SideJobsManager {
       body.collisionFilterMask = PASSENGER_COLLISION_MASK;
       body.wakeUp();
       body.angularFactor.set(1, 1, 1);
-      const grabQuote = isChild
-        ? pickRandom(KID_GRAB_QUOTES)
-        : isSwimmer
-          ? pickRandom(SWIMMER_GRAB_QUOTES)
-          : isTaxi
-            ? pickRandom(TAXI_GRAB_QUOTES)
-            : isStrandedSkier
-              ? pickRandom(STRANDED_SKIER_GRAB_QUOTES)
-              : isVipSkier
-                ? pickRandom(VIP_SKIER_GRAB_QUOTES)
-                : pickRandom(PATIENT_GRAB_QUOTES);
-      this.speak(
-        agent,
-        grabQuote,
-        isChild || isTaxi || isVipSkier ? 'cheer' : 'panic',
-        !isTaxi && !isVipSkier,
-        2.5,
-        true
-      );
+      if (this.isEntityDead(agent)) {
+        this.markPassengerDead(agent);
+        this.poseLimbsLifeless(rig);
+      } else {
+        const grabQuote = isChild
+          ? pickRandom(KID_GRAB_QUOTES)
+          : isSwimmer
+            ? pickRandom(SWIMMER_GRAB_QUOTES)
+            : isTaxi
+              ? pickRandom(TAXI_GRAB_QUOTES)
+              : isStrandedSkier
+                ? pickRandom(STRANDED_SKIER_GRAB_QUOTES)
+                : isVipSkier
+                  ? pickRandom(VIP_SKIER_GRAB_QUOTES)
+                  : pickRandom(PATIENT_GRAB_QUOTES);
+        this.speak(
+          agent,
+          grabQuote,
+          isChild || isTaxi || isVipSkier ? 'cheer' : 'panic',
+          !isTaxi && !isVipSkier,
+          2.5,
+          true
+        );
+      }
       this.callbacks.onPassengerPickedUp?.(entity);
     };
 
     entity.onGrabEnd = (wasYeeted: boolean) => {
       entity.isGrabbed = false;
-      if (agent.state === 'hoppered' || agent.state === 'went_home') return;
+      const ejectedFromHopper = Boolean(entity.mesh.userData.ejectedFromHopper);
+      if (agent.state === 'went_home') return;
+      if (agent.state === 'hoppered' && !ejectedFromHopper && entity.isInHopper) return;
+      entity.mesh.userData.ejectedFromHopper = false;
+      entity.isInHopper = false;
+
+      if (this.isEntityDead(agent)) {
+        this.markPassengerDead(agent);
+        agent.state = 'dead';
+        agent.tumbleTimer = 0;
+        body.type = CANNON.Body.DYNAMIC;
+        body.mass = mass;
+        body.updateMassProperties();
+        body.collisionFilterGroup = COLLISION_GROUPS.LOCAL;
+        body.collisionFilterMask = PASSENGER_COLLISION_MASK;
+        body.angularFactor.set(1, 1, 1);
+        body.wakeUp();
+        this.poseLimbsLifeless(rig);
+        return;
+      }
+
       agent.state = 'tumbled';
       agent.tumbleTimer = 0;
       body.wakeUp();
@@ -2411,6 +2441,11 @@ export class SideJobsManager {
       rig.beaconGroup.visible = false;
       if (rig.splashRing) rig.splashRing.visible = false;
       this.syncBusStopPoleVisibility();
+      if (this.isEntityDead(agent)) {
+        this.markPassengerDead(agent);
+        this.poseLimbsLifeless(rig);
+        return;
+      }
       const hopperQuote = isChild
         ? pickRandom(KID_HOPPER_QUOTES)
         : isSwimmer
@@ -2439,6 +2474,41 @@ export class SideJobsManager {
     return agent;
   }
 
+  private isEntityDead(agent: PassengerAgent): boolean {
+    const ud = agent.entity.mesh.userData;
+    return Boolean(
+      agent.isDead || ud.isDead || ud.ejectedDead || ud.hopperHealth === 'incapacitated'
+    );
+  }
+
+  private markPassengerDead(agent: PassengerAgent): void {
+    agent.isDead = true;
+    agent.activeBubble = null;
+    agent.rig.beaconGroup.visible = false;
+    if (agent.rig.splashRing) agent.rig.splashRing.visible = false;
+    if (agent.rig.haloGroup) agent.rig.haloGroup.visible = false;
+    if (agent.isBuriedInDrift) {
+      agent.isBuriedInDrift = false;
+      if (agent.buriedDriftMesh) {
+        agent.buriedDriftMesh.visible = false;
+      }
+    }
+    this.syncBusStopPoleVisibility();
+  }
+
+  private poseLimbsLifeless(rig: PassengerRig): void {
+    rig.beaconGroup.visible = false;
+    if (rig.splashRing) rig.splashRing.visible = false;
+    if (rig.haloGroup) rig.haloGroup.visible = false;
+    rig.bodyPivot.position.y = 0;
+    rig.bodyPivot.rotation.set(0, 0, 0);
+    rig.leftArmPivot.rotation.set(0.2, 0, -0.7);
+    rig.rightArmPivot.rotation.set(0.2, 0, 0.7);
+    rig.leftLegPivot.rotation.set(0.1, 0, 0);
+    rig.rightLegPivot.rotation.set(-0.1, 0, 0);
+    rig.headGroup.rotation.set(0.2, 0, 0.3);
+  }
+
   private speak(
     agent: PassengerAgent,
     text: string,
@@ -2447,6 +2517,7 @@ export class SideJobsManager {
     duration = 3.0,
     force = false
   ): void {
+    if (this.isEntityDead(agent)) return;
     if (!force && agent.speechCooldown > 0) return;
 
     agent.speechCooldown = isPanic ? 2.2 : 5.2 + Math.random() * 2.5;
@@ -2503,6 +2574,7 @@ export class SideJobsManager {
     }> = [];
     for (let i = 0; i < this.agents.length; i++) {
       const a = this.agents[i];
+      if (this.isEntityDead(a)) continue;
       if (a.kind === 'school_child' && this.lastIsEvening) continue;
       if (a.state === 'waiting' || a.state === 'tumbled') {
         markers.push({
@@ -2613,7 +2685,7 @@ export class SideJobsManager {
     for (let i = this.agents.length - 1; i >= 0; i--) {
       const a = this.agents[i];
       if (
-        (a.state === 'hoppered' || a.state === 'went_home') &&
+        (a.state === 'hoppered' || a.state === 'went_home' || a.state === 'dead') &&
         !a.entity.mesh.visible &&
         a.entity.mesh.parent === null &&
         a.activeBubble === null
@@ -2757,12 +2829,37 @@ export class SideJobsManager {
         continue;
       }
 
-      // If ejected from hopper (e.g. Mech transform or illegal dump), resume dynamic tumble immediately!
-      if (agent.state === 'hoppered' && !agent.entity.isInHopper) {
-        agent.state = 'tumbled';
-        agent.tumbleTimer = 0;
+      // If ejected from hopper (e.g. Mech transform or illegal dump), transition out of hoppered!
+      if (
+        agent.state === 'hoppered' &&
+        (!agent.entity.isInHopper || Boolean(rig.root.userData.ejectedFromHopper))
+      ) {
+        rig.root.userData.ejectedFromHopper = false;
+        agent.entity.isInHopper = false;
+        if (this.isEntityDead(agent)) {
+          this.markPassengerDead(agent);
+          agent.state = 'dead';
+          this.poseLimbsLifeless(rig);
+        } else {
+          agent.state = 'tumbled';
+          agent.tumbleTimer = 0;
+        }
         body.angularFactor.set(1, 1, 1);
         body.wakeUp();
+      }
+
+      // Permanent death guard: never allow dead passengers to revive or stand back up
+      if (
+        this.isEntityDead(agent) &&
+        agent.state !== 'hoppered' &&
+        agent.state !== 'grabbed' &&
+        agent.state !== 'went_home'
+      ) {
+        if (!agent.isDead || agent.state !== 'dead') {
+          this.markPassengerDead(agent);
+          agent.state = 'dead';
+          body.angularFactor.set(1, 1, 1);
+        }
       }
 
       // Distance culling for far-away non-grabbed / non-hoppered passengers
@@ -2861,7 +2958,10 @@ export class SideJobsManager {
         agent.speechCooldown = Math.max(0, agent.speechCooldown - stepDt);
       }
 
-      if (agent.state === 'waiting') {
+      if (agent.state === 'dead') {
+        this.poseLimbsLifeless(rig);
+        agent.activeBubble = null;
+      } else if (agent.state === 'waiting') {
         this.updateWaiting(agent, stepDt, focusPos);
       } else if (agent.state === 'going_home') {
         this.updateGoingHome(agent, stepDt, isHouseIntact);
@@ -3258,6 +3358,11 @@ export class SideJobsManager {
 
   private updateGrabbed(agent: PassengerAgent): void {
     const { rig } = agent;
+    if (this.isEntityDead(agent)) {
+      this.poseLimbsLifeless(rig);
+      agent.activeBubble = null;
+      return;
+    }
     rig.beaconGroup.visible = false;
     if (rig.splashRing) rig.splashRing.visible = false;
     rig.bodyPivot.position.y = 0;
@@ -3273,6 +3378,12 @@ export class SideJobsManager {
   }
 
   private updateTumbled(agent: PassengerAgent, dt: number, isEvening: boolean): void {
+    if (this.isEntityDead(agent)) {
+      this.markPassengerDead(agent);
+      agent.state = 'dead';
+      this.poseLimbsLifeless(agent.rig);
+      return;
+    }
     const { body } = agent.entity;
     const { rig } = agent;
     agent.tumbleTimer += dt;
@@ -3324,13 +3435,10 @@ export class SideJobsManager {
     rig.bodyPivot.rotation.set(0, 0, 0);
 
     const health = agent.entity.mesh.userData.hopperHealth as string | undefined;
-    if (health === 'incapacitated') {
-      // Totally limp when knocked out by the compactor
-      rig.leftArmPivot.rotation.set(0.2, 0, -0.7);
-      rig.rightArmPivot.rotation.set(0.2, 0, 0.7);
-      rig.leftLegPivot.rotation.x = 0.1;
-      rig.rightLegPivot.rotation.x = -0.1;
-      rig.headGroup.rotation.set(0.2, 0, 0.3);
+    if (this.isEntityDead(agent) || health === 'incapacitated') {
+      // Totally limp when knocked out / killed by the compactor
+      this.poseLimbsLifeless(rig);
+      agent.activeBubble = null;
       return;
     }
 

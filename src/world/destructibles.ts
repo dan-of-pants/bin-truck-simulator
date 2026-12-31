@@ -69,6 +69,7 @@ interface LampRecord {
   coneMesh: THREE.Mesh;
   staticBody: CANNON.Body;
   dynamicBody: CANNON.Body | null;
+  grabbableEntity: GrabbableEntity | null;
   destroyed: boolean;
 }
 
@@ -81,6 +82,10 @@ interface TreeRecord {
   upperGroup: THREE.Group;
   staticBody: CANNON.Body;
   dynamicBody: CANNON.Body | null;
+  standingProxyBody: CANNON.Body;
+  standingEntity: GrabbableEntity;
+  activeEntity: GrabbableEntity | null;
+  uprooted: boolean;
   destroyed: boolean;
   fallenAge: number;
 }
@@ -469,7 +474,8 @@ export class DestructiblesManager {
     scaleX = 1,
     scaleY = 1,
     scaleZ = 1,
-    maxAge = 13
+    maxAge = 13,
+    chipperMaterial?: 'wood' | 'metal'
   ): void {
     const chunk = this.debrisPool[this.nextDebrisIndex];
     this.nextDebrisIndex = (this.nextDebrisIndex + 1) % DEBRIS_POOL_SIZE;
@@ -481,6 +487,7 @@ export class DestructiblesManager {
     chunk.age = 0;
     chunk.maxAge = maxAge + Math.random() * 4;
     chunk.mat.color.setHex(color);
+    chunk.mesh.userData.chipperMaterial = chipperMaterial;
     chunk.mesh.scale.set(scaleX, scaleY, scaleZ);
     chunk.mesh.visible = true;
 
@@ -643,6 +650,7 @@ export class DestructiblesManager {
     }
 
     mergeStaticChildren(g, { castShadow: false, receiveShadow: true, freezeMatrix: true });
+    g.userData.chipperMaterial = 'wood';
     g.position.set(spawn.x, groundY + 0.02, spawn.z);
     g.rotation.y = spawn.yaw;
     this.scene.add(g);
@@ -899,8 +907,10 @@ export class DestructiblesManager {
       coneMesh,
       staticBody,
       dynamicBody: null,
+      grabbableEntity: null,
       destroyed: false,
     };
+    poleGroup.userData.chipperMaterial = 'metal';
 
     staticBody.addEventListener('collide', (ev: CollideEventLike) => {
       if (record.destroyed) return;
@@ -1157,6 +1167,8 @@ export class DestructiblesManager {
     }
 
     mergeStaticChildren(upperGroup, { castShadow: true, receiveShadow: true, freezeMatrix: true });
+    upperGroup.userData.chipperMaterial = 'wood';
+    upperGroup.userData.isStandingTree = true;
     this.scene.add(upperGroup);
 
     const staticBody = new CANNON.Body({
@@ -1168,6 +1180,51 @@ export class DestructiblesManager {
     });
     this.world.addBody(staticBody);
 
+    // Dynamic proxy body so armTier >= 1 can uproot standing trees straight off the kerbside!
+    const standingProxyBody = new CANNON.Body({
+      mass: 52,
+      material: this.propMaterial,
+      shape: new CANNON.Box(
+        new CANNON.Vec3(0.65 * scale, 1.9 * scale, 0.65 * scale)
+      ),
+      position: new CANNON.Vec3(spawn.x, groundY + 1.55, spawn.z),
+      linearDamping: 0.25,
+      angularDamping: 0.3,
+      allowSleep: true,
+      sleepSpeedLimit: 0.25,
+      sleepTimeLimit: 0.75,
+      collisionFilterGroup: COLLISION_GROUPS.DEBRIS,
+      collisionFilterMask: DEBRIS_COLLISION_MASK,
+    });
+    standingProxyBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), spawn.yaw);
+    standingProxyBody.sleep();
+
+    const standingLabel =
+      variant === 'palm'
+        ? 'Palm Tree'
+        : this.isAlpine && variant === 'pine'
+          ? 'Snowy Pine Tree'
+          : 'Street Tree';
+
+    const standingEntity: GrabbableEntity = {
+      id: `standing_tree_${seedIndex}`,
+      kind: 'debris',
+      label: standingLabel,
+      body: standingProxyBody,
+      mesh: upperGroup,
+      mass: 52,
+      hopperFillValue: 16,
+      cashValue: 0,
+      menaceValue: 14,
+      isBin: false,
+      isEmptied: false,
+      isTipped: false,
+      isInHopper: false,
+      isGrabbed: false,
+      homeHouseIndex: spawn.houseIndex ?? -1,
+      grabOffsetY: 0,
+    };
+
     const record: TreeRecord = {
       kind: 'tree',
       spawn,
@@ -1177,8 +1234,70 @@ export class DestructiblesManager {
       upperGroup,
       staticBody,
       dynamicBody: null,
+      standingProxyBody,
+      standingEntity,
+      activeEntity: null,
+      uprooted: false,
       destroyed: false,
       fallenAge: 0,
+    };
+
+    standingEntity.onGrabStart = () => {
+      standingEntity.isGrabbed = true;
+      if (record.uprooted || record.destroyed) {
+        standingProxyBody.wakeUp();
+        return;
+      }
+      record.uprooted = true;
+      record.destroyed = true;
+      this.destroyedCount++;
+      upperGroup.userData.isStandingTree = false;
+      upperGroup.userData.chipperMaterial = 'wood';
+
+      this.world.removeBody(record.staticBody);
+      record.stumpMesh.visible = true;
+
+      // Sync proxy body to trunk center & register as dynamic fallen tree
+      standingProxyBody.position.set(
+        upperGroup.position.x,
+        upperGroup.position.y,
+        upperGroup.position.z
+      );
+      standingProxyBody.quaternion.set(
+        upperGroup.quaternion.x,
+        upperGroup.quaternion.y,
+        upperGroup.quaternion.z,
+        upperGroup.quaternion.w
+      );
+      this.world.addBody(standingProxyBody);
+      record.dynamicBody = standingProxyBody;
+      record.activeEntity = standingEntity;
+      standingEntity.isTipped = true;
+
+      this.grabbableDebris.push(standingEntity);
+      this.activeFallenTrees.push(record);
+      if (this.activeFallenTrees.length > MAX_ACTIVE_FALLEN_TREES) {
+        const oldest = this.activeFallenTrees.shift();
+        if (oldest?.dynamicBody && !oldest.activeEntity?.isGrabbed) {
+          oldest.dynamicBody.sleep();
+        }
+      }
+
+      const canopyOrigin = new THREE.Vector3(spawn.x, groundY + 3.1, spawn.z);
+      this.spawnParticles(canopyOrigin, 8, canopyColor, 5.8, 5.0, 1.3, 1.6, -8.5);
+      const stumpPos = new THREE.Vector3(spawn.x, groundY + 0.7, spawn.z);
+      this.spawnParticles(stumpPos, 5, 0x9c6644, 4.2, 3.6, 0.8, 1.0, -14);
+      this.callbacks.onCrashImpact?.('wood', 0.72);
+      this.callbacks.onDestroyed?.('tree', stumpPos, spawn.houseIndex, true);
+    };
+
+    standingEntity.onGrabEnd = () => {
+      standingEntity.isGrabbed = false;
+      standingProxyBody.wakeUp();
+    };
+
+    standingEntity.onHoppered = () => {
+      standingEntity.isInHopper = true;
     };
 
     staticBody.addEventListener('collide', (ev: CollideEventLike) => {
@@ -3000,7 +3119,7 @@ export class DestructiblesManager {
         : this.isBayside && i === 3
           ? 0x4ecdc4
           : 0xf7f4eb;
-      this.spawnDebrisChunk(cPos, cVel, plankColor, 1.15, 0.6, 0.7);
+      this.spawnDebrisChunk(cPos, cVel, plankColor, 1.15, 0.6, 0.7, 13, 'wood');
     }
 
     // Wood splinters (+ crisp snow puff in Alpine)
@@ -3077,6 +3196,7 @@ export class DestructiblesManager {
     record.dynamicBody = dynBody;
 
     // Register snapped lamp as a grabbable chaos prop!
+    record.poleGroup.userData.chipperMaterial = 'metal';
     const lampEntity: GrabbableEntity = {
       id: `snapped_lamp_${this.nextLampEntityId++}`,
       kind: 'debris',
@@ -3106,6 +3226,7 @@ export class DestructiblesManager {
         lampEntity.isInHopper = true;
       },
     };
+    record.grabbableEntity = lampEntity;
     this.grabbableDebris.push(lampEntity);
 
     // Bright electric spark burst at the snap point!
@@ -3170,6 +3291,9 @@ export class DestructiblesManager {
     record.dynamicBody = dynBody;
 
     // Register fallen tree as a grabbable debris entity so black holes pull & absorb it too!
+    record.upperGroup.userData.chipperMaterial = 'wood';
+    record.upperGroup.userData.isStandingTree = false;
+    record.standingEntity.isInHopper = true;
     const treeEntity: GrabbableEntity = {
       id: `fallen_tree_${this.nextTreeEntityId++}`,
       kind: 'debris',
@@ -3204,6 +3328,7 @@ export class DestructiblesManager {
         treeEntity.isInHopper = true;
       },
     };
+    record.activeEntity = treeEntity;
     this.grabbableDebris.push(treeEntity);
 
     // Enforce cap on active fallen tree bodies
@@ -3650,6 +3775,7 @@ export class DestructiblesManager {
     for (let i = 0; i < this.lamps.length; i++) {
       const lamp = this.lamps[i];
       if (!lamp.dynamicBody) continue;
+      if (lamp.grabbableEntity?.isGrabbed || lamp.grabbableEntity?.isInHopper) continue;
       lamp.poleGroup.position.set(
         lamp.dynamicBody.position.x,
         lamp.dynamicBody.position.y,
@@ -3667,6 +3793,7 @@ export class DestructiblesManager {
     for (let i = 0; i < this.trees.length; i++) {
       const tree = this.trees[i];
       if (!tree.dynamicBody) continue;
+      if (tree.activeEntity?.isGrabbed || tree.activeEntity?.isInHopper) continue;
       tree.fallenAge += clampedDt;
       tree.upperGroup.position.set(
         tree.dynamicBody.position.x,
@@ -3910,6 +4037,17 @@ export class DestructiblesManager {
 
   public getGrabbableDebris(): GrabbableEntity[] {
     return this.grabbableDebris;
+  }
+
+  public getGrabbableTrees(): GrabbableEntity[] {
+    const list: GrabbableEntity[] = [];
+    for (let i = 0; i < this.trees.length; i++) {
+      const t = this.trees[i];
+      if (!t.destroyed && !t.uprooted && !t.standingEntity.isInHopper) {
+        list.push(t.standingEntity);
+      }
+    }
+    return list;
   }
 
   public getGrabbableHouses(): GrabbableEntity[] {

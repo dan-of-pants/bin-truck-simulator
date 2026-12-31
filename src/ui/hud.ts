@@ -2091,6 +2091,46 @@ const HUD_CSS = `
   background: #ffffff;
 }
 
+.bts-chipper-pill {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  border: 3px solid #1b1f2a;
+  background: linear-gradient(180deg, #e2e8f0 0%, #94a3b8 100%);
+  color: #0f172a;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  box-shadow: 4px 4px 0 #1b1f2a;
+  white-space: nowrap;
+}
+
+.bts-chipper-pill.visible {
+  display: flex;
+}
+
+.bts-chipper-pill.active {
+  background: linear-gradient(135deg, #f97316 0%, #facc15 50%, #ea580c 100%);
+  color: #1b1f2a;
+  border-color: #1b1f2a;
+  animation: bts-chipper-pulse 0.52s ease-in-out infinite;
+}
+
+@keyframes bts-chipper-pulse {
+  0%, 100% {
+    filter: brightness(1);
+    box-shadow: 4px 4px 0 #1b1f2a, 0 0 12px rgba(249, 115, 22, 0.85);
+  }
+  50% {
+    filter: brightness(1.16);
+    box-shadow: 4px 4px 0 #1b1f2a, 0 0 22px rgba(250, 204, 21, 0.98);
+  }
+}
+
 .bts-jetpack-card {
   display: none;
   padding: 9px 12px;
@@ -3528,6 +3568,7 @@ export class HudOverlay {
   private readonly jetpackPctEl: HTMLSpanElement;
   private readonly jetpackFillEl: HTMLDivElement;
   private readonly manifestPillEl: HTMLDivElement;
+  private readonly chipperPillEl: HTMLDivElement;
   private readonly hopperPctEl: HTMLSpanElement;
   private readonly hopperFillEl: HTMLDivElement;
   private readonly hopperFloorEl: HTMLDivElement;
@@ -3662,6 +3703,7 @@ export class HudOverlay {
   private lastDensitySig = '';
   private lastSingularitySig = '';
   private lastBlackHoleSig = '';
+  private lastChipperSig = '';
   private lastCompactAlertMode = '';
   private lastComboCount = 0;
   private lastComboTimerPct = -1;
@@ -3684,6 +3726,7 @@ export class HudOverlay {
   private lastDrivingPoliceCar: boolean | null = null;
   private lastHasTurboBoost: boolean | null = null;
   private lastIsOnFoot: boolean | null = null;
+  private lastShowChipperHint: boolean | null = null;
   private lastPoliceBannerSig = '';
   private lastManifestSig = '';
   private lastContextPromptSig = '';
@@ -4098,6 +4141,9 @@ export class HudOverlay {
     this.manifestPillEl = document.createElement('div');
     this.manifestPillEl.className = 'bts-manifest-pill';
 
+    this.chipperPillEl = document.createElement('div');
+    this.chipperPillEl.className = 'bts-chipper-pill';
+
     this.jetpackCardEl = document.createElement('div');
     this.jetpackCardEl.className = 'bts-card bts-jetpack-card';
     const jetpackHeader = document.createElement('div');
@@ -4160,7 +4206,13 @@ export class HudOverlay {
     this.compactAlertEl.textContent = 'PRESS R TO COMPACT!';
 
     hopperCard.append(hopperHeader, hopperTrack, this.densityWrapEl, this.compactAlertEl);
-    bottomRight.append(speedBoostRow, this.jetpackCardEl, this.manifestPillEl, hopperCard);
+    bottomRight.append(
+      speedBoostRow,
+      this.jetpackCardEl,
+      this.manifestPillEl,
+      this.chipperPillEl,
+      hopperCard,
+    );
     this.container.appendChild(bottomRight);
 
     // 8. End-of-Shift Summary Modal
@@ -5067,8 +5119,30 @@ export class HudOverlay {
       }
     }
 
-    // 5. Hopper manifest pill + fill gauge + compacted solid floor layer
+    // 5. Hopper manifest pill + wood chipper pill + fill gauge + compacted solid floor layer
     this.updateHopperManifest(state.hopperManifest);
+
+    const showChipperPill =
+      state.woodChipperUnlocked &&
+      !state.isOnFoot &&
+      !state.isMechMode &&
+      !state.drivingVehicleLabel;
+    const chipperSig = showChipperPill
+      ? `1|${state.woodChipperActive ? 1 : 0}|${state.gamepadConnected ? 1 : 0}`
+      : '0';
+    if (chipperSig !== this.lastChipperSig) {
+      this.lastChipperSig = chipperSig;
+      this.chipperPillEl.classList.toggle('visible', showChipperPill);
+      if (showChipperPill) {
+        const chipperKey = state.gamepadConnected ? 'D-Pad →' : 'X';
+        this.chipperPillEl.classList.toggle('active', state.woodChipperActive);
+        this.chipperPillEl.textContent = state.woodChipperActive
+          ? `⚙️ CHIPPER ON — SHREDDING! [${chipperKey}]`
+          : `⚙️ CHIPPER OFF [${chipperKey}]`;
+      } else {
+        this.chipperPillEl.classList.remove('active');
+      }
+    }
 
     const fillClamped = Math.max(0, Math.min(100, Math.round(state.hopperFill)));
     if (fillClamped !== this.lastHopperFill) {
@@ -5259,13 +5333,19 @@ export class HudOverlay {
     this.updateComboMeter(state.comboCount, state.comboTimerRatio);
 
     // 7. Gamepad indicator & dynamic controls strip
+    const showChipperHint =
+      state.woodChipperUnlocked &&
+      !state.isOnFoot &&
+      !state.isMechMode &&
+      !isDrivingBorrowedCar;
     if (
       state.gamepadConnected !== this.lastGamepadConnected ||
       state.mechUnlocked !== this.lastMechUnlocked ||
       isDrivingBorrowedCar !== this.lastDrivingBorrowedCar ||
       state.isDrivingPoliceCar !== this.lastDrivingPoliceCar ||
       state.hasTurboBoost !== this.lastHasTurboBoost ||
-      state.isOnFoot !== this.lastIsOnFoot
+      state.isOnFoot !== this.lastIsOnFoot ||
+      showChipperHint !== this.lastShowChipperHint
     ) {
       this.boostLabelEl.textContent = state.gamepadConnected ? 'TURBO [LB]' : 'TURBO [F]';
       this.gamepadPillEl.classList.toggle('visible', state.gamepadConnected);
@@ -5276,6 +5356,7 @@ export class HudOverlay {
         state.isDrivingPoliceCar,
         state.isOnFoot,
         state.hasTurboBoost,
+        showChipperHint,
       );
     }
 
@@ -5631,6 +5712,7 @@ export class HudOverlay {
     isDrivingPoliceCar = false,
     isOnFoot = false,
     hasTurboBoost = true,
+    showChipperHint = false,
   ): void {
     this.lastGamepadConnected = gamepadConnected;
     this.lastMechUnlocked = mechUnlocked;
@@ -5638,6 +5720,7 @@ export class HudOverlay {
     this.lastDrivingPoliceCar = isDrivingPoliceCar;
     this.lastIsOnFoot = isOnFoot;
     this.lastHasTurboBoost = hasTurboBoost;
+    this.lastShowChipperHint = showChipperHint;
     this.controlsStripEl.replaceChildren();
 
     let hints: Array<[string, string]>;
@@ -5697,6 +5780,7 @@ export class HudOverlay {
             ['RB', 'Horn'],
             ['D-UP', 'On-Foot'],
             ...(mechUnlocked ? ([['D-DN', 'Mech']] as Array<[string, string]>) : []),
+            ...(showChipperHint ? ([['D-Pad →', 'Chipper']] as Array<[string, string]>) : []),
             ['R3', 'Recenter'],
             ['START', 'Menu'],
           ]
@@ -5711,6 +5795,7 @@ export class HudOverlay {
             ['H', 'Horn'],
             ['G', 'On-Foot'],
             ...(mechUnlocked ? ([['M', 'Mech']] as Array<[string, string]>) : []),
+            ...(showChipperHint ? ([['X', 'Chipper']] as Array<[string, string]>) : []),
             ['C', 'Arm Cam'],
             ['T', 'Sky'],
             ['V', 'Recenter'],

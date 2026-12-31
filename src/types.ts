@@ -107,6 +107,8 @@ export interface TruckInputState {
   toggleOnFootPressed: boolean;
   /** Toggle Bipedal Mech Transform rising edge (M / Gamepad D-Pad Down) */
   toggleMechPressed: boolean;
+  /** Toggle Wood Chipper hopper shredder blades ON/OFF (X / Gamepad D-Pad Right) */
+  toggleChipperPressed: boolean;
   /** On-foot punch / action (F / Left-click / Gamepad X) */
   punchPressed: boolean;
   /** Radio Sky-Drop truck while on foot (R / Gamepad B) */
@@ -151,6 +153,10 @@ export interface TruckVisualRig {
   /** Headlight emissive materials + SpotLights for sunset/night driving */
   headlightMats?: THREE.MeshStandardMaterial[];
   headlightSpots?: THREE.SpotLight[];
+  /** Retractable Wood Chipper attachment (shown once unlocked!) */
+  woodChipperGroup?: THREE.Group;
+  chipperLeftDrum?: THREE.Group;
+  chipperRightDrum?: THREE.Group;
 }
 
 export interface TruckTelemetry {
@@ -455,7 +461,8 @@ export type UpgradeId =
   | 'radioDropUnlocked'
   | 'vestTier'
   | 'staminaTier'
-  | 'combatTier';
+  | 'combatTier'
+  | 'woodChipperUnlocked';
 
 export interface UpgradeLevels {
   hopperCapacity: number; // 0..3
@@ -470,6 +477,7 @@ export interface UpgradeLevels {
   vestTier: number; // 0..2
   staminaTier: number; // 0..3 (On-foot max stamina & regen!)
   combatTier: number; // 0..3 (Punch damage, knockback & lower stamina cost!)
+  woodChipperUnlocked: number; // 0..1 (Toggleable hopper shredder blades!)
 }
 
 export type GraphicsQuality = 'low' | 'medium' | 'high';
@@ -633,6 +641,8 @@ export interface GameHudState {
   mechUnlocked: boolean;
   mechJetpackUnlocked: boolean;
   mechJetpackFuel: number; // 0..100
+  woodChipperUnlocked: boolean;
+  woodChipperActive: boolean;
   radioDropUnlocked: boolean;
   radioDropCooldown: number; // seconds remaining
   armTier: number;
@@ -718,6 +728,8 @@ export interface AudioSynth {
   playPhoneRing(): void;
   playSkiLiftClank(): void;
   playSnowCrunch(): void;
+  setWoodChipperWhir(active: boolean, load?: number): void;
+  playWoodChipperShred(kind: 'wood' | 'gore' | 'clean' | 'metal' | 'rubbish'): void;
   setMenuMusic(active: boolean): void;
   playCashRegister(): void;
   playTipDumpFanfare(): void;

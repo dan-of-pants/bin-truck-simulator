@@ -104,6 +104,7 @@ const NEUTRAL_TRUCK_INPUT: TruckInputState = {
   boost: false,
   toggleOnFootPressed: false,
   toggleMechPressed: false,
+  toggleChipperPressed: false,
   punchPressed: false,
   radioDropPressed: false,
   dumpHopperComboPressed: false,
@@ -124,6 +125,7 @@ interface GamepadButtonSnapshot {
   recenter: boolean;
   toggleOnFoot: boolean;
   toggleMech: boolean;
+  toggleChipper: boolean;
 }
 
 export class TruckController {
@@ -147,6 +149,7 @@ export class TruckController {
     recenter: false,
     toggleOnFoot: false,
     toggleMech: false,
+    toggleChipper: false,
     punch: false,
     radioDrop: false,
     dumpHopperCombo: false,
@@ -170,6 +173,7 @@ export class TruckController {
     recenter: false,
     toggleOnFoot: false,
     toggleMech: false,
+    toggleChipper: false,
   };
   private gamepadConnected = false;
 
@@ -592,6 +596,7 @@ export class TruckController {
       if (code === 'KeyV') this.pendingEdges.recenter = true;
       if (code === 'KeyG') this.pendingEdges.toggleOnFoot = true;
       if (code === 'KeyM') this.pendingEdges.toggleMech = true;
+      if (code === 'KeyX') this.pendingEdges.toggleChipper = true;
       if (code === 'Enter' || code === 'NumpadEnter') this.pendingEdges.uiConfirm = true;
       if (code === 'Escape') {
         this.pendingEdges.uiCancel = true;
@@ -757,6 +762,7 @@ export class TruckController {
     let camRecenterPressed = this.pendingEdges.recenter;
     let toggleOnFootPressed = this.pendingEdges.toggleOnFoot;
     let toggleMechPressed = this.pendingEdges.toggleMech;
+    let toggleChipperPressed = this.pendingEdges.toggleChipper;
     let punchPressed = this.pendingEdges.punch;
     let radioDropPressed = this.pendingEdges.radioDrop;
     let dumpHopperComboPressed = this.pendingEdges.dumpHopperCombo;
@@ -775,6 +781,7 @@ export class TruckController {
     this.pendingEdges.recenter = false;
     this.pendingEdges.toggleOnFoot = false;
     this.pendingEdges.toggleMech = false;
+    this.pendingEdges.toggleChipper = false;
     this.pendingEdges.punch = false;
     this.pendingEdges.radioDrop = false;
     this.pendingEdges.dumpHopperCombo = false;
@@ -799,7 +806,7 @@ export class TruckController {
     this.gamepadConnected = pad !== null;
 
     if (pad) {
-      // Left Stick X + D-Pad Left/Right steering
+      // Left Stick X steering (D-Pad Up/Down/Right map cleanly to On-Foot, Mech & Wood Chipper toggles)
       const rawStickX = pad.axes[0] ?? 0;
       const rawStickY = pad.axes[1] ?? 0;
       if (Math.abs(rawStickX) > GAMEPAD_DEADZONE) {
@@ -810,7 +817,6 @@ export class TruckController {
       const dpadRight = pad.buttons[15]?.pressed ? 1 : 0;
       const dpadUp = pad.buttons[12]?.pressed ? 1 : 0;
       const dpadDown = pad.buttons[13]?.pressed ? 1 : 0;
-      gpSteer = THREE.MathUtils.clamp(gpSteer + (dpadRight - dpadLeft), -1, 1);
 
       // Gamepad UI modal navigation from D-Pad and Left Stick (> 0.55)
       const stickUiX =
@@ -853,6 +859,7 @@ export class TruckController {
       const currRecenter = Boolean(pad.buttons[11]?.pressed);
       const currToggleOnFoot = Boolean(pad.buttons[12]?.pressed);
       const currToggleMech = Boolean(pad.buttons[13]?.pressed);
+      const currToggleChipper = Boolean(pad.buttons[15]?.pressed);
 
       if (currArm && !this.prevGamepadButtons.arm) {
         armActionPressed = true;
@@ -879,6 +886,7 @@ export class TruckController {
       if (currRecenter && !this.prevGamepadButtons.recenter) camRecenterPressed = true;
       if (currToggleOnFoot && !this.prevGamepadButtons.toggleOnFoot) toggleOnFootPressed = true;
       if (currToggleMech && !this.prevGamepadButtons.toggleMech) toggleMechPressed = true;
+      if (currToggleChipper && !this.prevGamepadButtons.toggleChipper) toggleChipperPressed = true;
 
       this.prevGamepadButtons = {
         arm: currArm,
@@ -890,6 +898,7 @@ export class TruckController {
         recenter: currRecenter,
         toggleOnFoot: currToggleOnFoot,
         toggleMech: currToggleMech,
+        toggleChipper: currToggleChipper,
       };
     } else {
       this.prevGamepadButtons = {
@@ -902,6 +911,7 @@ export class TruckController {
         recenter: false,
         toggleOnFoot: false,
         toggleMech: false,
+        toggleChipper: false,
       };
     }
 
@@ -964,6 +974,7 @@ export class TruckController {
       boost: kbBoost || gpBoost,
       toggleOnFootPressed,
       toggleMechPressed,
+      toggleChipperPressed,
       punchPressed,
       radioDropPressed,
       dumpHopperComboPressed,

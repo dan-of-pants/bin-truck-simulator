@@ -15,7 +15,7 @@ export interface CyclistsCallbacks {
   onCyclistHoppered?: (entity: GrabbableEntity) => void;
 }
 
-type CyclistAIState = 'riding' | 'tumbled' | 'grabbed' | 'hoppered';
+type CyclistAIState = 'riding' | 'tumbled' | 'grabbed' | 'hoppered' | 'dead';
 
 interface CollideEventLike {
   body: CANNON.Body;
@@ -62,6 +62,7 @@ interface CyclistAgent {
   hitCooldown: number;
   speechCooldown: number;
   activeBubble: SpeechBubbleSource | null;
+  isDead: boolean;
   isDistanceCulled: boolean;
 }
 
@@ -691,12 +692,20 @@ export class CyclistsManager {
       hitCooldown: 0,
       speechCooldown: 1.0 + (idx % 5) * 0.5,
       activeBubble: null,
+      isDead: false,
       isDistanceCulled: false,
     };
 
     // Hard bump by truck (or vehicle) triggers tumbled ragdoll scatter!
     body.addEventListener('collide', (ev: CollideEventLike) => {
-      if (agent.state === 'grabbed' || agent.state === 'hoppered') return;
+      if (
+        this.isEntityDead(agent) ||
+        agent.state === 'dead' ||
+        agent.state === 'grabbed' ||
+        agent.state === 'hoppered'
+      ) {
+        return;
+      }
 
       const otherGroup = ev.body.collisionFilterGroup;
       const hitByTruck = (otherGroup & COLLISION_GROUPS.TRUCK) !== 0;
@@ -723,12 +732,35 @@ export class CyclistsManager {
       body.linearDamping = 0.26;
       body.angularFactor.set(1, 1, 1);
       body.wakeUp();
-      this.speak(agent, pickRandom(GRAB_PANIC_QUOTES), 'panic', true, 2.8, true);
+      if (this.isEntityDead(agent)) {
+        this.markCyclistDead(agent);
+      } else {
+        this.speak(agent, pickRandom(GRAB_PANIC_QUOTES), 'panic', true, 2.8, true);
+      }
     };
 
     entity.onGrabEnd = (wasYeeted: boolean) => {
       entity.isGrabbed = false;
-      if (agent.state === 'hoppered') return;
+      const ejectedFromHopper = Boolean(entity.mesh.userData.ejectedFromHopper);
+      if (agent.state === 'hoppered' && !ejectedFromHopper && entity.isInHopper) return;
+      entity.mesh.userData.ejectedFromHopper = false;
+      entity.isInHopper = false;
+
+      if (this.isEntityDead(agent)) {
+        this.markCyclistDead(agent);
+        agent.state = 'dead';
+        agent.tumbleTimer = 0;
+        body.type = CANNON.Body.DYNAMIC;
+        body.material = this.propMaterial;
+        body.linearDamping = 0.28;
+        body.angularDamping = 0.25;
+        body.collisionFilterGroup = COLLISION_GROUPS.LOCAL;
+        body.collisionFilterMask = CYCLIST_COLLISION_MASK;
+        body.angularFactor.set(1, 1, 1);
+        body.wakeUp();
+        return;
+      }
+
       this.enterRagdollTumble(agent);
       if (wasYeeted) {
         this.speak(agent, pickRandom(PANIC_HIT_QUOTES), 'panic', true, 3.0, true);
@@ -739,7 +771,11 @@ export class CyclistsManager {
       entity.isInHopper = true;
       entity.isGrabbed = false;
       agent.state = 'hoppered';
-      this.speak(agent, pickRandom(HOPPERED_QUOTES), 'furious', true, 4.0, true);
+      if (this.isEntityDead(agent)) {
+        this.markCyclistDead(agent);
+      } else {
+        this.speak(agent, pickRandom(HOPPERED_QUOTES), 'furious', true, 4.0, true);
+      }
       this.callbacks.onCyclistHoppered?.(entity);
     };
 
@@ -747,7 +783,31 @@ export class CyclistsManager {
     this.grabbables.push(entity);
   }
 
+  private isEntityDead(agent: CyclistAgent): boolean {
+    const ud = agent.entity.mesh.userData;
+    return Boolean(
+      agent.isDead || ud.isDead || ud.ejectedDead || ud.hopperHealth === 'incapacitated'
+    );
+  }
+
+  private markCyclistDead(agent: CyclistAgent): void {
+    agent.isDead = true;
+    agent.activeBubble = null;
+    agent.entity.isTipped = true;
+  }
+
   private enterRagdollTumble(agent: CyclistAgent): void {
+    if (this.isEntityDead(agent)) {
+      this.markCyclistDead(agent);
+      agent.state = 'dead';
+      const body = agent.entity.body;
+      body.material = this.propMaterial;
+      body.linearDamping = 0.28;
+      body.angularDamping = 0.25;
+      body.angularFactor.set(1, 1, 1);
+      body.wakeUp();
+      return;
+    }
     const body = agent.entity.body;
     agent.state = 'tumbled';
     agent.tumbleTimer = 0;
@@ -760,6 +820,7 @@ export class CyclistsManager {
   }
 
   private remountBike(agent: CyclistAgent, pack: PelotonPack): void {
+    if (this.isEntityDead(agent)) return;
     const body = agent.entity.body;
     agent.state = 'riding';
     agent.tumbleTimer = 0;
@@ -785,6 +846,7 @@ export class CyclistsManager {
     duration: number,
     force = false
   ): void {
+    if (this.isEntityDead(agent)) return;
     if (!force && agent.speechCooldown > 0) return;
 
     agent.speechCooldown = isPanic ? 2.4 : 4.5 + Math.random() * 2.5;
@@ -946,18 +1008,46 @@ export class CyclistsManager {
         }
       }
 
-      // If ejected from hopper (e.g. Mech transform or illegal dump), resume tumbled physics!
-      if (agent.state === 'hoppered' && !agent.entity.isInHopper) {
-        agent.state = 'tumbled';
-        agent.tumbleTimer = 0;
+      // If ejected from hopper (e.g. Mech transform or illegal dump), transition out of hoppered!
+      if (
+        agent.state === 'hoppered' &&
+        (!agent.entity.isInHopper || Boolean(agent.rig.root.userData.ejectedFromHopper))
+      ) {
+        agent.rig.root.userData.ejectedFromHopper = false;
+        agent.entity.isInHopper = false;
+        if (this.isEntityDead(agent)) {
+          this.markCyclistDead(agent);
+          agent.state = 'dead';
+        } else {
+          agent.state = 'tumbled';
+          agent.tumbleTimer = 0;
+        }
+        body.material = this.propMaterial;
+        body.linearDamping = 0.28;
+        body.angularDamping = 0.25;
         body.angularFactor.set(1, 1, 1);
         body.wakeUp();
+      }
+
+      // Permanent death guard: never allow dead cyclists to remount or rejoin the peloton
+      if (this.isEntityDead(agent) && agent.state !== 'hoppered' && agent.state !== 'grabbed') {
+        if (!agent.isDead || agent.state !== 'dead') {
+          this.markCyclistDead(agent);
+          agent.state = 'dead';
+          body.material = this.propMaterial;
+          body.linearDamping = 0.28;
+          body.angularDamping = 0.25;
+          body.angularFactor.set(1, 1, 1);
+        }
       }
 
       if (agent.state === 'hoppered') {
         if (agent.isDistanceCulled) {
           agent.rig.root.visible = true;
           agent.isDistanceCulled = false;
+        }
+        if (this.isEntityDead(agent)) {
+          agent.activeBubble = null;
         }
         agent.rig.root.position.set(body.position.x, body.position.y, body.position.z);
         agent.rig.root.quaternion.set(
@@ -974,13 +1064,18 @@ export class CyclistsManager {
           agent.rig.root.visible = true;
           agent.isDistanceCulled = false;
         }
-        // Frantic airborne leg pedaling while held by the hydraulic claw!
-        agent.pedalPhase += safeDt * 18.0;
-        agent.rig.leftLegPivot.rotation.x = Math.sin(agent.pedalPhase) * 0.52;
-        agent.rig.rightLegPivot.rotation.x = Math.sin(agent.pedalPhase + Math.PI) * 0.52;
-        agent.rig.frontWheelPivot.rotation.x += safeDt * 10.0;
-        agent.rig.rearWheelPivot.rotation.x += safeDt * 14.0;
-        agent.rig.leanGroup.rotation.z *= 0.9;
+        if (this.isEntityDead(agent)) {
+          agent.activeBubble = null;
+          agent.rig.leanGroup.rotation.z *= 0.9;
+        } else {
+          // Frantic airborne leg pedaling while held by the hydraulic claw!
+          agent.pedalPhase += safeDt * 18.0;
+          agent.rig.leftLegPivot.rotation.x = Math.sin(agent.pedalPhase) * 0.52;
+          agent.rig.rightLegPivot.rotation.x = Math.sin(agent.pedalPhase + Math.PI) * 0.52;
+          agent.rig.frontWheelPivot.rotation.x += safeDt * 10.0;
+          agent.rig.rearWheelPivot.rotation.x += safeDt * 14.0;
+          agent.rig.leanGroup.rotation.z *= 0.9;
+        }
 
         agent.rig.root.position.set(body.position.x, body.position.y, body.position.z);
         agent.rig.root.quaternion.set(
@@ -1000,7 +1095,9 @@ export class CyclistsManager {
           agent.rig.root.visible = false;
           agent.isDistanceCulled = true;
         }
-        if (agent.state === 'tumbled') {
+        if (agent.state === 'dead') {
+          agent.activeBubble = null;
+        } else if (agent.state === 'tumbled') {
           agent.tumbleTimer += safeDt;
           if (agent.tumbleTimer >= TUMBLE_DURATION) {
             this.remountBike(agent, pack);
@@ -1035,7 +1132,25 @@ export class CyclistsManager {
         agent.isDistanceCulled = false;
       }
 
+      if (agent.state === 'dead') {
+        agent.activeBubble = null;
+        agent.rig.leanGroup.rotation.z *= 0.92;
+        agent.rig.root.position.set(body.position.x, body.position.y, body.position.z);
+        agent.rig.root.quaternion.set(
+          body.quaternion.x,
+          body.quaternion.y,
+          body.quaternion.z,
+          body.quaternion.w
+        );
+        continue;
+      }
+
       if (agent.state === 'tumbled') {
+        if (this.isEntityDead(agent)) {
+          this.markCyclistDead(agent);
+          agent.state = 'dead';
+          continue;
+        }
         agent.tumbleTimer += safeDt;
         agent.rig.leanGroup.rotation.z *= 0.92;
 

@@ -657,6 +657,116 @@ export function createTruckModel(): TruckVisualRig {
 
   boostFlameMeshes.push(outerFlame, innerFlame);
 
+  // =========================================================
+  // 3A. RETRACTABLE INDUSTRIAL WOOD CHIPPER ATTACHMENT (UNLOCKABLE)
+  // =========================================================
+  const woodChipperGroup = new THREE.Group();
+  woodChipperGroup.name = 'WoodChipperGroup';
+  woodChipperGroup.visible = false;
+  bodyGroup.add(woodChipperGroup);
+
+  const chipperBladeMat = makeFlatMat(0x94a3b8, { roughness: 0.32, metalness: 0.78 });
+  const chipperShaftMat = makeFlatMat(0x3b424d, { roughness: 0.5, metalness: 0.65 });
+
+  const buildChipperDrum = (sideSign: -1 | 1): THREE.Group => {
+    const drum = new THREE.Group();
+    drum.name = sideSign < 0 ? 'ChipperLeftDrum' : 'ChipperRightDrum';
+    // Retracted X = ±1.08 (tucked into inner hopper walls), y = 1.65, z centered along 0.25..2.35
+    drum.position.set(sideSign * 1.08, 1.65, 1.3);
+
+    // Heavy steel main shaft (length 2.05m along local Z)
+    const shaftGeo = new THREE.CylinderGeometry(0.115, 0.115, 2.05, 8);
+    shaftGeo.rotateX(Math.PI / 2);
+    const shaft = new THREE.Mesh(shaftGeo, chipperShaftMat);
+    drum.add(shaft);
+
+    // 8 alternating chunky serrated steel saw discs with angled shredder teeth
+    const discCount = 8;
+    const discGeo = new THREE.CylinderGeometry(0.23, 0.23, 0.055, 8);
+    discGeo.rotateX(Math.PI / 2);
+    const toothGeo = new THREE.BoxGeometry(0.11, 0.13, 0.06);
+    for (let d = 0; d < discCount; d++) {
+      const zOff = -0.84 + (d / (discCount - 1)) * 1.68;
+      const baseAngle = d * (Math.PI / 8) + (sideSign > 0 ? Math.PI / 16 : 0);
+
+      const disc = new THREE.Mesh(discGeo, chipperBladeMat);
+      disc.position.set(0, 0, zOff);
+      disc.rotation.z = baseAngle;
+      drum.add(disc);
+
+      for (let t = 0; t < 4; t++) {
+        const a = baseAngle + (t * Math.PI) / 2;
+        const tooth = new THREE.Mesh(toothGeo, chipperBladeMat);
+        tooth.position.set(Math.cos(a) * 0.24, Math.sin(a) * 0.24, zOff);
+        tooth.rotation.z = a + sideSign * 0.35;
+        drum.add(tooth);
+      }
+    }
+
+    // Hazard-yellow mounting end-caps on front & rear bearings
+    const capGeo = new THREE.CylinderGeometry(0.175, 0.175, 0.09, 8);
+    capGeo.rotateX(Math.PI / 2);
+    for (const endZ of [-1.01, 1.01]) {
+      const cap = new THREE.Mesh(capGeo, hazardYellowMat);
+      cap.position.set(0, 0, endZ);
+      drum.add(cap);
+    }
+
+    mergeStaticChildren(drum, { castShadow: false, receiveShadow: true });
+    return drum;
+  };
+
+  const chipperLeftDrum = buildChipperDrum(-1);
+  const chipperRightDrum = buildChipperDrum(1);
+  woodChipperGroup.add(chipperLeftDrum, chipperRightDrum);
+
+  // Rear Chipper Discharge Chute & Deflector Hood bolted onto rear hopper tailgate (z ~ 3.2, y ~ 2.05)
+  const chipperChuteGroup = new THREE.Group();
+  chipperChuteGroup.name = 'ChipperDischargeChute';
+
+  // Heavy dark-steel tailgate mounting flange
+  const chuteFlange = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.68, 0.14), chassisDarkMat);
+  chuteFlange.position.set(0, 2.05, 3.12);
+  chipperChuteGroup.add(chuteFlange);
+
+  // Safety-orange main discharge chute duct angled slightly upward/rearward
+  const chuteDuct = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.52, 0.58), safetyOrangeMat);
+  chuteDuct.position.set(0, 2.16, 3.36);
+  chuteDuct.rotation.x = -0.22;
+  chipperChuteGroup.add(chuteDuct);
+
+  // Dark steel inner discharge mouth opening
+  const chuteMouth = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.38, 0.12), chassisDarkMat);
+  chuteMouth.position.set(0, 2.22, 3.63);
+  chuteMouth.rotation.x = -0.22;
+  chipperChuteGroup.add(chuteMouth);
+
+  // Angled top deflector hood & hazard-yellow warning lip overhanging the mouth
+  const deflectorHood = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.1, 0.48), safetyOrangeMat);
+  deflectorHood.position.set(0, 2.52, 3.68);
+  deflectorHood.rotation.x = 0.34;
+  chipperChuteGroup.add(deflectorHood);
+
+  const hoodHazardStrip = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.07, 0.12), hazardYellowMat);
+  hoodHazardStrip.position.set(0, 2.45, 3.9);
+  hoodHazardStrip.rotation.x = 0.34;
+  chipperChuteGroup.add(hoodHazardStrip);
+
+  // Side reinforcement gussets & drum rail actuator caps
+  for (const side of [-1, 1] as const) {
+    const gusset = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.44, 0.46), chassisDarkMat);
+    gusset.position.set(side * 0.4, 2.12, 3.34);
+    gusset.rotation.x = -0.22;
+    chipperChuteGroup.add(gusset);
+
+    const railCap = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.16, 2.16), hazardYellowMat);
+    railCap.position.set(side * 0.94, 1.98, 1.3);
+    chipperChuteGroup.add(railCap);
+  }
+
+  mergeStaticChildren(chipperChuteGroup, { castShadow: false, receiveShadow: true });
+  woodChipperGroup.add(chipperChuteGroup);
+
   // Merge static sub-meshes of compactorPaddle into minimal draw calls
   mergeStaticChildren(compactorPaddle, { castShadow: false, receiveShadow: true });
 
@@ -666,6 +776,7 @@ export function createTruckModel(): TruckVisualRig {
     compactorPaddle,
     hopperFillMesh,
     beaconPivot,
+    woodChipperGroup,
     ...boostFlameMeshes,
   ]);
   for (let i = 0; i < headlightSpots.length; i++) {
@@ -914,5 +1025,8 @@ export function createTruckModel(): TruckVisualRig {
     boostFlameMeshes,
     headlightMats,
     headlightSpots,
+    woodChipperGroup,
+    chipperLeftDrum,
+    chipperRightDrum,
   };
 }

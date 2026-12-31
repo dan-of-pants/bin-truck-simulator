@@ -113,6 +113,8 @@ export interface UpgradeDefinition {
   description: string;
 }
 
+export const APP_VERSION = '0.2.0';
+
 const SAVE_STORAGE_KEY = 'bts_save_v1';
 const SETTINGS_STORAGE_KEY = 'bts_settings_v1';
 const SAVE_VERSION = 1;
@@ -192,6 +194,16 @@ export const UPGRADE_CATALOG: readonly UpgradeDefinition[] = [
     levelLabels: ['145 Max Truck HP', '200 Max Truck HP', '275 Max Truck HP (Heavy Armor)'],
     description:
       'Bolts heavy steel plating and a reinforced bullbar to your truck for stronger durability against crashes, explosions & police rams!',
+  },
+  {
+    id: 'woodChipperUnlocked',
+    name: 'Wood Chipper Attachment [X]',
+    icon: '⚙️',
+    maxLevel: 1,
+    costs: [520],
+    levelLabels: ['Toggleable Hopper Shredder Blades'],
+    description:
+      'Toggle ON/OFF [X] to deploy whirring blades from the hopper walls! Shreds trees into legal wood mulch (no dumping fines!) and anything else into persistent scraps out the rear chute!',
   },
   {
     id: 'amphibiousUnlocked',
@@ -282,6 +294,7 @@ export const DEFAULT_UPGRADES: UpgradeLevels = {
   vestTier: 0,
   staminaTier: 0,
   combatTier: 0,
+  woodChipperUnlocked: 0,
 };
 
 const VALID_NEIGHBORHOOD_IDS = new Set<NeighborhoodId>(
@@ -524,5 +537,139 @@ export function saveUserSettings(settings: UserSettings): void {
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(clean));
   } catch {
     // Ignore storage access errors
+  }
+}
+
+const SAVE_CODE_PREFIX = 'BTS1-';
+const SAVE_OBFUSCATION_KEY = [
+  0x5a, 0xc3, 0x71, 0x2f, 0x9e, 0x44, 0xd8, 0x1b,
+  0x63, 0xaf, 0x82, 0x0d, 0xe7, 0x39, 0xbc, 0x55,
+] as const;
+
+function fnv1a32(bytes: Uint8Array): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i++) {
+    hash ^= bytes[i];
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  let b64: string;
+  if (typeof btoa === 'function') {
+    b64 = btoa(binary);
+  } else {
+    const gBuf = (globalThis as unknown as { Buffer?: { from: (arr: Uint8Array) => { toString: (enc: string) => string } } }).Buffer;
+    b64 = gBuf ? gBuf.from(bytes).toString('base64') : '';
+  }
+  return b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function base64UrlToBytes(str: string): Uint8Array {
+  const padded = str
+    .replace(/-/g, '+')
+    .replace(/_/g, '/')
+    .padEnd(Math.ceil(str.length / 4) * 4, '=');
+  if (typeof atob === 'function') {
+    const binary = atob(padded);
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      out[i] = binary.charCodeAt(i);
+    }
+    return out;
+  }
+  const gBuf = (globalThis as unknown as { Buffer?: { from: (s: string, enc: string) => Uint8Array } }).Buffer;
+  return gBuf ? new Uint8Array(gBuf.from(padded, 'base64')) : new Uint8Array(0);
+}
+
+function xorObfuscate(input: Uint8Array, salt: number): Uint8Array {
+  const out = new Uint8Array(input.length);
+  for (let i = 0; i < input.length; i++) {
+    const keyByte = SAVE_OBFUSCATION_KEY[i % SAVE_OBFUSCATION_KEY.length];
+    const mask = (keyByte ^ ((salt + i * 31) & 0xff)) & 0xff;
+    out[i] = input[i] ^ mask;
+  }
+  return out;
+}
+
+/**
+ * Encodes a SaveProgressData object into a compact, non-human-readable, checksummed
+ * transfer code (e.g. `BTS1-...`) suitable for clipboard copy/paste or `.bts` save files.
+ */
+export function exportSaveCode(data: SaveProgressData): string {
+  const clean = sanitizeSaveData(data);
+  const json = JSON.stringify(clean);
+  const plainBytes = new TextEncoder().encode(json);
+  const checksum = fnv1a32(plainBytes);
+  const salt = (checksum ^ (plainBytes.length * 73)) & 0xff;
+  const masked = xorObfuscate(plainBytes, salt);
+
+  // Packet layout: [salt (1B)] [checksum big-endian (4B)] [obfuscated payload (NB)]
+  const packet = new Uint8Array(5 + masked.length);
+  packet[0] = salt;
+  packet[1] = (checksum >>> 24) & 0xff;
+  packet[2] = (checksum >>> 16) & 0xff;
+  packet[3] = (checksum >>> 8) & 0xff;
+  packet[4] = checksum & 0xff;
+  packet.set(masked, 5);
+
+  return `${SAVE_CODE_PREFIX}${bytesToBase64Url(packet)}`;
+}
+
+/**
+ * Decodes, integrity-checks, and sanitizes an exported `BTS1-...` save code,
+ * persisting it to localStorage if valid.
+ */
+export function importSaveCode(
+  rawCode: string,
+): { ok: true; data: SaveProgressData } | { ok: false; error: string } {
+  const trimmed = (rawCode ?? '').trim().replace(/\s+/g, '');
+  if (!trimmed.startsWith(SAVE_CODE_PREFIX)) {
+    return {
+      ok: false,
+      error: 'Invalid save code (must start with BTS1-).',
+    };
+  }
+
+  try {
+    const body = trimmed.slice(SAVE_CODE_PREFIX.length);
+    if (body.length < 12) {
+      return { ok: false, error: 'Save code is too short or truncated.' };
+    }
+    const packet = base64UrlToBytes(body);
+    if (packet.length < 7) {
+      return { ok: false, error: 'Save code payload is corrupted.' };
+    }
+    const salt = packet[0];
+    const expectedChecksum =
+      (((packet[1] << 24) | (packet[2] << 16) | (packet[3] << 8) | packet[4]) >>> 0);
+    const masked = packet.subarray(5);
+    const plainBytes = xorObfuscate(masked, salt);
+    const actualChecksum = fnv1a32(plainBytes);
+    if (actualChecksum !== expectedChecksum) {
+      return {
+        ok: false,
+        error: 'Save code checksum mismatch — make sure you copied the full code.',
+      };
+    }
+
+    const jsonStr = new TextDecoder().decode(plainBytes);
+    const parsed: unknown = JSON.parse(jsonStr);
+    if (!parsed || typeof parsed !== 'object') {
+      return { ok: false, error: 'Decoded save data is not valid.' };
+    }
+    const sanitized = sanitizeSaveData(parsed);
+    saveProgress(sanitized);
+    return { ok: true, data: sanitized };
+  } catch {
+    return {
+      ok: false,
+      error: 'Could not decode save code — make sure it is an unmodified BTS1 code.',
+    };
   }
 }

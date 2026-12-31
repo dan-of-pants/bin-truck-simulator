@@ -1,9 +1,18 @@
 import type { GraphicsQuality, NeighborhoodId, SaveProgressData } from '../types';
-import { NEIGHBORHOOD_CATALOG } from '../game/progression';
+import {
+  APP_VERSION,
+  NEIGHBORHOOD_CATALOG,
+  exportSaveCode,
+  importSaveCode,
+} from '../game/progression';
 
 export interface TitleMenuCallbacks {
   onStartGame: (neighborhoodId: NeighborhoodId) => void;
   onResetSave: () => SaveProgressData;
+  onExportSaveCode?: () => string;
+  onImportSaveCode?: (
+    code: string,
+  ) => { ok: true; data: SaveProgressData } | { ok: false; error: string };
   onToggleMute?: () => void;
   onToggleBloom?: () => void;
   onToggleArmRangeCircles?: () => boolean;
@@ -474,6 +483,152 @@ const MENU_CSS = `
   display: block;
 }
 
+/* Save Data Transfer Section */
+.bts-menu-transfer-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: 14px;
+  border: 2.5px solid #1b1f2a;
+  background: linear-gradient(180deg, rgba(240, 249, 255, 0.96) 0%, rgba(224, 242, 254, 0.92) 100%);
+}
+
+.bts-menu-transfer-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+
+.bts-menu-btn-transfer {
+  padding: 9px 10px;
+  border-radius: 12px;
+  border-width: 2.5px;
+  box-shadow: 3px 3px 0 #1b1f2a;
+  font-size: 12.5px;
+  gap: 5px;
+  background: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
+  color: #0f172a;
+}
+
+.bts-menu-btn-transfer:hover:not(:disabled) {
+  box-shadow: 4px 4px 0 #1b1f2a;
+}
+
+.bts-menu-btn-transfer:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: 1.5px 1.5px 0 #1b1f2a;
+}
+
+.bts-menu-btn-transfer-copy {
+  background: linear-gradient(180deg, #fef9c3 0%, #fde047 100%);
+  color: #422006;
+}
+
+.bts-menu-btn-transfer-import {
+  background: linear-gradient(180deg, #dcfce7 0%, #bbf7d0 100%);
+  color: #052e16;
+}
+
+.bts-menu-import-panel {
+  display: none;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px;
+  border-radius: 11px;
+  border: 2px solid #1b1f2a;
+  background: rgba(255, 255, 255, 0.92);
+}
+
+.bts-menu-import-panel.visible {
+  display: flex;
+}
+
+.bts-menu-code-input {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 2.5px solid #1b1f2a;
+  background: #ffffff;
+  color: #0f172a;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 700;
+  outline: none;
+  user-select: text;
+}
+
+.bts-menu-code-input:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.25);
+}
+
+.bts-menu-import-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+
+.bts-menu-btn-apply {
+  background: linear-gradient(180deg, #4ade80 0%, #16a34a 100%);
+  color: #ffffff;
+  text-shadow: 1px 1px 0 #1b1f2a;
+}
+
+.bts-menu-transfer-status {
+  display: none;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 2px solid #1b1f2a;
+  font-size: 12px;
+  font-weight: 900;
+  line-height: 1.3;
+  text-align: center;
+  box-shadow: 2.5px 2.5px 0 #1b1f2a;
+  word-break: break-word;
+}
+
+.bts-menu-transfer-status.visible {
+  display: block;
+}
+
+.bts-menu-transfer-status.status-success {
+  border-color: #166534;
+  background: #dcfce7;
+  color: #14532d;
+}
+
+.bts-menu-transfer-status.status-error {
+  border-color: #991b1b;
+  background: #fee2e2;
+  color: #7f1d1d;
+}
+
+.bts-menu-transfer-status.status-info {
+  border-color: #1e40af;
+  background: #dbeafe;
+  color: #1e3a8a;
+}
+
+/* Version Badge */
+.bts-menu-version-badge {
+  position: fixed;
+  right: 18px;
+  bottom: 16px;
+  z-index: 41;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 2.5px solid #1b1f2a;
+  background: rgba(255, 251, 235, 0.92);
+  color: #334155;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  box-shadow: 3px 3px 0 #1b1f2a;
+  backdrop-filter: blur(4px);
+  pointer-events: none;
+}
+
 /* Footer Hint */
 .bts-menu-footer-hint {
   margin-top: 2px;
@@ -523,6 +678,7 @@ export class TitleMenuOverlay {
   // Dynamic elements
   private readonly saveBadgeEl: HTMLDivElement;
   private readonly saveBadgeTextEl: HTMLSpanElement;
+  private readonly playBtn: HTMLButtonElement;
   private readonly mainViewEl: HTMLDivElement;
   private readonly neighborhoodViewEl: HTMLDivElement;
   private readonly settingsViewEl: HTMLDivElement;
@@ -535,8 +691,13 @@ export class TitleMenuOverlay {
   private readonly fpsCounterTogglePill: HTMLSpanElement;
   private readonly armRangeTogglePill: HTMLSpanElement;
   private readonly bloodAndGoreTogglePill: HTMLSpanElement;
+  private readonly importPanelEl: HTMLDivElement;
+  private readonly importInputEl: HTMLInputElement;
+  private readonly importFileInputEl: HTMLInputElement;
+  private readonly transferStatusEl: HTMLDivElement;
   private readonly resetSaveBtn: HTMLButtonElement;
   private readonly deletedFlashEl: HTMLDivElement;
+  private importPanelOpen = false;
 
   // Focus navigation state
   private focusIndex = 0;
@@ -594,11 +755,11 @@ export class TitleMenuOverlay {
     this.mainViewEl = document.createElement('div');
     this.mainViewEl.className = 'bts-menu-view active';
 
-    const playBtn = document.createElement('button');
-    playBtn.type = 'button';
-    playBtn.className = 'bts-menu-btn bts-menu-btn-play';
-    playBtn.textContent = '▶ Play';
-    playBtn.addEventListener('click', () => {
+    this.playBtn = document.createElement('button');
+    this.playBtn.type = 'button';
+    this.playBtn.className = 'bts-menu-btn bts-menu-btn-play';
+    this.playBtn.textContent = '▶ Play';
+    this.playBtn.addEventListener('click', () => {
       if (!this.hasSave) {
         this.callbacks.onStartGame('sunnyvale');
       } else {
@@ -614,7 +775,7 @@ export class TitleMenuOverlay {
       this.setView('settings');
     });
 
-    this.mainViewEl.append(playBtn, settingsBtn);
+    this.mainViewEl.append(this.playBtn, settingsBtn);
 
     // --- View 2: Choose Neighbourhood ---
     this.neighborhoodViewEl = document.createElement('div');
@@ -763,9 +924,122 @@ export class TitleMenuOverlay {
 
     const futureRow2 = document.createElement('div');
     futureRow2.className = 'bts-menu-settings-note';
-    futureRow2.innerHTML = '<span>🎛️ More settings coming soon!</span><span>v1</span>';
+    futureRow2.innerHTML = `<span>🎛️ More settings coming soon!</span><span>v${APP_VERSION}</span>`;
 
     settingsBox.append(futureRow2);
+
+    // Save Data Transfer Section (Clipboard + File Export/Import)
+    const transferBox = document.createElement('div');
+    transferBox.className = 'bts-menu-transfer-box';
+
+    const transferHeading = document.createElement('div');
+    transferHeading.className = 'bts-menu-section-title';
+    transferHeading.textContent = '💾 Save Data Transfer';
+
+    const transferGrid = document.createElement('div');
+    transferGrid.className = 'bts-menu-transfer-grid';
+
+    const copyCodeBtn = document.createElement('button');
+    copyCodeBtn.type = 'button';
+    copyCodeBtn.className = 'bts-menu-btn bts-menu-btn-transfer bts-menu-btn-transfer-copy';
+    copyCodeBtn.textContent = '📋 Copy Save Code';
+    copyCodeBtn.addEventListener('click', () => {
+      void this.handleCopySaveCode();
+    });
+
+    const importCodeBtn = document.createElement('button');
+    importCodeBtn.type = 'button';
+    importCodeBtn.className = 'bts-menu-btn bts-menu-btn-transfer bts-menu-btn-transfer-import';
+    importCodeBtn.textContent = '📥 Import Code';
+    importCodeBtn.addEventListener('click', () => {
+      this.importPanelOpen = !this.importPanelOpen;
+      this.importPanelEl.classList.toggle('visible', this.importPanelOpen);
+      if (this.importPanelOpen) {
+        this.importInputEl.focus();
+      }
+      this.syncFocus(false);
+    });
+
+    const exportFileBtn = document.createElement('button');
+    exportFileBtn.type = 'button';
+    exportFileBtn.className = 'bts-menu-btn bts-menu-btn-transfer';
+    exportFileBtn.textContent = '💾 Export File';
+    exportFileBtn.addEventListener('click', () => {
+      this.handleExportSaveFile();
+    });
+
+    const importFileBtn = document.createElement('button');
+    importFileBtn.type = 'button';
+    importFileBtn.className = 'bts-menu-btn bts-menu-btn-transfer';
+    importFileBtn.textContent = '📂 Import File';
+    importFileBtn.addEventListener('click', () => {
+      this.importFileInputEl.value = '';
+      this.importFileInputEl.click();
+    });
+
+    transferGrid.append(copyCodeBtn, importCodeBtn, exportFileBtn, importFileBtn);
+
+    // Inline code-paste panel
+    this.importPanelEl = document.createElement('div');
+    this.importPanelEl.className = 'bts-menu-import-panel';
+
+    this.importInputEl = document.createElement('input');
+    this.importInputEl.type = 'text';
+    this.importInputEl.className = 'bts-menu-code-input';
+    this.importInputEl.placeholder = 'Paste BTS1-... save code here';
+    this.importInputEl.autocomplete = 'off';
+    this.importInputEl.spellcheck = false;
+    this.importInputEl.addEventListener('keydown', (e: KeyboardEvent) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        this.applyImportedCode(this.importInputEl.value);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        this.importInputEl.blur();
+      }
+    });
+
+    const importActionsRow = document.createElement('div');
+    importActionsRow.className = 'bts-menu-import-actions';
+
+    const pasteBtn = document.createElement('button');
+    pasteBtn.type = 'button';
+    pasteBtn.className = 'bts-menu-btn bts-menu-btn-transfer';
+    pasteBtn.textContent = '📋 Paste';
+    pasteBtn.addEventListener('click', () => {
+      void this.handlePasteFromClipboard();
+    });
+
+    const applyBtn = document.createElement('button');
+    applyBtn.type = 'button';
+    applyBtn.className = 'bts-menu-btn bts-menu-btn-transfer bts-menu-btn-apply';
+    applyBtn.textContent = '✓ Apply';
+    applyBtn.addEventListener('click', () => {
+      this.applyImportedCode(this.importInputEl.value);
+    });
+
+    importActionsRow.append(pasteBtn, applyBtn);
+    this.importPanelEl.append(this.importInputEl, importActionsRow);
+
+    this.importFileInputEl = document.createElement('input');
+    this.importFileInputEl.type = 'file';
+    this.importFileInputEl.accept = '.bts,.txt';
+    this.importFileInputEl.style.display = 'none';
+    this.importFileInputEl.addEventListener('change', () => {
+      void this.handleImportFileChange();
+    });
+
+    this.transferStatusEl = document.createElement('div');
+    this.transferStatusEl.className = 'bts-menu-transfer-status';
+
+    transferBox.append(
+      transferHeading,
+      transferGrid,
+      this.importPanelEl,
+      this.transferStatusEl,
+      this.importFileInputEl,
+    );
 
     this.resetSaveBtn = document.createElement('button');
     this.resetSaveBtn.type = 'button';
@@ -787,6 +1061,7 @@ export class TitleMenuOverlay {
     this.settingsViewEl.append(
       settingsHeading,
       settingsBox,
+      transferBox,
       this.resetSaveBtn,
       this.deletedFlashEl,
       settingsBackBtn,
@@ -806,12 +1081,22 @@ export class TitleMenuOverlay {
       this.settingsViewEl,
       footerHint,
     );
-    this.container.appendChild(panel);
+    const versionBadge = document.createElement('div');
+    versionBadge.className = 'bts-menu-version-badge';
+    versionBadge.textContent = `v${APP_VERSION}`;
+
+    this.container.append(panel, versionBadge);
     this.rootElement.appendChild(this.container);
 
     // Keyboard navigation support while visible
     this.onKeyDown = (e: KeyboardEvent) => {
       if (!this.visible) {
+        return;
+      }
+      if (
+        document.activeElement instanceof HTMLInputElement ||
+        document.activeElement instanceof HTMLTextAreaElement
+      ) {
         return;
       }
       if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
@@ -876,6 +1161,9 @@ export class TitleMenuOverlay {
     this.visible = true;
     this.resetConfirmPending = false;
     this.showDeletedConfirmation = false;
+    this.importPanelOpen = false;
+    this.importPanelEl.classList.remove('visible');
+    this.clearTransferStatus();
     this.currentView = 'main';
     this.container.classList.remove('hidden');
     this.refreshStateUI();
@@ -945,6 +1233,9 @@ export class TitleMenuOverlay {
     this.resetConfirmPending = false;
     if (view !== 'settings') {
       this.showDeletedConfirmation = false;
+      this.importPanelOpen = false;
+      this.importPanelEl.classList.remove('visible');
+      this.clearTransferStatus();
     }
     this.refreshStateUI();
     this.applyViewClasses();
@@ -992,12 +1283,19 @@ export class TitleMenuOverlay {
     this.settingsViewEl.classList.toggle('active', this.currentView === 'settings');
   }
 
+  private refreshSaveDisplay(): void {
+    this.refreshStateUI();
+  }
+
   private refreshStateUI(): void {
     // 1. Saved Money Badge (strictly visible ONLY when hasSave === true)
     this.saveBadgeEl.classList.toggle('visible', this.hasSave);
     if (this.hasSave) {
       this.saveBadgeTextEl.textContent = `💰 Banked: ${formatMoney(this.saveData.bankCash)} • Shift #${this.saveData.shiftNumber}`;
     }
+
+    // 1b. Main Play button reflects whether a save exists
+    this.playBtn.textContent = this.hasSave ? '▶ Continue' : '▶ Play';
 
     // 2. Neighbourhood Cards
     this.renderNeighborhoodCards();
@@ -1105,6 +1403,159 @@ export class TitleMenuOverlay {
     this.syncFocus(false);
   }
 
+  private setTransferStatus(kind: 'success' | 'error' | 'info', message: string): void {
+    this.transferStatusEl.textContent = message;
+    this.transferStatusEl.className = `bts-menu-transfer-status visible status-${kind}`;
+  }
+
+  private clearTransferStatus(): void {
+    this.transferStatusEl.textContent = '';
+    this.transferStatusEl.className = 'bts-menu-transfer-status';
+  }
+
+  private getCurrentExportCode(): string {
+    return this.callbacks.onExportSaveCode
+      ? this.callbacks.onExportSaveCode()
+      : exportSaveCode(this.saveData);
+  }
+
+  private async copyTextToClipboard(text: string): Promise<boolean> {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Fall through to legacy textarea execCommand fallback
+      }
+    }
+
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.left = '-9999px';
+      textarea.style.top = '0';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.focus();
+      textarea.select();
+      const copied =
+        typeof document.execCommand === 'function' && document.execCommand('copy');
+      textarea.remove();
+      return Boolean(copied);
+    } catch {
+      return false;
+    }
+  }
+
+  private async handleCopySaveCode(): Promise<void> {
+    const code = this.getCurrentExportCode();
+    const copied = await this.copyTextToClipboard(code);
+    if (copied) {
+      this.setTransferStatus('success', '✓ Save code copied to clipboard!');
+      return;
+    }
+    // Clipboard not permitted -> reveal code in input so user can always select & copy manually
+    this.importPanelOpen = true;
+    this.importPanelEl.classList.add('visible');
+    this.importInputEl.value = code;
+    this.importInputEl.focus();
+    this.importInputEl.select();
+    this.setTransferStatus(
+      'info',
+      'Clipboard blocked — your save code is selected above. Press Ctrl+C to copy!',
+    );
+    this.syncFocus(false);
+  }
+
+  private async handlePasteFromClipboard(): Promise<void> {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+      try {
+        const text = await navigator.clipboard.readText();
+        if (text && text.trim().length > 0) {
+          this.importInputEl.value = text.trim();
+          this.importInputEl.focus();
+          this.setTransferStatus('info', 'Pasted from clipboard — click ✓ Apply to load!');
+          return;
+        }
+        this.importInputEl.focus();
+        this.setTransferStatus('info', 'Clipboard is empty — paste your BTS1-... code with Ctrl+V.');
+        return;
+      } catch {
+        // Browser blocked automatic clipboard read
+      }
+    }
+    this.importInputEl.focus();
+    this.setTransferStatus(
+      'info',
+      'Browser blocked auto-paste — click the box and press Ctrl+V (or Cmd+V)!',
+    );
+  }
+
+  private handleExportSaveFile(): void {
+    const code = this.getCurrentExportCode();
+    const blob = new Blob([code], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'bin-truck-simulator-save.bts';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    this.setTransferStatus('success', '✓ Downloaded bin-truck-simulator-save.bts!');
+  }
+
+  private async handleImportFileChange(): Promise<void> {
+    const file = this.importFileInputEl.files?.[0];
+    if (!file) {
+      return;
+    }
+    try {
+      let text: string;
+      if (typeof file.text === 'function') {
+        text = await file.text();
+      } else {
+        text = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+          reader.onerror = () => reject(new Error('Could not read save file.'));
+          reader.readAsText(file);
+        });
+      }
+      this.applyImportedCode(text);
+    } catch {
+      this.setTransferStatus('error', '✗ Could not read the selected save file.');
+    } finally {
+      this.importFileInputEl.value = '';
+    }
+  }
+
+  private applyImportedCode(rawCode: string): void {
+    const result = this.callbacks.onImportSaveCode
+      ? this.callbacks.onImportSaveCode(rawCode)
+      : importSaveCode(rawCode);
+
+    if (result.ok) {
+      this.saveData = result.data;
+      this.hasSave = true;
+      this.resetConfirmPending = false;
+      this.showDeletedConfirmation = false;
+      this.importInputEl.value = '';
+      this.refreshSaveDisplay();
+      const townCount = Math.max(1, result.data.unlockedNeighborhoods?.length ?? 1);
+      const townWord = townCount === 1 ? 'town' : 'towns';
+      this.setTransferStatus(
+        'success',
+        `✓ Save loaded! (${formatMoney(result.data.bankCash)} • Shift #${result.data.shiftNumber} • ${townCount} ${townWord})`,
+      );
+      this.syncFocus(false);
+    } else {
+      this.setTransferStatus('error', `✗ ${result.error}`);
+    }
+  }
+
   private getActiveButtons(): HTMLButtonElement[] {
     let viewEl: HTMLDivElement;
     if (this.currentView === 'neighborhood') {
@@ -1115,9 +1566,15 @@ export class TitleMenuOverlay {
       viewEl = this.mainViewEl;
     }
 
-    return Array.from(viewEl.querySelectorAll<HTMLButtonElement>('button')).filter(
-      (btn) => !btn.disabled && btn.style.display !== 'none',
-    );
+    return Array.from(viewEl.querySelectorAll<HTMLButtonElement>('button')).filter((btn) => {
+      if (btn.disabled || btn.style.display === 'none') {
+        return false;
+      }
+      if (!this.importPanelOpen && this.importPanelEl.contains(btn)) {
+        return false;
+      }
+      return true;
+    });
   }
 
   private syncFocus(resetToFirst: boolean): void {

@@ -32,7 +32,7 @@ export interface SpawnAngryLocalOptions {
   houseIndex?: number;
 }
 
-type LocalAIState = 'idle' | 'annoyed' | 'grabbed' | 'tumbled' | 'hoppered';
+type LocalAIState = 'idle' | 'annoyed' | 'grabbed' | 'tumbled' | 'hoppered' | 'dead';
 type LocalRole = 'home' | 'sidewalk' | 'park' | 'shop';
 type YardRoutine = 'stand' | 'water_garden' | 'check_mail' | 'grill_bbq' | 'stroll';
 type DisturbanceReason = 'bin_tipped' | 'lawn_driven' | 'prop_stolen' | 'horn';
@@ -115,7 +115,9 @@ interface LocalAgent {
   hp: number;
   maxHp: number;
   knockedOut: boolean;
+  isDead: boolean;
   koTimer: number;
+  mulchAnnoyCooldown: number;
   isReportingDump: boolean;
   reportTimer: number;
   reportDuration: number;
@@ -537,6 +539,13 @@ const QUOTES_ANNOYED_GENERIC = [
   'I PAY MY RATES!',
   "I'M WRITING TO THE MAYOR!",
   'YOU MENACE!',
+];
+
+const QUOTES_MULCH_SPRAY = [
+  'HEY! WOODCHIPS IN MY COFFEE!',
+  'STOP SPRAYING MULCH ON ME!',
+  "OI! MY HAIR'S FULL OF SAWDUST!",
+  'WATCH THE CHIPPER CHUTE, MATE!',
 ];
 
 const QUOTES_PANIC = [
@@ -1203,7 +1212,9 @@ export class LocalsManager {
       hp: maxHp,
       maxHp,
       knockedOut: false,
+      isDead: false,
       koTimer: 0,
+      mulchAnnoyCooldown: 0,
       isReportingDump: false,
       reportTimer: 0,
       reportDuration: 6.5,
@@ -1215,7 +1226,14 @@ export class LocalsManager {
 
     // Ragdoll tumble if bumped hard by the truck or traffic vehicle!
     body.addEventListener('collide', (ev: CollideEventLike) => {
-      if (agent.state === 'grabbed' || agent.state === 'hoppered') return;
+      if (
+        this.isPermanentlyDead(agent) ||
+        agent.state === 'dead' ||
+        agent.state === 'grabbed' ||
+        agent.state === 'hoppered'
+      ) {
+        return;
+      }
       const hitByTruck = (ev.body.collisionFilterGroup & COLLISION_GROUPS.TRUCK) !== 0;
       const hitByVehicle = (ev.body.collisionFilterGroup & COLLISION_GROUPS.VEHICLE) !== 0;
       if (!hitByTruck && !hitByVehicle) return;
@@ -1274,21 +1292,25 @@ export class LocalsManager {
       if (agent.isReportingDump) {
         this.cancelWitnessReport(agent, 'grabbed');
       }
-      agent.angerLevel = 100;
-      agent.panicSpeakTimer = 2.1;
       body.material = this.propMaterial;
       body.linearDamping = 0.28;
       body.wakeUp();
       body.angularFactor.set(1, 1, 1);
-      if (!agent.knockedOut) {
-        this.speak(
-          agent,
-          isPolice ? 'UNHAND AN OFFICER OF THE LAW!' : pickRandom(QUOTES_PANIC),
-          'panic',
-          true,
-          2.6,
-          true
-        );
+      if (this.isPermanentlyDead(agent)) {
+        this.markPermanentlyDead(agent);
+      } else {
+        agent.angerLevel = 100;
+        agent.panicSpeakTimer = 2.1;
+        if (!agent.knockedOut) {
+          this.speak(
+            agent,
+            isPolice ? 'UNHAND AN OFFICER OF THE LAW!' : pickRandom(QUOTES_PANIC),
+            'panic',
+            true,
+            2.6,
+            true
+          );
+        }
       }
       this.callbacks.onLocalGrabbed?.(entity);
     };
@@ -1299,8 +1321,6 @@ export class LocalsManager {
       if (agent.state === 'hoppered' && !ejectedFromHopper && entity.isInHopper) return;
       entity.mesh.userData.ejectedFromHopper = false;
       entity.isInHopper = false;
-      agent.state = 'tumbled';
-      agent.tumbleTimer = 0;
       body.type = CANNON.Body.DYNAMIC;
       body.material = this.propMaterial;
       body.linearDamping = 0.35;
@@ -1308,6 +1328,14 @@ export class LocalsManager {
       body.collisionFilterMask = LOCAL_COLLISION_MASK;
       body.wakeUp();
       body.angularFactor.set(1, 1, 1);
+      if (this.isPermanentlyDead(agent)) {
+        this.markPermanentlyDead(agent);
+        agent.state = 'dead';
+        agent.tumbleTimer = 0;
+        return;
+      }
+      agent.state = 'tumbled';
+      agent.tumbleTimer = 0;
       if (wasYeeted && !agent.knockedOut) {
         this.speak(agent, pickRandom(QUOTES_YEET), 'panic', true, 2.8, true);
       }
@@ -1321,7 +1349,9 @@ export class LocalsManager {
       if (agent.isReportingDump) {
         this.cancelWitnessReport(agent, 'grabbed');
       }
-      if (!agent.knockedOut) {
+      if (this.isPermanentlyDead(agent)) {
+        this.markPermanentlyDead(agent);
+      } else if (!agent.knockedOut) {
         this.speak(
           agent,
           isPolice ? 'CALLING FOR BACKUP FROM THE HOPPER!' : pickRandom(QUOTES_HOPPERED),
@@ -1456,6 +1486,32 @@ export class LocalsManager {
     return agent.entity;
   }
 
+  private isPermanentlyDead(agent: LocalAgent): boolean {
+    const ud = agent.entity.mesh.userData;
+    return Boolean(
+      agent.isDead || ud.isDead || ud.ejectedDead || ud.hopperHealth === 'incapacitated'
+    );
+  }
+
+  private markPermanentlyDead(agent: LocalAgent): void {
+    agent.isDead = true;
+    agent.hp = 0;
+    agent.knockedOut = true;
+    agent.koTimer = 0;
+    agent.angerLevel = 0;
+    agent.angerTimer = 0;
+    agent.throwWindup = 0;
+    agent.throwFollowThrough = 0;
+    agent.meleeSwingTimer = 0;
+    agent.activeBubble = null;
+    agent.rig.koHaloGroup.visible = false;
+    agent.rig.phoneMesh.visible = false;
+    agent.rig.wateringCan.visible = false;
+    if (agent.isReportingDump) {
+      this.cancelWitnessReport(agent, 'hit');
+    }
+  }
+
   private speak(
     agent: LocalAgent,
     text: string,
@@ -1464,6 +1520,7 @@ export class LocalsManager {
     duration = 3.2,
     force = false
   ): void {
+    if (this.isPermanentlyDead(agent)) return;
     if (!force && agent.speechCooldown > 0) return;
 
     agent.speechCooldown = isPanic ? 1.8 : 3.6;
@@ -1509,8 +1566,10 @@ export class LocalsManager {
     for (let i = 0; i < this.agents.length; i++) {
       const agent = this.agents[i];
       if (
+        this.isPermanentlyDead(agent) ||
         agent.knockedOut ||
         agent.isReportingDump ||
+        agent.state === 'dead' ||
         agent.state === 'grabbed' ||
         agent.state === 'hoppered' ||
         agent.state === 'tumbled' ||
@@ -1547,6 +1606,79 @@ export class LocalsManager {
           : 'annoyed';
       this.speak(agent, pickRandom(quotes), mood, false, 3.3, wasIdle);
     }
+  }
+
+  public notifyMulchSpray(
+    origin: THREE.Vector3,
+    sprayDir: THREE.Vector3,
+    range = 10.5
+  ): number {
+    const dirLenXZ = Math.hypot(sprayDir.x, sprayDir.z);
+    const sx = dirLenXZ > 0.001 ? sprayDir.x / dirLenXZ : 0;
+    const sz = dirLenXZ > 0.001 ? sprayDir.z / dirLenXZ : 1;
+    const rangeSq = range * range;
+    let annoyedCount = 0;
+
+    for (let i = 0; i < this.agents.length; i++) {
+      const agent = this.agents[i];
+      if (
+        this.isPermanentlyDead(agent) ||
+        agent.knockedOut ||
+        agent.isReportingDump ||
+        agent.state === 'dead' ||
+        agent.state === 'grabbed' ||
+        agent.state === 'hoppered' ||
+        agent.state === 'tumbled' ||
+        agent.entity.isGrabbed ||
+        agent.entity.isInHopper ||
+        agent.rig.root.userData.blackHoleAbsorbed ||
+        agent.mulchAnnoyCooldown > 0
+      ) {
+        continue;
+      }
+
+      const { body } = agent.entity;
+      const dx = body.position.x - origin.x;
+      const dy = body.position.y - origin.y;
+      const dz = body.position.z - origin.z;
+      const distSq = dx * dx + dy * dy + dz * dz;
+      if (distSq > rangeSq) continue;
+
+      const dist = Math.sqrt(distSq);
+      const distXZ = Math.hypot(dx, dz);
+      const dot = distXZ > 0.001 ? (dx / distXZ) * sx + (dz / distXZ) * sz : 1;
+      if (dot <= 0.35 && dist > 3.2) continue;
+
+      agent.mulchAnnoyCooldown = 3.5;
+
+      // Turn toward the chipper chute and wave annoyed — explicitly NO council report!
+      const faceYaw = Math.atan2(origin.x - body.position.x, origin.z - body.position.z);
+      agent.yaw = faceYaw;
+      body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), agent.yaw);
+
+      const wasIdle = agent.state === 'idle';
+      agent.state = 'annoyed';
+      agent.angerTimer = Math.max(agent.angerTimer, 9.0);
+      agent.angerLevel = Math.min(100, Math.max(agent.angerLevel + 25, 35));
+      if (wasIdle) {
+        agent.annoyedElapsed = 0;
+      }
+      agent.rig.wateringCan.visible = false;
+      agent.rig.rightArmPivot.rotation.x = -2.55;
+      agent.rig.rightArmPivot.rotation.z = 0.25;
+
+      this.speak(
+        agent,
+        pickRandom(QUOTES_MULCH_SPRAY),
+        agent.persona.isPolice ? 'police' : 'annoyed',
+        false,
+        3.2,
+        true
+      );
+      annoyedCount++;
+    }
+
+    return annoyedCount;
   }
 
   public getActiveBubbles(): SpeechBubbleSource[] {
@@ -1589,6 +1721,8 @@ export class LocalsManager {
     for (let i = 0; i < this.agents.length; i++) {
       const agent = this.agents[i];
       if (
+        this.isPermanentlyDead(agent) ||
+        agent.state === 'dead' ||
         agent.rig.root.userData.blackHoleAbsorbed ||
         agent.state === 'hoppered' ||
         agent.state === 'grabbed' ||
@@ -1680,9 +1814,11 @@ export class LocalsManager {
     for (let i = 0; i < this.agents.length; i++) {
       const agent = this.agents[i];
       if (
+        this.isPermanentlyDead(agent) ||
         agent.knockedOut ||
         agent.persona.isPolice ||
         agent.isReportingDump ||
+        agent.state === 'dead' ||
         agent.state === 'hoppered' ||
         agent.state === 'grabbed' ||
         agent.state === 'tumbled' ||
@@ -1900,7 +2036,12 @@ export class LocalsManager {
           rig.root.userData.ejectedFromHopper = false;
           agent.entity.isInHopper = false;
           agent.entity.isGrabbed = false;
-          agent.state = 'tumbled';
+          if (this.isPermanentlyDead(agent)) {
+            this.markPermanentlyDead(agent);
+            agent.state = 'dead';
+          } else {
+            agent.state = 'tumbled';
+          }
           agent.tumbleTimer = 0;
           body.type = CANNON.Body.DYNAMIC;
           body.material = this.propMaterial;
@@ -1913,6 +2054,19 @@ export class LocalsManager {
           // Escaped & despawned from hopper — keep parked harmlessly
           agent.activeBubble = null;
           continue;
+        }
+      }
+
+      // Permanent death guard: never allow dead locals to revive into idle/annoyed/tumbled
+      if (this.isPermanentlyDead(agent)) {
+        if (!agent.isDead) {
+          this.markPermanentlyDead(agent);
+        }
+        if (agent.state !== 'hoppered' && agent.state !== 'grabbed' && agent.state !== 'dead') {
+          agent.state = 'dead';
+          body.material = this.propMaterial;
+          body.linearDamping = 0.35;
+          body.angularFactor.set(1, 1, 1);
         }
       }
 
@@ -1940,6 +2094,9 @@ export class LocalsManager {
           agent.prevPosZ = body.position.z;
           if (agent.speechCooldown > 0) {
             agent.speechCooldown = Math.max(0, agent.speechCooldown - clampedDt);
+          }
+          if (agent.mulchAnnoyCooldown > 0) {
+            agent.mulchAnnoyCooldown = Math.max(0, agent.mulchAnnoyCooldown - clampedDt);
           }
           if (agent.activeBubble) {
             agent.activeBubble.ttl -= clampedDt;
@@ -1973,6 +2130,9 @@ export class LocalsManager {
       agent.animTime += clampedDt;
       if (agent.speechCooldown > 0) {
         agent.speechCooldown = Math.max(0, agent.speechCooldown - clampedDt);
+      }
+      if (agent.mulchAnnoyCooldown > 0) {
+        agent.mulchAnnoyCooldown = Math.max(0, agent.mulchAnnoyCooldown - clampedDt);
       }
       if (agent.throwCooldown > 0) {
         agent.throwCooldown = Math.max(0, agent.throwCooldown - clampedDt);
@@ -2032,7 +2192,9 @@ export class LocalsManager {
       }
 
       // State machine
-      if (agent.isReportingDump && (agent.state === 'idle' || agent.state === 'annoyed')) {
+      if (agent.state === 'dead') {
+        this.updateDead(agent, clampedDt);
+      } else if (agent.isReportingDump && (agent.state === 'idle' || agent.state === 'annoyed')) {
         this.updateReportingDump(agent, clampedDt, movedSpeed);
       } else if (agent.state === 'idle') {
         agent.angerLevel = Math.max(0, agent.angerLevel - 6 * clampedDt);
@@ -2974,6 +3136,18 @@ export class LocalsManager {
 
   private updateGrabbed(agent: LocalAgent, dt: number): void {
     const { rig } = agent;
+    if (this.isPermanentlyDead(agent)) {
+      rig.koHaloGroup.visible = false;
+      rig.phoneMesh.visible = false;
+      rig.wateringCan.visible = false;
+      agent.activeBubble = null;
+      rig.leftArmPivot.rotation.set(0.2, 0, -0.7);
+      rig.rightArmPivot.rotation.set(0.2, 0, 0.7);
+      rig.leftLegPivot.rotation.x = 0.1;
+      rig.rightLegPivot.rotation.x = -0.1;
+      rig.headGroup.rotation.y = 0.25;
+      return;
+    }
     if (agent.knockedOut) {
       rig.koHaloGroup.visible = true;
       rig.koHaloGroup.rotation.y += dt * 5.2;
@@ -3002,7 +3176,41 @@ export class LocalsManager {
     }
   }
 
+  private updateDead(agent: LocalAgent, dt: number): void {
+    const { body } = agent.entity;
+    const { rig } = agent;
+
+    rig.koHaloGroup.visible = false;
+    rig.phoneMesh.visible = false;
+    rig.wateringCan.visible = false;
+    agent.activeBubble = null;
+
+    const water = this.layout.getWaterDepthAt?.(body.position.x, body.position.z);
+    if (water && water.inWater && water.depth > 0.85) {
+      body.position.y += (water.surfaceY - 0.22 - body.position.y) * Math.min(1, dt * 6);
+      body.velocity.y = THREE.MathUtils.clamp(body.velocity.y * Math.exp(-6 * dt), -0.8, 0.8);
+      body.velocity.x *= Math.exp(-2.5 * dt);
+      body.velocity.z *= Math.exp(-2.5 * dt);
+    }
+
+    const limpDamp = Math.min(1, dt * 8);
+    rig.leftArmPivot.rotation.x = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.x, 0.15, limpDamp);
+    rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.x, 0.15, limpDamp);
+    rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.z, -0.78, limpDamp);
+    rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.z, 0.82, limpDamp);
+    rig.leftLegPivot.rotation.x = THREE.MathUtils.lerp(rig.leftLegPivot.rotation.x, 0.08, limpDamp);
+    rig.rightLegPivot.rotation.x = THREE.MathUtils.lerp(rig.rightLegPivot.rotation.x, -0.08, limpDamp);
+    rig.headGroup.rotation.y = THREE.MathUtils.lerp(rig.headGroup.rotation.y, 0.28, limpDamp);
+  }
+
   private updateTumbled(agent: LocalAgent, dt: number): void {
+    if (this.isPermanentlyDead(agent)) {
+      this.markPermanentlyDead(agent);
+      agent.state = 'dead';
+      this.updateDead(agent, dt);
+      return;
+    }
+
     const { body } = agent.entity;
     const { rig } = agent;
     agent.tumbleTimer += dt;
@@ -3093,6 +3301,18 @@ export class LocalsManager {
 
   private updateHoppered(agent: LocalAgent): void {
     const { rig } = agent;
+    if (this.isPermanentlyDead(agent)) {
+      rig.koHaloGroup.visible = false;
+      rig.phoneMesh.visible = false;
+      rig.wateringCan.visible = false;
+      agent.activeBubble = null;
+      rig.leftArmPivot.rotation.set(0.2, 0, -0.7);
+      rig.rightArmPivot.rotation.set(0.2, 0, 0.7);
+      rig.leftLegPivot.rotation.x = 0.1;
+      rig.rightLegPivot.rotation.x = -0.1;
+      rig.headGroup.rotation.y = 0.25;
+      return;
+    }
     // Waving fists inside the hopper!
     const t = agent.animTime * 14;
     rig.leftArmPivot.rotation.x = -2.6 + Math.sin(t) * 0.5;

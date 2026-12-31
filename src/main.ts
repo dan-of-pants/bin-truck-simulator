@@ -28,8 +28,10 @@ import {
   UPGRADE_CATALOG,
   computeShiftPayout,
   deleteSavedProgress,
+  exportSaveCode,
   getPlayerMaxHp,
   hasExistingSave,
+  importSaveCode,
   loadProgress,
   loadUserSettings,
   saveProgress,
@@ -46,6 +48,7 @@ import { CyclistsManager } from './world/cyclists';
 import { AlpineResortManager } from './world/alpine';
 import { TipWorkersManager } from './world/tipWorkers';
 import { WaypointBeacon } from './world/waypoint';
+import { WoodChipperSystem } from './world/chipper';
 import { JailbreakController, RadioSkyDropController } from './world/jail';
 import { BlackHoleManager } from './world/blackhole';
 import { GoreEffectsManager } from './world/gore';
@@ -272,6 +275,10 @@ function bootstrap(): void {
   let truckDamageToastCooldown = 0;
   let carDamageToastCooldown = 0;
   let recentPlayerActionTimer = 0;
+  let woodChipperActive = false;
+  let chipperLoadTimer = 0;
+  let chipperWitnessCooldown = 0;
+  let chipperMulchToastCooldown = 0;
   let isPaused = false;
   let announcedNightClosed = false;
   let shiftEndedByCurfewOrWreck = false;
@@ -287,6 +294,7 @@ function bootstrap(): void {
   const layout = createSuburb(scene, world, groundMaterial, saveData.selectedNeighborhood);
   const waypointBeacon = new WaypointBeacon(scene);
   const truckRig = createTruckModel();
+  const woodChipper = new WoodChipperSystem(scene, truckRig, layout);
   const initialTruckPos = startedInJail
     ? layout.policeStation.truckOutsidePos.clone()
     : new THREE.Vector3(layout.truckSpawnPos.x, 0.05, layout.truckSpawnPos.z);
@@ -1458,6 +1466,85 @@ function bootstrap(): void {
       );
       audio.playGoreSquish(Math.min(2.0, 0.75 + peopleCount * 0.45));
     },
+    onDeadDumpedGore: (pos) => {
+      if (!goreFx.isEnabled()) return;
+      goreFx.spawnRoadBloodSplat(pos, 1.15);
+      goreFx.spawnBloodBurst(pos, 16, 4.5);
+      audio.playGoreSquish(0.95);
+    },
+    onItemShredded: ({ kind, count, entity, accentHex }) => {
+      const bp = truckController.getBody().position;
+      const bq = truckController.getBody().quaternion;
+      const wPos = new THREE.Vector3(bp.x, bp.y, bp.z);
+      const wQuat = new THREE.Quaternion(bq.x, bq.y, bq.z, bq.w);
+      const rearDir = new THREE.Vector3(0, 0, 1).applyQuaternion(wQuat).normalize();
+      const sideDir = new THREE.Vector3(1, 0, 0).applyQuaternion(wQuat).normalize();
+      const upDir = new THREE.Vector3(0, 1, 0).applyQuaternion(wQuat).normalize();
+      const chutePos = wPos
+        .clone()
+        .addScaledVector(rearDir, 3.45)
+        .addScaledVector(upDir, 2.05);
+
+      woodChipper.emitSpray(chutePos, rearDir, sideDir, kind, count, accentHex);
+      chipperLoadTimer = 0.75;
+      audio.playWoodChipperShred(kind);
+      truckController.triggerCameraShake(kind === 'metal' ? 0.34 : 0.18, 0.16);
+
+      if (kind === 'wood') {
+        // Legal wood mulch — NO council illegal dumping reports! Still annoys locals if sprayed!
+        const annoyed = localsManager.notifyMulchSpray(chutePos, rearDir, 10.5);
+        if (annoyed > 0) {
+          adjustMenace(2 * annoyed);
+          if (chipperMulchToastCooldown <= 0) {
+            chipperMulchToastCooldown = 3.5;
+            hud.showToast('🪵 Sprayed woodchip mulch onto a local! (Legal mulch — no council fine!)', 'info');
+          }
+        }
+        if (entity) {
+          spawnWorldPopup('🪵 WOOD MULCH!', chutePos, 'green');
+        }
+      } else if (kind === 'gore') {
+        adjustMenace(18);
+        bumpChaosCombo();
+        goreFx.spawnBloodBurst(chutePos, 26, 7.2);
+        goreFx.spawnRoadBloodSplat(
+          new THREE.Vector3(chutePos.x + rearDir.x * 3.8, layout.getTerrainHeightAt?.(chutePos.x + rearDir.x * 3.8, chutePos.z + rearDir.z * 3.8) ?? 0, chutePos.z + rearDir.z * 3.8),
+          1.4
+        );
+        audio.playGoreSquish(1.45);
+        spawnWorldPopup('🩸 SHREDDED!!', chutePos, 'red');
+        hud.showToast(
+          `⚙️🩸 ${entity ? entity.label.toUpperCase() : 'SOMEONE'} WENT THROUGH THE WOOD CHIPPER!`,
+          'menace'
+        );
+      } else if (kind === 'clean') {
+        adjustMenace(15);
+        bumpChaosCombo();
+        spawnWorldPopup('🎉 CONFETTI SHRED!', chutePos, 'cyan');
+        hud.showToast(
+          `⚙️🎉 ${entity ? entity.label.toUpperCase() : 'SOMEONE'} GOT SHREDDED INTO CARTOON CONFETTI!`,
+          'menace'
+        );
+      } else if (kind === 'metal') {
+        adjustMenace(10);
+        bumpChaosCombo();
+        spawnWorldPopup('⚡ SCRAP SHREDDED!', chutePos, 'gold');
+        hud.showToast(
+          `⚙️⚡ ${entity ? entity.label.toUpperCase() : 'METAL'} SHREDDED INTO SPARKING SCRAP!`,
+          'menace'
+        );
+      } else {
+        // Non-wood shredded rubbish DOES count as normal rubbish mess if witnessed!
+        if (chipperWitnessCooldown <= 0) {
+          chipperWitnessCooldown = 2.8;
+          const dumpSpot = chutePos.clone().addScaledVector(rearDir, 3.2);
+          const witnesses = localsManager.notifyIllegalDump(dumpSpot, 18);
+          if (witnesses > 0) {
+            adjustMenace(4);
+          }
+        }
+      }
+    },
   });
   hopperContents.setGoreEnabled(userSettings.bloodAndGore);
 
@@ -1719,6 +1806,15 @@ function bootstrap(): void {
         saveUserSettings(userSettings);
         return userSettings.showFpsCounter;
       },
+      onExportSaveCode: () => exportSaveCode(saveData),
+      onImportSaveCode: (code) => {
+        const res = importSaveCode(code);
+        if (res.ok) {
+          saveData = res.data;
+          applyAllUpgrades();
+        }
+        return res;
+      },
     }
   );
 
@@ -1858,6 +1954,9 @@ function bootstrap(): void {
     truckDamageToastCooldown = Math.max(0, truckDamageToastCooldown - dt);
     carDamageToastCooldown = Math.max(0, carDamageToastCooldown - dt);
     recentPlayerActionTimer = Math.max(0, recentPlayerActionTimer - dt);
+    chipperLoadTimer = Math.max(0, chipperLoadTimer - dt);
+    chipperWitnessCooldown = Math.max(0, chipperWitnessCooldown - dt);
+    chipperMulchToastCooldown = Math.max(0, chipperMulchToastCooldown - dt);
     pollutionToastCooldown = Math.max(0, pollutionToastCooldown - dt);
     blackHoleAbsorbToastCooldown = Math.max(0, blackHoleAbsorbToastCooldown - dt);
 
@@ -1885,7 +1984,8 @@ function bootstrap(): void {
         mSnapZ + atmoMenu.sunOffset.z
       );
       menuBackdrop.update(dt, camera);
-      audio.updateEngine(0.05, 0);
+      audio.updateEngine(0, 0);
+      audio.setWoodChipperWhir(false, 0);
       audio.setBlackHoleHum(0);
       postFx.render();
       return;
@@ -2102,6 +2202,11 @@ function bootstrap(): void {
       } else if (onFootPlayer.isActive() || borrowedVehicle.isActive()) {
         hud.showToast('Get back inside your Bin Truck [G] to transform!', 'info');
       } else if (!mechController.isActive()) {
+        if (woodChipperActive) {
+          woodChipperActive = false;
+          hopperContents.setWoodChipperActive(false);
+          armSystem.setWoodChipperActive(false);
+        }
         armSystem.forceRelease();
         armSystem.setVisible(false);
         const bp = truckController.getBody().position;
@@ -2130,6 +2235,24 @@ function bootstrap(): void {
           armSystem.setVisible(true);
           hud.showToast('🚚 Transformed back into Bin Truck!', 'info');
         });
+      }
+    }
+
+    // --- Toggle Wood Chipper Attachment ON/OFF ([X] / Gamepad D-Pad Right) ---
+    if (!modalOpen && !onFootPlayer.isActive() && !mechController.isActive() && !borrowedVehicle.isActive() && input.toggleChipperPressed) {
+      if (saveData.upgrades.woodChipperUnlocked < 1) {
+        hud.showToast('⚙️ Unlock Wood Chipper Attachment ($520) at the Council Depot!', 'info');
+      } else {
+        woodChipperActive = !woodChipperActive;
+        hopperContents.setWoodChipperActive(woodChipperActive);
+        armSystem.setWoodChipperActive(woodChipperActive);
+        audio.playGrabClank();
+        hud.showToast(
+          woodChipperActive
+            ? '⚙️ WOOD CHIPPER ON! Blades deployed — feed trees for legal mulch or anything else to shred!'
+            : '⚙️ Wood Chipper OFF — blades retracted.',
+          woodChipperActive ? 'menace' : 'info'
+        );
       }
     }
 
@@ -2590,6 +2713,10 @@ function bootstrap(): void {
     for (let i = 0; i < dynamicGrabbables.length; i++) combinedGrabbables.push(dynamicGrabbables[i]);
     const debrisGrabbables = destructiblesManager.getGrabbableDebris();
     for (let i = 0; i < debrisGrabbables.length; i++) combinedGrabbables.push(debrisGrabbables[i]);
+    if (saveData.upgrades.armTier >= 1) {
+      const treeGrabbables = destructiblesManager.getGrabbableTrees();
+      for (let i = 0; i < treeGrabbables.length; i++) combinedGrabbables.push(treeGrabbables[i]);
+    }
     if (saveData.upgrades.armTier >= 2) {
       const vehGrabbables = trafficManager.getGrabbableVehicles();
       for (let i = 0; i < vehGrabbables.length; i++) combinedGrabbables.push(vehGrabbables[i]);
@@ -2697,6 +2824,11 @@ function bootstrap(): void {
         destructiblesManager.applyBlackHolePull(activeHoles, dt);
       }
       goreFx.update(dt);
+      woodChipper.update(
+        dt,
+        saveData.upgrades.woodChipperUnlocked >= 1,
+        woodChipperActive && isDrivingBinTruck
+      );
     }
     waypointBeacon.update(dt);
 
@@ -3039,8 +3171,12 @@ function bootstrap(): void {
 
     // 10. Procedural & Directional Audio
     audio.updateEngine(
-      onFootTelemetry.active || isPaused ? 0.06 : activeTelemetry.rpmNormalized,
+      isPaused ? 0 : onFootTelemetry.active ? 0.06 : activeTelemetry.rpmNormalized,
       onFootTelemetry.active || isPaused ? 0 : activeTelemetry.speedKmh
+    );
+    audio.setWoodChipperWhir(
+      woodChipperActive && isDrivingBinTruck && !isPaused,
+      Math.min(1, chipperLoadTimer * 1.4)
     );
     audio.setReverseBeep(isDrivingBinTruck && !isPaused && activeTelemetry.isReversing);
     const carHonking = borrowedVehicle.isActive() && !borrowedVehicle.isPoliceCar() && activeTelemetry.isHonking;
@@ -3176,6 +3312,8 @@ function bootstrap(): void {
       mechUnlocked: saveData.upgrades.mechUnlocked >= 1,
       mechJetpackUnlocked: saveData.upgrades.mechJetpackUnlocked >= 1,
       mechJetpackFuel: mechController.getJetpackFuel(),
+      woodChipperUnlocked: saveData.upgrades.woodChipperUnlocked >= 1,
+      woodChipperActive: woodChipperActive && saveData.upgrades.woodChipperUnlocked >= 1,
       radioDropUnlocked: saveData.upgrades.radioDropUnlocked >= 1,
       radioDropCooldown: radioSkyDrop.getCooldown(),
       armTier: saveData.upgrades.armTier,

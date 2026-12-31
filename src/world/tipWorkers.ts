@@ -77,6 +77,7 @@ interface TipWorkerAgent {
   hp: number;
   maxHp: number;
   incapacitated: boolean;
+  isDead: boolean;
   incapacitatedNotified: boolean;
   activeBubble: SpeechBubbleSource | null;
 }
@@ -733,6 +734,7 @@ export class TipWorkersManager {
         hp: 95,
         maxHp: 95,
         incapacitated: false,
+        isDead: false,
         incapacitatedNotified: false,
         activeBubble: null,
       };
@@ -742,7 +744,8 @@ export class TipWorkersManager {
         if (
           agent.state === 'grabbed' ||
           agent.state === 'hoppered' ||
-          agent.incapacitated
+          agent.incapacitated ||
+          this.isEntityDead(agent)
         ) {
           return;
         }
@@ -771,7 +774,9 @@ export class TipWorkersManager {
         body.linearDamping = 0.28;
         body.angularFactor.set(1, 1, 1);
         body.wakeUp();
-        if (!agent.incapacitated) {
+        if (this.isEntityDead(agent)) {
+          this.markWorkerDead(agent);
+        } else if (!agent.incapacitated) {
           this.speak(agent, pickRandom(QUOTES_GRAB_LAUGH), 'cheer', 3.2, true);
         }
         this.callbacks.onWorkerGrabbed?.(entity);
@@ -783,7 +788,14 @@ export class TipWorkersManager {
         if (agent.state === 'hoppered' && !ejectedFromHopper && entity.isInHopper) return;
         entity.mesh.userData.ejectedFromHopper = false;
         entity.isInHopper = false;
-        agent.state = agent.incapacitated ? 'incapacitated' : 'tumbled';
+
+        if (this.isEntityDead(agent)) {
+          this.markWorkerDead(agent);
+          agent.state = 'incapacitated';
+        } else {
+          agent.state = agent.incapacitated ? 'incapacitated' : 'tumbled';
+        }
+
         agent.tumbleTimer = 0;
         body.type = CANNON.Body.DYNAMIC;
         body.material = this.propMaterial;
@@ -792,7 +804,7 @@ export class TipWorkersManager {
         body.collisionFilterMask = TIP_WORKER_COLLISION_MASK;
         body.angularFactor.set(1, 1, 1);
         body.wakeUp();
-        if (wasYeeted && !agent.incapacitated) {
+        if (wasYeeted && !agent.incapacitated && !agent.isDead) {
           this.speak(agent, pickRandom(QUOTES_YEET_LAUGH), 'cheer', 3.2, true);
         }
       };
@@ -801,7 +813,9 @@ export class TipWorkersManager {
         entity.isInHopper = true;
         entity.isGrabbed = false;
         agent.state = 'hoppered';
-        if (!agent.incapacitated) {
+        if (this.isEntityDead(agent)) {
+          this.markWorkerDead(agent);
+        } else if (!agent.incapacitated) {
           this.speak(agent, pickRandom(QUOTES_HOPPER_LAUGH), 'cheer', 4.0, true);
         }
         this.callbacks.onWorkerHoppered?.(entity);
@@ -855,6 +869,24 @@ export class TipWorkersManager {
     }
   }
 
+  private isEntityDead(agent: TipWorkerAgent): boolean {
+    const ud = agent.entity.mesh.userData;
+    return Boolean(
+      agent.isDead || ud.isDead || ud.ejectedDead || ud.hopperHealth === 'incapacitated'
+    );
+  }
+
+  private markWorkerDead(agent: TipWorkerAgent): void {
+    agent.isDead = true;
+    agent.incapacitated = true;
+    agent.hp = 0;
+    agent.activeBubble = null;
+    agent.rig.koHaloGroup.visible = false;
+    if (!agent.incapacitatedNotified) {
+      this.notifyWorkerIncapacitated(agent.id);
+    }
+  }
+
   public notifyWorkerIncapacitated(entityId: string): void {
     const victim = this.workers.find((w) => w.id === entityId || w.entity.id === entityId);
     if (victim) {
@@ -865,7 +897,13 @@ export class TipWorkersManager {
       if (victim.state !== 'hoppered' && victim.state !== 'grabbed') {
         victim.state = 'incapacitated';
       }
-      victim.rig.koHaloGroup.visible = true;
+      if (this.isEntityDead(victim)) {
+        victim.isDead = true;
+        victim.activeBubble = null;
+        victim.rig.koHaloGroup.visible = false;
+      } else {
+        victim.rig.koHaloGroup.visible = true;
+      }
     }
 
     // Any surviving conscious coworker jokes about them chucking a sickie / claiming compo!
@@ -908,6 +946,7 @@ export class TipWorkersManager {
     for (let i = 0; i < this.workers.length; i++) {
       const worker = this.workers[i];
       if (
+        this.isEntityDead(worker) ||
         worker.rig.root.userData.blackHoleAbsorbed ||
         worker.state === 'hoppered' ||
         worker.state === 'grabbed' ||
@@ -1007,6 +1046,39 @@ export class TipWorkersManager {
 
       const { body } = worker.entity;
 
+      // Defensive recovery for hopper ejection (ensures ejected workers leave 'hoppered' cleanly)
+      if (
+        worker.state === 'hoppered' &&
+        (!worker.entity.isInHopper || Boolean(worker.rig.root.userData.ejectedFromHopper))
+      ) {
+        worker.rig.root.userData.ejectedFromHopper = false;
+        worker.entity.isInHopper = false;
+        if (this.isEntityDead(worker)) {
+          this.markWorkerDead(worker);
+          worker.state = 'incapacitated';
+        } else {
+          worker.state = worker.incapacitated ? 'incapacitated' : 'tumbled';
+          worker.tumbleTimer = 0;
+        }
+        body.type = CANNON.Body.DYNAMIC;
+        body.material = this.propMaterial;
+        body.linearDamping = 0.35;
+        body.collisionFilterGroup = COLLISION_GROUPS.LOCAL;
+        body.collisionFilterMask = TIP_WORKER_COLLISION_MASK;
+        body.angularFactor.set(1, 1, 1);
+        body.wakeUp();
+      }
+
+      // Permanent death guard: silence victim, notify coworker, and never recover upright!
+      if (this.isEntityDead(worker)) {
+        this.markWorkerDead(worker);
+        if (worker.state !== 'hoppered' && worker.state !== 'grabbed') {
+          worker.state = 'incapacitated';
+          body.material = this.propMaterial;
+          body.angularFactor.set(1, 1, 1);
+        }
+      }
+
       // Grabbed or Hoppered: physics/arm controls mesh transform directly
       if (worker.state === 'grabbed' || worker.state === 'hoppered') {
         this.syncMeshToBody(worker, true);
@@ -1014,10 +1086,15 @@ export class TipWorkersManager {
         continue;
       }
 
-      // Incapacitated: stay slumped with spinning dizzy stars
+      // Incapacitated: stay slumped (spinning dizzy stars only when punched KO, hidden when dead)
       if (worker.incapacitated || worker.state === 'incapacitated') {
-        worker.rig.koHaloGroup.visible = true;
-        worker.rig.koHaloGroup.rotation.y += safeDt * 3.8;
+        if (worker.isDead) {
+          worker.rig.koHaloGroup.visible = false;
+          worker.activeBubble = null;
+        } else {
+          worker.rig.koHaloGroup.visible = true;
+          worker.rig.koHaloGroup.rotation.y += safeDt * 3.8;
+        }
         this.syncMeshToBody(worker, true);
         this.animateWorker(worker, safeDt, 0);
         continue;
@@ -1244,6 +1321,7 @@ export class TipWorkersManager {
   }
 
   private recoverUpright(worker: TipWorkerAgent): void {
+    if (worker.incapacitated || this.isEntityDead(worker)) return;
     const body = worker.entity.body;
     const groundY = this.getGroundY(body.position.x, body.position.z);
     body.material = this.walkMaterial;
@@ -1281,7 +1359,7 @@ export class TipWorkersManager {
     const { rig, animTime, state } = worker;
     const blend = Math.min(1, dt * 12);
 
-    if (state === 'incapacitated') {
+    if (state === 'incapacitated' || worker.incapacitated || worker.isDead) {
       rig.leftArmPivot.rotation.set(0.3, 0, -0.55);
       rig.rightArmPivot.rotation.set(0.2, 0, 0.55);
       rig.leftLegPivot.rotation.set(0.15, 0, -0.1);
@@ -1379,6 +1457,7 @@ export class TipWorkersManager {
     duration: number,
     force: boolean
   ): void {
+    if (this.isEntityDead(worker)) return;
     if (!force && worker.speechCooldown > 0) return;
 
     worker.speechCooldown = Math.max(1.6, duration * 0.65);

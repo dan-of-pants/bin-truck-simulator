@@ -32,6 +32,13 @@ export interface HopperCallbacks {
     peopleCount: number,
     incapacitatedCount: number
   ) => void;
+  onItemShredded?: (info: {
+    kind: 'wood' | 'gore' | 'clean' | 'metal' | 'rubbish';
+    count: number;
+    entity?: GrabbableEntity;
+    accentHex?: number;
+  }) => void;
+  onDeadDumpedGore?: (pos: THREE.Vector3) => void;
 }
 
 export type HopperDropOffJobKind =
@@ -122,6 +129,7 @@ interface HopperOccupant {
   runDir: THREE.Vector3;
   flopTimer: number;
   runYaw: number;
+  shredTimer: number;
 }
 
 interface DetachedSpeechBubble {
@@ -137,6 +145,7 @@ interface EjectedCubeVisual {
   age: number;
   maxAge: number;
   baseScale: THREE.Vector3;
+  floorY?: number;
 }
 
 const RUBBISH_POOL_SIZE = 56;
@@ -420,6 +429,8 @@ export class HopperContentsManager {
 
   private goreEnabled = false;
   private goreStainLevel = 0;
+  private woodChipperActive = false;
+  private shredTickTimer = 0;
 
   private hasCompactedRubbish = false;
   private hasCompactedPeople = false;
@@ -472,6 +483,30 @@ export class HopperContentsManager {
     for (let i = 0; i < this.occupants.length; i++) {
       this.syncDismemberedVisual(this.occupants[i]);
     }
+  }
+
+  public setWoodChipperActive(active: boolean): void {
+    this.woodChipperActive = active;
+    if (!active) {
+      this.shredTickTimer = 0;
+    }
+  }
+
+  public isWoodChipperActive(): boolean {
+    return this.woodChipperActive;
+  }
+
+  public drainHopperFillForChipper(): boolean {
+    if (!this.woodChipperActive) return false;
+    for (let i = 0; i < this.rubbishPool.length; i++) {
+      if (this.rubbishPool[i].active) return true;
+    }
+    if (this.hasCompactedRubbish || this.hasCompactedPeople) return true;
+    for (let i = 0; i < this.occupants.length; i++) {
+      const st = this.occupants[i].state;
+      if (st === 'riding' || st === 'slipping_back') return true;
+    }
+    return false;
   }
 
   private buildGoreStainGroup(): THREE.Group {
@@ -798,6 +833,7 @@ export class HopperContentsManager {
     occ.entity.mesh.userData.hopperHealth = occ.health;
 
     if (occ.health === 'incapacitated') {
+      occ.entity.mesh.userData.isDead = true;
       occ.entity.mesh.scale.set(
         occ.baseScale.x * 1.15,
         occ.baseScale.y * 0.38,
@@ -1269,6 +1305,7 @@ export class HopperContentsManager {
       runDir: new THREE.Vector3(),
       flopTimer: 0,
       runYaw: 0,
+      shredTimer: 0,
     };
 
     this.applyStatusVisual(occ);
@@ -1587,6 +1624,10 @@ export class HopperContentsManager {
     // Hide & detach all occupants from hopper or scene
     for (let i = 0; i < this.occupants.length; i++) {
       const occ = this.occupants[i];
+      if (occ.isPerson && occ.health === 'incapacitated') {
+        occ.entity.mesh.userData.isDead = true;
+        occ.entity.mesh.userData.hopperHealth = 'incapacitated';
+      }
       if (occ.statusHalo) {
         occ.entity.mesh.remove(occ.statusHalo);
         occ.statusHalo = null;
@@ -1688,6 +1729,7 @@ export class HopperContentsManager {
     for (let i = 0; i < this.occupants.length; i++) {
       const occ = this.occupants[i];
       const entity = occ.entity;
+      const isDeadPerson = occ.isPerson && occ.health === 'incapacitated';
 
       if (occ.isPerson) {
         peopleCount++;
@@ -1697,12 +1739,7 @@ export class HopperContentsManager {
         entity.mesh.remove(occ.statusHalo);
         occ.statusHalo = null;
       }
-      if (occ.dismemberedGroup) {
-        occ.dismemberedGroup.removeFromParent();
-        occ.dismemberedGroup = null;
-      }
       occ.activeBubble = null;
-      entity.mesh.userData.hopperHealth = undefined;
 
       const lateralOffset = (Math.random() - 0.5) * 1.4;
       const rearOffset = Math.random() * 0.9;
@@ -1712,6 +1749,129 @@ export class HopperContentsManager {
       const outwardSpeed = 4.6 + Math.random() * 3.2;
       const lateralSpeed = (Math.random() - 0.5) * 5.2;
       const upSpeed = 3.2 + Math.random() * 2.6;
+
+      // Squished / killed passengers MUST stay permanently dead when dumped!
+      if (isDeadPerson) {
+        entity.mesh.userData.isDead = true;
+        entity.mesh.userData.ejectedDead = true;
+        entity.mesh.userData.hopperHealth = 'incapacitated';
+
+        if (occ.crushedCubeMesh) {
+          occ.crushedCubeMesh.removeFromParent();
+          occ.crushedCubeMesh = null;
+        }
+
+        if (this.goreEnabled) {
+          let goreParts = occ.dismemberedGroup;
+          occ.dismemberedGroup = null;
+          if (!goreParts) {
+            const colors = this.getDismemberedColorsForKind(entity.kind);
+            goreParts = createDismemberedPartsGroup(
+              colors.shirt,
+              colors.pants,
+              colors.skin
+            );
+          }
+          this.scene.add(goreParts);
+          goreParts.position.set(spawnX, spawnY, spawnZ);
+          goreParts.visible = true;
+          this.ejectedCubes.push({
+            mesh: goreParts,
+            vel: new THREE.Vector3(
+              rearDir.x * outwardSpeed + sideDir.x * lateralSpeed,
+              upSpeed,
+              rearDir.z * outwardSpeed + sideDir.z * lateralSpeed
+            ),
+            rotVel: new THREE.Vector3(
+              (Math.random() - 0.5) * 9,
+              (Math.random() - 0.5) * 9,
+              (Math.random() - 0.5) * 9
+            ),
+            age: 0,
+            maxAge: 28.0,
+            baseScale: goreParts.scale.clone(),
+            floorY: 0.08,
+          });
+
+          entity.mesh.visible = false;
+          entity.mesh.removeFromParent();
+          entity.isInHopper = false;
+          entity.isGrabbed = false;
+          entity.body.collisionFilterGroup = COLLISION_GROUPS.GRABBED;
+          entity.body.collisionFilterMask = 0;
+          entity.body.velocity.set(0, 0, 0);
+          entity.body.angularVelocity.set(0, 0, 0);
+          entity.body.position.set(0, -60, 0);
+          entity.body.sleep();
+
+          this.callbacks.onDeadDumpedGore?.(
+            new THREE.Vector3(spawnX, Math.max(0.15, spawnY), spawnZ)
+          );
+          continue;
+        } else {
+          if (occ.dismemberedGroup) {
+            occ.dismemberedGroup.removeFromParent();
+            occ.dismemberedGroup = null;
+          }
+          // Non-gore mode: flop flattened dead body onto the road and NEVER revive!
+          this.scene.add(entity.mesh);
+          entity.mesh.visible = true;
+          entity.mesh.scale.set(1.15, 0.38, 1.15);
+
+          entity.isInHopper = false;
+          entity.isGrabbed = false;
+          entity.mesh.userData.ejectedFromHopper = true;
+
+          entity.body.type = CANNON.Body.DYNAMIC;
+          entity.body.mass = Math.max(8, entity.mass || 55);
+          entity.body.updateMassProperties();
+          entity.body.angularFactor.set(1, 1, 1);
+          entity.body.collisionFilterGroup = COLLISION_GROUPS.LOCAL;
+          entity.body.collisionFilterMask =
+            COLLISION_GROUPS.GROUND |
+            COLLISION_GROUPS.TRUCK |
+            COLLISION_GROUPS.STATIC |
+            COLLISION_GROUPS.PROP |
+            COLLISION_GROUPS.LOCAL |
+            COLLISION_GROUPS.VEHICLE;
+
+          entity.body.position.set(spawnX, spawnY, spawnZ);
+          entity.mesh.position.set(spawnX, spawnY, spawnZ);
+          entity.body.quaternion.setFromEuler(1.35, Math.random() * Math.PI * 2, 0.2);
+          entity.mesh.quaternion.set(
+            entity.body.quaternion.x,
+            entity.body.quaternion.y,
+            entity.body.quaternion.z,
+            entity.body.quaternion.w
+          );
+
+          entity.body.velocity.set(
+            rearDir.x * outwardSpeed + sideDir.x * lateralSpeed,
+            upSpeed * 0.85,
+            rearDir.z * outwardSpeed + sideDir.z * lateralSpeed
+          );
+          entity.body.angularVelocity.set(
+            (Math.random() - 0.5) * 7,
+            (Math.random() - 0.5) * 7,
+            (Math.random() - 0.5) * 7
+          );
+          entity.body.wakeUp();
+
+          entity.onGrabEnd?.(false);
+          // Re-assert flattened dead flags & scale after callback
+          entity.mesh.userData.isDead = true;
+          entity.mesh.userData.ejectedDead = true;
+          entity.mesh.userData.hopperHealth = 'incapacitated';
+          entity.mesh.scale.set(1.15, 0.38, 1.15);
+          continue;
+        }
+      }
+
+      if (occ.dismemberedGroup) {
+        occ.dismemberedGroup.removeFromParent();
+        occ.dismemberedGroup = null;
+      }
+      entity.mesh.userData.hopperHealth = undefined;
 
       // Crushed car cube: toss visual scrap-metal cube briefly onto the road & clean up cleanly!
       if (occ.carCrushedToCube && occ.crushedCubeMesh) {
@@ -1789,7 +1949,7 @@ export class HopperContentsManager {
       entity.onGrabEnd?.(false);
 
       // Panicked shouts from conscious ejected people
-      if (occ.isPerson && occ.health !== 'incapacitated') {
+      if (occ.isPerson) {
         const yOff = entity.kind === 'school_child' ? 0.95 : 1.15;
         const duration = 3.2;
         const bubble: SpeechBubbleSource = {
@@ -1940,7 +2100,7 @@ export class HopperContentsManager {
       this.stoppedTimer = 0;
     }
 
-    if (this.stoppedTimer >= 1.0) {
+    if (this.stoppedTimer >= 1.0 && !this.woodChipperActive) {
       this.tryAutoEscapeNonJobRiders(truckQuat);
     }
 
@@ -1993,9 +2153,135 @@ export class HopperContentsManager {
     // 4. Step visible people & props riding / climbing out of the hopper
     this.updateOccupants(stepDt, truckQuat, hopperFill, fillSurfaceY);
 
+    // 4b. Wood Chipper continuous shredding of loose rubbish, compacted slab & riding occupants
+    if (this.woodChipperActive) {
+      this.updateWoodChipperShredding(stepDt, hopperFill);
+    }
+
     // 5. Bob and drift any ocean-surface floating litter pieces & decay ejected crushed car cubes
     this.updateFloatingLitter(stepDt);
     this.updateEjectedCubes(stepDt);
+  }
+
+  private updateWoodChipperShredding(dt: number, hopperFill: number): void {
+    // 1. Rapidly shred riding/slipping occupants (~0.2s after entering or turning chipper ON)
+    for (let i = this.occupants.length - 1; i >= 0; i--) {
+      const occ = this.occupants[i];
+      if (occ.state !== 'riding' && occ.state !== 'slipping_back') continue;
+
+      occ.shredTimer += dt;
+      // Visually draw the item inward & jitter between the spinning shredder drums
+      occ.localPos.x *= Math.max(0, 1 - dt * 6);
+      occ.localPos.y += (1.65 - occ.localPos.y) * Math.min(1, dt * 8);
+      occ.entity.mesh.position.set(
+        occ.localPos.x + (Math.random() - 0.5) * 0.08,
+        occ.localPos.y + (Math.random() - 0.5) * 0.08,
+        occ.localPos.z
+      );
+
+      if (occ.shredTimer < 0.2) continue;
+
+      const entity = occ.entity;
+      let kind: 'wood' | 'gore' | 'clean' | 'metal' | 'rubbish' = 'rubbish';
+      let count = 18;
+      let accentHex: number | undefined;
+
+      if (entity.mesh.userData?.chipperMaterial === 'wood') {
+        kind = 'wood';
+        count = 22;
+      } else if (occ.isPerson) {
+        entity.mesh.userData.isDead = true;
+        entity.mesh.userData.hopperHealth = 'incapacitated';
+        if (entity.kind === 'police_officer') {
+          this.callbacks.onOfficerBinned?.(entity.id);
+        } else if (entity.kind === 'tip_worker') {
+          this.callbacks.onTipWorkerIncapacitated?.(entity.id);
+        }
+        kind = this.goreEnabled ? 'gore' : 'clean';
+        count = 28;
+        if (this.goreEnabled) {
+          this.goreStainLevel = Math.min(1, this.goreStainLevel + 0.35);
+          this.updateGoreStainVisuals();
+        }
+      } else if (
+        entity.kind === 'vehicle' ||
+        entity.mesh.userData?.chipperMaterial === 'metal'
+      ) {
+        kind = 'metal';
+        count = 26;
+        if (entity.kind === 'vehicle') {
+          accentHex = this.extractCarPaintColor(entity.mesh);
+        }
+      }
+
+      if (occ.statusHalo) {
+        entity.mesh.remove(occ.statusHalo);
+        occ.statusHalo = null;
+      }
+      if (occ.dismemberedGroup) {
+        occ.dismemberedGroup.removeFromParent();
+        occ.dismemberedGroup = null;
+      }
+      if (occ.crushedCubeMesh) {
+        occ.crushedCubeMesh.removeFromParent();
+        occ.crushedCubeMesh = null;
+      }
+      occ.activeBubble = null;
+
+      entity.mesh.visible = false;
+      entity.mesh.removeFromParent();
+      entity.isInHopper = true;
+      entity.isGrabbed = false;
+      entity.body.collisionFilterGroup = COLLISION_GROUPS.GRABBED;
+      entity.body.collisionFilterMask = 0;
+      entity.body.velocity.set(0, 0, 0);
+      entity.body.angularVelocity.set(0, 0, 0);
+      entity.body.position.set(0, -60, 0);
+      entity.body.sleep();
+
+      this.occupants.splice(i, 1);
+      this.callbacks.onItemShredded?.({ kind, count, entity, accentHex });
+    }
+
+    // 2. Fast shred tick (~0.14s) for loose rubbish pieces & compacted slab
+    this.shredTickTimer += dt;
+    while (this.shredTickTimer >= 0.14) {
+      this.shredTickTimer -= 0.14;
+
+      const maxToShred = 3 + Math.floor(Math.random() * 3); // 3..5 pieces per tick
+      let shreddedLoose = 0;
+      for (let i = 0; i < this.rubbishPool.length && shreddedLoose < maxToShred; i++) {
+        const p = this.rubbishPool[i];
+        if (!p.active) continue;
+        p.active = false;
+        p.mesh.visible = false;
+        shreddedLoose++;
+      }
+
+      if (shreddedLoose > 0) {
+        this.callbacks.onItemShredded?.({
+          kind: 'rubbish',
+          count: shreddedLoose * 3,
+        });
+      } else if (this.hasCompactedRubbish || this.hasCompactedPeople || hopperFill > 0.5) {
+        if (hopperFill <= 0.5) {
+          this.hasCompactedRubbish = false;
+          this.hasCompactedPeople = false;
+          this.applyCompactedFillPalette('rubbish');
+        } else {
+          const slabKind: 'rubbish' | 'gore' | 'clean' =
+            this.hasCompactedPeople && Math.random() < 0.45
+              ? this.goreEnabled
+                ? 'gore'
+                : 'clean'
+              : 'rubbish';
+          this.callbacks.onItemShredded?.({
+            kind: slabKind,
+            count: 6,
+          });
+        }
+      }
+    }
   }
 
   private updateEjectedCubes(dt: number): void {
@@ -2011,7 +2297,7 @@ export class HopperContentsManager {
       c.vel.y -= 16.5 * dt;
       c.mesh.position.addScaledVector(c.vel, dt);
 
-      const floorY = 0.44;
+      const floorY = c.floorY ?? 0.44;
       if (c.mesh.position.y < floorY) {
         c.mesh.position.y = floorY;
         if (c.vel.y < -1.2) {

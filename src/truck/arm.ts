@@ -265,6 +265,7 @@ export class HydraulicArmSystem {
   private compactedDensity = 0;
   private visualHopperFill = 0;
   private nonBinItemsInHopper = 0;
+  private woodChipperActive = false;
   private isCompacting = false;
   private isCompactorStrained = false;
   private compactTime = 0;
@@ -1229,6 +1230,10 @@ export class HydraulicArmSystem {
     this.leftReticleGroup.visible = this.isVisible && this.armTier >= 4 && this.showRangeCircles;
   }
 
+  public setWoodChipperActive(active: boolean): void {
+    this.woodChipperActive = active;
+  }
+
   public clearHopperFill(): void {
     this.hopperFill = 0;
     this.compactedFloor = 0;
@@ -1349,6 +1354,7 @@ export class HydraulicArmSystem {
         const shouldUseRight = !dualEnabled || rightHasTarget || !leftHasTarget;
         if (shouldUseRight) {
           if (
+            !this.woodChipperActive &&
             this.hopperFill >= 99.5 &&
             !this.isSuperHeavy(this.targetedEntity) &&
             this.targetedEntity?.kind !== 'ski_lift_chair'
@@ -1371,6 +1377,7 @@ export class HydraulicArmSystem {
       if (dualEnabled) {
         if (this.leftPhase === 'idle' && leftHasTarget) {
           if (
+            !this.woodChipperActive &&
             this.hopperFill >= 99.5 &&
             !this.isSuperHeavy(this.leftTargetedEntity) &&
             this.leftTargetedEntity?.kind !== 'ski_lift_chair'
@@ -1417,7 +1424,15 @@ export class HydraulicArmSystem {
       this.syncLeftHeldEntityToClaw();
     }
 
-    // 9. Update compactor paddle & hopper fill visual heap
+    // 9. Wood Chipper continuous hopper drain & compactor paddle + hopper fill visual heap
+    if (this.woodChipperActive && (this.hopperFill > 0 || this.compactedFloor > 0)) {
+      this.hopperFill = Math.max(0, this.hopperFill - 28 * stepDt);
+      this.compactedFloor = Math.max(0, this.compactedFloor - 28 * stepDt);
+      if (this.hopperFill <= 0.1) {
+        this.nonBinItemsInHopper = 0;
+        this.compactedDensity = Math.max(0, this.compactedDensity - 28 * stepDt);
+      }
+    }
     this.updateCompactor(stepDt);
     this.updateHopperFillVisual(stepDt);
 
@@ -1615,19 +1630,27 @@ export class HydraulicArmSystem {
       // Strength gating by arm upgrade tier
       if (entity.kind === 'vehicle' && this.armTier < 2) continue;
       if (entity.kind === 'house_chunk' && this.armTier < 3) continue;
+      if (entity.mesh.userData?.isStandingTree && this.armTier < 1) continue;
 
       const isSkiLiftChair = entity.kind === 'ski_lift_chair';
+      const isWoodTree = entity.mesh.userData?.chipperMaterial === 'wood';
       const dx = entity.body.position.x - reticlePos.x;
       const dz = entity.body.position.z - reticlePos.z;
       const horizDist = Math.hypot(dx, dz);
-      const effectiveReach = isSkiLiftChair ? this.reachScanRadius + 1.5 : this.reachScanRadius;
+      const effectiveReach = isSkiLiftChair
+        ? this.reachScanRadius + 1.5
+        : isWoodTree
+          ? this.reachScanRadius + 0.65
+          : this.reachScanRadius;
       if (horizDist > effectiveReach) continue;
 
       const maxVert = isSkiLiftChair
         ? 5.5 + this.armTier * 0.45
         : this.isLargeHeavy(entity)
           ? 6.0
-          : MAX_VERTICAL_REACH + this.armTier * 0.45;
+          : isWoodTree
+            ? 5.2 + this.armTier * 0.45
+            : MAX_VERTICAL_REACH + this.armTier * 0.45;
       const refY = Math.max(reticlePos.y, this.truckBody.position.y - 0.95);
       const vertDist = Math.abs(entity.body.position.y - refY);
       if (vertDist >= maxVert) continue;
@@ -1884,7 +1907,9 @@ export class HydraulicArmSystem {
             ? 4.8
             : this.isLargeHeavy(entity)
               ? 3.6
-              : 1.45 + this.armTier * 0.55;
+              : entity.mesh.userData?.chipperMaterial === 'wood'
+                ? 2.8 + this.armTier * 0.55
+                : 1.45 + this.armTier * 0.55;
         if (dist <= grabTol) {
           if (entity.kind === 'ski_lift_chair') {
             // Clamp onto the moving overhead ski lift chair without moving its body or dumping it!
@@ -2856,6 +2881,7 @@ export class HydraulicArmSystem {
 
     const pulse = 0.5 + 0.5 * Math.sin(this.elapsed * 5.2);
     const isFull =
+      !this.woodChipperActive &&
       this.hopperFill >= 99.5 &&
       !this.isSuperHeavy(this.targetedEntity) &&
       this.targetedEntity?.kind !== 'ski_lift_chair';
@@ -3195,7 +3221,9 @@ export class HydraulicArmSystem {
             ? 4.8
             : this.isLargeHeavy(entity)
               ? 3.8
-              : 1.55 + this.armTier * 0.55;
+              : entity.mesh.userData?.chipperMaterial === 'wood'
+                ? 2.9 + this.armTier * 0.55
+                : 1.55 + this.armTier * 0.55;
         if (dist <= grabTol) {
           if (entity.kind === 'ski_lift_chair') {
             entity.isGrabbed = false;
@@ -3635,6 +3663,7 @@ export class HydraulicArmSystem {
 
     const pulse = 0.5 + 0.5 * Math.sin(this.elapsed * 5.2 + 0.8);
     const isFull =
+      !this.woodChipperActive &&
       this.hopperFill >= 99.5 &&
       !this.isSuperHeavy(this.leftTargetedEntity) &&
       this.leftTargetedEntity?.kind !== 'ski_lift_chair';

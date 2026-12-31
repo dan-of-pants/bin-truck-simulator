@@ -174,6 +174,16 @@ export class ProceduralAudioSynth implements AudioSynth {
   private blackHoleGain: GainNode | null = null;
   private blackHoleIntensity = 0;
 
+  // Continuous Wood Chipper shredder bed nodes
+  private chipperOscA: OscillatorNode | null = null;
+  private chipperOscB: OscillatorNode | null = null;
+  private chipperBladeLfo: OscillatorNode | null = null;
+  private chipperDrumFilter: BiquadFilterNode | null = null;
+  private chipperAirFilter: BiquadFilterNode | null = null;
+  private chipperGain: GainNode | null = null;
+  private chipperActive = false;
+  private chipperLoad = 0;
+
   // Track continuous scheduled sources for clean disposal
   private continuousSources: AudioScheduledSourceNode[] = [];
 
@@ -181,11 +191,12 @@ export class ProceduralAudioSynth implements AudioSynth {
   private reverseBeepActive = false;
   private reverseBeepTimer: number | null = null;
 
-  // Catchy Title Menu Ska/Funk Groove Sequencer
+  // Catchy Title Menu Ska/Funk Groove Sequencer (lookahead Web Audio scheduler)
   private menuMusicGain: GainNode | null = null;
   private menuMusicDesired = false;
   private menuMusicPlaying = false;
   private menuMusicTimer: number | null = null;
+  private menuMusicNextTime = 0;
   private menuMusicStep = 0;
   private menuMusicPhrase = 0;
 
@@ -244,11 +255,18 @@ export class ProceduralAudioSynth implements AudioSynth {
       this.setupPoliceSiren(ctx, compressor);
       this.setupTurboBoost(ctx, compressor);
       this.setupBlackHoleHum(ctx, compressor);
+      this.setupWoodChipper(ctx, compressor);
 
-      // Dedicated bus for Title Menu Music (routed through compressor -> masterGain so Mute silences it)
+      // Dedicated bus for Title Menu Music with gentle lowpass warmth -> compressor -> masterGain
+      const menuMusicFilter = ctx.createBiquadFilter();
+      menuMusicFilter.type = 'lowpass';
+      menuMusicFilter.frequency.setValueAtTime(5600, ctx.currentTime);
+      menuMusicFilter.Q.setValueAtTime(0.65, ctx.currentTime);
+
       const menuMusicGain = ctx.createGain();
       menuMusicGain.gain.setValueAtTime(0, ctx.currentTime);
-      menuMusicGain.connect(compressor);
+      menuMusicGain.connect(menuMusicFilter);
+      menuMusicFilter.connect(compressor);
       this.menuMusicGain = menuMusicGain;
 
       this.initialized = true;
@@ -259,7 +277,7 @@ export class ProceduralAudioSynth implements AudioSynth {
         });
       }
 
-      // If reverse beep, police siren, turbo boost, black hole hum, or menu music was requested before init, start cleanly now
+      // If continuous beds or menu music were requested before init, start cleanly now
       if (this.reverseBeepActive) {
         this.startReverseBeepLoop();
       }
@@ -271,6 +289,9 @@ export class ProceduralAudioSynth implements AudioSynth {
       }
       if (this.blackHoleIntensity > 0) {
         this.setBlackHoleHum(this.blackHoleIntensity);
+      }
+      if (this.chipperActive) {
+        this.setWoodChipperWhir(true, this.chipperLoad);
       }
       if (this.turboActive && this.turboGain && this.turboSpoolOsc && this.turboNoiseFilter) {
         const now = ctx.currentTime;
@@ -314,6 +335,17 @@ export class ProceduralAudioSynth implements AudioSynth {
     }
     const now = this.ctx.currentTime;
     const rpm = clamp(rpmNormalized, 0, 1);
+
+    // Silence the diesel bed during Title Menu or when parked with engine off so it never collides with menu music
+    if (
+      this.menuMusicDesired ||
+      this.menuMusicPlaying ||
+      (rpm <= 0.005 && Math.abs(speedKmh) < 0.05)
+    ) {
+      this.engineGain?.gain.setTargetAtTime(0, now, 0.045);
+      return;
+    }
+
     const speedFactor = clamp(Math.abs(speedKmh) / 60, 0, 1);
 
     // Chunky diesel fundamental + sub-octave triangle
@@ -3117,6 +3149,407 @@ export class ProceduralAudioSynth implements AudioSynth {
     poof.stop(now + 0.13);
   }
 
+  public setWoodChipperWhir(active: boolean, load = 0): void {
+    const clampedLoad = clamp(Number.isFinite(load) ? load : 0, 0, 1);
+    this.chipperActive = active;
+    this.chipperLoad = clampedLoad;
+
+    if (
+      !this.initialized ||
+      !this.ctx ||
+      !this.chipperGain ||
+      !this.chipperOscA ||
+      !this.chipperOscB ||
+      !this.chipperBladeLfo ||
+      !this.chipperDrumFilter ||
+      !this.chipperAirFilter
+    ) {
+      return;
+    }
+
+    if (active && this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => undefined);
+    }
+
+    const now = this.ctx.currentTime;
+    if (active) {
+      const targetGain = 0.09 + clampedLoad * 0.08;
+      this.chipperOscA.frequency.setTargetAtTime(115 + clampedLoad * 46, now, 0.055);
+      this.chipperOscB.frequency.setTargetAtTime(172 + clampedLoad * 68, now, 0.055);
+      this.chipperBladeLfo.frequency.setTargetAtTime(26 + clampedLoad * 14, now, 0.055);
+      this.chipperDrumFilter.frequency.setTargetAtTime(420 + clampedLoad * 680, now, 0.055);
+      this.chipperDrumFilter.Q.setTargetAtTime(2.4 + clampedLoad * 1.4, now, 0.06);
+      this.chipperAirFilter.frequency.setTargetAtTime(950 + clampedLoad * 850, now, 0.055);
+      this.chipperGain.gain.setTargetAtTime(targetGain, now, 0.065);
+    } else {
+      // Smoothly spin down the shredder drum and airflow to silence
+      this.chipperOscA.frequency.setTargetAtTime(72, now, 0.14);
+      this.chipperOscB.frequency.setTargetAtTime(108, now, 0.14);
+      this.chipperBladeLfo.frequency.setTargetAtTime(14, now, 0.14);
+      this.chipperDrumFilter.frequency.setTargetAtTime(240, now, 0.14);
+      this.chipperAirFilter.frequency.setTargetAtTime(520, now, 0.14);
+      this.chipperGain.gain.setTargetAtTime(0, now, 0.12);
+    }
+  }
+
+  public playWoodChipperShred(kind: 'wood' | 'gore' | 'clean' | 'metal' | 'rubbish'): void {
+    if (!this.canPlay() || !this.ctx || !this.compressor) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const dest = this.compressor;
+    const now = ctx.currentTime;
+
+    if (kind === 'wood') {
+      // 1. Buzzsaw blade pitch dip & recovery as timber hits the drum
+      const saw = ctx.createOscillator();
+      saw.type = 'sawtooth';
+      saw.frequency.setValueAtTime(238, now);
+      saw.frequency.exponentialRampToValueAtTime(124, now + 0.09);
+      saw.frequency.exponentialRampToValueAtTime(222, now + 0.28);
+
+      const sawBp = ctx.createBiquadFilter();
+      sawBp.type = 'bandpass';
+      sawBp.frequency.setValueAtTime(860, now);
+      sawBp.Q.setValueAtTime(1.8, now);
+
+      const sawEnv = ctx.createGain();
+      sawEnv.gain.setValueAtTime(0.0, now);
+      sawEnv.gain.linearRampToValueAtTime(0.18, now + 0.012);
+      sawEnv.gain.linearRampToValueAtTime(0.11, now + 0.16);
+      sawEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.29);
+      sawEnv.gain.linearRampToValueAtTime(0.0, now + 0.30);
+
+      saw.connect(sawBp);
+      sawBp.connect(sawEnv);
+      sawEnv.connect(dest);
+      saw.start(now);
+      saw.stop(now + 0.315);
+
+      // 2. Crisp splintering crackle bursts + rapid wooden chip rattle
+      const chipCount = 6;
+      for (let i = 0; i < chipCount; i++) {
+        const t = now + i * 0.036 + Math.random() * 0.018;
+        const decay = 1 - i / (chipCount + 2);
+
+        if (this.whiteNoiseBuffer) {
+          const splinter = ctx.createBufferSource();
+          splinter.buffer = this.whiteNoiseBuffer;
+
+          const bp = ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.setValueAtTime(1150 + Math.random() * 1800, t);
+          bp.Q.setValueAtTime(3.0, t);
+
+          const nEnv = ctx.createGain();
+          nEnv.gain.setValueAtTime(0.0, t);
+          nEnv.gain.linearRampToValueAtTime(0.2 * decay, t + 0.004);
+          nEnv.gain.exponentialRampToValueAtTime(0.001, t + 0.048);
+          nEnv.gain.linearRampToValueAtTime(0.0, t + 0.055);
+
+          splinter.connect(bp);
+          bp.connect(nEnv);
+          nEnv.connect(dest);
+          splinter.start(t, Math.random() * 1.1, 0.065);
+        }
+
+        const chip = ctx.createOscillator();
+        chip.type = 'triangle';
+        const f = 460 + Math.random() * 520;
+        chip.frequency.setValueAtTime(f, t);
+        chip.frequency.exponentialRampToValueAtTime(f * 0.48, t + 0.038);
+
+        const cEnv = ctx.createGain();
+        cEnv.gain.setValueAtTime(0.0, t);
+        cEnv.gain.linearRampToValueAtTime(0.11 * decay, t + 0.004);
+        cEnv.gain.exponentialRampToValueAtTime(0.001, t + 0.042);
+        cEnv.gain.linearRampToValueAtTime(0.0, t + 0.048);
+
+        chip.connect(cEnv);
+        cEnv.connect(dest);
+        chip.start(t);
+        chip.stop(t + 0.058);
+      }
+      return;
+    }
+
+    if (kind === 'gore') {
+      // 1. Heavy crunchy shredder grind with WaveShaper grit
+      const grind = ctx.createOscillator();
+      grind.type = 'sawtooth';
+      grind.frequency.setValueAtTime(145, now);
+      grind.frequency.exponentialRampToValueAtTime(74, now + 0.14);
+      grind.frequency.exponentialRampToValueAtTime(118, now + 0.3);
+
+      const shaper = ctx.createWaveShaper();
+      if (this.crunchCurve) {
+        shaper.curve = this.crunchCurve;
+      }
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(640, now);
+      lp.Q.setValueAtTime(2.6, now);
+
+      const gEnv = ctx.createGain();
+      gEnv.gain.setValueAtTime(0.0, now);
+      gEnv.gain.linearRampToValueAtTime(0.22, now + 0.015);
+      gEnv.gain.linearRampToValueAtTime(0.14, now + 0.18);
+      gEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.31);
+      gEnv.gain.linearRampToValueAtTime(0.0, now + 0.32);
+
+      grind.connect(shaper);
+      shaper.connect(lp);
+      lp.connect(gEnv);
+      gEnv.connect(dest);
+      grind.start(now);
+      grind.stop(now + 0.335);
+
+      // 2. Wet visceral squish & squelch bursts
+      const squishCount = 4;
+      for (let i = 0; i < squishCount; i++) {
+        const t = now + i * 0.058 + Math.random() * 0.018;
+        const amp = 1 - i * 0.15;
+
+        if (this.pinkNoiseBuffer || this.whiteNoiseBuffer) {
+          const wet = ctx.createBufferSource();
+          wet.buffer = this.pinkNoiseBuffer ?? this.whiteNoiseBuffer;
+
+          const bp = ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.Q.setValueAtTime(4.2, t);
+          bp.frequency.setValueAtTime(1450 + Math.random() * 450, t);
+          bp.frequency.exponentialRampToValueAtTime(340 + Math.random() * 140, t + 0.06);
+          bp.frequency.exponentialRampToValueAtTime(860, t + 0.095);
+
+          const wEnv = ctx.createGain();
+          wEnv.gain.setValueAtTime(0.0, t);
+          wEnv.gain.linearRampToValueAtTime(0.24 * amp, t + 0.012);
+          wEnv.gain.exponentialRampToValueAtTime(0.001, t + 0.095);
+          wEnv.gain.linearRampToValueAtTime(0.0, t + 0.105);
+
+          wet.connect(bp);
+          bp.connect(wEnv);
+          wEnv.connect(dest);
+          wet.start(t, Math.random() * 1.0, 0.12);
+        }
+
+        // Bubbly squelch resonant blip
+        const squelch = ctx.createOscillator();
+        squelch.type = 'sine';
+        squelch.frequency.setValueAtTime(210 + Math.random() * 90, t);
+        squelch.frequency.exponentialRampToValueAtTime(520 + Math.random() * 220, t + 0.032);
+        squelch.frequency.exponentialRampToValueAtTime(135, t + 0.08);
+
+        const sEnv = ctx.createGain();
+        sEnv.gain.setValueAtTime(0.0, t);
+        sEnv.gain.linearRampToValueAtTime(0.13 * amp, t + 0.008);
+        sEnv.gain.exponentialRampToValueAtTime(0.001, t + 0.082);
+        sEnv.gain.linearRampToValueAtTime(0.0, t + 0.09);
+
+        squelch.connect(sEnv);
+        sEnv.connect(dest);
+        squelch.start(t);
+        squelch.stop(t + 0.1);
+      }
+      return;
+    }
+
+    if (kind === 'clean') {
+      // 1. Comical high-speed cartoon zip-shred
+      const zip = ctx.createOscillator();
+      zip.type = 'triangle';
+      zip.frequency.setValueAtTime(360, now);
+      zip.frequency.exponentialRampToValueAtTime(1420, now + 0.07);
+      zip.frequency.exponentialRampToValueAtTime(860, now + 0.11);
+      zip.frequency.exponentialRampToValueAtTime(1760, now + 0.18);
+
+      const zipEnv = ctx.createGain();
+      zipEnv.gain.setValueAtTime(0.0, now);
+      zipEnv.gain.linearRampToValueAtTime(0.15, now + 0.01);
+      zipEnv.gain.linearRampToValueAtTime(0.12, now + 0.12);
+      zipEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+      zipEnv.gain.linearRampToValueAtTime(0.0, now + 0.2);
+
+      zip.connect(zipEnv);
+      zipEnv.connect(dest);
+      zip.start(now);
+      zip.stop(now + 0.215);
+
+      // 2. Playful cartoon cork-pop!
+      const popStart = now + 0.125;
+      const pop = ctx.createOscillator();
+      pop.type = 'sine';
+      pop.frequency.setValueAtTime(310, popStart);
+      pop.frequency.exponentialRampToValueAtTime(840, popStart + 0.045);
+
+      const popEnv = ctx.createGain();
+      popEnv.gain.setValueAtTime(0.0, popStart);
+      popEnv.gain.linearRampToValueAtTime(0.19, popStart + 0.007);
+      popEnv.gain.exponentialRampToValueAtTime(0.001, popStart + 0.075);
+      popEnv.gain.linearRampToValueAtTime(0.0, popStart + 0.083);
+
+      pop.connect(popEnv);
+      popEnv.connect(dest);
+      pop.start(popStart);
+      pop.stop(popStart + 0.095);
+
+      // 3. Fluttering confetti ribbon bursts
+      for (let i = 0; i < 4; i++) {
+        const t = now + 0.14 + i * 0.042;
+        if (this.whiteNoiseBuffer) {
+          const flutter = ctx.createBufferSource();
+          flutter.buffer = this.whiteNoiseBuffer;
+
+          const bp = ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.setValueAtTime(2800 + i * 480 + Math.random() * 450, t);
+          bp.Q.setValueAtTime(2.6, t);
+
+          const fEnv = ctx.createGain();
+          fEnv.gain.setValueAtTime(0.0, t);
+          fEnv.gain.linearRampToValueAtTime(0.095 * (1 - i * 0.14), t + 0.006);
+          fEnv.gain.exponentialRampToValueAtTime(0.001, t + 0.042);
+          fEnv.gain.linearRampToValueAtTime(0.0, t + 0.05);
+
+          flutter.connect(bp);
+          bp.connect(fEnv);
+          fEnv.connect(dest);
+          flutter.start(t, Math.random() * 1.1, 0.06);
+        }
+      }
+      return;
+    }
+
+    if (kind === 'metal') {
+      // 1. Harsh dissonant metallic blade screech
+      const screechA = ctx.createOscillator();
+      screechA.type = 'sawtooth';
+      screechA.frequency.setValueAtTime(1480, now);
+      screechA.frequency.exponentialRampToValueAtTime(980, now + 0.13);
+      screechA.frequency.exponentialRampToValueAtTime(1760, now + 0.25);
+
+      const screechB = ctx.createOscillator();
+      screechB.type = 'square';
+      screechB.frequency.setValueAtTime(2190, now);
+      screechB.frequency.exponentialRampToValueAtTime(1540, now + 0.16);
+      screechB.frequency.exponentialRampToValueAtTime(2420, now + 0.25);
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2350, now);
+      bp.Q.setValueAtTime(3.0, now);
+
+      const mEnv = ctx.createGain();
+      mEnv.gain.setValueAtTime(0.0, now);
+      mEnv.gain.linearRampToValueAtTime(0.14, now + 0.008);
+      mEnv.gain.linearRampToValueAtTime(0.09, now + 0.15);
+      mEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+      mEnv.gain.linearRampToValueAtTime(0.0, now + 0.27);
+
+      screechA.connect(bp);
+      screechB.connect(bp);
+      bp.connect(mEnv);
+      mEnv.connect(dest);
+
+      screechA.start(now);
+      screechB.start(now);
+      screechA.stop(now + 0.285);
+      screechB.stop(now + 0.285);
+
+      // 2. Grinding spark pings & metallic clink bursts
+      const sparkCount = 5;
+      for (let i = 0; i < sparkCount; i++) {
+        const t = now + i * 0.044 + Math.random() * 0.016;
+        const fade = 1 - i / (sparkCount + 2);
+
+        const ping = ctx.createOscillator();
+        ping.type = 'triangle';
+        const f = 2500 + Math.random() * 1950;
+        ping.frequency.setValueAtTime(f, t);
+        ping.frequency.exponentialRampToValueAtTime(f * 0.82, t + 0.05);
+
+        const pEnv = ctx.createGain();
+        pEnv.gain.setValueAtTime(0.0, t);
+        pEnv.gain.linearRampToValueAtTime(0.1 * fade, t + 0.004);
+        pEnv.gain.exponentialRampToValueAtTime(0.001, t + 0.055);
+        pEnv.gain.linearRampToValueAtTime(0.0, t + 0.063);
+
+        ping.connect(pEnv);
+        pEnv.connect(dest);
+        ping.start(t);
+        ping.stop(t + 0.072);
+
+        if (this.whiteNoiseBuffer) {
+          const spark = ctx.createBufferSource();
+          spark.buffer = this.whiteNoiseBuffer;
+
+          const hp = ctx.createBiquadFilter();
+          hp.type = 'highpass';
+          hp.frequency.setValueAtTime(3800 + Math.random() * 2000, t);
+
+          const sEnv = ctx.createGain();
+          sEnv.gain.setValueAtTime(0.0, t);
+          sEnv.gain.linearRampToValueAtTime(0.14 * fade, t + 0.004);
+          sEnv.gain.exponentialRampToValueAtTime(0.001, t + 0.036);
+          sEnv.gain.linearRampToValueAtTime(0.0, t + 0.044);
+
+          spark.connect(hp);
+          hp.connect(sEnv);
+          sEnv.connect(dest);
+          spark.start(t, Math.random() * 1.1, 0.055);
+        }
+      }
+      return;
+    }
+
+    // Default: 'rubbish' — rapid plastic & cardboard munching crunch!
+    const munchCount = 5;
+    for (let i = 0; i < munchCount; i++) {
+      const t = now + i * 0.042 + Math.random() * 0.014;
+      const amp = 1 - i * 0.11;
+
+      if (this.whiteNoiseBuffer) {
+        const crinkle = ctx.createBufferSource();
+        crinkle.buffer = this.whiteNoiseBuffer;
+
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(820 + Math.random() * 1400, t);
+        bp.Q.setValueAtTime(1.9, t);
+
+        const cEnv = ctx.createGain();
+        cEnv.gain.setValueAtTime(0.0, t);
+        cEnv.gain.linearRampToValueAtTime(0.19 * amp, t + 0.006);
+        cEnv.gain.exponentialRampToValueAtTime(0.001, t + 0.052);
+        cEnv.gain.linearRampToValueAtTime(0.0, t + 0.06);
+
+        crinkle.connect(bp);
+        bp.connect(cEnv);
+        cEnv.connect(dest);
+        crinkle.start(t, Math.random() * 1.1, 0.07);
+      }
+
+      const chomp = ctx.createOscillator();
+      chomp.type = 'triangle';
+      const f = 260 + Math.random() * 210;
+      chomp.frequency.setValueAtTime(f, t);
+      chomp.frequency.exponentialRampToValueAtTime(105, t + 0.045);
+
+      const chEnv = ctx.createGain();
+      chEnv.gain.setValueAtTime(0.0, t);
+      chEnv.gain.linearRampToValueAtTime(0.12 * amp, t + 0.005);
+      chEnv.gain.exponentialRampToValueAtTime(0.001, t + 0.048);
+      chEnv.gain.linearRampToValueAtTime(0.0, t + 0.056);
+
+      chomp.connect(chEnv);
+      chEnv.connect(dest);
+      chomp.start(t);
+      chomp.stop(t + 0.066);
+    }
+  }
+
   public setMenuMusic(active: boolean): void {
     this.menuMusicDesired = active;
 
@@ -3126,12 +3559,8 @@ export class ProceduralAudioSynth implements AudioSynth {
       if (this.ctx && this.menuMusicGain) {
         const now = this.ctx.currentTime;
         this.menuMusicGain.gain.cancelScheduledValues(now);
-        this.menuMusicGain.gain.setValueAtTime(
-          Math.max(this.menuMusicGain.gain.value, 0.0001),
-          now,
-        );
-        this.menuMusicGain.gain.setTargetAtTime(0.0001, now, 0.08);
-        this.menuMusicGain.gain.setValueAtTime(0, now + 0.35);
+        this.menuMusicGain.gain.setValueAtTime(this.menuMusicGain.gain.value, now);
+        this.menuMusicGain.gain.linearRampToValueAtTime(0.0, now + 0.28);
       }
       return;
     }
@@ -3145,10 +3574,16 @@ export class ProceduralAudioSynth implements AudioSynth {
     }
 
     const now = this.ctx.currentTime;
+
+    // Immediately silence diesel engine bed smoothly so it never collides with menu music
+    if (this.engineGain) {
+      this.engineGain.gain.cancelScheduledValues(now);
+      this.engineGain.gain.setTargetAtTime(0, now, 0.045);
+    }
+
     this.menuMusicGain.gain.cancelScheduledValues(now);
-    const currentGain = Math.max(this.menuMusicGain.gain.value, 0.0001);
-    this.menuMusicGain.gain.setValueAtTime(currentGain, now);
-    this.menuMusicGain.gain.linearRampToValueAtTime(0.56, now + 0.28);
+    this.menuMusicGain.gain.setValueAtTime(this.menuMusicGain.gain.value, now);
+    this.menuMusicGain.gain.linearRampToValueAtTime(0.62, now + 0.28);
 
     if (!this.menuMusicPlaying) {
       this.menuMusicPlaying = true;
@@ -3259,6 +3694,11 @@ export class ProceduralAudioSynth implements AudioSynth {
       this.blackHoleGain.gain.cancelScheduledValues(now);
       this.blackHoleGain.gain.setValueAtTime(0, now);
     }
+    if (this.ctx && this.chipperGain) {
+      const now = this.ctx.currentTime;
+      this.chipperGain.gain.cancelScheduledValues(now);
+      this.chipperGain.gain.setValueAtTime(0, now);
+    }
     for (const source of this.continuousSources) {
       try {
         source.stop();
@@ -3276,6 +3716,7 @@ export class ProceduralAudioSynth implements AudioSynth {
     this.menuMusicGain = null;
     this.menuMusicDesired = false;
     this.menuMusicPlaying = false;
+    this.menuMusicNextTime = 0;
     this.menuMusicStep = 0;
     this.menuMusicPhrase = 0;
     this.sirenLowpass = null;
@@ -3299,6 +3740,14 @@ export class ProceduralAudioSynth implements AudioSynth {
     this.blackHoleLfo = null;
     this.blackHoleGain = null;
     this.blackHoleIntensity = 0;
+    this.chipperOscA = null;
+    this.chipperOscB = null;
+    this.chipperBladeLfo = null;
+    this.chipperDrumFilter = null;
+    this.chipperAirFilter = null;
+    this.chipperGain = null;
+    this.chipperActive = false;
+    this.chipperLoad = 0;
     this.initialized = false;
   }
 
@@ -3351,7 +3800,7 @@ export class ProceduralAudioSynth implements AudioSynth {
     chugDepth.connect(chugGain.gain);
 
     const engineGain = ctx.createGain();
-    engineGain.gain.setValueAtTime(0.115, now);
+    engineGain.gain.setValueAtTime(this.menuMusicDesired ? 0 : 0.0001, now);
 
     saw.connect(sawMix);
     sub.connect(subMix);
@@ -3717,6 +4166,96 @@ export class ProceduralAudioSynth implements AudioSynth {
     this.blackHoleGain = blackHoleGain;
   }
 
+  private setupWoodChipper(ctx: AudioContext, dest: AudioNode): void {
+    const now = ctx.currentTime;
+
+    // Dual detuned sawtooth/triangle shredder drum oscillators (~115 Hz & ~172 Hz)
+    const oscA = ctx.createOscillator();
+    oscA.type = 'sawtooth';
+    oscA.frequency.setValueAtTime(115, now);
+
+    const oscB = ctx.createOscillator();
+    oscB.type = 'triangle';
+    oscB.frequency.setValueAtTime(172, now);
+
+    const mixA = ctx.createGain();
+    mixA.gain.setValueAtTime(0.55, now);
+
+    const mixB = ctx.createGain();
+    mixB.gain.setValueAtTime(0.5, now);
+
+    // 26 Hz blade-tooth flutter LFO modulating amplitude and subtle drum pitch grit
+    const bladeLfo = ctx.createOscillator();
+    bladeLfo.type = 'triangle';
+    bladeLfo.frequency.setValueAtTime(26, now);
+
+    const flutterGain = ctx.createGain();
+    flutterGain.gain.setValueAtTime(0.76, now);
+
+    const flutterDepth = ctx.createGain();
+    flutterDepth.gain.setValueAtTime(0.24, now);
+
+    const pitchFlutterDepth = ctx.createGain();
+    pitchFlutterDepth.gain.setValueAtTime(5.5, now);
+
+    bladeLfo.connect(flutterDepth);
+    flutterDepth.connect(flutterGain.gain);
+    bladeLfo.connect(pitchFlutterDepth);
+    pitchFlutterDepth.connect(oscA.frequency);
+    pitchFlutterDepth.connect(oscB.frequency);
+
+    const drumFilter = ctx.createBiquadFilter();
+    drumFilter.type = 'bandpass';
+    drumFilter.frequency.setValueAtTime(420, now);
+    drumFilter.Q.setValueAtTime(2.4, now);
+
+    const drumMix = ctx.createGain();
+    drumMix.gain.setValueAtTime(0.85, now);
+
+    // High-speed airflow pink-noise whoosh
+    const airSrc = ctx.createBufferSource();
+    airSrc.buffer = this.pinkNoiseBuffer ?? this.whiteNoiseBuffer;
+    airSrc.loop = true;
+
+    const airFilter = ctx.createBiquadFilter();
+    airFilter.type = 'bandpass';
+    airFilter.frequency.setValueAtTime(950, now);
+    airFilter.Q.setValueAtTime(1.15, now);
+
+    const airMix = ctx.createGain();
+    airMix.gain.setValueAtTime(0.55, now);
+
+    const chipperGain = ctx.createGain();
+    chipperGain.gain.setValueAtTime(0, now);
+
+    oscA.connect(mixA);
+    oscB.connect(mixB);
+    mixA.connect(flutterGain);
+    mixB.connect(flutterGain);
+    flutterGain.connect(drumFilter);
+    drumFilter.connect(drumMix);
+    drumMix.connect(chipperGain);
+
+    airSrc.connect(airFilter);
+    airFilter.connect(airMix);
+    airMix.connect(chipperGain);
+
+    chipperGain.connect(dest);
+
+    oscA.start(now);
+    oscB.start(now);
+    bladeLfo.start(now);
+    airSrc.start(now);
+    this.continuousSources.push(oscA, oscB, bladeLfo, airSrc);
+
+    this.chipperOscA = oscA;
+    this.chipperOscB = oscB;
+    this.chipperBladeLfo = bladeLfo;
+    this.chipperDrumFilter = drumFilter;
+    this.chipperAirFilter = airFilter;
+    this.chipperGain = chipperGain;
+  }
+
   private triggerTurboBlowoff(ctx: AudioContext, dest: AudioNode, now: number): void {
     if (!this.whiteNoiseBuffer) {
       return;
@@ -4061,14 +4600,15 @@ export class ProceduralAudioSynth implements AudioSynth {
 
   private startMenuMusicLoop(): void {
     this.stopMenuMusicLoop();
-    // 124 BPM 16th-note step (~121 ms), 64-step (4-bar) Australian suburban ska/funk groove
-    const STEP_MS = 121;
-    this.triggerMenuMusicStep();
+    if (!this.ctx) {
+      return;
+    }
+    // Web Audio lookahead scheduler: 25ms JS pump schedules exact 16th-note steps (0.128s) 85ms ahead
+    this.menuMusicNextTime = this.ctx.currentTime + 0.04;
+    this.pumpMenuMusicScheduler();
     this.menuMusicTimer = window.setInterval(() => {
-      if (this.menuMusicPlaying && this.menuMusicDesired) {
-        this.triggerMenuMusicStep();
-      }
-    }, STEP_MS);
+      this.pumpMenuMusicScheduler();
+    }, 25);
   }
 
   private stopMenuMusicLoop(): void {
@@ -4078,24 +4618,48 @@ export class ProceduralAudioSynth implements AudioSynth {
     }
   }
 
-  private triggerMenuMusicStep(): void {
+  private pumpMenuMusicScheduler(): void {
     if (
       !this.initialized ||
       !this.ctx ||
       !this.menuMusicGain ||
-      this.muted ||
-      this.ctx.state !== 'running'
+      !this.menuMusicPlaying ||
+      !this.menuMusicDesired
     ) {
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    if (this.muted || this.ctx.state !== 'running') {
+      this.menuMusicNextTime = now + 0.04;
+      return;
+    }
+
+    // Clamp forward if the browser tab was backgrounded so notes never burst-replay
+    if (this.menuMusicNextTime < now - 0.1) {
+      this.menuMusicNextTime = now + 0.04;
+    }
+
+    const LOOKAHEAD_S = 0.085;
+    const STEP_S = 0.128;
+
+    while (this.menuMusicNextTime < now + LOOKAHEAD_S) {
+      const scheduleTime = Math.max(this.menuMusicNextTime, now + 0.005);
+      this.scheduleMenuMusicStep(scheduleTime, STEP_S);
+      this.menuMusicNextTime += STEP_S;
+    }
+  }
+
+  private scheduleMenuMusicStep(time: number, stepSec: number): void {
+    if (!this.ctx || !this.menuMusicGain) {
       return;
     }
 
     const ctx = this.ctx;
     const bus = this.menuMusicGain;
-    const now = ctx.currentTime + 0.015;
     const step = this.menuMusicStep;
     const bar = Math.floor(step / 16); // 0: G, 1: Em, 2: C, 3: D7
     const inBar = step % 16;
-    const stepSec = 0.121;
     const altPhrase = this.menuMusicPhrase % 2 === 1;
 
     // 1. Bouncy Walking Bassline (G -> Em -> C -> D7)
@@ -4112,7 +4676,7 @@ export class ProceduralAudioSynth implements AudioSynth {
     const bassFreq = bassByBar[bar]?.[inBar];
     if (bassFreq !== undefined) {
       const bassDur = inBar === 0 || inBar === 8 ? stepSec * 2.2 : stepSec * 1.45;
-      this.playMenuBassNote(ctx, bus, now, bassFreq, bassDur);
+      this.playMenuBassNote(ctx, bus, time, bassFreq, bassDur);
     }
 
     // 2. Offbeat Ska / Funk Rhodes Chord Stabs (on the "&" of every beat: steps 2, 6, 10, 14)
@@ -4124,24 +4688,24 @@ export class ProceduralAudioSynth implements AudioSynth {
         [293.66, 369.99, 440.0, 523.25], // D7 (D4, F#4, A4, C5)
       ];
       const accent = inBar === 6 || inBar === 14 ? 1.12 : 0.92;
-      this.playMenuRhodesStab(ctx, bus, now, chords[bar], stepSec * 1.15, accent);
+      this.playMenuRhodesStab(ctx, bus, time, chords[bar], stepSec * 1.15, accent);
     }
 
     // 3. Crisp Funk Drum Groove
     // Kick on 1, 2&, 3, and 4& (syncopated ska-funk bounce)
     if (inBar === 0 || inBar === 6 || inBar === 8 || (bar === 3 && inBar === 14)) {
-      this.playMenuKick(ctx, bus, now, inBar === 0 ? 1.0 : 0.85);
+      this.playMenuKick(ctx, bus, time, inBar === 0 ? 1.0 : 0.85);
     }
     // Crisp Snare on beats 2 & 4 (steps 4 & 12), plus cheeky turnaround ghost hit
     if (inBar === 4 || inBar === 12) {
-      this.playMenuSnare(ctx, bus, now, 1.0);
+      this.playMenuSnare(ctx, bus, time, 1.0);
     } else if (bar === 3 && inBar === 15) {
-      this.playMenuSnare(ctx, bus, now, 0.55);
+      this.playMenuSnare(ctx, bus, time, 0.55);
     }
     // Closed Hi-Hat ticks on 8ths (even steps), accented on offbeat skanks
     if (inBar % 2 === 0) {
       const isOffbeat = inBar % 4 === 2;
-      this.playMenuHiHat(ctx, bus, now, isOffbeat ? 0.9 : 0.52);
+      this.playMenuHiHat(ctx, bus, time, isOffbeat ? 0.9 : 0.52);
     }
 
     // 4. Cheerful Whistly Synth Lead Melody (catchy 4-bar hook with playful B-phrase sparkle)
@@ -4201,7 +4765,7 @@ export class ProceduralAudioSynth implements AudioSynth {
     }
 
     if (leadNote) {
-      this.playMenuLeadNote(ctx, bus, now, leadNote.freq, leadNote.steps * stepSec);
+      this.playMenuLeadNote(ctx, bus, time, leadNote.freq, leadNote.steps * stepSec);
     }
 
     this.menuMusicStep = (this.menuMusicStep + 1) % 64;
@@ -4226,19 +4790,23 @@ export class ProceduralAudioSynth implements AudioSynth {
     sub.frequency.setValueAtTime(freq, time);
 
     const subMix = ctx.createGain();
-    subMix.gain.setValueAtTime(0.45, time);
+    subMix.gain.setValueAtTime(0.42, time);
 
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.Q.setValueAtTime(1.8, time);
-    lp.frequency.setValueAtTime(freq * 4.8, time);
+    lp.Q.setValueAtTime(1.5, time);
+    lp.frequency.setValueAtTime(freq * 4.5, time);
     lp.frequency.exponentialRampToValueAtTime(Math.max(140, freq * 1.9), time + dur);
 
+    const attackEnd = time + 0.012;
+    const sustainMid = Math.max(attackEnd + 0.01, time + Math.min(dur * 0.55, 0.085));
+
     const env = ctx.createGain();
-    env.gain.setValueAtTime(0.0001, time);
-    env.gain.linearRampToValueAtTime(0.17, time + 0.01);
-    env.gain.setTargetAtTime(0.11, time + 0.03, 0.05);
-    env.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+    env.gain.setValueAtTime(0.0, time);
+    env.gain.linearRampToValueAtTime(0.135, attackEnd);
+    env.gain.linearRampToValueAtTime(0.085, sustainMid);
+    env.gain.exponentialRampToValueAtTime(0.001, time + dur);
+    env.gain.linearRampToValueAtTime(0.0, time + dur + 0.008);
 
     osc.connect(lp);
     sub.connect(subMix);
@@ -4262,15 +4830,16 @@ export class ProceduralAudioSynth implements AudioSynth {
   ): void {
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(2200, time);
-    lp.frequency.exponentialRampToValueAtTime(950, time + dur);
-    lp.Q.setValueAtTime(0.9, time);
+    lp.frequency.setValueAtTime(2100, time);
+    lp.frequency.exponentialRampToValueAtTime(920, time + dur);
+    lp.Q.setValueAtTime(0.85, time);
 
     const env = ctx.createGain();
-    const peak = 0.044 * accent;
-    env.gain.setValueAtTime(0.0001, time);
-    env.gain.linearRampToValueAtTime(peak, time + 0.008);
-    env.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+    const peak = 0.036 * accent;
+    env.gain.setValueAtTime(0.0, time);
+    env.gain.linearRampToValueAtTime(peak, time + 0.012);
+    env.gain.exponentialRampToValueAtTime(0.001, time + dur);
+    env.gain.linearRampToValueAtTime(0.0, time + dur + 0.008);
 
     lp.connect(env);
     env.connect(dest);
@@ -4304,7 +4873,7 @@ export class ProceduralAudioSynth implements AudioSynth {
     overtone.frequency.setValueAtTime(freq * 2, time);
 
     const overtoneGain = ctx.createGain();
-    overtoneGain.gain.setValueAtTime(0.14, time);
+    overtoneGain.gain.setValueAtTime(0.13, time);
 
     // Gentle sunny vibrato on sustained notes
     const vib = ctx.createOscillator();
@@ -4317,13 +4886,17 @@ export class ProceduralAudioSynth implements AudioSynth {
 
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(3600, time);
+    lp.frequency.setValueAtTime(3400, time);
+
+    const attackEnd = time + 0.015;
+    const sustainMid = Math.max(attackEnd + 0.01, time + Math.min(dur * 0.55, 0.09));
 
     const env = ctx.createGain();
-    env.gain.setValueAtTime(0.0001, time);
-    env.gain.linearRampToValueAtTime(0.092, time + 0.014);
-    env.gain.setTargetAtTime(0.068, time + 0.04, 0.06);
-    env.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+    env.gain.setValueAtTime(0.0, time);
+    env.gain.linearRampToValueAtTime(0.078, attackEnd);
+    env.gain.linearRampToValueAtTime(0.056, sustainMid);
+    env.gain.exponentialRampToValueAtTime(0.001, time + dur);
+    env.gain.linearRampToValueAtTime(0.0, time + dur + 0.008);
 
     osc.connect(lp);
     overtone.connect(overtoneGain);
@@ -4340,24 +4913,27 @@ export class ProceduralAudioSynth implements AudioSynth {
   }
 
   private playMenuKick(ctx: AudioContext, dest: AudioNode, time: number, accent: number): void {
+    const dur = 0.13;
     const osc = ctx.createOscillator();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(132, time);
     osc.frequency.exponentialRampToValueAtTime(42, time + 0.1);
 
     const env = ctx.createGain();
-    env.gain.setValueAtTime(0.0001, time);
-    env.gain.linearRampToValueAtTime(0.2 * accent, time + 0.005);
-    env.gain.exponentialRampToValueAtTime(0.0001, time + 0.13);
+    env.gain.setValueAtTime(0.0, time);
+    env.gain.linearRampToValueAtTime(0.165 * accent, time + 0.007);
+    env.gain.exponentialRampToValueAtTime(0.001, time + dur);
+    env.gain.linearRampToValueAtTime(0.0, time + dur + 0.008);
 
     osc.connect(env);
     env.connect(dest);
     osc.start(time);
-    osc.stop(time + 0.145);
+    osc.stop(time + dur + 0.02);
   }
 
   private playMenuSnare(ctx: AudioContext, dest: AudioNode, time: number, accent: number): void {
     if (this.whiteNoiseBuffer) {
+      const noiseDur = 0.105;
       const noise = ctx.createBufferSource();
       noise.buffer = this.whiteNoiseBuffer;
 
@@ -4367,36 +4943,40 @@ export class ProceduralAudioSynth implements AudioSynth {
       bp.Q.setValueAtTime(1.1, time);
 
       const nEnv = ctx.createGain();
-      nEnv.gain.setValueAtTime(0.0001, time);
-      nEnv.gain.linearRampToValueAtTime(0.115 * accent, time + 0.003);
-      nEnv.gain.exponentialRampToValueAtTime(0.0001, time + 0.105);
+      nEnv.gain.setValueAtTime(0.0, time);
+      nEnv.gain.linearRampToValueAtTime(0.095 * accent, time + 0.006);
+      nEnv.gain.exponentialRampToValueAtTime(0.001, time + noiseDur);
+      nEnv.gain.linearRampToValueAtTime(0.0, time + noiseDur + 0.008);
 
       noise.connect(bp);
       bp.connect(nEnv);
       nEnv.connect(dest);
-      noise.start(time, Math.random() * 1.1, 0.12);
+      noise.start(time, Math.random() * 1.1, noiseDur + 0.02);
     }
 
+    const bodyDur = 0.065;
     const body = ctx.createOscillator();
     body.type = 'triangle';
     body.frequency.setValueAtTime(195, time);
     body.frequency.exponentialRampToValueAtTime(115, time + 0.055);
 
     const bEnv = ctx.createGain();
-    bEnv.gain.setValueAtTime(0.0001, time);
-    bEnv.gain.linearRampToValueAtTime(0.075 * accent, time + 0.003);
-    bEnv.gain.exponentialRampToValueAtTime(0.0001, time + 0.065);
+    bEnv.gain.setValueAtTime(0.0, time);
+    bEnv.gain.linearRampToValueAtTime(0.062 * accent, time + 0.006);
+    bEnv.gain.exponentialRampToValueAtTime(0.001, time + bodyDur);
+    bEnv.gain.linearRampToValueAtTime(0.0, time + bodyDur + 0.008);
 
     body.connect(bEnv);
     bEnv.connect(dest);
     body.start(time);
-    body.stop(time + 0.075);
+    body.stop(time + bodyDur + 0.02);
   }
 
   private playMenuHiHat(ctx: AudioContext, dest: AudioNode, time: number, accent: number): void {
     if (!this.whiteNoiseBuffer) {
       return;
     }
+    const dur = 0.032;
     const hat = ctx.createBufferSource();
     hat.buffer = this.whiteNoiseBuffer;
 
@@ -4405,14 +4985,15 @@ export class ProceduralAudioSynth implements AudioSynth {
     hp.frequency.setValueAtTime(7600, time);
 
     const env = ctx.createGain();
-    env.gain.setValueAtTime(0.0001, time);
-    env.gain.linearRampToValueAtTime(0.044 * accent, time + 0.002);
-    env.gain.exponentialRampToValueAtTime(0.0001, time + 0.032);
+    env.gain.setValueAtTime(0.0, time);
+    env.gain.linearRampToValueAtTime(0.036 * accent, time + 0.006);
+    env.gain.exponentialRampToValueAtTime(0.001, time + dur);
+    env.gain.linearRampToValueAtTime(0.0, time + dur + 0.008);
 
     hat.connect(hp);
     hp.connect(env);
     env.connect(dest);
-    hat.start(time, Math.random() * 1.2, 0.04);
+    hat.start(time, Math.random() * 1.2, dur + 0.02);
   }
 
   private triggerReverseBeepPulse(): void {
