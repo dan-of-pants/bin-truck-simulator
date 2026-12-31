@@ -5,6 +5,7 @@ import {
   type DepotModalData,
   type GameHudState,
   type GrabbableEntity,
+  type GraphicsQuality,
   type NeighborhoodId,
   type ShiftObjective,
   type SpeechBubbleSource,
@@ -23,6 +24,7 @@ import { OnFootPlayerController } from './player/onfoot';
 import { BorrowedVehicleController } from './player/hijack';
 import { MenuBackdropDiorama } from './player/menuBackdrop';
 import {
+  GRAPHICS_PRESETS,
   UPGRADE_CATALOG,
   computeShiftPayout,
   deleteSavedProgress,
@@ -104,21 +106,24 @@ function bootstrap(): void {
   const showTitleOnLaunch = !skipMenuOnce;
 
   // --- Three.js Scene, Camera & Renderer ---
+  let activePreset = GRAPHICS_PRESETS[userSettings.graphicsQuality];
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x98d8ff);
-  scene.fog = new THREE.Fog(0x98d8ff, 155, 360);
+  scene.fog = new THREE.Fog(0x98d8ff, activePreset.fogNear, activePreset.fogFar);
 
   const camera = new THREE.PerspectiveCamera(
     60,
     window.innerWidth / window.innerHeight,
     0.2,
-    520
+    activePreset.farClip
   );
 
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
-  renderer.shadowMap.enabled = true;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, activePreset.maxDpr));
+  renderer.shadowMap.enabled = activePreset.shadowsEnabled;
+  renderer.shadowMap.autoUpdate = activePreset.shadowUpdateInterval <= 1;
+  renderer.shadowMap.needsUpdate = activePreset.shadowsEnabled;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.06;
@@ -129,12 +134,12 @@ function bootstrap(): void {
 
   const sunLight = new THREE.DirectionalLight(0xfff4d6, 1.48);
   sunLight.position.set(48, 82, 36);
-  sunLight.castShadow = true;
-  sunLight.shadow.mapSize.width = 1024;
-  sunLight.shadow.mapSize.height = 1024;
+  sunLight.castShadow = activePreset.shadowsEnabled;
+  sunLight.shadow.mapSize.width = activePreset.shadowMapSize;
+  sunLight.shadow.mapSize.height = activePreset.shadowMapSize;
   sunLight.shadow.camera.near = 10;
   sunLight.shadow.camera.far = 230;
-  const shadowExtent = 54;
+  const shadowExtent = activePreset.shadowExtent;
   sunLight.shadow.camera.left = -shadowExtent;
   sunLight.shadow.camera.right = shadowExtent;
   sunLight.shadow.camera.top = shadowExtent;
@@ -144,7 +149,14 @@ function bootstrap(): void {
   scene.add(sunLight.target);
 
   const atmosphere = new AtmosphereController(scene, hemiLight, sunLight, renderer);
-  const postFx = new PostFxPipeline(renderer, scene, camera);
+  atmosphere.setEnvironmentEnabled(activePreset.useEnvMap);
+  const postFx = new PostFxPipeline(
+    renderer,
+    scene,
+    camera,
+    activePreset.bloomDefault,
+    userSettings.graphicsQuality
+  );
 
   // --- cannon-es Physics World ---
   const world = new CANNON.World({
@@ -152,7 +164,68 @@ function bootstrap(): void {
   });
   world.broadphase = new CANNON.SAPBroadphase(world);
   world.allowSleep = true;
-  (world.solver as CANNON.GSSolver).iterations = 10;
+  (world.solver as CANNON.GSSolver).iterations = activePreset.solverIterations;
+
+  let shadowFrameCounter = 0;
+  let fpsSmoothed = 60;
+
+  function applyGraphicsQuality(quality: GraphicsQuality, syncBloomToPreset = true): void {
+    activePreset = GRAPHICS_PRESETS[quality];
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, activePreset.maxDpr));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+
+    renderer.shadowMap.enabled = activePreset.shadowsEnabled;
+    renderer.shadowMap.autoUpdate = activePreset.shadowUpdateInterval <= 1;
+    sunLight.castShadow = activePreset.shadowsEnabled;
+    if (
+      sunLight.shadow.mapSize.width !== activePreset.shadowMapSize ||
+      sunLight.shadow.mapSize.height !== activePreset.shadowMapSize
+    ) {
+      sunLight.shadow.mapSize.width = activePreset.shadowMapSize;
+      sunLight.shadow.mapSize.height = activePreset.shadowMapSize;
+      if (sunLight.shadow.map) {
+        sunLight.shadow.map.dispose();
+        sunLight.shadow.map = null;
+      }
+    }
+    const ext = activePreset.shadowExtent;
+    sunLight.shadow.camera.left = -ext;
+    sunLight.shadow.camera.right = ext;
+    sunLight.shadow.camera.top = ext;
+    sunLight.shadow.camera.bottom = -ext;
+    sunLight.shadow.camera.updateProjectionMatrix();
+    if (activePreset.shadowsEnabled) {
+      renderer.shadowMap.needsUpdate = true;
+    }
+
+    camera.far = activePreset.farClip;
+    camera.updateProjectionMatrix();
+    if (scene.fog instanceof THREE.Fog && !underwaterTintActive) {
+      scene.fog.near = activePreset.fogNear;
+      scene.fog.far = activePreset.fogFar;
+    }
+
+    atmosphere.setEnvironmentEnabled(activePreset.useEnvMap);
+    postFx.setQuality(quality);
+    if (syncBloomToPreset) {
+      postFx.setEnabled(activePreset.bloomDefault);
+    }
+    postFx.resize(window.innerWidth, window.innerHeight);
+    (world.solver as CANNON.GSSolver).iterations = activePreset.solverIterations;
+  }
+
+  function cycleGraphicsQuality(): GraphicsQuality {
+    const order: GraphicsQuality[] = ['low', 'medium', 'high'];
+    const idx = order.indexOf(userSettings.graphicsQuality);
+    const next = order[(idx + 1) % order.length];
+    userSettings = {
+      ...userSettings,
+      graphicsQuality: next,
+    };
+    saveUserSettings(userSettings);
+    applyGraphicsQuality(next, true);
+    return next;
+  }
 
   const groundMaterial = new CANNON.Material('ground');
   const truckMaterial = new CANNON.Material('truck');
@@ -383,6 +456,23 @@ function bootstrap(): void {
       titleMenu.setBloodAndGore(userSettings.bloodAndGore);
       hud.showToast(
         `Blood & Gore: ${userSettings.bloodAndGore ? 'ON 🩸' : 'OFF'}`,
+        'info'
+      );
+    },
+    onCycleGraphicsQuality: () => {
+      const next = cycleGraphicsQuality();
+      titleMenu.setGraphicsQuality(next);
+      hud.showToast(`Graphics Quality: ${GRAPHICS_PRESETS[next].label}`, 'info');
+    },
+    onToggleFpsCounter: () => {
+      userSettings = {
+        ...userSettings,
+        showFpsCounter: !userSettings.showFpsCounter,
+      };
+      saveUserSettings(userSettings);
+      titleMenu.setShowFpsCounter(userSettings.showFpsCounter);
+      hud.showToast(
+        `FPS Counter: ${userSettings.showFpsCounter ? 'ON' : 'OFF'}`,
         'info'
       );
     },
@@ -1566,6 +1656,8 @@ function bootstrap(): void {
     {
       initialShowArmRangeCircles: userSettings.showArmRangeCircles,
       initialBloodAndGore: userSettings.bloodAndGore,
+      initialGraphicsQuality: userSettings.graphicsQuality,
+      initialShowFpsCounter: userSettings.showFpsCounter,
       onStartGame: (chosenNeighborhood) => {
         unlockAudio();
         audio.setMenuMusic(false);
@@ -1615,6 +1707,17 @@ function bootstrap(): void {
         goreFx.setEnabled(userSettings.bloodAndGore);
         hopperContents.setGoreEnabled(userSettings.bloodAndGore);
         return userSettings.bloodAndGore;
+      },
+      onCycleGraphicsQuality: () => {
+        return cycleGraphicsQuality();
+      },
+      onToggleFpsCounter: () => {
+        userSettings = {
+          ...userSettings,
+          showFpsCounter: !userSettings.showFpsCounter,
+        };
+        saveUserSettings(userSettings);
+        return userSettings.showFpsCounter;
       },
     }
   );
@@ -1730,6 +1833,7 @@ function bootstrap(): void {
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, activePreset.maxDpr));
     renderer.setSize(window.innerWidth, window.innerHeight);
     postFx.resize(window.innerWidth, window.innerHeight);
   });
@@ -1744,6 +1848,9 @@ function bootstrap(): void {
     const rawDt = (now - lastTime) / 1000;
     lastTime = now;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+    if (rawDt > 0.0005 && rawDt < 0.5) {
+      fpsSmoothed = fpsSmoothed * 0.9 + (1 / rawDt) * 0.1;
+    }
 
     projectileToastCooldown = Math.max(0, projectileToastCooldown - dt);
     dropOffCooldown = Math.max(0, dropOffCooldown - dt);
@@ -2501,14 +2608,17 @@ function bootstrap(): void {
 
     // 6. Update World Systems (BEFORE hopperContents.update!)
     if (!isPaused) {
-      destructiblesManager.update(dt);
+      const cullActors = activePreset.cullDistActors;
+      const cullProps = activePreset.cullDistProps;
+      destructiblesManager.update(dt, focusPos, cullProps + 18);
       specialsManager.update(
         dt,
         truckBody,
         new THREE.Vector3(truckBody.position.x, truckBody.position.y, truckBody.position.z),
-        saveData.upgrades.amphibiousUnlocked >= 1
+        saveData.upgrades.amphibiousUnlocked >= 1,
+        cullActors
       );
-      propsManager.update(dt);
+      propsManager.update(dt, focusPos, cullProps);
       localsManager.update(
         dt,
         activeTelemetry.worldPosition,
@@ -2518,16 +2628,21 @@ function bootstrap(): void {
               active: true,
               isHidden: onFootTelemetry.isHidden,
             }
-          : undefined
+          : undefined,
+        cullActors
       );
       const isEvening = atmosphere.getShiftHour() >= 17.5;
-      sideJobsManager.update(dt, focusPos, isEvening, (idx) =>
-        destructiblesManager.isHouseIntact(idx)
+      sideJobsManager.update(
+        dt,
+        focusPos,
+        isEvening,
+        (idx) => destructiblesManager.isHouseIntact(idx),
+        cullActors + 15
       );
-      cyclistsManager.update(dt, focusPos);
+      cyclistsManager.update(dt, focusPos, cullActors);
       tipWorkers.update(dt, truckBody, onFootTelemetry.active ? onFootTelemetry.worldPosition : null);
       if (!alpineManager.isTruckRidingLift()) {
-        alpineManager.update(dt, truckBody, focusPos);
+        alpineManager.update(dt, truckBody, focusPos, cullActors + 10);
       }
       trafficManager.update(
         dt,
@@ -2536,7 +2651,8 @@ function bootstrap(): void {
         onFootTelemetry.active ? onFootTelemetry.speedKmh : activeTelemetry.speedKmh,
         menace,
         mechController.isActive() || modalOpen || jailbreak.isPlayerInJail(),
-        onFootTelemetry.active
+        onFootTelemetry.active,
+        cullActors + 18
       );
 
       // Police On-Foot Pursuit Tackle Check (player can run, punch, swim or hide after being pulled from truck!)
@@ -2624,8 +2740,8 @@ function bootstrap(): void {
     } else if (underwaterTintActive) {
       underwaterTintActive = false;
       if (scene.fog instanceof THREE.Fog) {
-        scene.fog.near = 155;
-        scene.fog.far = 360;
+        scene.fog.near = activePreset.fogNear;
+        scene.fog.far = activePreset.fogFar;
       }
     }
 
@@ -3076,6 +3192,9 @@ function bootstrap(): void {
       gamepadConnected: truckController.isGamepadConnected(),
       audioMuted: audio.isMuted(),
       bloomEnabled: postFx.isEnabled(),
+      graphicsQuality: userSettings.graphicsQuality,
+      showFpsCounter: userSettings.showFpsCounter,
+      fps: Math.round(fpsSmoothed),
       objectives,
       shiftSummary: null,
       tipDumpModal: null,
@@ -3142,7 +3261,15 @@ function bootstrap(): void {
     hud.updateSpeechBubbles(combinedBubbles, camera);
     hud.updateWorldPopups(activePopups, camera);
 
-    // 13. Render Scene
+    // 13. Throttled Shadow Map Update & Scene Render
+    shadowFrameCounter++;
+    if (
+      activePreset.shadowsEnabled &&
+      activePreset.shadowUpdateInterval > 1 &&
+      shadowFrameCounter % activePreset.shadowUpdateInterval === 0
+    ) {
+      renderer.shadowMap.needsUpdate = true;
+    }
     postFx.render();
   }
 

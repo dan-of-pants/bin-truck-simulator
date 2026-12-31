@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type {
   DepotModalData,
   GameHudState,
+  GraphicsQuality,
   HopperManifest,
   MinimapState,
   NeighborhoodId,
@@ -20,6 +21,8 @@ export interface HudCallbacks {
   onTogglePause?: () => void;
   onToggleArmRangeCircles?: () => void;
   onToggleBloodAndGore?: () => void;
+  onCycleGraphicsQuality?: () => void;
+  onToggleFpsCounter?: () => void;
   onDepotRepair?: () => void;
   onDepotClose?: () => void;
   onDepotEndShift?: () => void;
@@ -75,6 +78,18 @@ function getComboSpiceLabel(comboCount: number): string {
   if (comboCount >= 5) return 'UNHINGED!';
   if (comboCount >= 3) return 'SPICY!';
   return '';
+}
+
+function formatPauseGraphicsLabel(quality: GraphicsQuality): string {
+  if (quality === 'low') return '🖥 Graphics: LOW (Max FPS)';
+  if (quality === 'high') return '🖥 Graphics: HIGH';
+  return '🖥 Graphics: MEDIUM';
+}
+
+function formatFpsQualityTag(quality: GraphicsQuality): string {
+  if (quality === 'low') return 'LOW';
+  if (quality === 'high') return 'HIGH';
+  return 'MED';
 }
 
 const HUD_CSS = `
@@ -318,6 +333,7 @@ const HUD_CSS = `
 .bts-cash-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -505,6 +521,41 @@ const HUD_CSS = `
 .bts-menu-pill:active {
   transform: translate(2px, 2px);
   box-shadow: 2px 2px 0 #1b1f2a;
+}
+
+.bts-fps-pill {
+  display: none;
+  pointer-events: none;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 11px;
+  border: 3px solid #1b1f2a;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.9);
+  color: #4ade80;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  box-shadow: 3px 3px 0 #1b1f2a;
+}
+
+.bts-fps-pill.visible {
+  display: inline-flex;
+}
+
+.bts-fps-pill.fps-good {
+  color: #4ade80;
+}
+
+.bts-fps-pill.fps-mid {
+  color: #fbbf24;
+}
+
+.bts-fps-pill.fps-low {
+  color: #f87171;
 }
 
 .bts-menace-card {
@@ -3409,6 +3460,7 @@ export class HudOverlay {
   private readonly cashValueEl: HTMLSpanElement;
   private readonly muteBtn: HTMLButtonElement;
   private readonly menuBtn: HTMLButtonElement;
+  private readonly fpsPillEl: HTMLDivElement;
   private readonly menaceRankEl: HTMLSpanElement;
   private readonly menaceFillEl: HTMLDivElement;
   private readonly menacePctEl: HTMLSpanElement;
@@ -3560,6 +3612,8 @@ export class HudOverlay {
   // In-Game Pause Menu modal elements (Two-Column + Full Neighbourhood Map)
   private readonly pauseBackdropEl: HTMLDivElement;
   private readonly pauseResumeBtn: HTMLButtonElement;
+  private readonly pauseGraphicsBtn: HTMLButtonElement;
+  private readonly pauseFpsBtn: HTMLButtonElement;
   private readonly pauseArmCirclesBtn: HTMLButtonElement;
   private readonly pauseBloodGoreBtn: HTMLButtonElement;
   private readonly pauseMuteBtn: HTMLButtonElement;
@@ -3580,6 +3634,9 @@ export class HudOverlay {
   // Cached state to avoid unnecessary DOM work at 60fps
   private lastCash = 0;
   private lastAudioMuted: boolean | null = null;
+  private lastFpsVisible = false;
+  private lastFpsText = '';
+  private lastFpsTier: 'good' | 'mid' | 'low' | '' = '';
   private lastMenace = -1;
   private lastMenaceRank = '';
   private lastTruckHpSig = '';
@@ -3693,7 +3750,11 @@ export class HudOverlay {
       this.callbacks.onTogglePause?.();
     });
 
-    cashRow.append(cashCard, this.muteBtn, this.menuBtn);
+    this.fpsPillEl = document.createElement('div');
+    this.fpsPillEl.className = 'bts-fps-pill';
+    this.fpsPillEl.textContent = '-- FPS • MED';
+
+    cashRow.append(cashCard, this.muteBtn, this.menuBtn, this.fpsPillEl);
 
     const menaceCard = document.createElement('div');
     menaceCard.className = 'bts-card bts-menace-card';
@@ -4662,6 +4723,22 @@ export class HudOverlay {
       this.callbacks.onToggleBloom?.();
     });
 
+    this.pauseGraphicsBtn = document.createElement('button');
+    this.pauseGraphicsBtn.type = 'button';
+    this.pauseGraphicsBtn.className = 'bts-btn bts-btn-pause-option';
+    this.pauseGraphicsBtn.textContent = '🖥 Graphics: MEDIUM';
+    this.pauseGraphicsBtn.addEventListener('click', () => {
+      this.callbacks.onCycleGraphicsQuality?.();
+    });
+
+    this.pauseFpsBtn = document.createElement('button');
+    this.pauseFpsBtn.type = 'button';
+    this.pauseFpsBtn.className = 'bts-btn bts-btn-pause-option';
+    this.pauseFpsBtn.textContent = '📊 FPS Counter: OFF';
+    this.pauseFpsBtn.addEventListener('click', () => {
+      this.callbacks.onToggleFpsCounter?.();
+    });
+
     this.pauseMainMenuBtn = document.createElement('button');
     this.pauseMainMenuBtn.type = 'button';
     this.pauseMainMenuBtn.className = 'bts-btn bts-btn-chaos';
@@ -4672,6 +4749,8 @@ export class HudOverlay {
 
     pauseActions.append(
       this.pauseResumeBtn,
+      this.pauseGraphicsBtn,
+      this.pauseFpsBtn,
       this.pauseArmCirclesBtn,
       this.pauseBloodGoreBtn,
       this.pauseMuteBtn,
@@ -4720,7 +4799,9 @@ export class HudOverlay {
           this.callbacks.onSetWaypoint?.(null);
           this.lastMinimapData = { ...this.lastMinimapData, waypoint: null };
           this.pauseClearWaypointBtn.disabled = true;
-          this.drawFullMap(this.lastMinimapData, performance.now());
+          const clickNow = performance.now();
+          this.lastPauseMapDrawMs = clickNow;
+          this.drawFullMap(this.lastMinimapData, clickNow);
           return;
         }
       }
@@ -4732,7 +4813,9 @@ export class HudOverlay {
       this.callbacks.onSetWaypoint?.(nextWp);
       this.lastMinimapData = { ...this.lastMinimapData, waypoint: nextWp };
       this.pauseClearWaypointBtn.disabled = false;
-      this.drawFullMap(this.lastMinimapData, performance.now());
+      const clickNow = performance.now();
+      this.lastPauseMapDrawMs = clickNow;
+      this.drawFullMap(this.lastMinimapData, clickNow);
     });
 
     // Right-click map to clear active Waypoint
@@ -4742,7 +4825,9 @@ export class HudOverlay {
       this.callbacks.onSetWaypoint?.(null);
       this.lastMinimapData = { ...this.lastMinimapData, waypoint: null };
       this.pauseClearWaypointBtn.disabled = true;
-      this.drawFullMap(this.lastMinimapData, performance.now());
+      const clickNow = performance.now();
+      this.lastPauseMapDrawMs = clickNow;
+      this.drawFullMap(this.lastMinimapData, clickNow);
     });
 
     const pauseMapToolbar = document.createElement('div');
@@ -4850,6 +4935,38 @@ export class HudOverlay {
       this.muteBtn.classList.toggle('muted', state.audioMuted);
       this.muteBtn.textContent = state.audioMuted ? '🔇' : '🔊';
       this.muteBtn.setAttribute('aria-label', state.audioMuted ? 'Unmute audio' : 'Mute audio');
+    }
+
+    // 2b. On-screen FPS Counter Pill (zero unnecessary DOM writes)
+    const showFps = Boolean(state.showFpsCounter);
+    if (showFps !== this.lastFpsVisible) {
+      this.lastFpsVisible = showFps;
+      this.fpsPillEl.classList.toggle('visible', showFps);
+    }
+    if (showFps) {
+      const hasFps = typeof state.fps === 'number' && Number.isFinite(state.fps);
+      const roundedFps = hasFps ? Math.max(0, Math.round(state.fps!)) : -1;
+      const qualityTag = formatFpsQualityTag(state.graphicsQuality);
+      const fpsText =
+        roundedFps >= 0
+          ? `${roundedFps} FPS • ${qualityTag}`
+          : `-- FPS • ${qualityTag}`;
+      if (fpsText !== this.lastFpsText) {
+        this.lastFpsText = fpsText;
+        this.fpsPillEl.textContent = fpsText;
+      }
+      const tier: 'good' | 'mid' | 'low' =
+        roundedFps < 0 || roundedFps >= 50
+          ? 'good'
+          : roundedFps >= 30
+            ? 'mid'
+            : 'low';
+      if (tier !== this.lastFpsTier) {
+        this.lastFpsTier = tier;
+        this.fpsPillEl.classList.toggle('fps-good', tier === 'good');
+        this.fpsPillEl.classList.toggle('fps-mid', tier === 'mid');
+        this.fpsPillEl.classList.toggle('fps-low', tier === 'low');
+      }
     }
 
     // 3. Menace meter & dynamic title
@@ -5162,7 +5279,7 @@ export class HudOverlay {
       );
     }
 
-    // 8. Live Canvas Mini-Map / Radar (throttled to ~15 Hz)
+    // 8. Live Canvas Mini-Map / Radar (throttled to ~18 Hz; immediate on first frame)
     if (state.minimap) {
       this.lastMinimapData = state.minimap;
       if (!this.lastMinimapVisible) {
@@ -5171,7 +5288,7 @@ export class HudOverlay {
         this.lastMinimapDrawMs = 0;
       }
       const now = performance.now();
-      if (now - this.lastMinimapDrawMs >= 65) {
+      if (this.lastMinimapDrawMs === 0 || now - this.lastMinimapDrawMs >= 55) {
         this.lastMinimapDrawMs = now;
         this.drawMinimap(state.minimap, now);
       }
@@ -7961,10 +8078,14 @@ export class HudOverlay {
     }
 
     const wasHidden = this.lastPauseModalSig === '';
-    const sig = `1|${state.audioMuted ? 1 : 0}|${state.bloomEnabled ? 1 : 0}|${state.showArmRangeCircles ? 1 : 0}|${state.bloodAndGore ? 1 : 0}|${state.neighborhoodName}|${state.binsCollected}/${state.totalTownBins}`;
+    const sig = `1|${state.audioMuted ? 1 : 0}|${state.bloomEnabled ? 1 : 0}|${state.showArmRangeCircles ? 1 : 0}|${state.bloodAndGore ? 1 : 0}|${state.graphicsQuality}|${state.showFpsCounter ? 1 : 0}|${state.neighborhoodName}|${state.binsCollected}/${state.totalTownBins}`;
     if (sig !== this.lastPauseModalSig) {
       this.lastPauseModalSig = sig;
 
+      this.pauseGraphicsBtn.textContent = formatPauseGraphicsLabel(state.graphicsQuality);
+      this.pauseFpsBtn.textContent = state.showFpsCounter
+        ? '📊 FPS Counter: ON'
+        : '📊 FPS Counter: OFF';
       this.pauseArmCirclesBtn.textContent = state.showArmRangeCircles
         ? '🎯 Arm Range Circles: ON'
         : '🎯 Arm Range Circles: OFF';
@@ -7988,11 +8109,11 @@ export class HudOverlay {
       this.syncModalFocus('pause', wasHidden);
     }
 
-    // Keep Full Neighbourhood Map live & crisp whenever paused (~12 Hz)
+    // Keep Full Neighbourhood Map live & crisp whenever paused (~20 Hz; immediate on open & waypoint click)
     this.pauseClearWaypointBtn.disabled = !state.minimap?.waypoint;
     if (state.minimap) {
       const now = performance.now();
-      if (wasHidden || now - this.lastPauseMapDrawMs >= 80) {
+      if (wasHidden || this.lastPauseMapDrawMs === 0 || now - this.lastPauseMapDrawMs >= 50) {
         this.lastPauseMapDrawMs = now;
         this.drawFullMap(state.minimap, now);
       }
@@ -8014,6 +8135,8 @@ export class HudOverlay {
     if (kind === 'pause') {
       return [
         this.pauseResumeBtn,
+        this.pauseGraphicsBtn,
+        this.pauseFpsBtn,
         this.pauseArmCirclesBtn,
         this.pauseBloodGoreBtn,
         this.pauseMuteBtn,

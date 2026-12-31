@@ -1,10 +1,79 @@
 import type {
+  GraphicsQuality,
   NeighborhoodId,
   SaveProgressData,
   UpgradeId,
   UpgradeLevels,
   UserSettings,
 } from '../types';
+
+export interface GraphicsPresetConfig {
+  label: string;
+  maxDpr: number;
+  bloomDefault: boolean;
+  shadowsEnabled: boolean;
+  shadowMapSize: number;
+  shadowExtent: number;
+  shadowUpdateInterval: number;
+  useEnvMap: boolean;
+  cullDistActors: number;
+  cullDistProps: number;
+  farClip: number;
+  fogNear: number;
+  fogFar: number;
+  solverIterations: number;
+}
+
+export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPresetConfig> = {
+  low: {
+    label: 'LOW (Max FPS)',
+    maxDpr: 0.85,
+    bloomDefault: false,
+    shadowsEnabled: false,
+    shadowMapSize: 512,
+    shadowExtent: 34,
+    shadowUpdateInterval: 3,
+    useEnvMap: false,
+    cullDistActors: 92,
+    cullDistProps: 82,
+    farClip: 290,
+    fogNear: 110,
+    fogFar: 235,
+    solverIterations: 5,
+  },
+  medium: {
+    label: 'MEDIUM (Balanced)',
+    maxDpr: 1.0,
+    bloomDefault: false,
+    shadowsEnabled: true,
+    shadowMapSize: 768,
+    shadowExtent: 40,
+    shadowUpdateInterval: 2,
+    useEnvMap: true,
+    cullDistActors: 128,
+    cullDistProps: 116,
+    farClip: 380,
+    fogNear: 135,
+    fogFar: 300,
+    solverIterations: 7,
+  },
+  high: {
+    label: 'HIGH (Visuals)',
+    maxDpr: 1.25,
+    bloomDefault: true,
+    shadowsEnabled: true,
+    shadowMapSize: 1024,
+    shadowExtent: 48,
+    shadowUpdateInterval: 1,
+    useEnvMap: true,
+    cullDistActors: 175,
+    cullDistProps: 165,
+    farClip: 480,
+    fogNear: 155,
+    fogFar: 360,
+    solverIterations: 8,
+  },
+};
 
 export interface NeighborhoodDefinition {
   id: NeighborhoodId;
@@ -60,6 +129,8 @@ const PLAYER_MAX_STAMINA_BY_TIER = [100, 140, 185, 240] as const;
 const DEFAULT_USER_SETTINGS: UserSettings = {
   showArmRangeCircles: true,
   bloodAndGore: false,
+  graphicsQuality: 'medium',
+  showFpsCounter: false,
 };
 
 export const UPGRADE_CATALOG: readonly UpgradeDefinition[] = [
@@ -407,6 +478,12 @@ export function loadUserSettings(): UserSettings {
       return { ...DEFAULT_USER_SETTINGS };
     }
     const obj = parsed as Partial<UserSettings>;
+    const validQuality: GraphicsQuality =
+      obj.graphicsQuality === 'low' ||
+      obj.graphicsQuality === 'medium' ||
+      obj.graphicsQuality === 'high'
+        ? obj.graphicsQuality
+        : DEFAULT_USER_SETTINGS.graphicsQuality;
     return {
       showArmRangeCircles:
         typeof obj.showArmRangeCircles === 'boolean'
@@ -416,6 +493,11 @@ export function loadUserSettings(): UserSettings {
         typeof obj.bloodAndGore === 'boolean'
           ? obj.bloodAndGore
           : DEFAULT_USER_SETTINGS.bloodAndGore,
+      graphicsQuality: validQuality,
+      showFpsCounter:
+        typeof obj.showFpsCounter === 'boolean'
+          ? obj.showFpsCounter
+          : DEFAULT_USER_SETTINGS.showFpsCounter,
     };
   } catch {
     return { ...DEFAULT_USER_SETTINGS };
@@ -427,9 +509,17 @@ export function saveUserSettings(settings: UserSettings): void {
     return;
   }
   try {
+    const validQuality: GraphicsQuality =
+      settings.graphicsQuality === 'low' ||
+      settings.graphicsQuality === 'medium' ||
+      settings.graphicsQuality === 'high'
+        ? settings.graphicsQuality
+        : DEFAULT_USER_SETTINGS.graphicsQuality;
     const clean: UserSettings = {
       showArmRangeCircles: Boolean(settings.showArmRangeCircles),
       bloodAndGore: Boolean(settings.bloodAndGore),
+      graphicsQuality: validQuality,
+      showFpsCounter: Boolean(settings.showFpsCounter),
     };
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(clean));
   } catch {

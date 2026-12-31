@@ -62,6 +62,7 @@ interface CyclistAgent {
   hitCooldown: number;
   speechCooldown: number;
   activeBubble: SpeechBubbleSource | null;
+  isDistanceCulled: boolean;
 }
 
 interface CyclistPalette {
@@ -184,14 +185,15 @@ function addFrameTube(
     new THREE.Vector3(0, 1, 0),
     delta.normalize()
   );
-  tube.castShadow = true;
+  tube.castShadow = false;
   parent.add(tube);
 }
 
 /**
  * Builds a low-poly racing bike + forward-leaning Lycra cyclist with aero helmet,
  * sunglasses, spinning wheels, and articulated pumping legs.
- * Merges static frame + rider torso parts via mergeStaticChildren() for lean draw calls.
+ * Merges static frame, rider head/arms, torso (single shadow caster), wheels, and legs
+ * into 6 lean draw calls per cyclist via mergeStaticChildren().
  */
 function createCyclistMesh(palette: CyclistPalette): CyclistVisualRig {
   const root = new THREE.Group();
@@ -201,18 +203,21 @@ function createCyclistMesh(palette: CyclistPalette): CyclistVisualRig {
   root.add(leanGroup);
 
   const staticGroup = new THREE.Group();
-  leanGroup.add(staticGroup);
+  const torsoGroup = new THREE.Group();
+  leanGroup.add(staticGroup, torsoGroup);
 
-  const frameMat = flatMat(palette.frameColor, 0.35, 0.45);
-  const darkMetalMat = flatMat(0x1f242d, 0.45, 0.65);
-  const tireMat = flatMat(0x181a1f, 0.9, 0.05);
-  const rimMat = flatMat(0xdbe2ea, 0.3, 0.7);
-  const lycraShortsMat = flatMat(0x161922, 0.62, 0.08);
+  // Unified roughness/metalness buckets per merged group so each group collapses to 1 draw call!
+  const frameMat = flatMat(palette.frameColor, 0.55, 0.08);
+  const darkMetalMat = flatMat(0x1f242d, 0.55, 0.08);
+  const tireMat = flatMat(0x181a1f, 0.5, 0.25);
+  const rimMat = flatMat(0xdbe2ea, 0.45, 0.25);
+  const wheelHubMat = flatMat(0x1f242d, 0.45, 0.25);
+  const lycraShortsMat = flatMat(0x161922, 0.58, 0.08);
   const jerseyMat = flatMat(palette.jerseyColor, 0.58, 0.08);
-  const accentMat = flatMat(palette.accentColor, 0.5, 0.12);
-  const helmetMat = flatMat(palette.helmetColor, 0.32, 0.25);
-  const visorMat = flatMat(0x00e5ff, 0.15, 0.85);
-  const skinMat = flatMat(palette.skinColor, 0.82, 0.02);
+  const accentMat = flatMat(palette.accentColor, 0.55, 0.08);
+  const helmetMat = flatMat(palette.helmetColor, 0.52, 0.08);
+  const visorMat = flatMat(0x00e5ff, 0.52, 0.08);
+  const skinMat = flatMat(palette.skinColor, 0.62, 0.04);
 
   // --- Racing Bike Static Frame (+Z is forward!) ---
   const rearAxle = new THREE.Vector3(0, WHEEL_RADIUS, -0.58);
@@ -247,7 +252,6 @@ function createCyclistMesh(palette: CyclistPalette): CyclistVisualRig {
     darkMetalMat
   );
   saddle.position.set(0, 0.97, -0.26);
-  saddle.castShadow = true;
   staticGroup.add(saddle);
 
   // Stem & Drop Handlebars
@@ -293,14 +297,13 @@ function createCyclistMesh(palette: CyclistPalette): CyclistVisualRig {
   bottle.rotation.x = 0.65;
   staticGroup.add(bottle);
 
-  // --- Forward-Leaning Lycra Cyclist (Static Torso, Arms & Aero Helmet Head) ---
+  // --- Forward-Leaning Lycra Cyclist (Torso casts shadow; Head, Helmet, Arms & Bike do not) ---
   const hips = new THREE.Mesh(
     new THREE.BoxGeometry(0.28, 0.16, 0.24),
     lycraShortsMat
   );
   hips.position.set(0, 1.03, -0.25);
-  hips.castShadow = true;
-  staticGroup.add(hips);
+  torsoGroup.add(hips);
 
   // Torso pitched forward ~44 degrees into an aggressive aero tuck!
   const torsoPivot = new THREE.Group();
@@ -312,7 +315,6 @@ function createCyclistMesh(palette: CyclistPalette): CyclistVisualRig {
     jerseyMat
   );
   torso.position.set(0, 0.24, 0);
-  torso.castShadow = true;
   torsoPivot.add(torso);
 
   // Bright racing stripe across jersey back/chest
@@ -322,14 +324,18 @@ function createCyclistMesh(palette: CyclistPalette): CyclistVisualRig {
   );
   stripe.position.set(0, 0.28, 0);
   torsoPivot.add(stripe);
+  torsoGroup.add(torsoPivot);
 
-  // Head tilted upward so rider looks straight ahead along +Z
+  // Head tilted upward so rider looks straight ahead along +Z (positioned inside matching pitch frame)
+  const headPitchRef = new THREE.Group();
+  headPitchRef.position.set(0, 1.08, -0.22);
+  headPitchRef.rotation.x = 0.78;
+
   const headGroup = new THREE.Group();
   headGroup.position.set(0, 0.57, 0.03);
   headGroup.rotation.x = -0.62;
 
   const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.145, 1), skinMat);
-  head.castShadow = true;
   headGroup.add(head);
 
   // Sleek wrap-around cycling sunglasses
@@ -346,7 +352,6 @@ function createCyclistMesh(palette: CyclistPalette): CyclistVisualRig {
     helmetMat
   );
   helmetShell.position.set(0, 0.11, -0.02);
-  helmetShell.castShadow = true;
   const aeroTail = new THREE.Mesh(
     new THREE.ConeGeometry(0.11, 0.26, 5),
     helmetMat
@@ -360,8 +365,8 @@ function createCyclistMesh(palette: CyclistPalette): CyclistVisualRig {
   helmetStripe.position.set(0, 0.175, -0.03);
   headGroup.add(helmetShell, aeroTail, helmetStripe);
 
-  torsoPivot.add(headGroup);
-  staticGroup.add(torsoPivot);
+  headPitchRef.add(headGroup);
+  staticGroup.add(headPitchRef);
 
   // Arms reaching from pitched shoulders down to handlebar hoods
   const leftShoulder = new THREE.Vector3(-0.18, 1.38, 0.09);
@@ -382,10 +387,11 @@ function createCyclistMesh(palette: CyclistPalette): CyclistVisualRig {
     staticGroup.add(glove);
   }
 
-  // Merge ALL static bike frame + rider torso meshes into 1-2 draw calls!
-  mergeStaticChildren(staticGroup, { castShadow: true, receiveShadow: false });
+  // Merge torso into 1 shadow-casting mesh, and bike frame + head + arms into 1 non-shadow mesh!
+  mergeStaticChildren(torsoGroup, { castShadow: true, receiveShadow: true });
+  mergeStaticChildren(staticGroup, { castShadow: false, receiveShadow: true });
 
-  // --- Spinning Thin Racing Wheels (1 merged mesh per wheel) ---
+  // --- Spinning Thin Racing Wheels (1 merged non-shadow mesh per wheel) ---
   const makeWheel = (pos: THREE.Vector3): THREE.Group => {
     const pivot = new THREE.Group();
     pivot.position.copy(pos);
@@ -395,7 +401,6 @@ function createCyclistMesh(palette: CyclistPalette): CyclistVisualRig {
       tireMat
     );
     tire.rotation.y = Math.PI * 0.5;
-    tire.castShadow = true;
     pivot.add(tire);
 
     const rim = new THREE.Mesh(
@@ -417,12 +422,12 @@ function createCyclistMesh(palette: CyclistPalette): CyclistVisualRig {
 
     const hub = new THREE.Mesh(
       new THREE.CylinderGeometry(0.032, 0.032, 0.08, 6),
-      darkMetalMat
+      wheelHubMat
     );
     hub.rotation.z = Math.PI * 0.5;
     pivot.add(hub);
 
-    mergeStaticChildren(pivot, { castShadow: true, receiveShadow: false });
+    mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
     return pivot;
   };
 
@@ -430,7 +435,7 @@ function createCyclistMesh(palette: CyclistPalette): CyclistVisualRig {
   const rearWheelPivot = makeWheel(rearAxle);
   leanGroup.add(frontWheelPivot, rearWheelPivot);
 
-  // --- Articulated Pumping Legs (1 merged mesh per leg pivot) ---
+  // --- Articulated Pumping Legs (1 merged non-shadow mesh per leg pivot) ---
   const makeLeg = (sideX: number): THREE.Group => {
     const pivot = new THREE.Group();
     pivot.position.set(sideX * 0.13, 0.96, -0.22);
@@ -442,7 +447,6 @@ function createCyclistMesh(palette: CyclistPalette): CyclistVisualRig {
     );
     thigh.position.set(0, -0.15, 0.1);
     thigh.rotation.x = -0.58;
-    thigh.castShadow = true;
 
     // Lower shin
     const shin = new THREE.Mesh(
@@ -451,7 +455,6 @@ function createCyclistMesh(palette: CyclistPalette): CyclistVisualRig {
     );
     shin.position.set(0, -0.42, 0.14);
     shin.rotation.x = 0.25;
-    shin.castShadow = true;
 
     // Bright cycling shoe clipped to pedal
     const shoe = new THREE.Mesh(
@@ -461,7 +464,7 @@ function createCyclistMesh(palette: CyclistPalette): CyclistVisualRig {
     shoe.position.set(0, -0.59, 0.15);
     pivot.add(thigh, shin, shoe);
 
-    mergeStaticChildren(pivot, { castShadow: true, receiveShadow: false });
+    mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
     return pivot;
   };
 
@@ -688,6 +691,7 @@ export class CyclistsManager {
       hitCooldown: 0,
       speechCooldown: 1.0 + (idx % 5) * 0.5,
       activeBubble: null,
+      isDistanceCulled: false,
     };
 
     // Hard bump by truck (or vehicle) triggers tumbled ragdoll scatter!
@@ -885,9 +889,10 @@ export class CyclistsManager {
     return active;
   }
 
-  public update(dt: number, truckPos: THREE.Vector3): void {
+  public update(dt: number, focusPos: THREE.Vector3, cullDist = 130): void {
     if (!this.enabled) return;
     const safeDt = Math.min(dt, 0.05);
+    const cullDistSq = cullDist > 0 ? cullDist * cullDist : Infinity;
 
     // 1. Advance both peloton leaders along Bayside roadNodes
     for (let i = 0; i < this.packs.length; i++) {
@@ -906,6 +911,10 @@ export class CyclistsManager {
       }
 
       if (agent.rig.root.userData.blackHolePulled) {
+        if (agent.isDistanceCulled) {
+          agent.rig.root.visible = true;
+          agent.isDistanceCulled = false;
+        }
         agent.rig.root.userData.blackHolePulled = false;
         agent.rig.root.position.set(body.position.x, body.position.y, body.position.z);
         agent.rig.root.quaternion.set(
@@ -946,6 +955,10 @@ export class CyclistsManager {
       }
 
       if (agent.state === 'hoppered') {
+        if (agent.isDistanceCulled) {
+          agent.rig.root.visible = true;
+          agent.isDistanceCulled = false;
+        }
         agent.rig.root.position.set(body.position.x, body.position.y, body.position.z);
         agent.rig.root.quaternion.set(
           body.quaternion.x,
@@ -957,6 +970,10 @@ export class CyclistsManager {
       }
 
       if (agent.state === 'grabbed') {
+        if (agent.isDistanceCulled) {
+          agent.rig.root.visible = true;
+          agent.isDistanceCulled = false;
+        }
         // Frantic airborne leg pedaling while held by the hydraulic claw!
         agent.pedalPhase += safeDt * 18.0;
         agent.rig.leftLegPivot.rotation.x = Math.sin(agent.pedalPhase) * 0.52;
@@ -973,6 +990,49 @@ export class CyclistsManager {
           body.quaternion.w
         );
         continue;
+      }
+
+      // Distance culling for far-away non-grabbed / non-hoppered cyclists
+      const cdx = body.position.x - focusPos.x;
+      const cdz = body.position.z - focusPos.z;
+      if (cdx * cdx + cdz * cdz > cullDistSq) {
+        if (!agent.isDistanceCulled) {
+          agent.rig.root.visible = false;
+          agent.isDistanceCulled = true;
+        }
+        if (agent.state === 'tumbled') {
+          agent.tumbleTimer += safeDt;
+          if (agent.tumbleTimer >= TUMBLE_DURATION) {
+            this.remountBike(agent, pack);
+          }
+        } else {
+          // Keep riding cyclist synced with their peloton slot without animation or peer math
+          const slot = PELOTON_SLOTS[agent.slotIndex];
+          this.tmpLeft.set(pack.forwardDir.z, 0, -pack.forwardDir.x);
+          const sx =
+            pack.centerPos.x +
+            this.tmpLeft.x * (CYCLIST_LANE_OFFSET + slot.lat) +
+            pack.forwardDir.x * slot.fwd;
+          const sz =
+            pack.centerPos.z +
+            this.tmpLeft.z * (CYCLIST_LANE_OFFSET + slot.lat) +
+            pack.forwardDir.z * slot.fwd;
+          body.position.set(sx, BODY_HALF_HEIGHT, sz);
+          body.velocity.set(
+            pack.forwardDir.x * pack.cruiseSpeed,
+            0,
+            pack.forwardDir.z * pack.cruiseSpeed
+          );
+          body.angularVelocity.set(0, 0, 0);
+          agent.yaw = pack.yaw;
+          body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), agent.yaw);
+        }
+        continue;
+      }
+
+      if (agent.isDistanceCulled) {
+        agent.rig.root.visible = true;
+        agent.isDistanceCulled = false;
       }
 
       if (agent.state === 'tumbled') {
@@ -1107,8 +1167,8 @@ export class CyclistsManager {
 
       // Shout indignant cyclist lines when the bin truck gets within 14m!
       const distToTruck = Math.hypot(
-        body.position.x - truckPos.x,
-        body.position.z - truckPos.z
+        body.position.x - focusPos.x,
+        body.position.z - focusPos.z
       );
       if (
         distToTruck < TRUCK_SHOUT_RADIUS &&

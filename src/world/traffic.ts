@@ -193,9 +193,12 @@ interface SparkParticle {
 }
 
 interface SmokePuff {
-  mesh: THREE.Mesh;
-  mat: THREE.MeshStandardMaterial;
+  matIdx: number;
+  instanceIdx: number;
   active: boolean;
+  pos: THREE.Vector3;
+  rot: THREE.Euler;
+  scale: number;
   vel: THREE.Vector3;
   age: number;
   maxAge: number;
@@ -311,12 +314,13 @@ function flatMat(
   });
 }
 
-// Shared static vehicle materials to avoid per-car material allocations
+// Shared static vehicle materials harmonized to one bucket (r=0.50, m=0.25) so ALL static
+// body/cabin/window/bumper/trim/bullbar parts merge into 1 single shadow-casting mesh per vehicle!
 const SHARED_BUMPER_MAT = flatMat(0x2d323a, 0.58, 0.18);
 const SHARED_DARK_TRIM_MAT = flatMat(0x22262e, 0.6, 0.2);
 const SHARED_BULLBAR_MAT = flatMat(0x1b1f26, 0.55, 0.25);
-const SHARED_CIV_GLASS_MAT = flatMat(0x8ecae6, 0.14, 0.38);
-const SHARED_POLICE_GLASS_MAT = flatMat(0x26384d, 0.14, 0.38);
+const SHARED_CIV_GLASS_MAT = flatMat(0x8ecae6, 0.4, 0.24);
+const SHARED_POLICE_GLASS_MAT = flatMat(0x26384d, 0.4, 0.24);
 const SHARED_POLICE_WHITE_MAT = flatMat(0xf4f7fb, 0.42, 0.18);
 const SHARED_CHECK_BLUE_MAT = flatMat(0x1d4ed8, 0.42, 0.18);
 const SHARED_VAN_STRIPE_MAT = flatMat(0xe76f51, 0.42, 0.18);
@@ -956,6 +960,9 @@ export class TrafficAndPoliceManager {
   private readonly pooledSirenLights: THREE.PointLight[] = [];
   private readonly policeRigPool: VehicleVisualRig[] = [];
   private readonly smokePool: SmokePuff[] = [];
+  private readonly smokeInstancedMeshes: THREE.InstancedMesh[] = [];
+  private readonly smokeActiveCounts: number[] = [0, 0];
+  private readonly smokeDirty: boolean[] = [false, false];
   private readonly sparkPool: SparkParticle[] = [];
   private readonly sparkInstancedMeshes: THREE.InstancedMesh[] = [];
   private readonly sparkActiveCounts: number[] = [0, 0];
@@ -1370,24 +1377,50 @@ export class TrafficAndPoliceManager {
 
   private initSmokePool(): void {
     const geo = new THREE.IcosahedronGeometry(0.28, 0);
-    for (let i = 0; i < SMOKE_POOL_SIZE; i++) {
-      const mat = new THREE.MeshStandardMaterial({
-        color: 0xd8dee6,
+    const mats = [
+      new THREE.MeshStandardMaterial({
+        color: 0xdde3ea,
+        roughness: 0.95,
+        metalness: 0.0,
+        flatShading: true,
+        transparent: true,
+        opacity: 0.66,
+      }),
+      new THREE.MeshStandardMaterial({
+        color: 0x6b7280,
         roughness: 0.95,
         metalness: 0.0,
         flatShading: true,
         transparent: true,
         opacity: 0.72,
-      });
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.castShadow = false;
-      mesh.receiveShadow = false;
-      mesh.visible = false;
-      this.scene.add(mesh);
+      }),
+    ];
+    const perMat = Math.ceil(SMOKE_POOL_SIZE / 2);
+    for (let m = 0; m < 2; m++) {
+      const im = new THREE.InstancedMesh(geo, mats[m], perMat);
+      im.castShadow = false;
+      im.receiveShadow = false;
+      im.frustumCulled = false;
+      im.visible = false;
+      for (let j = 0; j < perMat; j++) {
+        im.setMatrixAt(j, this.zeroMat4);
+      }
+      im.instanceMatrix.needsUpdate = true;
+      this.scene.add(im);
+      this.smokeInstancedMeshes.push(im);
+    }
+
+    const assigned = [0, 0];
+    for (let i = 0; i < SMOKE_POOL_SIZE; i++) {
+      const matIdx = i % 2;
+      const instanceIdx = assigned[matIdx]++;
       this.smokePool.push({
-        mesh,
-        mat,
+        matIdx,
+        instanceIdx,
         active: false,
+        pos: new THREE.Vector3(),
+        rot: new THREE.Euler(),
+        scale: 1.0,
         vel: new THREE.Vector3(),
         age: 0,
         maxAge: 1.0,
@@ -1396,29 +1429,48 @@ export class TrafficAndPoliceManager {
     }
   }
 
+  private writeSmokeMatrix(p: SmokePuff): void {
+    this.tmpQuat.setFromEuler(p.rot);
+    this.tmpScale.setScalar(Math.max(0.01, p.scale));
+    this.tmpMat4.compose(p.pos, this.tmpQuat, this.tmpScale);
+    this.smokeInstancedMeshes[p.matIdx].setMatrixAt(p.instanceIdx, this.tmpMat4);
+    this.smokeDirty[p.matIdx] = true;
+  }
+
+  private flushSmokeInstances(): void {
+    for (let m = 0; m < this.smokeInstancedMeshes.length; m++) {
+      if (this.smokeDirty[m]) {
+        this.smokeInstancedMeshes[m].instanceMatrix.needsUpdate = true;
+        this.smokeDirty[m] = false;
+      }
+      this.smokeInstancedMeshes[m].visible = this.smokeActiveCounts[m] > 0;
+    }
+  }
+
   private emitSmokePuff(worldPos: THREE.Vector3, dark = false): void {
+    const targetMatIdx = dark ? 1 : 0;
     for (let i = 0; i < this.smokePool.length; i++) {
       const p = this.smokePool[i];
-      if (!p.active) {
+      if (!p.active && p.matIdx === targetMatIdx) {
         p.active = true;
+        this.smokeActiveCounts[p.matIdx]++;
         p.age = 0;
         p.maxAge = 0.85 + Math.random() * 0.55;
         p.baseScale = 0.65 + Math.random() * 0.45;
-        p.mat.color.setHex(dark ? 0x6b7280 : 0xdde3ea);
-        p.mat.opacity = 0.72;
-        p.mesh.position.set(
+        p.scale = p.baseScale;
+        p.pos.set(
           worldPos.x + (Math.random() - 0.5) * 0.35,
           worldPos.y + 0.15,
           worldPos.z + (Math.random() - 0.5) * 0.35
         );
-        p.mesh.scale.setScalar(p.baseScale);
-        p.mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
-        p.mesh.visible = true;
+        p.rot.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
         p.vel.set(
           (Math.random() - 0.5) * 0.9,
           1.7 + Math.random() * 1.1,
           (Math.random() - 0.5) * 0.9
         );
+        this.writeSmokeMatrix(p);
+        this.flushSmokeInstances();
         return;
       }
     }
@@ -1580,18 +1632,21 @@ export class TrafficAndPoliceManager {
       p.age += dt;
       if (p.age >= p.maxAge) {
         p.active = false;
-        p.mesh.visible = false;
+        this.smokeActiveCounts[p.matIdx] = Math.max(0, this.smokeActiveCounts[p.matIdx] - 1);
+        this.smokeInstancedMeshes[p.matIdx].setMatrixAt(p.instanceIdx, this.zeroMat4);
+        this.smokeDirty[p.matIdx] = true;
         continue;
       }
       const t = p.age / p.maxAge;
-      p.mesh.position.addScaledVector(p.vel, dt);
+      p.pos.addScaledVector(p.vel, dt);
       p.vel.x *= Math.exp(-1.5 * dt);
       p.vel.z *= Math.exp(-1.5 * dt);
-      const scale = p.baseScale * (1 + t * 2.1);
-      p.mesh.scale.setScalar(scale);
-      p.mesh.rotation.y += dt * 1.1;
-      p.mat.opacity = 0.72 * (1 - t);
+      const tailFade = t > 0.65 ? Math.max(0.02, (1 - t) / 0.35) : 1;
+      p.scale = p.baseScale * (1 + t * 2.1) * tailFade;
+      p.rot.y += dt * 1.1;
+      this.writeSmokeMatrix(p);
     }
+    this.flushSmokeInstances();
   }
 
   // =========================================================================
@@ -1683,7 +1738,7 @@ export class TrafficAndPoliceManager {
     }
   }
 
-  private updateParkedCars(dt: number, truckPos: THREE.Vector3): void {
+  private updateParkedCars(dt: number, truckPos: THREE.Vector3, cullDistSq: number): void {
     for (let i = 0; i < this.parkedCars.length; i++) {
       const car = this.parkedCars[i];
       const { body, rig } = car;
@@ -1691,6 +1746,7 @@ export class TrafficAndPoliceManager {
       if (car.grabbable.mesh.userData.blackHoleAbsorbed || car.grabbable.isInHopper) continue;
 
       if (car.id === this.playerControlledVehicleId) {
+        rig.root.visible = true;
         car.pendingImpacts.length = 0;
         car.prevVel.set(body.velocity.x, body.velocity.y, body.velocity.z);
         this.extractBasis(body);
@@ -1708,12 +1764,19 @@ export class TrafficAndPoliceManager {
 
       if (car.grabbable.mesh.userData.blackHolePulled) {
         car.grabbable.mesh.userData.blackHolePulled = false;
+        rig.root.visible = true;
         body.wakeUp();
         car.pendingImpacts.length = 0;
         car.prevVel.set(body.velocity.x, body.velocity.y, body.velocity.z);
         this.syncMeshToBody(rig.root, body);
         continue;
       }
+
+      const dxFocus = body.position.x - truckPos.x;
+      const dzFocus = body.position.z - truckPos.z;
+      const isVisible =
+        car.grabbable.isGrabbed || dxFocus * dxFocus + dzFocus * dzFocus <= cullDistSq;
+      rig.root.visible = isVisible;
 
       if (car.crashCooldown > 0) car.crashCooldown = Math.max(0, car.crashCooldown - dt);
 
@@ -1811,11 +1874,15 @@ export class TrafficAndPoliceManager {
         car.smokeSpawnAccum += dt;
         if (car.smokeSpawnAccum >= 0.24) {
           car.smokeSpawnAccum = 0;
-          this.emitHoodSmoke(body, rig.hoodLocalZ, false);
+          if (isVisible) {
+            this.emitHoodSmoke(body, rig.hoodLocalZ, false);
+          }
         }
       }
 
-      this.syncMeshToBody(rig.root, body);
+      if (isVisible) {
+        this.syncMeshToBody(rig.root, body);
+      }
     }
   }
 
@@ -2040,7 +2107,7 @@ export class TrafficAndPoliceManager {
     return candidates[candidates.length - 1].id;
   }
 
-  private updateTrafficCars(dt: number, truckPos: THREE.Vector3): void {
+  private updateTrafficCars(dt: number, truckPos: THREE.Vector3, cullDistSq: number): void {
     for (let i = 0; i < this.trafficCars.length; i++) {
       const car = this.trafficCars[i];
       const { body, rig } = car;
@@ -2048,6 +2115,7 @@ export class TrafficAndPoliceManager {
       if (car.grabbable.mesh.userData.blackHoleAbsorbed || car.grabbable.isInHopper) continue;
 
       if (car.id === this.playerControlledVehicleId) {
+        rig.root.visible = true;
         car.pendingImpacts.length = 0;
         car.prevVel.set(body.velocity.x, body.velocity.y, body.velocity.z);
         this.extractBasis(body);
@@ -2065,12 +2133,19 @@ export class TrafficAndPoliceManager {
 
       if (car.grabbable.mesh.userData.blackHolePulled) {
         car.grabbable.mesh.userData.blackHolePulled = false;
+        rig.root.visible = true;
         body.wakeUp();
         car.pendingImpacts.length = 0;
         car.prevVel.set(body.velocity.x, body.velocity.y, body.velocity.z);
         this.syncMeshToBody(rig.root, body);
         continue;
       }
+
+      const dxFocus = body.position.x - truckPos.x;
+      const dzFocus = body.position.z - truckPos.z;
+      const isVisible =
+        car.grabbable.isGrabbed || dxFocus * dxFocus + dzFocus * dzFocus <= cullDistSq;
+      rig.root.visible = isVisible;
 
       if (car.spawnGraceTimer > 0) car.spawnGraceTimer = Math.max(0, car.spawnGraceTimer - dt);
       if (car.crashCooldown > 0) car.crashCooldown = Math.max(0, car.crashCooldown - dt);
@@ -2192,23 +2267,25 @@ export class TrafficAndPoliceManager {
         this.updateDrivingTrafficCar(car, dt, truckPos, isGrounded);
       }
 
-      // Update headlight flash & hazard blinkers
-      const hlIntensity =
-        car.headlightFlashTimer > 0 && Math.floor(car.headlightFlashTimer * 10) % 2 === 0
-          ? 1.4
-          : 0.28;
-      for (const m of rig.headlightMats) {
-        m.emissiveIntensity = hlIntensity;
-      }
-      const hazEmissive =
-        car.state === 'wrecked' && Math.floor((car.wreckTimer + car.respawnTimer) * 4) % 2 === 0
-          ? 1.4
-          : 0.0;
-      for (const m of rig.hazardMats) {
-        m.emissiveIntensity = hazEmissive;
-      }
+      // Update headlight flash & hazard blinkers (only when visible)
+      if (isVisible) {
+        const hlIntensity =
+          car.headlightFlashTimer > 0 && Math.floor(car.headlightFlashTimer * 10) % 2 === 0
+            ? 1.4
+            : 0.28;
+        for (const m of rig.headlightMats) {
+          m.emissiveIntensity = hlIntensity;
+        }
+        const hazEmissive =
+          car.state === 'wrecked' && Math.floor((car.wreckTimer + car.respawnTimer) * 4) % 2 === 0
+            ? 1.4
+            : 0.0;
+        for (const m of rig.hazardMats) {
+          m.emissiveIntensity = hazEmissive;
+        }
 
-      this.syncMeshToBody(rig.root, body);
+        this.syncMeshToBody(rig.root, body);
+      }
     }
   }
 
@@ -2234,11 +2311,13 @@ export class TrafficAndPoliceManager {
       body.velocity.z *= drag;
     }
 
-    // Hood smoke / steam while wrecked
+    // Hood smoke / steam while wrecked (skip when culled)
     car.smokeSpawnAccum += dt;
     if (car.smokeSpawnAccum >= 0.28) {
       car.smokeSpawnAccum = 0;
-      this.emitHoodSmoke(body, rig.hoodLocalZ, car.wreckTimer > 5.0);
+      if (rig.root.visible) {
+        this.emitHoodSmoke(body, rig.hoodLocalZ, car.wreckTimer > 5.0);
+      }
     }
 
     // Check respawn conditions: after ~14s or stuck upside down > 10s, once > 40m from truck
@@ -3984,10 +4063,12 @@ export class TrafficAndPoliceManager {
     truckSpeedKmh: number,
     menace: number,
     isMechOrArrested = false,
-    isPlayerOnFoot = false
+    isPlayerOnFoot = false,
+    cullDist = 145
   ): void {
     const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
     this.lastTruckPos.copy(truckPos);
+    const cullDistSq = cullDist * cullDist;
 
     if (this.arrestCooldown > 0) {
       this.arrestCooldown = Math.max(0, this.arrestCooldown - safeDt);
@@ -4005,8 +4086,8 @@ export class TrafficAndPoliceManager {
       this.policeDispatchCooldown = Math.max(0, this.policeDispatchCooldown - safeDt);
     }
 
-    this.updateParkedCars(safeDt, truckPos);
-    this.updateTrafficCars(safeDt, truckPos);
+    this.updateParkedCars(safeDt, truckPos, cullDistSq);
+    this.updateTrafficCars(safeDt, truckPos, cullDistSq);
     this.updatePoliceDispatch(menace, truckPos);
     this.updatePoliceCruisers(
       safeDt,
@@ -4479,6 +4560,7 @@ export class TrafficAndPoliceManager {
       if (car.id === vehicleId) {
         this.playerControlledVehicleId = vehicleId;
         this.playerControlledVehicleBody = car.body;
+        car.rig.root.visible = true;
         car.body.wakeUp();
         car.alarmTimer = 0;
         for (const m of car.rig.hazardMats) {
@@ -4493,6 +4575,7 @@ export class TrafficAndPoliceManager {
       if (car.id === vehicleId) {
         this.playerControlledVehicleId = vehicleId;
         this.playerControlledVehicleBody = car.body;
+        car.rig.root.visible = true;
         car.body.wakeUp();
         if (!car.driverEjected) {
           car.driverEjected = true;

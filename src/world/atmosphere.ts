@@ -474,6 +474,8 @@ export class AtmosphereController {
   private elapsed = 0;
   private shiftHour = SHIFT_START_HOUR;
   private clockPaused = false;
+  private envTexture: THREE.Texture | null = null;
+  private environmentEnabled = true;
   private readonly targetState: AtmospherePreset = createPresetScratch();
 
   // Smoothly interpolated atmosphere state
@@ -821,6 +823,21 @@ export class AtmosphereController {
     this.clockPaused = paused;
   }
 
+  public setEnvironmentEnabled(enabled: boolean): void {
+    this.environmentEnabled = enabled;
+    if (!enabled) {
+      this.scene.environment = null;
+      return;
+    }
+    if (!this.envTexture) {
+      this.initProceduralEnvironment();
+    }
+    this.scene.environment = this.envTexture;
+    if (this.envTexture) {
+      this.scene.environmentIntensity = this.currentEnvIntensity;
+    }
+  }
+
   private getModeForHour(hour: number): TimeOfDayMode {
     if (hour >= NIGHT_MODE_START_HOUR) return 'night';
     if (hour >= SUNSET_MODE_START_HOUR) return 'sunset';
@@ -968,8 +985,13 @@ export class AtmosphereController {
 
       pmrem = new THREE.PMREMGenerator(this.renderer);
       const envRT = pmrem.fromScene(envScene, 0.04);
-      this.scene.environment = envRT.texture;
-      this.scene.environmentIntensity = this.currentEnvIntensity;
+      this.envTexture = envRT.texture;
+      if (this.environmentEnabled) {
+        this.scene.environment = this.envTexture;
+        this.scene.environmentIntensity = this.currentEnvIntensity;
+      } else {
+        this.scene.environment = null;
+      }
     } catch {
       // Safe no-op in headless / non-WebGL test environments
     } finally {
@@ -992,7 +1014,9 @@ export class AtmosphereController {
       this.scene.fog.color.copy(this.currentSkyColor);
     }
 
-    this.scene.environmentIntensity = this.currentEnvIntensity;
+    if (this.environmentEnabled) {
+      this.scene.environmentIntensity = this.currentEnvIntensity;
+    }
 
     this.hemiLight.color.copy(this.currentHemiSky);
     this.hemiLight.groundColor.copy(this.currentHemiGround);

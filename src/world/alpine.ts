@@ -357,7 +357,8 @@ function addCylinderBetween(
   b: THREE.Vector3,
   radius: number,
   mat: THREE.MeshStandardMaterial,
-  radialSegments = 6
+  radialSegments = 6,
+  castShadow = true
 ): void {
   const delta = new THREE.Vector3().subVectors(b, a);
   const len = delta.length();
@@ -368,7 +369,7 @@ function addCylinderBetween(
   );
   mesh.position.copy(a).add(b).multiplyScalar(0.5);
   mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.normalize());
-  mesh.castShadow = true;
+  mesh.castShadow = castShadow;
   parent.add(mesh);
 }
 
@@ -654,14 +655,16 @@ export class AlpineResortManager {
   // ============================================================================
 
   private buildSkiLift(): void {
-    const steelMat = flatMat(0x2d3748, 0.45, 0.65);
-    const darkSteelMat = flatMat(0x1a202c, 0.5, 0.7);
-    const concreteMat = flatMat(0x94a3b8, 0.9, 0.05);
-    const redMat = flatMat(0xdc2626, 0.38, 0.25);
-    const yellowMat = flatMat(0xfacc15, 0.38, 0.2);
-    const timberMat = flatMat(0x7c4a2d, 0.85, 0.05);
+    // Harmonize roughness/metalness so static lift towers + terminals merge into 2 meshes total
+    // (1 metallic/painted bucket + 1 concrete/timber bucket), and each bullwheel/pulley merges into 1 mesh
+    const steelMat = flatMat(0x2d3748, 0.48, 0.5);
+    const darkSteelMat = flatMat(0x1a202c, 0.5, 0.5);
+    const concreteMat = flatMat(0x94a3b8, 0.85, 0.05);
+    const redMat = flatMat(0xdc2626, 0.42, 0.4);
+    const yellowMat = flatMat(0xfacc15, 0.42, 0.4);
+    const timberMat = flatMat(0x7c4a2d, 0.82, 0.05);
     const cableMat = flatMat(0x1e293b, 0.35, 0.8);
-    const pulleyMat = flatMat(0x475569, 0.35, 0.72);
+    const pulleyMat = flatMat(0x475569, 0.45, 0.5);
 
     const staticLiftGroup = new THREE.Group();
     staticLiftGroup.name = 'alpineSkiLiftStatic';
@@ -781,7 +784,7 @@ export class AlpineResortManager {
       });
       this.world.addBody(towerBody);
 
-      // Spinning pulley / sheave wheels on both uphill & downhill sides of crossarm
+      // Spinning pulley / sheave wheels on both uphill & downhill sides of crossarm (merged into 1 mesh each)
       for (const sideZ of [-LIFT_HALF_GAUGE, LIFT_HALF_GAUGE] as const) {
         for (const offsetX of [-0.42, 0.42]) {
           const wheel = new THREE.Group();
@@ -790,6 +793,7 @@ export class AlpineResortManager {
           const spoke1 = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.05, 0.05), yellowMat);
           const spoke2 = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.44, 0.05), yellowMat);
           wheel.add(rim, spoke1, spoke2);
+          mergeStaticChildren(wheel, { castShadow: false, receiveShadow: false });
           this.scene.add(wheel);
           this.towerPulleys.push(wheel);
         }
@@ -843,7 +847,7 @@ export class AlpineResortManager {
       });
       this.world.addBody(pillarBody);
 
-      // Spinning Red Bullwheel right at cableY!
+      // Spinning Red Bullwheel right at cableY! (merged into 1 mesh, no shadow)
       const bullwheel = new THREE.Group();
       bullwheel.position.set(pos.x, cableY, pos.z);
 
@@ -852,7 +856,6 @@ export class AlpineResortManager {
         redMat
       );
       outerRim.rotation.x = Math.PI * 0.5;
-      outerRim.castShadow = true;
       bullwheel.add(outerRim);
 
       const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.5, 10), yellowMat);
@@ -867,6 +870,7 @@ export class AlpineResortManager {
         bullwheel.add(spoke);
       }
 
+      mergeStaticChildren(bullwheel, { castShadow: false, receiveShadow: true });
       this.scene.add(bullwheel);
       this.bullwheels.push(bullwheel);
 
@@ -899,7 +903,9 @@ export class AlpineResortManager {
     buildTerminal(this.liftBasePos, false);
     buildTerminal(this.liftSummitPos, true);
 
-    // 3. Twin Overhead Steel Cables following exact cableY(t) across all spans
+    // 3. Twin Overhead Steel Cables following exact cableY(t) across all spans (lightweight, no shadows!)
+    const liftCablesGroup = new THREE.Group();
+    liftCablesGroup.name = 'alpineSkiLiftCables';
     const spanTs = [0, ...LIFT_TOWER_TS, 1];
     for (const sideZ of [-LIFT_HALF_GAUGE, LIFT_HALF_GAUGE] as const) {
       for (let s = 0; s < spanTs.length - 1; s++) {
@@ -909,11 +915,21 @@ export class AlpineResortManager {
         const xB = THREE.MathUtils.lerp(this.liftBasePos.x, this.liftSummitPos.x, tB);
         const pA = new THREE.Vector3(xA, this.getCableYAtT(tA), this.liftBasePos.z + sideZ);
         const pB = new THREE.Vector3(xB, this.getCableYAtT(tB), this.liftBasePos.z + sideZ);
-        addCylinderBetween(staticLiftGroup, pA, pB, 0.045, cableMat, 5);
+        addCylinderBetween(liftCablesGroup, pA, pB, 0.045, cableMat, 5, false);
       }
     }
+    mergeStaticChildren(liftCablesGroup, {
+      castShadow: false,
+      receiveShadow: false,
+      freezeMatrix: true,
+    });
+    this.scene.add(liftCablesGroup);
 
-    mergeStaticChildren(staticLiftGroup, { castShadow: true, receiveShadow: true });
+    mergeStaticChildren(staticLiftGroup, {
+      castShadow: true,
+      receiveShadow: true,
+      freezeMatrix: true,
+    });
     this.scene.add(staticLiftGroup);
 
     // 4. Build 6 Swinging 2-Seater Red/Yellow Ski Lift Chairs
@@ -935,17 +951,17 @@ export class AlpineResortManager {
     const swingPivot = new THREE.Group();
     root.add(swingPivot);
 
-    const steelMat = flatMat(0x2d3748, 0.42, 0.65);
+    // Harmonize roughness/metalness so each chair merges cleanly into 1 single mesh (castShadow: false)
+    const steelMat = flatMat(0x2d3748, 0.45, 0.3);
     const seatColor = isRedSeat ? 0xef4444 : 0xfacc15;
     const accentColor = isRedSeat ? 0xfacc15 : 0xef4444;
-    const seatMat = flatMat(seatColor, 0.55, 0.12);
-    const cushionMat = flatMat(0x1f2937, 0.85, 0.05);
-    const barMat = flatMat(accentColor, 0.35, 0.4);
+    const seatMat = flatMat(seatColor, 0.55, 0.16);
+    const cushionMat = flatMat(0x1f2937, 0.6, 0.14);
+    const barMat = flatMat(accentColor, 0.42, 0.32);
 
-    // Cable grip clamp at top (y = 0)
+    // Cable grip clamp at top (y = 0, centered on pivot so it merges with the chair)
     const clamp = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.22, 0.26), steelMat);
-    clamp.castShadow = true;
-    root.add(clamp);
+    swingPivot.add(clamp);
 
     // Vertical hanger rod + curved J-arm down to bench
     const hanger = new THREE.Mesh(
@@ -953,7 +969,6 @@ export class AlpineResortManager {
       steelMat
     );
     hanger.position.set(0, -(LIFT_HANGER_DROP - 0.35) * 0.5, -0.14);
-    hanger.castShadow = true;
     swingPivot.add(hanger);
 
     const topArm = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.09, 0.32), steelMat);
@@ -964,7 +979,6 @@ export class AlpineResortManager {
     const benchY = -LIFT_HANGER_DROP + 0.22;
     const seatBase = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.14, 0.68), seatMat);
     seatBase.position.set(0, benchY, 0.08);
-    seatBase.castShadow = true;
     swingPivot.add(seatBase);
 
     const seatCushion = new THREE.Mesh(new THREE.BoxGeometry(1.64, 0.08, 0.58), cushionMat);
@@ -974,7 +988,6 @@ export class AlpineResortManager {
     const backrest = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.72, 0.12), seatMat);
     backrest.position.set(0, benchY + 0.38, -0.22);
     backrest.rotation.x = -0.12;
-    backrest.castShadow = true;
     swingPivot.add(backrest);
 
     const backCushion = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.52, 0.08), cushionMat);
@@ -1027,13 +1040,22 @@ export class AlpineResortManager {
       flatMat(0xfacc15, 0.2, 0.2, 0xfde047, 1.2)
     );
     beaconDiamond.scale.set(0.9, 1.25, 0.9);
+    beaconDiamond.castShadow = false;
     const beaconRing = new THREE.Mesh(
       new THREE.TorusGeometry(0.42, 0.055, 6, 16),
       flatMat(0x22d3ee, 0.2, 0.15, 0x06b6d4, 1.35)
     );
     beaconRing.rotation.x = Math.PI * 0.5;
+    beaconRing.castShadow = false;
     beaconGroup.add(beaconDiamond, beaconRing);
     swingPivot.add(beaconGroup);
+
+    // Merge all static chair parts into 1 mesh while preserving grabAnchor & animated beaconGroup
+    mergeStaticChildren(swingPivot, {
+      castShadow: false,
+      receiveShadow: true,
+      skip: (o) => o === beaconGroup || o === grabAnchor,
+    });
 
     // Initial placement
     const initPos = new THREE.Vector3();
@@ -1201,11 +1223,12 @@ export class AlpineResortManager {
     g.position.y = -0.92;
     root.add(g);
 
-    const snowMat = flatMat(0xf8fafc, 0.85, 0.02);
-    const coalMat = flatMat(0x18181b, 0.85, 0.05);
-    const carrotMat = flatMat(0xff6b1a, 0.65, 0.05);
+    // Harmonized roughness/metalness so each intact snowman merges cleanly into 1 single mesh
+    const snowMat = flatMat(0xf8fafc, 0.82, 0.02);
+    const coalMat = flatMat(0x18181b, 0.82, 0.05);
+    const carrotMat = flatMat(0xff6b1a, 0.68, 0.05);
     const scarfMat = flatMat(scarfColor, 0.82, 0.04);
-    const twigMat = flatMat(0x5c3a21, 0.9, 0.02);
+    const twigMat = flatMat(0x5c3a21, 0.84, 0.02);
 
     // 3 stacked snowballs
     const bottomBall = new THREE.Mesh(new THREE.IcosahedronGeometry(0.48, 1), snowMat);
@@ -1287,7 +1310,7 @@ export class AlpineResortManager {
       g.add(beanie, cuff, pom);
     }
 
-    mergeStaticChildren(g, { castShadow: true, receiveShadow: false });
+    mergeStaticChildren(g, { castShadow: false, receiveShadow: true });
     return root;
   }
 
@@ -1534,16 +1557,20 @@ export class AlpineResortManager {
     const bodyPivot = new THREE.Group();
     root.add(bodyPivot);
 
+    // Harmonized roughness/metalness per articulated group so each skier is 6 meshes total
+    // (1 shadow-casting torso + 5 non-shadow limbs/head) instead of 23!
     const jacketMat = flatMat(palette.jacketColor, 0.55, 0.08);
-    const stripeMat = flatMat(palette.stripeColor, 0.45, 0.12);
-    const pantsMat = flatMat(palette.pantsColor, 0.72, 0.05);
-    const beanieMat = flatMat(palette.beanieColor, 0.85, 0.02);
-    const skiMat = flatMat(palette.skiColor, 0.3, 0.25);
-    const goggleMat = flatMat(palette.goggleColor, 0.18, 0.65);
+    const stripeMat = flatMat(palette.stripeColor, 0.45, 0.1);
+    const pantsMat = flatMat(palette.pantsColor, 0.58, 0.08);
+    const skiMat = flatMat(palette.skiColor, 0.42, 0.12);
+    const darkMat = flatMat(0x18181b, 0.55, 0.1);
+    const poleMat = flatMat(0xd1d5db, 0.45, 0.12);
+
+    const beanieMat = flatMat(palette.beanieColor, 0.82, 0.02);
+    const goggleMat = flatMat(palette.goggleColor, 0.65, 0.1);
     const skinMat = flatMat(palette.skinColor, 0.78, 0.02);
-    const darkMat = flatMat(0x18181b, 0.7, 0.2);
+    const headDarkMat = flatMat(0x18181b, 0.72, 0.08);
     const whiteMat = flatMat(0xf8fafc, 0.8, 0.02);
-    const poleMat = flatMat(0xd1d5db, 0.35, 0.65);
 
     // Puffy retro neon ski jacket torso
     const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.26, 0.56, 8), jacketMat);
@@ -1556,16 +1583,18 @@ export class AlpineResortManager {
     stripe.position.y = 0.12;
     bodyPivot.add(stripe);
 
-    // Head + Goggles + Pom-Pom Beanie (+Z forward)
+    // Head + Goggles + Pom-Pom Beanie (+Z forward) — merged into 1 mesh
     const headGroup = new THREE.Group();
     headGroup.position.set(0, 0.53, 0);
 
     const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.2, 1), skinMat);
-    head.castShadow = true;
     headGroup.add(head);
 
     // Reflective ski goggles
-    const goggleStrap = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.21, 0.06, 10), darkMat);
+    const goggleStrap = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.21, 0.21, 0.06, 10),
+      headDarkMat
+    );
     goggleStrap.position.y = 0.04;
     const goggleLens = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.1, 0.09), goggleMat);
     goggleLens.position.set(0, 0.04, 0.18);
@@ -1581,16 +1610,16 @@ export class AlpineResortManager {
     pom.position.set(0, 0.3, -0.04);
     headGroup.add(beanie, pom);
 
+    mergeStaticChildren(headGroup, { castShadow: false, receiveShadow: true });
     bodyPivot.add(headGroup);
 
-    // Arms holding ski poles!
+    // Arms holding ski poles — merged into 1 mesh per arm
     const makeArm = (sideX: number): THREE.Group => {
       const pivot = new THREE.Group();
       pivot.position.set(sideX * 0.31, 0.26, 0);
 
       const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.42, 0.14), jacketMat);
       sleeve.position.y = -0.19;
-      sleeve.castShadow = true;
       const glove = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, 0.11), darkMat);
       glove.position.y = -0.43;
 
@@ -1603,20 +1632,20 @@ export class AlpineResortManager {
       basket.rotation.x = 0.46;
 
       pivot.add(sleeve, glove, pole, basket);
+      mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
       return pivot;
     };
     const leftArmPivot = makeArm(-1);
     const rightArmPivot = makeArm(1);
     bodyPivot.add(leftArmPivot, rightArmPivot);
 
-    // Legs + Ski Boots + Twin Long Curved-Tip Skis!
+    // Legs + Ski Boots + Twin Long Curved-Tip Skis — merged into 1 mesh per leg
     const makeLeg = (sideX: number): THREE.Group => {
       const pivot = new THREE.Group();
       pivot.position.set(sideX * 0.14, -0.22, 0);
 
       const pant = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.44, 0.16), pantsMat);
       pant.position.y = -0.22;
-      pant.castShadow = true;
 
       const boot = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 0.26), darkMat);
       boot.position.set(0, -0.52, 0.04);
@@ -1624,18 +1653,30 @@ export class AlpineResortManager {
       // Long twin ski + upturned front tip
       const skiBlade = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.035, 1.72), skiMat);
       skiBlade.position.set(0, -0.61, 0.1);
-      skiBlade.castShadow = true;
 
       const skiTip = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.035, 0.24), stripeMat);
       skiTip.position.set(0, -0.56, 1.04);
       skiTip.rotation.x = -0.48;
 
       pivot.add(pant, boot, skiBlade, skiTip);
+      mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
       return pivot;
     };
     const leftLegPivot = makeLeg(-1);
     const rightLegPivot = makeLeg(1);
     bodyPivot.add(leftLegPivot, rightLegPivot);
+
+    // Merge torso + stripe into 1 shadow-casting mesh, skipping animated pivots
+    mergeStaticChildren(bodyPivot, {
+      castShadow: true,
+      receiveShadow: true,
+      skip: (o) =>
+        o === headGroup ||
+        o === leftArmPivot ||
+        o === rightArmPivot ||
+        o === leftLegPivot ||
+        o === rightLegPivot,
+    });
 
     return {
       root,
@@ -1807,15 +1848,21 @@ export class AlpineResortManager {
   // Main Update Loop
   // ============================================================================
 
-  public update(dt: number, truckBody: CANNON.Body, focusPos: THREE.Vector3): void {
+  public update(
+    dt: number,
+    truckBody: CANNON.Body,
+    focusPos: THREE.Vector3,
+    cullDist = 140
+  ): void {
     if (!this.enabled) return;
 
     const stepDt = Math.min(Math.max(dt, 0.001), 0.05);
     this.elapsed += stepDt;
+    const cullDistSq = cullDist * cullDist;
 
     this.updateSkiLift(stepDt, truckBody);
-    this.updateSnowmen();
-    this.updateSkiers(stepDt, truckBody);
+    this.updateSnowmen(focusPos, cullDistSq);
+    this.updateSkiers(stepDt, truckBody, focusPos, cullDistSq);
     this.updateSnowbankBogging(stepDt, truckBody);
     this.updateSnowPuffs(stepDt);
     this.updateSnowfall(stepDt, focusPos);
@@ -1925,7 +1972,7 @@ export class AlpineResortManager {
     }
   }
 
-  private updateSnowmen(): void {
+  private updateSnowmen(focusPos: THREE.Vector3, cullDistSq: number): void {
     for (let i = 0; i < this.snowmen.length; i++) {
       const s = this.snowmen[i];
       if (s.smashed) continue;
@@ -1943,13 +1990,25 @@ export class AlpineResortManager {
 
       if (!s.entity.isInHopper) {
         const b = s.entity.body;
-        s.root.position.set(b.position.x, b.position.y, b.position.z);
-        s.root.quaternion.set(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w);
+        const dx = b.position.x - focusPos.x;
+        const dy = b.position.y - focusPos.y;
+        const dz = b.position.z - focusPos.z;
+        const visible = s.entity.isGrabbed || dx * dx + dy * dy + dz * dz <= cullDistSq;
+        s.root.visible = visible;
+        if (visible) {
+          s.root.position.set(b.position.x, b.position.y, b.position.z);
+          s.root.quaternion.set(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w);
+        }
       }
     }
   }
 
-  private updateSkiers(dt: number, truckBody: CANNON.Body): void {
+  private updateSkiers(
+    dt: number,
+    truckBody: CANNON.Body,
+    focusPos: THREE.Vector3,
+    cullDistSq: number
+  ): void {
     const truckX = truckBody.position.x;
     const truckZ = truckBody.position.z;
 
@@ -1965,6 +2024,7 @@ export class AlpineResortManager {
 
       if (rig.root.userData.blackHolePulled) {
         rig.root.userData.blackHolePulled = false;
+        rig.root.visible = true;
         skier.animTime += dt;
         const flail = Math.sin(skier.animTime * 22);
         rig.leftArmPivot.rotation.set(-2.5 + flail * 0.5, 0, -0.45);
@@ -1986,11 +2046,25 @@ export class AlpineResortManager {
         body.wakeUp();
       }
 
+      const dxFocus = body.position.x - focusPos.x;
+      const dyFocus = body.position.y - focusPos.y;
+      const dzFocus = body.position.z - focusPos.z;
+      const withinCull =
+        skier.state === 'grabbed' ||
+        skier.state === 'hoppered' ||
+        skier.entity.isGrabbed ||
+        skier.entity.isInHopper ||
+        dxFocus * dxFocus + dyFocus * dyFocus + dzFocus * dzFocus <= cullDistSq;
+
+      if (skier.state !== 'hoppered' && !skier.entity.isInHopper) {
+        rig.root.visible = withinCull;
+      }
+
       if (skier.state === 'skiing') {
         if (skier.behavior === 'road_crosser') {
-          this.updateRoadCrosserSkier(skier, dt, truckX, truckZ);
+          this.updateRoadCrosserSkier(skier, dt, truckX, truckZ, withinCull);
         } else {
-          this.updateMountainCarverSkier(skier, dt, truckX, truckZ);
+          this.updateMountainCarverSkier(skier, dt, truckX, truckZ, withinCull);
         }
       } else if (skier.state === 'grabbed') {
         const t = skier.animTime * 16;
@@ -2001,12 +2075,14 @@ export class AlpineResortManager {
         rig.rightLegPivot.rotation.x = -Math.sin(t) * 0.65;
       } else if (skier.state === 'tumbled') {
         skier.tumbleTimer += dt;
-        const t = skier.animTime * 10;
-        rig.bodyPivot.rotation.set(0, 0, 0);
-        rig.leftArmPivot.rotation.set(Math.sin(t) * 0.7, 0, -0.35);
-        rig.rightArmPivot.rotation.set(Math.cos(t) * 0.7, 0, 0.35);
-        rig.leftLegPivot.rotation.x = Math.cos(t) * 0.5;
-        rig.rightLegPivot.rotation.x = -Math.cos(t) * 0.5;
+        if (withinCull) {
+          const t = skier.animTime * 10;
+          rig.bodyPivot.rotation.set(0, 0, 0);
+          rig.leftArmPivot.rotation.set(Math.sin(t) * 0.7, 0, -0.35);
+          rig.rightArmPivot.rotation.set(Math.cos(t) * 0.7, 0, 0.35);
+          rig.leftLegPivot.rotation.x = Math.cos(t) * 0.5;
+          rig.rightLegPivot.rotation.x = -Math.cos(t) * 0.5;
+        }
 
         const groundY = this.getTerrainY(body.position.x, body.position.z);
         if (
@@ -2038,8 +2114,8 @@ export class AlpineResortManager {
         }
       }
 
-      // Sync visual rig when NOT inside hopper
-      if (skier.state !== 'hoppered' && !skier.entity.isInHopper) {
+      // Sync visual rig when NOT inside hopper and visible
+      if (skier.state !== 'hoppered' && !skier.entity.isInHopper && withinCull) {
         rig.root.position.set(body.position.x, body.position.y, body.position.z);
         rig.root.quaternion.set(body.quaternion.x, body.quaternion.y, body.quaternion.z, body.quaternion.w);
       }
@@ -2067,7 +2143,8 @@ export class AlpineResortManager {
     skier: SkierRecord,
     dt: number,
     truckX: number,
-    truckZ: number
+    truckZ: number,
+    isVisible: boolean
   ): void {
     const spec = skier.crossing;
     if (!spec) return;
@@ -2120,30 +2197,32 @@ export class AlpineResortManager {
     skier.yaw += shortestAngleDiff(skier.yaw, desiredYaw) * Math.min(1, dt * 10);
     body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), skier.yaw);
 
-    // Aggressive tuck & pole-pushing animation
-    const pump = Math.sin(skier.animTime * 11.5);
-    rig.bodyPivot.rotation.set(0.28, 0, Math.sin(skier.animTime * 5.2) * 0.14);
-    rig.leftArmPivot.rotation.set(-0.65 + pump * 0.55, 0, -0.2);
-    rig.rightArmPivot.rotation.set(-0.65 + pump * 0.55, 0, 0.2);
-    rig.leftLegPivot.rotation.x = 0.18 + Math.sin(skier.animTime * 6) * 0.12;
-    rig.rightLegPivot.rotation.x = 0.18 - Math.sin(skier.animTime * 6) * 0.12;
+    if (isVisible) {
+      // Aggressive tuck & pole-pushing animation
+      const pump = Math.sin(skier.animTime * 11.5);
+      rig.bodyPivot.rotation.set(0.28, 0, Math.sin(skier.animTime * 5.2) * 0.14);
+      rig.leftArmPivot.rotation.set(-0.65 + pump * 0.55, 0, -0.2);
+      rig.rightArmPivot.rotation.set(-0.65 + pump * 0.55, 0, 0.2);
+      rig.leftLegPivot.rotation.x = 0.18 + Math.sin(skier.animTime * 6) * 0.12;
+      rig.rightLegPivot.rotation.x = 0.18 - Math.sin(skier.animTime * 6) * 0.12;
 
-    // White snow-spray puffs behind skis!
-    skier.sprayAccum += dt * 12;
-    while (skier.sprayAccum >= 1) {
-      skier.sprayAccum -= 1;
-      this.spawnSnowPuff(
-        body.position.x - Math.sin(skier.yaw) * 0.7 + (Math.random() - 0.5) * 0.35,
-        groundY + 0.18,
-        body.position.z - Math.cos(skier.yaw) * 0.7 + (Math.random() - 0.5) * 0.35,
-        -vx * 0.18 + (Math.random() - 0.5) * 1.4,
-        1.2 + Math.random() * 1.4,
-        -vz * 0.18 + (Math.random() - 0.5) * 1.4,
-        0.24,
-        0.72,
-        0.45,
-        6.5
-      );
+      // White snow-spray puffs behind skis!
+      skier.sprayAccum += dt * 12;
+      while (skier.sprayAccum >= 1) {
+        skier.sprayAccum -= 1;
+        this.spawnSnowPuff(
+          body.position.x - Math.sin(skier.yaw) * 0.7 + (Math.random() - 0.5) * 0.35,
+          groundY + 0.18,
+          body.position.z - Math.cos(skier.yaw) * 0.7 + (Math.random() - 0.5) * 0.35,
+          -vx * 0.18 + (Math.random() - 0.5) * 1.4,
+          1.2 + Math.random() * 1.4,
+          -vz * 0.18 + (Math.random() - 0.5) * 1.4,
+          0.24,
+          0.72,
+          0.45,
+          6.5
+        );
+      }
     }
 
     // Shout when zooming right in front of the truck!
@@ -2156,7 +2235,8 @@ export class AlpineResortManager {
     skier: SkierRecord,
     dt: number,
     truckX: number,
-    truckZ: number
+    truckZ: number,
+    isVisible: boolean
   ): void {
     const { body } = skier.entity;
     const { rig } = skier;
@@ -2206,31 +2286,33 @@ export class AlpineResortManager {
     skier.yaw += shortestAngleDiff(skier.yaw, desiredYaw) * Math.min(1, dt * 9);
     body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), skier.yaw);
 
-    // Dramatic carving edge lean into each S-turn!
-    const carveLean = THREE.MathUtils.clamp(-vz * 0.055, -0.45, 0.45);
-    rig.bodyPivot.rotation.set(0.32, 0, carveLean);
-    rig.leftArmPivot.rotation.set(-0.55, 0, -0.35 + carveLean * 0.4);
-    rig.rightArmPivot.rotation.set(-0.55, 0, 0.35 + carveLean * 0.4);
-    rig.leftLegPivot.rotation.x = 0.24;
-    rig.rightLegPivot.rotation.x = 0.24;
+    if (isVisible) {
+      // Dramatic carving edge lean into each S-turn!
+      const carveLean = THREE.MathUtils.clamp(-vz * 0.055, -0.45, 0.45);
+      rig.bodyPivot.rotation.set(0.32, 0, carveLean);
+      rig.leftArmPivot.rotation.set(-0.55, 0, -0.35 + carveLean * 0.4);
+      rig.rightArmPivot.rotation.set(-0.55, 0, 0.35 + carveLean * 0.4);
+      rig.leftLegPivot.rotation.x = 0.24;
+      rig.rightLegPivot.rotation.x = 0.24;
 
-    // Extra snow spray roostertail when carving hard edges!
-    const sprayRate = 8 + Math.abs(vz) * 1.4;
-    skier.sprayAccum += dt * sprayRate;
-    while (skier.sprayAccum >= 1) {
-      skier.sprayAccum -= 1;
-      this.spawnSnowPuff(
-        body.position.x + 0.55,
-        groundY + 0.2,
-        body.position.z + (Math.random() - 0.5) * 0.4,
-        1.5 + Math.random() * 1.8,
-        1.4 + Math.random() * 1.6,
-        -vz * 0.35 + (Math.random() - 0.5) * 1.6,
-        0.28,
-        0.85,
-        0.5,
-        7.0
-      );
+      // Extra snow spray roostertail when carving hard edges!
+      const sprayRate = 8 + Math.abs(vz) * 1.4;
+      skier.sprayAccum += dt * sprayRate;
+      while (skier.sprayAccum >= 1) {
+        skier.sprayAccum -= 1;
+        this.spawnSnowPuff(
+          body.position.x + 0.55,
+          groundY + 0.2,
+          body.position.z + (Math.random() - 0.5) * 0.4,
+          1.5 + Math.random() * 1.8,
+          1.4 + Math.random() * 1.6,
+          -vz * 0.35 + (Math.random() - 0.5) * 1.6,
+          0.28,
+          0.85,
+          0.5,
+          7.0
+        );
+      }
     }
 
     const distToTruck = Math.hypot(truckX - body.position.x, truckZ - body.position.z);

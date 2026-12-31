@@ -154,11 +154,13 @@ function createWheelieBinMesh(kind: 'bin_red' | 'bin_yellow' | 'bin_green'): {
   mergeStaticChildren(root, {
     castShadow: true,
     receiveShadow: true,
+    freezeMatrix: true,
     skip: (o) => o === lidPivot,
   });
   mergeStaticChildren(lidPivot, {
     castShadow: false,
     receiveShadow: true,
+    freezeMatrix: true,
   });
 
   return { root, lidPivot };
@@ -209,7 +211,7 @@ function createGnomeMesh(): THREE.Group {
   hat.rotation.x = 0.1;
   g.add(hat);
 
-  mergeStaticChildren(g, { castShadow: false, receiveShadow: true });
+  mergeStaticChildren(g, { castShadow: false, receiveShadow: true, freezeMatrix: true });
   return g;
 }
 
@@ -253,7 +255,7 @@ function createLetterboxMesh(boxColor: number): THREE.Group {
   flagTip.position.set(0.19, 0.61, -0.1);
   g.add(flagTip);
 
-  mergeStaticChildren(g, { castShadow: false, receiveShadow: true });
+  mergeStaticChildren(g, { castShadow: false, receiveShadow: true, freezeMatrix: true });
   return g;
 }
 
@@ -303,7 +305,7 @@ function createFlamingoMesh(): THREE.Group {
   beak.rotation.x = -2.1;
   g.add(beak);
 
-  mergeStaticChildren(g, { castShadow: false, receiveShadow: true });
+  mergeStaticChildren(g, { castShadow: false, receiveShadow: true, freezeMatrix: true });
   return g;
 }
 
@@ -354,7 +356,7 @@ function createLawnmowerMesh(): THREE.Group {
   grip.position.set(0, 0.62, 0.7);
   g.add(grip);
 
-  mergeStaticChildren(g, { castShadow: true, receiveShadow: true });
+  mergeStaticChildren(g, { castShadow: false, receiveShadow: true, freezeMatrix: true });
   return g;
 }
 
@@ -419,8 +421,9 @@ function createTrolleyMesh(): THREE.Group {
   }
 
   mergeStaticChildren(g, {
-    castShadow: true,
+    castShadow: false,
     receiveShadow: true,
+    freezeMatrix: true,
     skip: (o) => o === basketWire,
   });
   return g;
@@ -447,7 +450,7 @@ function createTrafficConeMesh(): THREE.Group {
   band2.position.y = 0.22;
   g.add(band1, band2);
 
-  mergeStaticChildren(g, { castShadow: false, receiveShadow: true });
+  mergeStaticChildren(g, { castShadow: false, receiveShadow: true, freezeMatrix: true });
   return g;
 }
 
@@ -480,14 +483,14 @@ function createIllegalDumpBagMesh(): THREE.Group {
   earR.rotation.z = -0.52;
   g.add(earR);
 
-  mergeStaticChildren(g, { castShadow: true, receiveShadow: true });
+  mergeStaticChildren(g, { castShadow: false, receiveShadow: true, freezeMatrix: true });
   return g;
 }
 
 function createIllegalDumpBoxMesh(): THREE.Group {
   const g = new THREE.Group();
   const cardboardMat = flatMat(0xc99762, 0.85, 0.04);
-  const innerMat = flatMat(0x8c6239, 0.9, 0.04);
+  const innerMat = flatMat(0x8c6239, 0.85, 0.04);
   const tapeMat = flatMat(0xded2b8, 0.78, 0.05);
   const trashRedMat = flatMat(0xe63946, 0.75, 0.06);
   const trashYellowMat = flatMat(0xffd166, 0.75, 0.06);
@@ -521,13 +524,13 @@ function createIllegalDumpBoxMesh(): THREE.Group {
   junkB.position.set(0.12, 0.23, 0.08);
   g.add(junkB);
 
-  mergeStaticChildren(g, { castShadow: true, receiveShadow: true });
+  mergeStaticChildren(g, { castShadow: false, receiveShadow: true, freezeMatrix: true });
   return g;
 }
 
 function createIllegalDumpMoundMesh(): THREE.Group {
   const g = new THREE.Group();
-  const grimeMat = flatMat(0x5c5848, 0.9, 0.05);
+  const grimeMat = flatMat(0x5c5848, 0.85, 0.05);
   const darkBagMat = flatMat(0x282c30, 0.78, 0.08);
   const cardMat = flatMat(0xb88b58, 0.85, 0.04);
   const greenMat = flatMat(0x52b788, 0.82, 0.05);
@@ -557,7 +560,7 @@ function createIllegalDumpMoundMesh(): THREE.Group {
   can.rotation.set(0.7, 0.3, 0.4);
   g.add(can);
 
-  mergeStaticChildren(g, { castShadow: true, receiveShadow: true });
+  mergeStaticChildren(g, { castShadow: false, receiveShadow: true, freezeMatrix: true });
   return g;
 }
 
@@ -1316,9 +1319,14 @@ export class PropsManager {
     this.flushRubbishInstances();
   }
 
-  public update(dt: number): void {
+  public update(dt: number, focusPos?: THREE.Vector3, cullDist = 120): void {
     const clampedDt = Math.min(dt, 0.05);
     this.elapsedTime += clampedDt;
+
+    const cullDistSq = focusPos ? cullDist * cullDist : 0;
+    const emptiedBinCullDistSq = focusPos ? (cullDist + 20) * (cullDist + 20) : 0;
+    const fx = focusPos ? focusPos.x : 0;
+    const fz = focusPos ? focusPos.z : 0;
 
     // 1. Sync physics bodies -> Three.js meshes for all props, bins & illegal dump obstacles
     for (let i = 0; i < this.grabbables.length; i++) {
@@ -1334,6 +1342,23 @@ export class PropsManager {
         entity.body.quaternion.z,
         entity.body.quaternion.w
       );
+      if (focusPos && !entity.isInHopper) {
+        if (entity.isGrabbed) {
+          entity.mesh.visible = true;
+        } else if (entity.isBin) {
+          if (!entity.isEmptied) {
+            entity.mesh.visible = true;
+          } else {
+            const dx = entity.body.position.x - fx;
+            const dz = entity.body.position.z - fz;
+            entity.mesh.visible = dx * dx + dz * dz <= emptiedBinCullDistSq;
+          }
+        } else {
+          const dx = entity.body.position.x - fx;
+          const dz = entity.body.position.z - fz;
+          entity.mesh.visible = dx * dx + dz * dz <= cullDistSq;
+        }
+      }
     }
     for (let i = 0; i < this.illegalDumpPieces.length; i++) {
       const piece = this.illegalDumpPieces[i];
@@ -1348,6 +1373,11 @@ export class PropsManager {
         piece.body.quaternion.z,
         piece.body.quaternion.w
       );
+      if (focusPos) {
+        const dx = piece.body.position.x - fx;
+        const dz = piece.body.position.z - fz;
+        piece.mesh.visible = dx * dx + dz * dz <= cullDistSq;
+      }
     }
 
     // 2. Update wheelie bin lids & tipping detection

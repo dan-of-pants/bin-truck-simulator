@@ -1,4 +1,4 @@
-import type { NeighborhoodId, SaveProgressData } from '../types';
+import type { GraphicsQuality, NeighborhoodId, SaveProgressData } from '../types';
 import { NEIGHBORHOOD_CATALOG } from '../game/progression';
 
 export interface TitleMenuCallbacks {
@@ -10,6 +10,10 @@ export interface TitleMenuCallbacks {
   initialShowArmRangeCircles?: boolean;
   onToggleBloodAndGore?: () => boolean;
   initialBloodAndGore?: boolean;
+  initialGraphicsQuality?: GraphicsQuality;
+  initialShowFpsCounter?: boolean;
+  onCycleGraphicsQuality?: () => GraphicsQuality;
+  onToggleFpsCounter?: () => boolean;
 }
 
 type MenuView = 'main' | 'neighborhood' | 'settings';
@@ -264,6 +268,29 @@ const MENU_CSS = `
   color: #ffffff;
 }
 
+.bts-menu-toggle-pill.quality-low {
+  background: #bbf7d0;
+  color: #052e16;
+}
+
+.bts-menu-toggle-pill.quality-medium {
+  background: #fef08a;
+  color: #713f12;
+}
+
+.bts-menu-toggle-pill.quality-high {
+  background: #bae6fd;
+  color: #0c4a6e;
+}
+
+.bts-menu-settings-hint {
+  margin: -3px 2px 2px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #475569;
+  line-height: 1.3;
+}
+
 .bts-menu-btn-danger {
   padding: 12px 16px;
   font-size: 14.5px;
@@ -490,6 +517,8 @@ export class TitleMenuOverlay {
   private bloomLabelState = true;
   private armRangeCirclesState: boolean;
   private bloodAndGoreState: boolean;
+  private graphicsQualityState: GraphicsQuality;
+  private showFpsCounterState: boolean;
 
   // Dynamic elements
   private readonly saveBadgeEl: HTMLDivElement;
@@ -502,6 +531,8 @@ export class TitleMenuOverlay {
   private readonly hoodListEl: HTMLDivElement;
 
   // Settings View elements
+  private readonly graphicsQualityPill: HTMLSpanElement;
+  private readonly fpsCounterTogglePill: HTMLSpanElement;
   private readonly armRangeTogglePill: HTMLSpanElement;
   private readonly bloodAndGoreTogglePill: HTMLSpanElement;
   private readonly resetSaveBtn: HTMLButtonElement;
@@ -525,6 +556,8 @@ export class TitleMenuOverlay {
     this.callbacks = callbacks;
     this.armRangeCirclesState = callbacks.initialShowArmRangeCircles ?? true;
     this.bloodAndGoreState = callbacks.initialBloodAndGore ?? false;
+    this.graphicsQualityState = callbacks.initialGraphicsQuality ?? 'medium';
+    this.showFpsCounterState = callbacks.initialShowFpsCounter ?? false;
 
     this.injectStyles();
 
@@ -615,6 +648,49 @@ export class TitleMenuOverlay {
     const settingsBox = document.createElement('div');
     settingsBox.className = 'bts-menu-settings-box';
 
+    const graphicsQualityBtn = document.createElement('button');
+    graphicsQualityBtn.type = 'button';
+    graphicsQualityBtn.className = 'bts-menu-btn bts-menu-btn-toggle';
+    const graphicsQualityLbl = document.createElement('span');
+    graphicsQualityLbl.textContent = '🖥 Graphics Quality';
+    this.graphicsQualityPill = document.createElement('span');
+    this.graphicsQualityPill.className = 'bts-menu-toggle-pill';
+    this.updateGraphicsQualityPill();
+    graphicsQualityBtn.append(graphicsQualityLbl, this.graphicsQualityPill);
+    graphicsQualityBtn.addEventListener('click', () => {
+      const next: GraphicsQuality = this.callbacks.onCycleGraphicsQuality
+        ? this.callbacks.onCycleGraphicsQuality()
+        : this.graphicsQualityState === 'low'
+          ? 'medium'
+          : this.graphicsQualityState === 'medium'
+            ? 'high'
+            : 'low';
+      this.setGraphicsQuality(next);
+    });
+
+    const graphicsHintEl = document.createElement('div');
+    graphicsHintEl.className = 'bts-menu-settings-hint';
+    graphicsHintEl.textContent =
+      'Recommended: Low or Medium for laptops & integrated GPUs';
+
+    const fpsCounterBtn = document.createElement('button');
+    fpsCounterBtn.type = 'button';
+    fpsCounterBtn.className = 'bts-menu-btn bts-menu-btn-toggle';
+    const fpsCounterLbl = document.createElement('span');
+    fpsCounterLbl.textContent = '📊 FPS Counter';
+    this.fpsCounterTogglePill = document.createElement('span');
+    this.fpsCounterTogglePill.className = 'bts-menu-toggle-pill';
+    this.updateFpsCounterTogglePill();
+    fpsCounterBtn.append(fpsCounterLbl, this.fpsCounterTogglePill);
+    fpsCounterBtn.addEventListener('click', () => {
+      const next = this.callbacks.onToggleFpsCounter
+        ? this.callbacks.onToggleFpsCounter()
+        : !this.showFpsCounterState;
+      this.setShowFpsCounter(next);
+    });
+
+    settingsBox.append(graphicsQualityBtn, graphicsHintEl, fpsCounterBtn);
+
     if (this.callbacks.onToggleMute) {
       const muteToggleBtn = document.createElement('button');
       muteToggleBtn.type = 'button';
@@ -685,15 +761,11 @@ export class TitleMenuOverlay {
     });
     settingsBox.appendChild(bloodAndGoreToggleBtn);
 
-    const futureRow1 = document.createElement('div');
-    futureRow1.className = 'bts-menu-settings-note';
-    futureRow1.innerHTML = '<span>🎨 Graphics & Camera Presets</span><span>Soon</span>';
-
     const futureRow2 = document.createElement('div');
     futureRow2.className = 'bts-menu-settings-note';
     futureRow2.innerHTML = '<span>🎛️ More settings coming soon!</span><span>v1</span>';
 
-    settingsBox.append(futureRow1, futureRow2);
+    settingsBox.append(futureRow2);
 
     this.resetSaveBtn = document.createElement('button');
     this.resetSaveBtn.type = 'button';
@@ -782,6 +854,16 @@ export class TitleMenuOverlay {
     this.updateBloodAndGoreTogglePill();
   }
 
+  public setGraphicsQuality(q: GraphicsQuality): void {
+    this.graphicsQualityState = q;
+    this.updateGraphicsQualityPill();
+  }
+
+  public setShowFpsCounter(show: boolean): void {
+    this.showFpsCounterState = Boolean(show);
+    this.updateFpsCounterTogglePill();
+  }
+
   public hide(): void {
     this.visible = false;
     this.container.classList.add('hidden');
@@ -867,6 +949,30 @@ export class TitleMenuOverlay {
     this.refreshStateUI();
     this.applyViewClasses();
     this.syncFocus(true);
+  }
+
+  private updateGraphicsQualityPill(): void {
+    const label =
+      this.graphicsQualityState === 'low'
+        ? 'LOW (Max FPS)'
+        : this.graphicsQualityState === 'high'
+          ? 'HIGH (Visuals)'
+          : 'MEDIUM (Balanced)';
+    this.graphicsQualityPill.textContent = label;
+    this.graphicsQualityPill.classList.toggle('quality-low', this.graphicsQualityState === 'low');
+    this.graphicsQualityPill.classList.toggle(
+      'quality-medium',
+      this.graphicsQualityState === 'medium',
+    );
+    this.graphicsQualityPill.classList.toggle(
+      'quality-high',
+      this.graphicsQualityState === 'high',
+    );
+  }
+
+  private updateFpsCounterTogglePill(): void {
+    this.fpsCounterTogglePill.textContent = this.showFpsCounterState ? 'ON' : 'OFF';
+    this.fpsCounterTogglePill.classList.toggle('off', !this.showFpsCounterState);
   }
 
   private updateArmRangeTogglePill(): void {

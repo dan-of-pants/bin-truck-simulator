@@ -594,8 +594,8 @@ export class DestructiblesManager {
       }
     } else if (this.isAlpine) {
       // Rustic Alpine timber split-rail fence topped with crisp snow caps!
-      const timberMat = flatMat(0x6b4423, 0.92);
-      const darkTimberMat = flatMat(0x4e321a, 0.92);
+      const timberMat = flatMat(0x6b4423, 0.84);
+      const darkTimberMat = flatMat(0x4e321a, 0.84);
       const snowCapMat = flatMat(0xf8fafc, 0.82);
 
       // Twin chunky split horizontal rails
@@ -642,7 +642,7 @@ export class DestructiblesManager {
       }
     }
 
-    mergeStaticChildren(g, { castShadow: false, receiveShadow: true });
+    mergeStaticChildren(g, { castShadow: false, receiveShadow: true, freezeMatrix: true });
     g.position.set(spawn.x, groundY + 0.02, spawn.z);
     g.rotation.y = spawn.yaw;
     this.scene.add(g);
@@ -699,14 +699,19 @@ export class DestructiblesManager {
 
     if (this.isBayside) {
       // Bayside Art-Deco Coastal White & Teal Globe Lantern Post
-      const coastalWhiteMat = flatMat(0xf8fafc, 0.45, 0.15);
-      const coastalTealMat = flatMat(0x14b8a6, 0.5, 0.25);
+      const coastalWhiteMat = flatMat(0xf8fafc, 0.5, 0.2);
+      const coastalTealMat = flatMat(0x14b8a6, 0.5, 0.2);
 
       stumpMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.3, 0.62, 8), coastalTealMat);
       stumpMesh.position.y = 0.31;
       stumpMesh.castShadow = false;
       stumpMesh.receiveShadow = true;
+      stumpMesh.visible = false;
       root.add(stumpMesh);
+
+      const intactBase = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.3, 0.62, 8), coastalTealMat);
+      intactBase.position.y = 0.31 - 3.15;
+      poleGroup.add(intactBase);
 
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.135, 4.75, 8), coastalWhiteMat);
       pole.position.y = -0.1;
@@ -752,16 +757,21 @@ export class DestructiblesManager {
       poleGroup.add(coneMesh);
     } else if (this.isAlpine) {
       // Alpine Timber Streetlamp Post with Wrought-Iron Chalet Lantern Housing & Snow Cap
-      const stonePlinthMat = flatMat(0x64748b, 0.9);
-      const timberPostMat = flatMat(0x5c3d2e, 0.88);
-      const ironMat = flatMat(0x262b33, 0.55, 0.45);
-      const snowCapMat = flatMat(0xf8fafc, 0.8);
+      const stonePlinthMat = flatMat(0x64748b, 0.82);
+      const timberPostMat = flatMat(0x5c3d2e, 0.82);
+      const ironMat = flatMat(0x262b33, 0.82, 0.05);
+      const snowCapMat = flatMat(0xf8fafc, 0.82);
 
       stumpMesh = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.64, 0.46), stonePlinthMat);
       stumpMesh.position.y = 0.32;
       stumpMesh.castShadow = false;
       stumpMesh.receiveShadow = true;
+      stumpMesh.visible = false;
       root.add(stumpMesh);
+
+      const intactBase = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.64, 0.46), stonePlinthMat);
+      intactBase.position.y = 0.32 - 3.15;
+      poleGroup.add(intactBase);
 
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.22, 4.9, 0.22), timberPostMat);
       post.position.y = -0.05;
@@ -822,12 +832,17 @@ export class DestructiblesManager {
     } else {
       const poleMat = flatMat(0x455a64, 0.6, 0.35);
 
-      // Base stump remains anchored at the kerb after snapping
+      // Base stump remains anchored at the kerb after snapping (hidden until broken)
       stumpMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.25, 0.58, 6), poleMat);
       stumpMesh.position.y = 0.29;
       stumpMesh.castShadow = false;
       stumpMesh.receiveShadow = true;
+      stumpMesh.visible = false;
       root.add(stumpMesh);
+
+      const intactBase = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.25, 0.58, 6), poleMat);
+      intactBase.position.y = 0.29 - 3.15;
+      poleGroup.add(intactBase);
 
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.125, 5.1, 6), poleMat);
       pole.position.y = 0;
@@ -858,7 +873,8 @@ export class DestructiblesManager {
 
     mergeStaticChildren(poleGroup, {
       castShadow: false,
-      receiveShadow: false,
+      receiveShadow: true,
+      freezeMatrix: true,
       skip: (o) => o === bulbMesh || o === coneMesh,
     });
     root.add(poleGroup);
@@ -910,11 +926,11 @@ export class DestructiblesManager {
     const groundY = this.getTerrainHeightAt(spawn.x, spawn.z);
 
     const isPalm = variant === 'palm';
-    const trunkMat = flatMat(isPalm ? 0xb08968 : 0x7c5338, 0.92);
-    const palmRingMat = flatMat(0x8c6747, 0.92);
-    const cutTopMat = flatMat(0xdcb98a, 0.9);
+    const trunkMat = flatMat(isPalm ? 0xb08968 : 0x7c5338, 0.84);
+    const palmRingMat = flatMat(0x8c6747, 0.84);
+    const cutTopMat = flatMat(0xdcb98a, 0.84);
 
-    // Cute little tree stump that stays behind after the tree snaps!
+    // Cute little tree stump that stays behind after the tree snaps (hidden while intact)!
     const stumpMesh = new THREE.Group();
     const stumpCyl = new THREE.Mesh(
       new THREE.CylinderGeometry(
@@ -926,7 +942,7 @@ export class DestructiblesManager {
       trunkMat
     );
     stumpCyl.position.y = 0.29 * scale;
-    stumpCyl.castShadow = true;
+    stumpCyl.castShadow = false;
     stumpCyl.receiveShadow = true;
     stumpMesh.add(stumpCyl);
 
@@ -946,9 +962,10 @@ export class DestructiblesManager {
     stumpTop.position.y = 0.58 * scale;
     stumpMesh.add(stumpTop);
 
-    mergeStaticChildren(stumpMesh, { castShadow: false, receiveShadow: true });
+    mergeStaticChildren(stumpMesh, { castShadow: false, receiveShadow: true, freezeMatrix: true });
     stumpMesh.position.set(spawn.x, groundY + 0.01, spawn.z);
     stumpMesh.rotation.y = spawn.yaw;
+    stumpMesh.visible = false;
     this.scene.add(stumpMesh);
 
     // Upper trunk + canopy group (origin at center of mass so tumbling looks natural!)
@@ -959,6 +976,14 @@ export class DestructiblesManager {
 
     let canopyColor = 0x58a547;
     if (isPalm) {
+      // Base trunk skirt down to ground while intact
+      const baseSkirt = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.25 * scale, 0.35 * scale, 0.58 * scale, 7),
+        trunkMat
+      );
+      baseSkirt.position.set(0, 0.29 * scale - upperCenterY, 0);
+      upperGroup.add(baseSkirt);
+
       // Gently curved, tapered, ringed sandy-tan coastal palm trunk (5 angled segments)
       const segCount = 5;
       const segLen = 0.96 * scale;
@@ -997,7 +1022,7 @@ export class DestructiblesManager {
       }
 
       // Cluster of 3 brown coconuts tucked beneath the crown
-      const coconutMat = flatMat(0x5c3a21, 0.88);
+      const coconutMat = flatMat(0x5c3a21, 0.84);
       for (let c = 0; c < 3; c++) {
         const cAngle = (c / 3) * Math.PI * 2 + 0.4;
         const coco = new THREE.Mesh(new THREE.DodecahedronGeometry(0.18 * scale, 0), coconutMat);
@@ -1055,20 +1080,20 @@ export class DestructiblesManager {
         upperGroup.add(frondGroup);
       }
     } else {
-      const trunkH = (variant === 'pine' ? 2.0 : 2.3) * scale;
+      const trunkH = (variant === 'pine' ? 2.55 : 2.85) * scale;
       const trunk = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.2 * scale, 0.3 * scale, trunkH, 6),
+        new THREE.CylinderGeometry(0.2 * scale, 0.38 * scale, trunkH, 6),
         trunkMat
       );
-      trunk.position.y = 0.55 * scale + trunkH / 2 - upperCenterY;
+      trunk.position.y = trunkH / 2 - upperCenterY;
       trunk.castShadow = true;
       trunk.receiveShadow = true;
       upperGroup.add(trunk);
 
       if (variant === 'pine') {
         canopyColor = this.isAlpine ? (seedIndex % 2 === 0 ? 0x1e5e3b : 0x246b42) : 0x2d7d46;
-        const foliageMat = flatMat(canopyColor, 0.88);
-        const snowCapMat = this.isAlpine ? flatMat(0xf8fafc, 0.78) : null;
+        const foliageMat = flatMat(canopyColor, 0.84);
+        const snowCapMat = this.isAlpine ? flatMat(0xf8fafc, 0.82) : null;
         const layers = [
           { y: 2.4, r: 1.8, h: 2.3 },
           { y: 3.7, r: 1.4, h: 2.0 },
@@ -1101,7 +1126,7 @@ export class DestructiblesManager {
           variant === 'jacaranda'
             ? 0x9b72cf
             : [0x58a547, 0x4b9440, 0x6ab547][seedIndex % 3];
-        const canopyMat = flatMat(canopyColor, 0.88);
+        const canopyMat = flatMat(canopyColor, 0.84);
 
         const main = new THREE.Mesh(
           new THREE.DodecahedronGeometry(1.75 * scale, 0),
@@ -1131,7 +1156,7 @@ export class DestructiblesManager {
       }
     }
 
-    mergeStaticChildren(upperGroup, { castShadow: true, receiveShadow: true });
+    mergeStaticChildren(upperGroup, { castShadow: true, receiveShadow: true, freezeMatrix: true });
     this.scene.add(upperGroup);
 
     const staticBody = new CANNON.Body({
@@ -1192,11 +1217,11 @@ export class DestructiblesManager {
     root.position.set(spawn.x, groundY, spawn.z);
     root.rotation.y = spawn.yaw;
 
-    const wallMat = flatMat(wallColor, 0.86);
+    const wallMat = flatMat(wallColor, 0.82);
     const roofMat = flatMat(roofColor, 0.82);
-    const accentMat = flatMat(accentColor, 0.7);
-    const trimMat = flatMat(0xf8f9fa, 0.8);
-    const brickMat = flatMat(0x9e5b40, 0.9);
+    const accentMat = flatMat(accentColor, 0.8);
+    const trimMat = flatMat(0xf8f9fa, 0.82);
+    const brickMat = flatMat(0x9e5b40, 0.84);
 
     // Walls subgroup (crunches downward on collapse)
     const wallsGroup = new THREE.Group();
@@ -1213,12 +1238,12 @@ export class DestructiblesManager {
     if (this.isBayside) {
       // --- Bayside Modern Australian Coastal / Mediterranean Flat-Roof Villa ---
       const coastalBandPalette = [0x2ec4b6, 0xf4a261, 0xff7b6b, 0x38bdf8, 0xe9c46a, 0x2a9d8f];
-      const coastalBandMat = flatMat(coastalBandPalette[houseIndex % coastalBandPalette.length], 0.72);
-      const sandstoneMat = flatMat(0xe6d5b8, 0.84);
+      const coastalBandMat = flatMat(coastalBandPalette[houseIndex % coastalBandPalette.length], 0.8);
+      const sandstoneMat = flatMat(0xe6d5b8, 0.82);
       const cedarMat = flatMat(0xb07d50, 0.82);
-      const crispWhiteMat = flatMat(0xfdfcfb, 0.76);
-      const poolWaterMat = flatMat(0x22d3ee, 0.2, 0.15);
-      const planterBushMat = flatMat(0x38b000, 0.86);
+      const crispWhiteMat = flatMat(0xfdfcfb, 0.8);
+      const poolWaterMat = flatMat(0x22d3ee, 0.8, 0.05);
+      const planterBushMat = flatMat(0x38b000, 0.82);
       const glassRailMat = new THREE.MeshStandardMaterial({
         color: 0x7dd3fc,
         roughness: 0.15,
@@ -1323,7 +1348,9 @@ export class DestructiblesManager {
       }
 
       mergeStaticChildren(wallsGroup, {
+        castShadow: true,
         receiveShadow: true,
+        freezeMatrix: true,
         skip: (o) => !o.visible || Boolean(o.userData.isHouseWindow),
       });
       root.add(wallsGroup);
@@ -1411,7 +1438,7 @@ export class DestructiblesManager {
       }
 
       if (hasSolar) {
-        const solarMat = flatMat(0x1d3557, 0.35, 0.45);
+        const solarMat = flatMat(0x1d3557, 0.8, 0.05);
         const panel = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.1, 1.4), solarMat);
         panel.position.set(width * 0.24, 0.52, depth * 0.14);
         panel.rotation.x = -0.22;
@@ -1419,7 +1446,9 @@ export class DestructiblesManager {
       }
 
       mergeStaticChildren(roofGroup, {
+        castShadow: true,
         receiveShadow: true,
+        freezeMatrix: true,
         skip: (o) => !o.visible,
       });
       root.add(roofGroup);
@@ -1427,7 +1456,7 @@ export class DestructiblesManager {
       // Modern coastal architectural rooftop vent/feature flue (preserves chimneyMesh field!)
       chimneyMesh = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.45, 0.95), coastalBandMat);
       chimneyMesh.position.set(width * 0.3, height + 0.95, depth * 0.2);
-      chimneyMesh.castShadow = true;
+      chimneyMesh.castShadow = false;
       root.add(chimneyMesh);
 
       // Front Coastal Deck Steps + Turquoise Mini Plunge-Pool Patio + Planter Boxes
@@ -1466,20 +1495,21 @@ export class DestructiblesManager {
       }
 
       mergeStaticChildren(porchGroup, {
-        castShadow: true,
+        castShadow: false,
         receiveShadow: true,
+        freezeMatrix: true,
         skip: (o) => !o.visible,
       });
       root.add(porchGroup);
     } else if (this.isAlpine) {
       // --- Alpine Swiss / Australian Timber A-Frame Chalet with Snow-Capped Roof ---
-      const stoneMat = flatMat(0x64748b, 0.92);
-      const darkStoneMat = flatMat(0x475569, 0.92);
-      const darkTimberMat = flatMat(0x452b1a, 0.88);
-      const warmTimberMat = flatMat(0x8d5b34, 0.86);
-      const snowMat = flatMat(0xf8fafc, 0.78);
+      const stoneMat = flatMat(0x64748b, 0.84);
+      const darkStoneMat = flatMat(0x475569, 0.84);
+      const darkTimberMat = flatMat(0x452b1a, 0.84);
+      const warmTimberMat = flatMat(0x8d5b34, 0.84);
+      const snowMat = flatMat(0xf8fafc, 0.8);
       const shutterColors = [0x9b2226, 0x1b4332, 0x1d3557, 0xb45309];
-      const shutterMat = flatMat(shutterColors[houseIndex % shutterColors.length], 0.76);
+      const shutterMat = flatMat(shutterColors[houseIndex % shutterColors.length], 0.8);
 
       // Rugged alpine stone foundation skirt
       const stoneBase = new THREE.Mesh(
@@ -1591,7 +1621,9 @@ export class DestructiblesManager {
       }
 
       mergeStaticChildren(wallsGroup, {
+        castShadow: true,
         receiveShadow: true,
+        freezeMatrix: true,
         skip: (o) => !o.visible || Boolean(o.userData.isHouseWindow),
       });
       root.add(wallsGroup);
@@ -1689,7 +1721,9 @@ export class DestructiblesManager {
       roofGroup.add(atticWindow);
 
       mergeStaticChildren(roofGroup, {
+        castShadow: true,
         receiveShadow: true,
+        freezeMatrix: true,
         skip: (o) => !o.visible,
       });
       root.add(roofGroup);
@@ -1697,7 +1731,7 @@ export class DestructiblesManager {
       // Tall Rugged Stone Fireplace Chimney
       chimneyMesh = new THREE.Mesh(new THREE.BoxGeometry(1.18, 3.1, 1.18), darkStoneMat);
       chimneyMesh.position.set(width * 0.28, height + 2.1, depth * 0.14);
-      chimneyMesh.castShadow = true;
+      chimneyMesh.castShadow = false;
       root.add(chimneyMesh);
 
       // Front Chalet Timber Porch Deck, Snow-Capped Steps & Stacked Firewood Pile!
@@ -1732,8 +1766,8 @@ export class DestructiblesManager {
       porchGroup.add(porchSnow);
 
       // Cozy Stacked Firewood Pile tucked beside the chalet front wall!
-      const logMat = flatMat(0x7c4d2b, 0.92);
-      const logEndMat = flatMat(0xd4a373, 0.88);
+      const logMat = flatMat(0x7c4d2b, 0.84);
+      const logEndMat = flatMat(0xd4a373, 0.84);
       for (let row = 0; row < 3; row++) {
         const count = 4 - row;
         for (let col = 0; col < count; col++) {
@@ -1753,8 +1787,9 @@ export class DestructiblesManager {
       porchGroup.add(woodRack);
 
       mergeStaticChildren(porchGroup, {
-        castShadow: true,
+        castShadow: false,
         receiveShadow: true,
+        freezeMatrix: true,
         skip: (o) => !o.visible,
       });
       root.add(porchGroup);
@@ -1828,7 +1863,9 @@ export class DestructiblesManager {
       }
 
       mergeStaticChildren(wallsGroup, {
+        castShadow: true,
         receiveShadow: true,
+        freezeMatrix: true,
         skip: (o) => !o.visible || Boolean(o.userData.isHouseWindow),
       });
       root.add(wallsGroup);
@@ -1862,7 +1899,7 @@ export class DestructiblesManager {
       }
 
       if (hasSolar) {
-        const solarMat = flatMat(0x1d3557, 0.35, 0.45);
+        const solarMat = flatMat(0x1d3557, 0.8, 0.05);
         const panel = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.12, 1.5), solarMat);
         panel.position.set(-width * 0.18, 1.45, -depth * 0.18);
         panel.rotation.x = -0.35;
@@ -1870,7 +1907,9 @@ export class DestructiblesManager {
       }
 
       mergeStaticChildren(roofGroup, {
+        castShadow: true,
         receiveShadow: true,
+        freezeMatrix: true,
         skip: (o) => !o.visible,
       });
       root.add(roofGroup);
@@ -1878,7 +1917,7 @@ export class DestructiblesManager {
       // Chimney
       chimneyMesh = new THREE.Mesh(new THREE.BoxGeometry(0.95, 2.4, 0.95), brickMat);
       chimneyMesh.position.set(width * 0.28, height + 1.5, depth * 0.15);
-      chimneyMesh.castShadow = true;
+      chimneyMesh.castShadow = false;
       root.add(chimneyMesh);
 
       // Front Porch subgroup
@@ -1899,8 +1938,9 @@ export class DestructiblesManager {
         porchGroup.add(post);
       }
       mergeStaticChildren(porchGroup, {
-        castShadow: true,
+        castShadow: false,
         receiveShadow: true,
+        freezeMatrix: true,
         skip: (o) => !o.visible,
       });
       root.add(porchGroup);
@@ -2074,16 +2114,17 @@ export class DestructiblesManager {
   private buildTowerVisualGroup(
     towerStyle: 'lifeguard' | 'pergola' | 'ski_hut',
     accentColor: number,
-    yOffset = 0
+    yOffset = 0,
+    castShadow = true
   ): THREE.Group {
     const group = new THREE.Group();
 
     if (towerStyle === 'lifeguard') {
-      const lgWhite = flatMat(0xf8fafc, 0.78);
-      const lgRed = flatMat(0xef4444, 0.62);
-      const deckWoodMat = flatMat(0xc89563, 0.88);
-      const railWoodMat = flatMat(0x9e6f45, 0.9);
-      const glassMat = flatMat(0x38bdf8, 0.16, 0.25);
+      const lgWhite = flatMat(0xf8fafc, 0.82);
+      const lgRed = flatMat(0xef4444, 0.82);
+      const deckWoodMat = flatMat(0xc89563, 0.82);
+      const railWoodMat = flatMat(0x9e6f45, 0.82);
+      const glassMat = flatMat(0x38bdf8, 0.82, 0.05);
 
       // 4 elevated timber stilts
       for (const lx of [-1.35, 1.35]) {
@@ -2177,18 +2218,18 @@ export class DestructiblesManager {
       group.add(buoy);
     } else if (towerStyle === 'ski_hut') {
       // Cozy Elevated Alpine Ski Patrol / Warming Hut with Snow-Capped Roof, Patrol Stripe & Crossed Skis!
-      const timberMat = flatMat(0x6b4423, 0.88);
-      const darkTimberMat = flatMat(0x452b1a, 0.9);
-      const stoneMat = flatMat(0x64748b, 0.92);
-      const patrolRedMat = flatMat(accentColor, 0.62);
-      const snowMat = flatMat(0xf8fafc, 0.78);
+      const timberMat = flatMat(0x6b4423, 0.82);
+      const darkTimberMat = flatMat(0x452b1a, 0.82);
+      const stoneMat = flatMat(0x64748b, 0.82);
+      const patrolRedMat = flatMat(accentColor, 0.82);
+      const snowMat = flatMat(0xf8fafc, 0.82);
       const windowGlowMat = flatMat(0xffe19c, 0.25, 0.15, {
         emissive: new THREE.Color(0xfbbf24),
         emissiveIntensity: 0.55,
       });
-      const skiBlueMat = flatMat(0x2563eb, 0.5, 0.2);
-      const skiRedMat = flatMat(0xdc2626, 0.5, 0.2);
-      const ironMat = flatMat(0x262b33, 0.55, 0.45);
+      const skiBlueMat = flatMat(0x2563eb, 0.82, 0.05);
+      const skiRedMat = flatMat(0xdc2626, 0.82, 0.05);
+      const ironMat = flatMat(0x262b33, 0.82, 0.05);
 
       // 4 sturdy timber stilts with stone footings (deep enough to sit flush on the ski slope!)
       for (const lx of [-1.35, 1.35]) {
@@ -2307,11 +2348,11 @@ export class DestructiblesManager {
       group.add(skiA, skiB, binding);
     } else {
       // White-and-cedar open-air Coastal Shade Pergola with slatted roof beams & sandstone corner planters
-      const whitePostMat = flatMat(0xfaf8f2, 0.68);
-      const cedarMat = flatMat(0xc89563, 0.85);
-      const sandstoneMat = flatMat(0xe6d5b8, 0.88);
-      const foliageMat = flatMat(0x38b000, 0.86);
-      const canopyMat = flatMat(accentColor, 0.65);
+      const whitePostMat = flatMat(0xfaf8f2, 0.82);
+      const cedarMat = flatMat(0xc89563, 0.82);
+      const sandstoneMat = flatMat(0xe6d5b8, 0.82);
+      const foliageMat = flatMat(0x38b000, 0.82);
+      const canopyMat = flatMat(accentColor, 0.82);
 
       // 4 white corner posts + sandstone corner planters with tropical bushes
       for (const sx of [-1.85, 1.85]) {
@@ -2364,7 +2405,7 @@ export class DestructiblesManager {
       group.add(bSeat, bLegL, bLegR);
     }
 
-    mergeStaticChildren(group, { castShadow: true, receiveShadow: true });
+    mergeStaticChildren(group, { castShadow, receiveShadow: true, freezeMatrix: true });
     return group;
   }
 
@@ -2376,7 +2417,7 @@ export class DestructiblesManager {
     const groundY = this.getTerrainHeightAt(spawn.x, spawn.z);
     const baseOffsetY = towerStyle === 'pergola' ? 0.1 : 0;
 
-    const root = this.buildTowerVisualGroup(towerStyle, accentColor, 0);
+    const root = this.buildTowerVisualGroup(towerStyle, accentColor, 0, true);
     root.position.set(spawn.x, groundY + baseOffsetY, spawn.z);
     root.rotation.y = spawn.yaw;
     this.scene.add(root);
@@ -2396,7 +2437,7 @@ export class DestructiblesManager {
 
     // Uprooted whole-structure chunk mesh & proxy physics body for Tier 3 & 4 Doc-Ock Arm grabbing!
     const centerY = isSkiHut ? 2.5 : isLifeguard ? 2.6 : 1.65;
-    const chunkMesh = this.buildTowerVisualGroup(towerStyle, accentColor, -centerY);
+    const chunkMesh = this.buildTowerVisualGroup(towerStyle, accentColor, -centerY, false);
     chunkMesh.scale.setScalar(0.84);
     chunkMesh.visible = false;
 
@@ -2669,6 +2710,7 @@ export class DestructiblesManager {
     mergeStaticChildren(interior, {
       castShadow: false,
       receiveShadow: true,
+      freezeMatrix: true,
       skip: (o) => o === tvScreen,
     });
 
@@ -2699,12 +2741,12 @@ export class DestructiblesManager {
     const d = depth * scale;
     const upperWallH = height * 0.42 * scale;
 
-    const wallMat = flatMat(wallColor, 0.85, 0.05);
-    const roofMat = flatMat(roofColor, 0.82, 0.06);
+    const wallMat = flatMat(wallColor, 0.82, 0.05);
+    const roofMat = flatMat(roofColor, 0.82, 0.05);
     const trimMat = flatMat(0xf8f9fa, 0.82, 0.05);
-    const brickMat = flatMat(0x9e5b40, 0.88, 0.05);
-    const beamMat = flatMat(0x8d6342, 0.9, 0.04);
-    const darkWinMat = flatMat(0x36495c, 0.45, 0.15);
+    const brickMat = flatMat(0x9e5b40, 0.82, 0.05);
+    const beamMat = flatMat(0x8d6342, 0.82, 0.05);
+    const darkWinMat = flatMat(0x36495c, 0.82, 0.05);
 
     // Colorful upper walls section torn off the foundation
     const upperWalls = new THREE.Mesh(new THREE.BoxGeometry(w, upperWallH, d), wallMat);
@@ -2762,8 +2804,8 @@ export class DestructiblesManager {
       coastalVent.position.set(w * 0.28, roofBaseY + 0.75 * scale, d * 0.18);
       chunk.add(coastalVent);
     } else if (this.isAlpine) {
-      const snowMat = flatMat(0xf8fafc, 0.78);
-      const stoneMat = flatMat(0x475569, 0.92);
+      const snowMat = flatMat(0xf8fafc, 0.82);
+      const stoneMat = flatMat(0x475569, 0.82);
       const roofH = 3.2 * scale;
       const halfSpanX = w / 2 + 0.55;
       const slopeL = Math.hypot(halfSpanX, roofH);
@@ -2816,7 +2858,7 @@ export class DestructiblesManager {
       }
 
       if (hasSolar) {
-        const solarMat = flatMat(0x1d3557, 0.45, 0.3);
+        const solarMat = flatMat(0x1d3557, 0.82, 0.05);
         const panel = new THREE.Mesh(
           new THREE.BoxGeometry(2.6 * scale, 0.1, 1.4 * scale),
           solarMat
@@ -2836,7 +2878,7 @@ export class DestructiblesManager {
       chunk.add(chimney);
     }
 
-    mergeStaticChildren(chunk, { castShadow: true, receiveShadow: true });
+    mergeStaticChildren(chunk, { castShadow: false, receiveShadow: true, freezeMatrix: true });
     return chunk;
   }
 
@@ -2987,9 +3029,11 @@ export class DestructiblesManager {
       this.applyBreakFollowThrough(otherBody, impactDir, impactSpeed, 0.72);
     }
 
-    // Dim lantern, kill light cone & bend stump slightly
+    // Dim lantern, kill light cone, reveal & bend stump slightly
     record.bulbMesh.material = this.deadLampBulbMat;
     record.coneMesh.visible = false;
+    record.root.visible = true;
+    record.stumpMesh.visible = true;
     record.stumpMesh.rotation.z = 0.28;
 
     // Detach upper poleGroup into scene root so its transform syncs directly to dynamicBody
@@ -3086,6 +3130,7 @@ export class DestructiblesManager {
     this.destroyedCount++;
 
     this.world.removeBody(record.staticBody);
+    record.stumpMesh.visible = true;
     if (otherBody) {
       this.applyBreakFollowThrough(otherBody, impactDir, impactSpeed, 0.55);
     }
@@ -3569,7 +3614,7 @@ export class DestructiblesManager {
     );
   }
 
-  public update(dt: number): void {
+  public update(dt: number, focusPos?: THREE.Vector3, cullDist = 140): void {
     const clampedDt = Math.min(dt, 0.05);
 
     // 1. Safely process queued collision breaks outside cannon-es world.step()
@@ -3577,6 +3622,27 @@ export class DestructiblesManager {
       const queue = this.pendingImpacts.splice(0, this.pendingImpacts.length);
       for (let i = 0; i < queue.length; i++) {
         this.processImpact(queue[i]);
+      }
+    }
+
+    // 1b. Distance-cull far-away intact small destructibles (fences & lamps)
+    if (focusPos) {
+      const cullDistSq = cullDist * cullDist;
+      const fx = focusPos.x;
+      const fz = focusPos.z;
+      for (let i = 0; i < this.fences.length; i++) {
+        const f = this.fences[i];
+        if (f.destroyed) continue;
+        const dx = f.spawn.x - fx;
+        const dz = f.spawn.z - fz;
+        f.mesh.visible = dx * dx + dz * dz <= cullDistSq;
+      }
+      for (let i = 0; i < this.lamps.length; i++) {
+        const l = this.lamps[i];
+        if (l.destroyed) continue;
+        const dx = l.spawn.x - fx;
+        const dz = l.spawn.z - fz;
+        l.root.visible = dx * dx + dz * dz <= cullDistSq;
       }
     }
 

@@ -472,9 +472,13 @@ export interface UpgradeLevels {
   combatTier: number; // 0..3 (Punch damage, knockback & lower stamina cost!)
 }
 
+export type GraphicsQuality = 'low' | 'medium' | 'high';
+
 export interface UserSettings {
   showArmRangeCircles: boolean;
   bloodAndGore: boolean;
+  graphicsQuality: GraphicsQuality;
+  showFpsCounter: boolean;
 }
 
 export type VehicleHornStyle = 'compact' | 'sedan' | 'ute' | 'van' | 'police';
@@ -645,6 +649,9 @@ export interface GameHudState {
   gamepadConnected: boolean;
   audioMuted: boolean;
   bloomEnabled: boolean;
+  graphicsQuality: GraphicsQuality;
+  showFpsCounter: boolean;
+  fps?: number;
   objectives: ShiftObjective[];
   shiftSummary: ShiftSummaryData | null;
   tipDumpModal: TipDumpModalData | null;

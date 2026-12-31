@@ -7,6 +7,7 @@ import {
   SpeechBubbleSource,
   SuburbLayout,
 } from '../types';
+import { mergeStaticChildren } from '../utils/optimize';
 
 export interface TipWorkerCallbacks {
   onWorkerSpeak?: (bubble: SpeechBubbleSource) => void;
@@ -277,19 +278,17 @@ function createToolMesh(kind: TipToolKind): THREE.Group {
   const handleMat = flatMat(kind === 'snow_shovel' ? 0x94a3b8 : 0xb07d4f, 0.72);
   const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 1.38, 6), handleMat);
   handle.position.y = 0.05;
-  handle.castShadow = true;
   tool.add(handle);
 
   if (kind === 'broom') {
     const headBlock = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.08, 0.1), flatMat(0xd97706, 0.8));
     headBlock.position.y = -0.64;
-    const bristles = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.19, 0.12), flatMat(0xf59e0b, 0.92));
+    const bristles = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.19, 0.12), flatMat(0xf59e0b, 0.85));
     bristles.position.y = -0.76;
-    bristles.castShadow = true;
     tool.add(headBlock, bristles);
   } else if (kind === 'rake' || kind === 'beach_rake') {
     const barColor = kind === 'beach_rake' ? 0x06b6d4 : 0x475569;
-    const barMat = flatMat(barColor, 0.55, 0.25);
+    const barMat = flatMat(barColor, 0.7, 0.1);
     const bar = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.06, 0.06), barMat);
     bar.position.y = -0.65;
     tool.add(bar);
@@ -304,18 +303,19 @@ function createToolMesh(kind: TipToolKind): THREE.Group {
     grip.position.y = 0.74;
     const scoop = new THREE.Mesh(
       new THREE.BoxGeometry(0.46, 0.34, 0.06),
-      flatMat(0x0ea5e9, 0.42, 0.15)
+      flatMat(0x0ea5e9, 0.65, 0.1)
     );
     scoop.position.set(0, -0.7, 0.03);
     scoop.rotation.x = -0.18;
-    scoop.castShadow = true;
     const metalEdge = new THREE.Mesh(
       new THREE.BoxGeometry(0.47, 0.045, 0.065),
-      flatMat(0xe2e8f0, 0.35, 0.6)
+      flatMat(0xe2e8f0, 0.65, 0.1)
     );
     metalEdge.position.set(0, -0.86, 0.055);
     tool.add(grip, scoop, metalEdge);
   }
+
+  mergeStaticChildren(tool, { castShadow: false, receiveShadow: true });
 
   // Position comfortably in right hand angled slightly forward
   tool.position.set(0.05, -0.45, 0.14);
@@ -325,13 +325,13 @@ function createToolMesh(kind: TipToolKind): THREE.Group {
 
 function createTipWorkerMesh(persona: TipWorkerPersona): TipWorkerVisualRig {
   const root = new THREE.Group();
-  const shirtMat = flatMat(persona.shirtColor, persona.theme === 'alpine' ? 0.65 : 0.78);
-  const accentMat = flatMat(persona.accentColor, 0.45, 0.25);
+  const shirtMat = flatMat(persona.shirtColor, persona.theme === 'alpine' ? 0.68 : 0.78);
+  const accentMat = flatMat(persona.accentColor, 0.65, 0.1);
   const pantsMat = flatMat(persona.shortsOrPantsColor, 0.85);
   const bootMat = flatMat(persona.bootColor, 0.82);
   const skinMat = flatMat(persona.skinColor, 0.82);
   const hatMat = flatMat(persona.hatColor, 0.84);
-  const darkMat = flatMat(0x161b22, 0.45);
+  const darkMat = flatMat(0x161b22, 0.72);
 
   // Torso (chunkier insulated snow parka in Alpine; athletic singlet/rashie in Sunnyvale/Bayside)
   const torsoW = persona.theme === 'alpine' ? 0.56 : 0.48;
@@ -340,6 +340,7 @@ function createTipWorkerMesh(persona: TipWorkerPersona): TipWorkerVisualRig {
   const torso = new THREE.Mesh(new THREE.BoxGeometry(torsoW, torsoH, torsoD), shirtMat);
   torso.position.y = 0.07;
   torso.castShadow = true;
+  torso.receiveShadow = true;
   root.add(torso);
 
   // Hi-vis reflective bands across chest/waist
@@ -356,14 +357,14 @@ function createTipWorkerMesh(persona: TipWorkerPersona): TipWorkerVisualRig {
   if (persona.theme === 'alpine') {
     const collar = new THREE.Mesh(
       new THREE.CylinderGeometry(0.24, 0.28, 0.13, 8),
-      flatMat(0xf8fafc, 0.92)
+      flatMat(0xf8fafc, 0.85)
     );
     collar.position.y = 0.42;
     root.add(collar);
   } else if (persona.theme === 'sunnyvale') {
     const lowerBand = new THREE.Mesh(
       new THREE.BoxGeometry(torsoW + 0.015, 0.18, torsoD + 0.015),
-      flatMat(0x1f2937, 0.88)
+      flatMat(0x1f2937, 0.85)
     );
     lowerBand.position.y = -0.15;
     root.add(lowerBand);
@@ -374,7 +375,6 @@ function createTipWorkerMesh(persona: TipWorkerPersona): TipWorkerVisualRig {
   headGroup.position.set(0, 0.58, 0);
 
   const head = new THREE.Mesh(new THREE.BoxGeometry(0.37, 0.37, 0.37), skinMat);
-  head.castShadow = true;
   headGroup.add(head);
 
   // Friendly smiling eyes (unless wearing wraparound sunnies or ski goggles)
@@ -393,10 +393,8 @@ function createTipWorkerMesh(persona: TipWorkerPersona): TipWorkerVisualRig {
     // Broad-brimmed Aussie bush / bucket hat
     const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.39, 0.045, 10), hatMat);
     brim.position.y = 0.17;
-    brim.castShadow = true;
     const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.23, 0.17, 10), hatMat);
     crown.position.y = 0.26;
-    crown.castShadow = true;
     const hatBand = new THREE.Mesh(
       new THREE.CylinderGeometry(0.228, 0.235, 0.04, 10),
       flatMat(0x1f2937, 0.85)
@@ -405,7 +403,7 @@ function createTipWorkerMesh(persona: TipWorkerPersona): TipWorkerVisualRig {
     headGroup.add(brim, crown, hatBand);
   } else if (persona.theme === 'bayside') {
     // Wraparound sport sunnies
-    const frameMat = flatMat(0x0f172a, 0.25, 0.35);
+    const frameMat = flatMat(0x0f172a, 0.65, 0.1);
     const lensMat = new THREE.MeshStandardMaterial({
       color: 0x0ea5e9,
       emissive: 0x0369a1,
@@ -423,10 +421,8 @@ function createTipWorkerMesh(persona: TipWorkerPersona): TipWorkerVisualRig {
     // Wide straw beach hat with coastal ribbon
     const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.41, 0.44, 0.04, 12), hatMat);
     brim.position.y = 0.17;
-    brim.castShadow = true;
     const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 0.16, 10), hatMat);
     crown.position.y = 0.25;
-    crown.castShadow = true;
     const ribbon = new THREE.Mesh(
       new THREE.CylinderGeometry(0.235, 0.242, 0.045, 10),
       flatMat(persona.shirtColor, 0.7)
@@ -453,20 +449,19 @@ function createTipWorkerMesh(persona: TipWorkerPersona): TipWorkerVisualRig {
 
     const beanieCuff = new THREE.Mesh(
       new THREE.CylinderGeometry(0.225, 0.225, 0.09, 10),
-      flatMat(0xf8fafc, 0.9)
+      flatMat(0xf8fafc, 0.85)
     );
     beanieCuff.position.y = 0.16;
     const beanieCrown = new THREE.Mesh(new THREE.SphereGeometry(0.21, 9, 7), hatMat);
     beanieCrown.position.y = 0.22;
     beanieCrown.scale.set(1.04, 0.95, 1.04);
-    beanieCrown.castShadow = true;
-    const pom = new THREE.Mesh(new THREE.DodecahedronGeometry(0.075, 0), flatMat(0xf8fafc, 0.9));
+    const pom = new THREE.Mesh(new THREE.DodecahedronGeometry(0.075, 0), flatMat(0xf8fafc, 0.85));
     pom.position.y = 0.42;
     headGroup.add(beanieCuff, beanieCrown, pom);
   }
 
   // Cheerful grin
-  const smile = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.032, 0.025), flatMat(0xffffff, 0.6));
+  const smile = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.032, 0.025), flatMat(0xffffff, 0.72));
   smile.position.set(0, -0.09, 0.184);
   headGroup.add(smile);
 
@@ -488,8 +483,14 @@ function createTipWorkerMesh(persona: TipWorkerPersona): TipWorkerVisualRig {
     koHaloGroup.add(star);
   }
   koHaloGroup.visible = false;
+  mergeStaticChildren(koHaloGroup, { castShadow: false, receiveShadow: false });
   headGroup.add(koHaloGroup);
 
+  mergeStaticChildren(headGroup, {
+    castShadow: false,
+    receiveShadow: true,
+    skip: (obj) => obj === koHaloGroup,
+  });
   root.add(headGroup);
 
   // Arms
@@ -501,7 +502,6 @@ function createTipWorkerMesh(persona: TipWorkerPersona): TipWorkerVisualRig {
       // Bare tanned arms below singlet shoulder
       const upper = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.44, 0.13), skinMat);
       upper.position.y = -0.2;
-      upper.castShadow = true;
       const fist = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.115, 0.115), skinMat);
       fist.position.y = -0.45;
       pivot.add(upper, fist);
@@ -509,10 +509,8 @@ function createTipWorkerMesh(persona: TipWorkerPersona): TipWorkerVisualRig {
       // Short-sleeve rashie upper + tanned forearm
       const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.2, 0.145), shirtMat);
       sleeve.position.y = -0.09;
-      sleeve.castShadow = true;
       const forearm = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.26, 0.12), skinMat);
       forearm.position.y = -0.3;
-      forearm.castShadow = true;
       const fist = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, 0.11), skinMat);
       fist.position.y = -0.46;
       pivot.add(sleeve, forearm, fist);
@@ -520,7 +518,6 @@ function createTipWorkerMesh(persona: TipWorkerPersona): TipWorkerVisualRig {
       // Alpine insulated sleeves + warm gloves
       const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.165, 0.44, 0.165), shirtMat);
       sleeve.position.y = -0.2;
-      sleeve.castShadow = true;
       const glove = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.13, 0.13), darkMat);
       glove.position.y = -0.46;
       pivot.add(sleeve, glove);
@@ -532,6 +529,13 @@ function createTipWorkerMesh(persona: TipWorkerPersona): TipWorkerVisualRig {
 
   const toolGroup = createToolMesh(persona.toolKind);
   rightArmPivot.add(toolGroup);
+
+  mergeStaticChildren(leftArmPivot, { castShadow: false, receiveShadow: true });
+  mergeStaticChildren(rightArmPivot, {
+    castShadow: false,
+    receiveShadow: true,
+    skip: (obj) => obj === toolGroup,
+  });
   root.add(leftArmPivot, rightArmPivot);
 
   // Legs
@@ -542,19 +546,15 @@ function createTipWorkerMesh(persona: TipWorkerPersona): TipWorkerVisualRig {
       // Full snow pants + heavy boots
       const leg = new THREE.Mesh(new THREE.BoxGeometry(0.165, 0.52, 0.165), pantsMat);
       leg.position.y = -0.26;
-      leg.castShadow = true;
       const boot = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.27), bootMat);
       boot.position.set(0, -0.55, 0.05);
-      boot.castShadow = true;
       pivot.add(leg, boot);
     } else {
       // Shorts / boardshorts + bare lower leg + boots (Sunnyvale) or thongs (Bayside)
       const shorts = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.27, 0.16), pantsMat);
       shorts.position.y = -0.13;
-      shorts.castShadow = true;
       const shin = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.26, 0.12), skinMat);
       shin.position.y = -0.38;
-      shin.castShadow = true;
       pivot.add(shorts, shin);
 
       if (persona.theme === 'bayside') {
@@ -568,15 +568,29 @@ function createTipWorkerMesh(persona: TipWorkerPersona): TipWorkerVisualRig {
         // Chunky steel-cap Aussie work boots
         const boot = new THREE.Mesh(new THREE.BoxGeometry(0.165, 0.13, 0.26), bootMat);
         boot.position.set(0, -0.55, 0.05);
-        boot.castShadow = true;
         pivot.add(boot);
       }
     }
+    mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
     return pivot;
   };
   const leftLegPivot = makeLeg(-1);
   const rightLegPivot = makeLeg(1);
   root.add(leftLegPivot, rightLegPivot);
+
+  // Merge static torso children directly on root into 1 shadow-casting mesh per tip worker!
+  mergeStaticChildren(root, {
+    castShadow: true,
+    receiveShadow: true,
+    skip: (obj) =>
+      obj === headGroup ||
+      obj === leftArmPivot ||
+      obj === rightArmPivot ||
+      obj === leftLegPivot ||
+      obj === rightLegPivot ||
+      obj === toolGroup ||
+      obj === koHaloGroup,
+  });
 
   return {
     root,

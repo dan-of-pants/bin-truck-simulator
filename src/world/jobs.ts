@@ -10,6 +10,7 @@ import {
   type TaxiDestinationId,
   type TaxiZoneInfo,
 } from '../types';
+import { mergeStaticChildren } from '../utils/optimize';
 
 export interface SideJobsCallbacks {
   onPassengerSpeak?: (bubble: SpeechBubbleSource, isPanic: boolean) => void;
@@ -135,6 +136,7 @@ interface PassengerAgent {
   activeBubble: SpeechBubbleSource | null;
   isBuriedInDrift?: boolean;
   buriedDriftMesh?: THREE.Group | null;
+  isDistanceCulled: boolean;
 }
 
 interface SnowPopParticle {
@@ -606,13 +608,11 @@ function createBusStopPoleMesh(): THREE.Group {
   // Tall yellow steel pole
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 2.65, 7), poleMat);
   pole.position.y = 1.38;
-  pole.castShadow = true;
   g.add(pole);
 
   // Bright yellow bus stop signboard at top
   const signBoard = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.74, 0.09), poleMat);
   signBoard.position.y = 2.55;
-  signBoard.castShadow = true;
   g.add(signBoard);
 
   // Blue header band + stylized mini bus icon on both sides
@@ -637,6 +637,8 @@ function createBusStopPoleMesh(): THREE.Group {
   pad.receiveShadow = true;
   g.add(pad);
 
+  mergeStaticChildren(g, { castShadow: false, receiveShadow: true });
+
   return g;
 }
 
@@ -646,11 +648,11 @@ function createSchoolChildRig(style: KidStyle): PassengerRig {
   root.add(bodyPivot);
 
   const jumperMat = flatMat(style.jumperColor, 0.85);
-  const shortsMat = flatMat(style.shortsColor, 0.88);
+  const shortsMat = flatMat(style.shortsColor, 0.85);
   const skinMat = flatMat(style.skinColor, 0.78);
   const packMat = flatMat(style.backpackColor, 0.74);
   const hatMat = flatMat(style.hatColor, 0.76);
-  const hairMat = flatMat(style.hairColor, 0.86);
+  const hairMat = flatMat(style.hairColor, 0.85);
   const darkMat = flatMat(0x1f2228, 0.8);
   const whiteMat = flatMat(0xf8fafc, 0.82);
 
@@ -658,6 +660,7 @@ function createSchoolChildRig(style: KidStyle): PassengerRig {
   const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.19, 0.42, 8), jumperMat);
   torso.position.y = 0.02;
   torso.castShadow = true;
+  torso.receiveShadow = true;
   bodyPivot.add(torso);
 
   // Crisp white school collar
@@ -669,7 +672,6 @@ function createSchoolChildRig(style: KidStyle): PassengerRig {
   const backpack = new THREE.Group();
   backpack.position.set(0, 0.05, -0.22);
   const packMain = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.36, 0.18), packMat);
-  packMain.castShadow = true;
   const packPocket = new THREE.Mesh(
     new THREE.BoxGeometry(0.24, 0.16, 0.07),
     flatMat(0xf8fafc, 0.8)
@@ -678,6 +680,7 @@ function createSchoolChildRig(style: KidStyle): PassengerRig {
   const packHandle = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.06, 0.05), darkMat);
   packHandle.position.set(0, 0.2, 0);
   backpack.add(packMain, packPocket, packHandle);
+  mergeStaticChildren(backpack, { castShadow: false, receiveShadow: true });
   bodyPivot.add(backpack);
 
   // Head (+Z is forward)
@@ -685,7 +688,6 @@ function createSchoolChildRig(style: KidStyle): PassengerRig {
   headGroup.position.set(0, 0.4, 0);
 
   const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.19, 1), skinMat);
-  head.castShadow = true;
   headGroup.add(head);
 
   // Friendly kid face (eyes, rosy cheeks, cheerful smile)
@@ -722,12 +724,12 @@ function createSchoolChildRig(style: KidStyle): PassengerRig {
     // Bright school baseball cap
     const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.195, 0.12, 8), hatMat);
     crown.position.y = 0.15;
-    crown.castShadow = true;
     const peak = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.03, 0.18), hatMat);
     peak.position.set(0, 0.11, 0.17);
     headGroup.add(crown, peak);
   }
 
+  mergeStaticChildren(headGroup, { castShadow: false, receiveShadow: true });
   bodyPivot.add(headGroup);
 
   // Arms
@@ -736,10 +738,10 @@ function createSchoolChildRig(style: KidStyle): PassengerRig {
     pivot.position.set(sideX * 0.23, 0.17, 0);
     const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.31, 0.1), jumperMat);
     sleeve.position.y = -0.14;
-    sleeve.castShadow = true;
     const hand = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.085, 0.085), skinMat);
     hand.position.y = -0.32;
     pivot.add(sleeve, hand);
+    mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
     return pivot;
   };
   const leftArmPivot = makeArm(-1);
@@ -756,13 +758,25 @@ function createSchoolChildRig(style: KidStyle): PassengerRig {
     lowerLeg.position.y = -0.26;
     const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.085, 0.19), darkMat);
     shoe.position.set(0, -0.39, 0.04);
-    shoe.castShadow = true;
     pivot.add(shortLeg, lowerLeg, shoe);
+    mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
     return pivot;
   };
   const leftLegPivot = makeLeg(-1);
   const rightLegPivot = makeLeg(1);
   bodyPivot.add(leftLegPivot, rightLegPivot);
+
+  mergeStaticChildren(bodyPivot, {
+    castShadow: true,
+    receiveShadow: true,
+    skip: (obj) =>
+      obj === backpack ||
+      obj === headGroup ||
+      obj === leftArmPivot ||
+      obj === rightArmPivot ||
+      obj === leftLegPivot ||
+      obj === rightLegPivot,
+  });
 
   // Floating golden bus/backpack beacon diamond overhead!
   const beaconGroup = new THREE.Group();
@@ -811,6 +825,7 @@ function createSwimmerRig(style: SwimmerStyle): PassengerRig {
   const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.54, 8), rashieMat);
   torso.position.y = 0.06;
   torso.castShadow = true;
+  torso.receiveShadow = true;
   bodyPivot.add(torso);
 
   // Bright coastal stripe across rashie chest
@@ -823,7 +838,6 @@ function createSwimmerRig(style: SwimmerStyle): PassengerRig {
   headGroup.position.set(0, 0.52, 0);
 
   const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.21, 1), skinMat);
-  head.castShadow = true;
   headGroup.add(head);
 
   // Wet hair cap
@@ -854,6 +868,7 @@ function createSwimmerRig(style: SwimmerStyle): PassengerRig {
   mouth.position.set(0, -0.07, 0.195);
   headGroup.add(mouth);
 
+  mergeStaticChildren(headGroup, { castShadow: false, receiveShadow: true });
   bodyPivot.add(headGroup);
 
   // Arms (bare forearms + rashie sleeves)
@@ -867,6 +882,7 @@ function createSwimmerRig(style: SwimmerStyle): PassengerRig {
     const hand = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.1, 0.11), skinMat);
     hand.position.y = -0.44;
     pivot.add(upper, fore, hand);
+    mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
     return pivot;
   };
   const leftArmPivot = makeArm(-1);
@@ -882,11 +898,23 @@ function createSwimmerRig(style: SwimmerStyle): PassengerRig {
     const lowerLeg = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.32, 0.11), skinMat);
     lowerLeg.position.y = -0.37;
     pivot.add(shortSeg, lowerLeg);
+    mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
     return pivot;
   };
   const leftLegPivot = makeLeg(-1);
   const rightLegPivot = makeLeg(1);
   bodyPivot.add(leftLegPivot, rightLegPivot);
+
+  mergeStaticChildren(bodyPivot, {
+    castShadow: true,
+    receiveShadow: true,
+    skip: (obj) =>
+      obj === headGroup ||
+      obj === leftArmPivot ||
+      obj === rightArmPivot ||
+      obj === leftLegPivot ||
+      obj === rightLegPivot,
+  });
 
   // Foamy white splash collar around swimmer when thrashing in water
   const splashRing = new THREE.Mesh(
@@ -952,6 +980,7 @@ function createTaxiPassengerRig(style: TaxiStyle): PassengerRig {
   const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.23, 0.56, 8), topMat);
   torso.position.y = 0.06;
   torso.castShadow = true;
+  torso.receiveShadow = true;
   bodyPivot.add(torso);
 
   if (style.variant === 'hawaiian') {
@@ -969,7 +998,6 @@ function createTaxiPassengerRig(style: TaxiStyle): PassengerRig {
     sash.position.y = -0.14;
     const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.23, 0.34, 0.34, 8), bottomMat);
     skirt.position.y = -0.32;
-    skirt.castShadow = true;
     bodyPivot.add(sash, skirt);
   } else {
     // Gym singlet with bold athletic side stripe & duffle strap
@@ -985,7 +1013,6 @@ function createTaxiPassengerRig(style: TaxiStyle): PassengerRig {
   headGroup.position.set(0, 0.54, 0);
 
   const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.21, 1), skinMat);
-  head.castShadow = true;
   headGroup.add(head);
 
   const hair = new THREE.Mesh(
@@ -1016,6 +1043,7 @@ function createTaxiPassengerRig(style: TaxiStyle): PassengerRig {
     headGroup.add(brim, crown, band);
   }
 
+  mergeStaticChildren(headGroup, { castShadow: false, receiveShadow: true });
   bodyPivot.add(headGroup);
 
   // Arms (bare arms for gym/resort, short sleeves for Hawaiian)
@@ -1028,9 +1056,11 @@ function createTaxiPassengerRig(style: TaxiStyle): PassengerRig {
       const fore = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.28, 0.105), skinMat);
       fore.position.y = -0.3;
       pivot.add(sleeve, fore);
+      mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
     } else {
       const arm = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.44, 0.11), skinMat);
       arm.position.y = -0.21;
+      arm.receiveShadow = true;
       pivot.add(arm);
     }
     return pivot;
@@ -1053,11 +1083,23 @@ function createTaxiPassengerRig(style: TaxiStyle): PassengerRig {
     const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.08, 0.22), shoeMat);
     shoe.position.set(0, -0.54, 0.04);
     pivot.add(upper, lower, shoe);
+    mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
     return pivot;
   };
   const leftLegPivot = makeLeg(-1);
   const rightLegPivot = makeLeg(1);
   bodyPivot.add(leftLegPivot, rightLegPivot);
+
+  mergeStaticChildren(bodyPivot, {
+    castShadow: true,
+    receiveShadow: true,
+    skip: (obj) =>
+      obj === headGroup ||
+      obj === leftArmPivot ||
+      obj === rightArmPivot ||
+      obj === leftLegPivot ||
+      obj === rightLegPivot,
+  });
 
   // Bright pulsing YELLOW-CHECKERED TAXI DIAMOND BEACON overhead!
   const beaconGroup = new THREE.Group();
@@ -1088,6 +1130,7 @@ function createTaxiPassengerRig(style: TaxiStyle): PassengerRig {
   roofBar.position.y = 0.42;
   beaconGroup.add(roofBar);
 
+  mergeStaticChildren(beaconGroup, { castShadow: false, receiveShadow: false });
   root.add(beaconGroup);
 
   return {
@@ -1120,6 +1163,7 @@ function createPatientRig(style: PatientStyle): PassengerRig {
   const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.23, 0.24, 0.56, 8), shirtMat);
   torso.position.y = 0.06;
   torso.castShadow = true;
+  torso.receiveShadow = true;
   bodyPivot.add(torso);
 
   // Head
@@ -1127,7 +1171,6 @@ function createPatientRig(style: PatientStyle): PassengerRig {
   headGroup.position.set(0, 0.54, 0);
 
   const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.22, 1), skinMat);
-  head.castShadow = true;
   headGroup.add(head);
 
   // Wincing / queasy face
@@ -1169,6 +1212,7 @@ function createPatientRig(style: PatientStyle): PassengerRig {
     headGroup.add(hair, cheekGreen);
   }
 
+  mergeStaticChildren(headGroup, { castShadow: false, receiveShadow: true });
   bodyPivot.add(headGroup);
 
   // Arms
@@ -1177,7 +1221,6 @@ function createPatientRig(style: PatientStyle): PassengerRig {
     pivot.position.set(sideX * 0.3, 0.27, 0);
     const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.42, 0.13), shirtMat);
     sleeve.position.y = -0.19;
-    sleeve.castShadow = true;
     pivot.add(sleeve);
 
     if (withCast) {
@@ -1185,7 +1228,6 @@ function createPatientRig(style: PatientStyle): PassengerRig {
       const castForearm = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.17, 0.38), bandageMat);
       castForearm.position.set(-0.08, -0.35, 0.16);
       castForearm.rotation.y = -0.5;
-      castForearm.castShadow = true;
       const slingStrap = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.34, 0.12), slingMat);
       slingStrap.position.set(-0.08, -0.22, 0.15);
       slingStrap.rotation.z = 0.45;
@@ -1196,6 +1238,7 @@ function createPatientRig(style: PatientStyle): PassengerRig {
       pivot.add(hand);
     }
 
+    mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
     return pivot;
   };
 
@@ -1209,10 +1252,10 @@ function createPatientRig(style: PatientStyle): PassengerRig {
     pivot.position.set(sideX * 0.13, -0.24, 0);
     const leg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.52, 0.14), pantsMat);
     leg.position.y = -0.26;
-    leg.castShadow = true;
     const foot = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.11, 0.24), darkMat);
     foot.position.set(0, -0.55, 0.05);
     pivot.add(leg, foot);
+    mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
     return pivot;
   };
   const leftLegPivot = makeLeg(-1);
@@ -1254,7 +1297,7 @@ function createStrandedSkierRig(style: StrandedSkierStyle): PassengerRig {
   const bodyPivot = new THREE.Group();
   root.add(bodyPivot);
 
-  const jacketMat = flatMat(style.jacketColor, 0.62);
+  const jacketMat = flatMat(style.jacketColor, 0.65);
   const pantsMat = flatMat(style.pantsColor, 0.78);
   const beanieMat = flatMat(style.beanieColor, 0.84);
   const skiMat = flatMat(style.skiColor, 0.35, 0.25);
@@ -1269,6 +1312,7 @@ function createStrandedSkierRig(style: StrandedSkierStyle): PassengerRig {
   const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.25, 0.56, 8), jacketMat);
   torso.position.y = 0.06;
   torso.castShadow = true;
+  torso.receiveShadow = true;
   bodyPivot.add(torso);
 
   // Reflective chest stripe
@@ -1281,7 +1325,6 @@ function createStrandedSkierRig(style: StrandedSkierStyle): PassengerRig {
   headGroup.position.set(0, 0.54, 0);
 
   const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.21, 1), skinMat);
-  head.castShadow = true;
   headGroup.add(head);
 
   // Crooked ski goggles
@@ -1322,6 +1365,11 @@ function createStrandedSkierRig(style: StrandedSkierStyle): PassengerRig {
   }
   headGroup.add(haloGroup);
 
+  mergeStaticChildren(headGroup, {
+    castShadow: false,
+    receiveShadow: true,
+    skip: (obj) => obj === haloGroup,
+  });
   bodyPivot.add(headGroup);
 
   // Arms — right hand waves a ski pole overhead for Ski Patrol rescue!
@@ -1330,7 +1378,6 @@ function createStrandedSkierRig(style: StrandedSkierStyle): PassengerRig {
     pivot.position.set(sideX * 0.3, 0.27, 0);
     const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.42, 0.14), jacketMat);
     sleeve.position.y = -0.19;
-    sleeve.castShadow = true;
     const glove = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, 0.11), darkMat);
     glove.position.y = -0.43;
     pivot.add(sleeve, glove);
@@ -1342,6 +1389,7 @@ function createStrandedSkierRig(style: StrandedSkierStyle): PassengerRig {
       basket.position.set(0, -1.28, 0.05);
       pivot.add(pole, basket);
     }
+    mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
     return pivot;
   };
   const leftArmPivot = makeArm(-1, false);
@@ -1354,7 +1402,6 @@ function createStrandedSkierRig(style: StrandedSkierStyle): PassengerRig {
     pivot.position.set(sideX * 0.14, -0.23, 0);
     const pant = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.44, 0.15), pantsMat);
     pant.position.y = -0.22;
-    pant.castShadow = true;
 
     // Bandaged ankle wrap on right leg!
     if (sideX > 0) {
@@ -1371,14 +1418,26 @@ function createStrandedSkierRig(style: StrandedSkierStyle): PassengerRig {
     ski.position.set(sideX * 0.06, -0.6, 0.1);
     ski.rotation.y = sideX * 0.58;
     ski.rotation.z = sideX * 0.14;
-    ski.castShadow = true;
 
     pivot.add(pant, boot, ski);
+    mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
     return pivot;
   };
   const leftLegPivot = makeLeg(-1);
   const rightLegPivot = makeLeg(1);
   bodyPivot.add(leftLegPivot, rightLegPivot);
+
+  mergeStaticChildren(bodyPivot, {
+    castShadow: true,
+    receiveShadow: true,
+    skip: (obj) =>
+      obj === headGroup ||
+      obj === leftArmPivot ||
+      obj === rightArmPivot ||
+      obj === leftLegPivot ||
+      obj === rightLegPivot ||
+      obj === haloGroup,
+  });
 
   // Pulsing red-and-white SKI PATROL CROSS BEACON overhead!
   const beaconGroup = new THREE.Group();
@@ -1416,7 +1475,7 @@ function createVipSkierRig(style: VipSkierStyle): PassengerRig {
   root.add(bodyPivot);
 
   const parkaMat = flatMat(style.parkaColor, 0.68, 0.06);
-  const furMat = flatMat(style.furColor, 0.92, 0.02);
+  const furMat = flatMat(style.furColor, 0.85, 0.02);
   const pantsMat = flatMat(style.pantsColor, 0.78);
   const beanieMat = flatMat(style.beanieColor, 0.85);
   const skinMat = flatMat(style.skinColor, 0.76);
@@ -1435,6 +1494,7 @@ function createVipSkierRig(style: VipSkierStyle): PassengerRig {
   const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.29, 0.62, 8), parkaMat);
   torso.position.y = 0.04;
   torso.castShadow = true;
+  torso.receiveShadow = true;
   bodyPivot.add(torso);
 
   const furCollar = new THREE.Mesh(new THREE.TorusGeometry(0.25, 0.085, 6, 12), furMat);
@@ -1457,7 +1517,6 @@ function createVipSkierRig(style: VipSkierStyle): PassengerRig {
   headGroup.position.set(0, 0.55, 0);
 
   const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.21, 1), skinMat);
-  head.castShadow = true;
   headGroup.add(head);
 
   // Golden ski goggles perched over eyes
@@ -1480,6 +1539,7 @@ function createVipSkierRig(style: VipSkierStyle): PassengerRig {
   pom.position.set(0, 0.31, -0.02);
   headGroup.add(beanie, pom);
 
+  mergeStaticChildren(headGroup, { castShadow: false, receiveShadow: true });
   bodyPivot.add(headGroup);
 
   // Arms — left hand holds a steaming hot chocolate mug!
@@ -1489,7 +1549,6 @@ function createVipSkierRig(style: VipSkierStyle): PassengerRig {
 
     const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.42, 0.145), parkaMat);
     sleeve.position.y = -0.19;
-    sleeve.castShadow = true;
     const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.08, 8), furMat);
     cuff.position.y = -0.39;
     const mitten = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.1, 0.11), beanieMat);
@@ -1509,6 +1568,7 @@ function createVipSkierRig(style: VipSkierStyle): PassengerRig {
       mugGroup.add(mug, cream, steam1, steam2);
       pivot.add(mugGroup);
     }
+    mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
     return pivot;
   };
   const leftArmPivot = makeArm(-1, true);
@@ -1521,17 +1581,28 @@ function createVipSkierRig(style: VipSkierStyle): PassengerRig {
     pivot.position.set(sideX * 0.13, -0.24, 0);
     const pant = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.44, 0.145), pantsMat);
     pant.position.y = -0.22;
-    pant.castShadow = true;
     const bootTop = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.08, 8), furMat);
     bootTop.position.y = -0.44;
     const boot = new THREE.Mesh(new THREE.BoxGeometry(0.155, 0.15, 0.24), bootMat);
     boot.position.set(0, -0.54, 0.04);
     pivot.add(pant, bootTop, boot);
+    mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
     return pivot;
   };
   const leftLegPivot = makeLeg(-1);
   const rightLegPivot = makeLeg(1);
   bodyPivot.add(leftLegPivot, rightLegPivot);
+
+  mergeStaticChildren(bodyPivot, {
+    castShadow: true,
+    receiveShadow: true,
+    skip: (obj) =>
+      obj === headGroup ||
+      obj === leftArmPivot ||
+      obj === rightArmPivot ||
+      obj === leftLegPivot ||
+      obj === rightLegPivot,
+  });
 
   // Pulsing GOLD / CYAN ALPINE DIAMOND BEACON overhead!
   const beaconGroup = new THREE.Group();
@@ -1595,7 +1666,7 @@ function createBuriedSnowdriftMesh(skiColor: number): THREE.Group {
     mound.position.set(p.pos[0], p.pos[1], p.pos[2]);
     mound.scale.set(p.scale[0], p.scale[1], p.scale[2]);
     mound.rotation.set(i * 0.6, i * 1.1, i * 0.4);
-    mound.castShadow = true;
+    mound.castShadow = false;
     mound.receiveShadow = true;
     drift.add(mound);
   }
@@ -1604,14 +1675,16 @@ function createBuriedSnowdriftMesh(skiColor: number): THREE.Group {
   const skiTipL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.04, 1.15), skiMat);
   skiTipL.position.set(-0.44, 0.68, 0.36);
   skiTipL.rotation.set(-0.92, 0.38, 0.28);
-  skiTipL.castShadow = true;
+  skiTipL.castShadow = false;
   drift.add(skiTipL);
 
   const skiTipR = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.04, 1.18), skiMat);
   skiTipR.position.set(0.46, 0.74, 0.28);
   skiTipR.rotation.set(-1.08, -0.45, -0.24);
-  skiTipR.castShadow = true;
+  skiTipR.castShadow = false;
   drift.add(skiTipR);
+
+  mergeStaticChildren(drift, { castShadow: false, receiveShadow: true });
 
   return drift;
 }
@@ -2220,6 +2293,7 @@ export class SideJobsManager {
       activeBubble: null,
       isBuriedInDrift: isStrandedSkier,
       buriedDriftMesh,
+      isDistanceCulled: false,
     };
 
     // Ragdoll tumble if bumped by the truck, then recover upright so they stay scoopable!
@@ -2560,9 +2634,10 @@ export class SideJobsManager {
 
   public update(
     dt: number,
-    truckPos: THREE.Vector3,
+    focusPos: THREE.Vector3,
     isEvening = false,
-    isHouseIntact?: (houseIndex: number) => boolean
+    isHouseIntact?: (houseIndex: number) => boolean,
+    cullDist = 145
   ): void {
     const stepDt = Math.min(Math.max(dt, 0.001), 0.05);
     this.elapsed += stepDt;
@@ -2570,6 +2645,10 @@ export class SideJobsManager {
     if (this.snowPopParticles.length > 0) {
       this.updateSnowPopParticles(stepDt);
     }
+
+    const animCullDistSq = cullDist > 0 ? cullDist * cullDist : Infinity;
+    const hideCullDist = cullDist + 30;
+    const hideCullDistSq = cullDist > 0 ? hideCullDist * hideCullDist : Infinity;
 
     // 0. School Bus Evening Curfew (in Sunnyvale when layout.hasSchool)
     if (isEvening && this.layout.hasSchool) {
@@ -2659,6 +2738,10 @@ export class SideJobsManager {
       }
 
       if (rig.root.userData.blackHolePulled) {
+        if (agent.isDistanceCulled) {
+          rig.root.visible = true;
+          agent.isDistanceCulled = false;
+        }
         rig.root.userData.blackHolePulled = false;
         agent.animTime += stepDt;
         const flail = Math.sin(agent.animTime * 22);
@@ -2674,11 +2757,6 @@ export class SideJobsManager {
         continue;
       }
 
-      agent.animTime += stepDt;
-      if (agent.speechCooldown > 0) {
-        agent.speechCooldown = Math.max(0, agent.speechCooldown - stepDt);
-      }
-
       // If ejected from hopper (e.g. Mech transform or illegal dump), resume dynamic tumble immediately!
       if (agent.state === 'hoppered' && !agent.entity.isInHopper) {
         agent.state = 'tumbled';
@@ -2687,12 +2765,108 @@ export class SideJobsManager {
         body.wakeUp();
       }
 
+      // Distance culling for far-away non-grabbed / non-hoppered passengers
+      const canDistanceCull =
+        !agent.entity.isGrabbed &&
+        !agent.entity.isInHopper &&
+        agent.state !== 'grabbed' &&
+        agent.state !== 'hoppered' &&
+        agent.state !== 'went_home' &&
+        agent.state !== 'going_home';
+
+      if (canDistanceCull) {
+        const cdx = body.position.x - focusPos.x;
+        const cdz = body.position.z - focusPos.z;
+        const distSq = cdx * cdx + cdz * cdz;
+
+        if (distSq > hideCullDistSq) {
+          if (!agent.isDistanceCulled) {
+            rig.root.visible = false;
+            rig.beaconGroup.visible = false;
+            if (agent.buriedDriftMesh) {
+              agent.buriedDriftMesh.visible = false;
+            }
+            agent.isDistanceCulled = true;
+          }
+          if (agent.state === 'waiting') {
+            if (agent.kind === 'swimmer') {
+              const surfaceY = this.layout.ocean?.waterSurfaceY ?? 0.1;
+              body.position.set(agent.spot.pos.x, surfaceY, agent.spot.pos.z);
+              body.velocity.set(0, 0, 0);
+            } else if (!agent.isBuriedInDrift) {
+              body.velocity.x *= 0.8;
+              body.velocity.z *= 0.8;
+            }
+          }
+          if (agent.speechCooldown > 0) {
+            agent.speechCooldown = Math.max(0, agent.speechCooldown - stepDt);
+          }
+          if (agent.activeBubble) {
+            agent.activeBubble.ttl -= stepDt;
+            if (agent.activeBubble.ttl <= 0) {
+              agent.activeBubble = null;
+            }
+          }
+          continue;
+        }
+
+        if (agent.isDistanceCulled) {
+          rig.root.visible = true;
+          if (agent.state === 'waiting') {
+            rig.beaconGroup.visible = true;
+          }
+          if (agent.isBuriedInDrift && agent.buriedDriftMesh) {
+            agent.buriedDriftMesh.visible = true;
+          }
+          agent.isDistanceCulled = false;
+        }
+
+        if (distSq > animCullDistSq && (agent.state === 'waiting' || agent.state === 'homeless_angry')) {
+          if (agent.kind === 'swimmer') {
+            const surfaceY = this.layout.ocean?.waterSurfaceY ?? 0.1;
+            body.position.set(agent.spot.pos.x, surfaceY, agent.spot.pos.z);
+            body.velocity.set(0, 0, 0);
+          } else if (!agent.isBuriedInDrift) {
+            body.velocity.x *= 0.8;
+            body.velocity.z *= 0.8;
+          }
+          rig.root.position.set(body.position.x, body.position.y, body.position.z);
+          rig.root.quaternion.set(
+            body.quaternion.x,
+            body.quaternion.y,
+            body.quaternion.z,
+            body.quaternion.w
+          );
+          if (agent.speechCooldown > 0) {
+            agent.speechCooldown = Math.max(0, agent.speechCooldown - stepDt);
+          }
+          if (agent.activeBubble) {
+            agent.activeBubble.ttl -= stepDt;
+            if (agent.activeBubble.ttl <= 0) {
+              agent.activeBubble = null;
+            }
+          }
+          continue;
+        }
+      } else if (agent.isDistanceCulled && agent.state !== 'went_home') {
+        rig.root.visible = true;
+        if (agent.isBuriedInDrift && agent.buriedDriftMesh) {
+          agent.buriedDriftMesh.visible = true;
+        }
+        agent.isDistanceCulled = false;
+      }
+
+      agent.animTime += stepDt;
+      if (agent.speechCooldown > 0) {
+        agent.speechCooldown = Math.max(0, agent.speechCooldown - stepDt);
+      }
+
       if (agent.state === 'waiting') {
-        this.updateWaiting(agent, stepDt, truckPos);
+        this.updateWaiting(agent, stepDt, focusPos);
       } else if (agent.state === 'going_home') {
         this.updateGoingHome(agent, stepDt, isHouseIntact);
       } else if (agent.state === 'homeless_angry') {
-        this.updateHomelessAngry(agent, stepDt, truckPos);
+        this.updateHomelessAngry(agent, stepDt, focusPos);
       } else if (agent.state === 'grabbed') {
         this.updateGrabbed(agent);
       } else if (agent.state === 'tumbled') {

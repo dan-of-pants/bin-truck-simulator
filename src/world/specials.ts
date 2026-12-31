@@ -800,7 +800,7 @@ export class SuburbanSpecialsManager {
       const capNut = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.08, 5), nozzleMat);
       capNut.position.y = 0.12;
       capGroup.add(capDome, capNut);
-      mergeStaticChildren(capGroup, { castShadow: false, receiveShadow: false });
+      mergeStaticChildren(capGroup, { castShadow: false, receiveShadow: true });
       this.scene.add(capGroup);
 
       // Water geyser visual hierarchy (hidden until erupted)
@@ -836,7 +836,8 @@ export class SuburbanSpecialsManager {
       root.add(geyserGroup);
       mergeStaticChildren(root, {
         castShadow: false,
-        receiveShadow: false,
+        receiveShadow: true,
+        freezeMatrix: true,
         skip: (o) => o === geyserGroup,
       });
       this.scene.add(root);
@@ -1159,12 +1160,13 @@ export class SuburbanSpecialsManager {
         matGroup.add(spring);
       }
 
-      // Merge static frame/legs (1 draw call) and bouncing mat+springs (1 draw call)
-      mergeStaticChildren(matGroup, { castShadow: false, receiveShadow: false });
+      // Merge static frame/legs (1 draw call, frozen) and bouncing mat+springs (1 draw call)
+      mergeStaticChildren(matGroup, { castShadow: false, receiveShadow: true });
       root.add(matGroup);
       mergeStaticChildren(root, {
         castShadow: false,
-        receiveShadow: false,
+        receiveShadow: true,
+        freezeMatrix: true,
         skip: (o) => o === matGroup,
       });
       this.scene.add(root);
@@ -1303,7 +1305,7 @@ export class SuburbanSpecialsManager {
     }
 
     // Merge all scorchable parts into 1 single mesh so detonation swaps 1 material cleanly!
-    mergeStaticChildren(scorchGroup, { castShadow: true, receiveShadow: true });
+    mergeStaticChildren(scorchGroup, { castShadow: false, receiveShadow: true });
     root.add(scorchGroup);
     const scorchTargets: THREE.Mesh[] = [];
     for (let i = 0; i < scorchGroup.children.length; i++) {
@@ -1857,9 +1859,9 @@ export class SuburbanSpecialsManager {
     mergeStaticChildren(rightLegPivot, { castShadow: false, receiveShadow: true });
     root.add(rightLegPivot);
 
-    // Merge torso + tail into 1 draw call while keeping all 5 articulated pivots intact
+    // Merge torso + tail into 1 draw call (no shadow on tiny birds) while keeping all 5 articulated pivots intact
     mergeStaticChildren(root, {
-      castShadow: true,
+      castShadow: false,
       receiveShadow: true,
       skip: (o) =>
         o === neckPivot ||
@@ -2001,13 +2003,15 @@ export class SuburbanSpecialsManager {
   private updateBinChickens(
     dt: number,
     truckBody: CANNON.Body,
-    truckPos: THREE.Vector3
+    truckPos: THREE.Vector3,
+    cullDistSq: number
   ): void {
     const truckSpeed = Math.hypot(truckBody.velocity.x, truckBody.velocity.z);
 
     for (let i = 0; i < this.ibises.length; i++) {
       const ibis = this.ibises[i];
       const { entity, rig } = ibis;
+      if (rig.root.userData.blackHoleAbsorbed) continue;
       if (ibis.state === 'hoppered' && !entity.isInHopper) {
         ibis.state = 'tumbled';
         ibis.tumbleTimer = 0;
@@ -2017,13 +2021,19 @@ export class SuburbanSpecialsManager {
       if (ibis.state === 'hoppered' || entity.isInHopper) continue;
 
       const body = entity.body;
-      ibis.animTime += dt;
-      if (ibis.squawkCooldown > 0) ibis.squawkCooldown = Math.max(0, ibis.squawkCooldown - dt);
-      if (ibis.hopCooldown > 0) ibis.hopCooldown = Math.max(0, ibis.hopCooldown - dt);
-
       const dxTruck = body.position.x - truckPos.x;
       const dzTruck = body.position.z - truckPos.z;
       const distSqTruck = dxTruck * dxTruck + dzTruck * dzTruck;
+
+      if (ibis.state !== 'grabbed' && !entity.isGrabbed && distSqTruck > cullDistSq) {
+        rig.root.visible = false;
+        continue;
+      }
+      rig.root.visible = true;
+
+      ibis.animTime += dt;
+      if (ibis.squawkCooldown > 0) ibis.squawkCooldown = Math.max(0, ibis.squawkCooldown - dt);
+      if (ibis.hopCooldown > 0) ibis.hopCooldown = Math.max(0, ibis.hopCooldown - dt);
 
       // Startle into frantic flee if truck approaches within 7m quickly (or gets very close)
       if (
@@ -2483,6 +2493,8 @@ export class SuburbanSpecialsManager {
     leftWingPivot.position.set(-0.19, 0.04, -0.02);
     const lWing = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.055, 0.24), brightYellowMat);
     lWing.position.set(-0.1, 0, -0.02);
+    lWing.castShadow = false;
+    lWing.receiveShadow = true;
     leftWingPivot.add(lWing);
     mergeStaticChildren(leftWingPivot, { castShadow: false, receiveShadow: true });
     leftWingPivot.rotation.z = 1.15;
@@ -2492,6 +2504,8 @@ export class SuburbanSpecialsManager {
     rightWingPivot.position.set(0.19, 0.04, -0.02);
     const rWing = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.055, 0.24), brightYellowMat);
     rWing.position.set(0.1, 0, -0.02);
+    rWing.castShadow = false;
+    rWing.receiveShadow = true;
     rightWingPivot.add(rWing);
     mergeStaticChildren(rightWingPivot, { castShadow: false, receiveShadow: true });
     rightWingPivot.rotation.z = -1.15;
@@ -2519,7 +2533,7 @@ export class SuburbanSpecialsManager {
     root.add(rightFootPivot);
 
     mergeStaticChildren(root, {
-      castShadow: true,
+      castShadow: false,
       receiveShadow: true,
       skip: (o) =>
         o === headPivot ||
@@ -2659,11 +2673,13 @@ export class SuburbanSpecialsManager {
   private updatePondDucks(
     dt: number,
     _truckBody: CANNON.Body,
-    truckPos: THREE.Vector3
+    truckPos: THREE.Vector3,
+    cullDistSq: number
   ): void {
     for (let i = 0; i < this.ducks.length; i++) {
       const duck = this.ducks[i];
       const { entity, rig } = duck;
+      if (rig.root.userData.blackHoleAbsorbed) continue;
       if (duck.state === 'hoppered' && !entity.isInHopper) {
         duck.state = 'tumbled';
         duck.tumbleTimer = 0;
@@ -2673,13 +2689,20 @@ export class SuburbanSpecialsManager {
       if (duck.state === 'hoppered' || entity.isInHopper) continue;
 
       const body = entity.body;
+      const dxTruck = body.position.x - truckPos.x;
+      const dzTruck = body.position.z - truckPos.z;
+      const distSqTruck = dxTruck * dxTruck + dzTruck * dzTruck;
+
+      if (duck.state !== 'grabbed' && !entity.isGrabbed && distSqTruck > cullDistSq) {
+        rig.root.visible = false;
+        continue;
+      }
+      rig.root.visible = true;
+
       duck.animTime += dt;
       if (duck.quackCooldown > 0) duck.quackCooldown = Math.max(0, duck.quackCooldown - dt);
       if (duck.hopCooldown > 0) duck.hopCooldown = Math.max(0, duck.hopCooldown - dt);
 
-      const dxTruck = body.position.x - truckPos.x;
-      const dzTruck = body.position.z - truckPos.z;
-      const distSqTruck = dxTruck * dxTruck + dzTruck * dzTruck;
       const inPond = this.layout.isInPond(body.position.x, body.position.z);
 
       // Retreat frantically when truck approaches within 13m!
@@ -2864,7 +2887,7 @@ export class SuburbanSpecialsManager {
       g.add(stripe);
     }
 
-    mergeStaticChildren(g, { castShadow: false, receiveShadow: true });
+    mergeStaticChildren(g, { castShadow: false, receiveShadow: true, freezeMatrix: true });
     return g;
   }
 
@@ -2879,26 +2902,25 @@ export class SuburbanSpecialsManager {
     bodyGroup.rotation.x = -Math.PI / 2;
     root.add(bodyGroup);
 
+    // Harmonized roughness/metalness so each articulated sub-group merges into 1 draw call (castShadow: false)
     const swimMat = flatMat(swimColor, 0.72, 0.05);
     const skinMat = flatMat(skinColor, 0.74, 0.04);
-    const hairMat = flatMat(hairColor, 0.85, 0.04);
-    const shadesMat = flatMat(0x0f172a, 0.18, 0.55);
+    const hairMat = flatMat(hairColor, 0.82, 0.04);
+    const shadesMat = flatMat(0x0f172a, 0.68, 0.1);
 
     // Swimwear torso
     const torso = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.54, 0.22), swimMat);
     torso.position.y = 0.08;
-    torso.castShadow = true;
     bodyGroup.add(torso);
 
     const midSkin = new THREE.Mesh(new THREE.BoxGeometry(0.37, 0.16, 0.225), skinMat);
     midSkin.position.y = 0.04;
     bodyGroup.add(midSkin);
 
-    // Head + dark sunglasses
+    // Head + dark sunglasses (merged into 1 mesh)
     const headGroup = new THREE.Group();
     headGroup.position.set(0, 0.52, 0.02);
     const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.19, 1), skinMat);
-    head.castShadow = true;
     const hair = new THREE.Mesh(
       new THREE.SphereGeometry(0.2, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.55),
       hairMat
@@ -2907,15 +2929,17 @@ export class SuburbanSpecialsManager {
     const shades = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.065, 0.06), shadesMat);
     shades.position.set(0, 0.03, 0.18);
     headGroup.add(head, hair, shades);
+    mergeStaticChildren(headGroup, { castShadow: false, receiveShadow: true });
     bodyGroup.add(headGroup);
 
-    // Arms
+    // Arms (1 mesh each, no shadow)
     const makeArm = (sideX: number): THREE.Group => {
       const pivot = new THREE.Group();
       pivot.position.set(sideX * 0.26, 0.28, 0);
       const arm = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.48, 0.11), skinMat);
       arm.position.y = -0.22;
-      arm.castShadow = true;
+      arm.castShadow = false;
+      arm.receiveShadow = true;
       pivot.add(arm);
       return pivot;
     };
@@ -2923,7 +2947,7 @@ export class SuburbanSpecialsManager {
     const rightArmPivot = makeArm(1);
     bodyGroup.add(leftArmPivot, rightArmPivot);
 
-    // Legs (swim shorts + sun-tanned legs)
+    // Legs (swim shorts + sun-tanned legs merged into 1 mesh per leg)
     const makeLeg = (sideX: number): THREE.Group => {
       const pivot = new THREE.Group();
       pivot.position.set(sideX * 0.12, -0.2, 0);
@@ -2931,13 +2955,25 @@ export class SuburbanSpecialsManager {
       shortSeg.position.y = -0.08;
       const lower = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.42, 0.115), skinMat);
       lower.position.y = -0.36;
-      lower.castShadow = true;
       pivot.add(shortSeg, lower);
+      mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
       return pivot;
     };
     const leftLegPivot = makeLeg(-1);
     const rightLegPivot = makeLeg(1);
     bodyGroup.add(leftLegPivot, rightLegPivot);
+
+    // Merge torso + midSkin into 1 mesh while preserving articulated pivots
+    mergeStaticChildren(bodyGroup, {
+      castShadow: false,
+      receiveShadow: true,
+      skip: (o) =>
+        o === headGroup ||
+        o === leftArmPivot ||
+        o === rightArmPivot ||
+        o === leftLegPivot ||
+        o === rightLegPivot,
+    });
 
     return {
       root,
@@ -3112,7 +3148,7 @@ export class SuburbanSpecialsManager {
     fin.position.set(0, -0.68, -0.14);
     root.add(fin);
 
-    mergeStaticChildren(root, { castShadow: true, receiveShadow: true });
+    mergeStaticChildren(root, { castShadow: false, receiveShadow: true });
     return root;
   }
 
@@ -3203,16 +3239,29 @@ export class SuburbanSpecialsManager {
     }
   }
 
-  private updateBeachExtras(dt: number): void {
+  private updateBeachExtras(
+    dt: number,
+    truckPos: THREE.Vector3,
+    cullDistSq: number
+  ): void {
     for (let i = 0; i < this.sunbathers.length; i++) {
       const sb = this.sunbathers[i];
       const { entity, rig } = sb;
+      if (rig.root.userData.blackHoleAbsorbed) continue;
       if (sb.state === 'hoppered' && !entity.isInHopper) {
         sb.state = 'tumbled';
         entity.body.angularFactor.set(1, 1, 1);
         entity.body.wakeUp();
       }
       if (sb.state === 'hoppered' || entity.isInHopper) continue;
+
+      const dx = entity.body.position.x - truckPos.x;
+      const dz = entity.body.position.z - truckPos.z;
+      if (sb.state !== 'grabbed' && !entity.isGrabbed && dx * dx + dz * dz > cullDistSq) {
+        rig.root.visible = false;
+        continue;
+      }
+      rig.root.visible = true;
 
       sb.animTime += dt;
 
@@ -3286,20 +3335,22 @@ export class SuburbanSpecialsManager {
     dt: number,
     truckBody: CANNON.Body,
     truckPos: THREE.Vector3,
-    amphibiousUnlocked = false
+    amphibiousUnlocked = false,
+    cullDist = 125
   ): void {
     const clampedDt = Math.min(Math.max(dt, 0.001), 0.05);
     this.elapsed += clampedDt;
+    const cullDistSq = cullDist * cullDist;
 
     this.updatePondWater(clampedDt, truckBody, truckPos, amphibiousUnlocked);
     this.updateSandTraps(clampedDt, truckBody, truckPos);
-    this.updatePondDucks(clampedDt, truckBody, truckPos);
+    this.updatePondDucks(clampedDt, truckBody, truckPos, cullDistSq);
     this.updateHydrants(clampedDt, truckBody, truckPos);
     this.updateTrampolines(clampedDt, truckBody, truckPos);
     this.updateBbqs(clampedDt, truckBody);
-    this.updateBinChickens(clampedDt, truckBody, truckPos);
+    this.updateBinChickens(clampedDt, truckBody, truckPos, cullDistSq);
     if (this.sunbathers.length > 0 || this.surfboards.length > 0) {
-      this.updateBeachExtras(clampedDt);
+      this.updateBeachExtras(clampedDt, truckPos, cullDistSq);
     }
   }
 }

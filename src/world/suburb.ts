@@ -591,6 +591,115 @@ function flatMat(
   });
 }
 
+function mergeStaticEmissiveChildren(
+  rootGroup: THREE.Object3D,
+  options: {
+    castShadow?: boolean;
+    receiveShadow?: boolean;
+    freezeMatrix?: boolean;
+    skip?: (obj: THREE.Object3D) => boolean;
+  } = {}
+): void {
+  rootGroup.updateMatrixWorld(true);
+  const rootInv = new THREE.Matrix4().copy(rootGroup.matrixWorld).invert();
+  const toMerge: THREE.Mesh[] = [];
+
+  const visit = (obj: THREE.Object3D): void => {
+    if (obj !== rootGroup && options.skip && options.skip(obj)) return;
+    if (obj instanceof THREE.Mesh && obj !== rootGroup && !Array.isArray(obj.material)) {
+      const mat = obj.material;
+      if (
+        mat instanceof THREE.MeshStandardMaterial &&
+        !mat.map &&
+        !mat.normalMap &&
+        !mat.alphaMap &&
+        !mat.transparent &&
+        mat.opacity >= 0.99 &&
+        mat.side === THREE.FrontSide &&
+        mat.emissiveIntensity > 0.02 &&
+        mat.emissive.getHex() !== 0x000000
+      ) {
+        toMerge.push(obj);
+        return;
+      }
+    }
+    for (let i = 0; i < obj.children.length; i++) {
+      visit(obj.children[i]);
+    }
+  };
+  visit(rootGroup);
+
+  if (toMerge.length <= 1) return;
+
+  const grouped = new Map<string, THREE.Mesh[]>();
+  for (let i = 0; i < toMerge.length; i++) {
+    const mesh = toMerge[i];
+    const mat = mesh.material as THREE.MeshStandardMaterial;
+    const key = `${mat.color.getHex()}_${mat.emissive.getHex()}_${Math.round(mat.emissiveIntensity * 20)}_${Math.round(mat.roughness * 4)}_${Math.round(mat.metalness * 4)}`;
+    let list = grouped.get(key);
+    if (!list) {
+      list = [];
+      grouped.set(key, list);
+    }
+    list.push(mesh);
+  }
+
+  const relMat = new THREE.Matrix4();
+  const normalMat = new THREE.Matrix3();
+  const vPos = new THREE.Vector3();
+  const vNorm = new THREE.Vector3();
+
+  for (const list of grouped.values()) {
+    if (list.length <= 1) continue;
+    const sampleMat = list[0].material as THREE.MeshStandardMaterial;
+    const positions: number[] = [];
+    const normals: number[] = [];
+
+    for (let i = 0; i < list.length; i++) {
+      const mesh = list[i];
+      const srcGeo = mesh.geometry;
+      const posAttr = srcGeo.getAttribute('position');
+      if (!posAttr || posAttr.count === 0) continue;
+
+      relMat.multiplyMatrices(rootInv, mesh.matrixWorld);
+      normalMat.getNormalMatrix(relMat);
+
+      const geo = srcGeo.index ? srcGeo.toNonIndexed() : srcGeo;
+      const gPos = geo.getAttribute('position');
+      let gNorm = geo.getAttribute('normal');
+      if (!gNorm) {
+        geo.computeVertexNormals();
+        gNorm = geo.getAttribute('normal');
+      }
+
+      for (let v = 0; v < gPos.count; v++) {
+        vPos.fromBufferAttribute(gPos, v).applyMatrix4(relMat);
+        positions.push(vPos.x, vPos.y, vPos.z);
+        vNorm.fromBufferAttribute(gNorm, v).applyMatrix3(normalMat).normalize();
+        normals.push(vNorm.x, vNorm.y, vNorm.z);
+      }
+
+      if (geo !== srcGeo) geo.dispose();
+      if (mesh.parent) mesh.parent.remove(mesh);
+      mesh.geometry.dispose();
+    }
+
+    if (positions.length === 0) continue;
+    const mergedGeo = new THREE.BufferGeometry();
+    mergedGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    mergedGeo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    mergedGeo.computeBoundingSphere();
+    const mergedMesh = new THREE.Mesh(mergedGeo, sampleMat);
+    mergedMesh.castShadow = options.castShadow ?? false;
+    mergedMesh.receiveShadow = options.receiveShadow ?? false;
+    if (options.freezeMatrix) {
+      mergedMesh.updateMatrix();
+      mergedMesh.matrixAutoUpdate = false;
+    }
+    rootGroup.add(mergedMesh);
+  }
+}
+
 function addStaticBox(
   world: CANNON.World,
   x: number,
@@ -1163,7 +1272,7 @@ function createBlueWhiteChevronTexture(isBayside = false): THREE.CanvasTexture {
 
 function createRoadGrid(
   staticGroundGroup: THREE.Group,
-  staticCastersGroup: THREE.Group,
+  _staticCastersGroup: THREE.Group,
   isBayside: boolean,
   isAlpine = false
 ): {
@@ -1428,15 +1537,15 @@ function createRoadGrid(
             laneBollardMat
           );
           post.position.set(bx, 0.44, bz);
-          post.castShadow = true;
-          staticCastersGroup.add(post);
+          post.castShadow = false;
+          roadGroup.add(post);
 
           const band = new THREE.Mesh(
             new THREE.CylinderGeometry(0.14, 0.14, 0.2, 7),
             laneBollardStripeMat
           );
           band.position.set(bx, 0.66, bz);
-          staticCastersGroup.add(band);
+          roadGroup.add(band);
         }
       }
     }
@@ -2165,22 +2274,22 @@ function createSunnyParkBlock(
         railWoodMat
       );
       post.position.set(bx, 0.46, bz);
-      post.castShadow = true;
-      parkCastersGroup.add(post);
+      post.castShadow = false;
+      parkGroundGroup.add(post);
 
       const band = new THREE.Mesh(
         new THREE.CylinderGeometry(0.145, 0.145, 0.16, 6),
         b % 2 === 0 ? turqSailMat : coralSailMat
       );
       band.position.set(bx, 0.72, bz);
-      parkCastersGroup.add(band);
+      parkGroundGroup.add(band);
 
       const cap = new THREE.Mesh(
         new THREE.CylinderGeometry(0.135, 0.135, 0.09, 6),
         whitePoleMat
       );
       cap.position.set(bx, 0.89, bz);
-      parkCastersGroup.add(cap);
+      parkGroundGroup.add(cap);
     }
 
     // Trio of colorful upright surfboards at the marina boardwalk welcome corner (-32.4, -27.2)
@@ -2194,8 +2303,8 @@ function createSunnyParkBlock(
       board.position.set(-33.4 + s * 0.62, 1.02, -29.8);
       board.rotation.z = (s - 1) * 0.14;
       board.rotation.y = 0.25;
-      board.castShadow = true;
-      parkCastersGroup.add(board);
+      board.castShadow = false;
+      parkGroundGroup.add(board);
     }
 
     // Raised Sandstone Palm Planters framing the Lagoon & Marina Plaza
@@ -2227,11 +2336,11 @@ function createSunnyParkBlock(
       const bench = new THREE.Group();
       const seat = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.12, 0.65), deckWoodMat);
       seat.position.y = 0.48;
-      seat.castShadow = true;
+      seat.castShadow = false;
       const back = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.46, 0.1), whitePoleMat);
       back.position.set(0, 0.82, -0.28);
       back.rotation.x = -0.18;
-      back.castShadow = true;
+      back.castShadow = false;
       const legL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.48, 0.6), whitePoleMat);
       legL.position.set(-0.88, 0.24, 0);
       const legR = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.48, 0.6), whitePoleMat);
@@ -2239,7 +2348,7 @@ function createSunnyParkBlock(
       bench.add(seat, back, legL, legR);
       bench.position.set(bx, 0.03, bz);
       bench.rotation.y = rot;
-      parkCastersGroup.add(bench);
+      parkGroundGroup.add(bench);
     }
 
     // 16 Destructible Lagoon & Park Trees (14 Coastal Palms + 2 Jacaranda coastal accents!)
@@ -2408,11 +2517,11 @@ function createSunnyParkBlock(
       const board = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.65, 0.22), snowCapMat);
       board.position.set(bx, 0.34, bz);
       board.rotation.y = -ang + Math.PI / 2;
-      board.castShadow = true;
+      board.castShadow = false;
       const redRail = new THREE.Mesh(new THREE.BoxGeometry(2.64, 0.14, 0.26), rinkRedMat);
       redRail.position.set(bx, 0.68, bz);
       redRail.rotation.y = -ang + Math.PI / 2;
-      parkCastersGroup.add(board, redRail);
+      rinkGroup.add(board, redRail);
     }
     parkGroundGroup.add(rinkGroup);
 
@@ -2429,17 +2538,17 @@ function createSunnyParkBlock(
       const bench = new THREE.Group();
       const seat = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.14, 0.65), timberMat);
       seat.position.y = 0.48;
-      seat.castShadow = true;
+      seat.castShadow = false;
       const seatSnow = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.06, 0.52), snowCapMat);
       seatSnow.position.y = 0.57;
       const back = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.48, 0.12), darkTimberMat);
       back.position.set(0, 0.82, -0.28);
       back.rotation.x = -0.18;
-      back.castShadow = true;
+      back.castShadow = false;
       bench.add(seat, seatSnow, back);
       bench.position.set(bx, 0.03, bz);
       bench.rotation.y = rot;
-      parkCastersGroup.add(bench);
+      parkGroundGroup.add(bench);
     }
 
     // Evergreen snow-dusted Alpine pine trees across the winter park!
@@ -2613,11 +2722,11 @@ function createSunnyParkBlock(
     const bench = new THREE.Group();
     const seat = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.12, 0.65), woodMat);
     seat.position.y = 0.48;
-    seat.castShadow = true;
+    seat.castShadow = false;
     const back = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.48, 0.1), woodMat);
     back.position.set(0, 0.82, -0.28);
     back.rotation.x = -0.18;
-    back.castShadow = true;
+    back.castShadow = false;
     const legL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.48, 0.6), ironMat);
     legL.position.set(-0.88, 0.24, 0);
     const legR = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.48, 0.6), ironMat);
@@ -2625,7 +2734,7 @@ function createSunnyParkBlock(
     bench.add(seat, back, legL, legR);
     bench.position.set(bx, 0.03, bz);
     bench.rotation.y = rot;
-    parkCastersGroup.add(bench);
+    parkGroundGroup.add(bench);
   }
 
   // Lots of destructible park trees (spawned by DestructiblesManager!)
@@ -2951,12 +3060,12 @@ function createCornerShopPlazaBlock(
   for (let bx = -53; bx <= -29; bx += 6) {
     const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.95, 7), bollardMat);
     bollard.position.set(bx, 0.48, 24.4);
-    bollard.castShadow = true;
-    plazaCastersGroup.add(bollard);
+    bollard.castShadow = false;
+    plazaGroundGroup.add(bollard);
 
     const band = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.2, 7), bollardBandMat);
     band.position.set(bx, 0.72, 24.4);
-    plazaCastersGroup.add(band);
+    plazaGroundGroup.add(band);
   }
 
   // --- Suburb Servo / Bayside Surf & Fuel Pull-Up / Walk-Up Counter Bay ---
@@ -3062,9 +3171,9 @@ function createCornerShopPlazaBlock(
     servoBoardFace,
   ]);
   servoBoard.position.set(0, 1.92, -0.12);
-  servoBoard.castShadow = true;
+  servoBoard.castShadow = false;
   counterGroup.add(servoBoard);
-  plazaCastersGroup.add(counterGroup);
+  plazaGroundGroup.add(counterGroup);
 
   // --- Outdoor Basketball Court (SE quadrant of SW block: x in -33..-11, z in 47..65) ---
   const courtX = -22;
@@ -3242,12 +3351,12 @@ function createCornerShopPlazaBlock(
   // Funbox & grind rail
   const rail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 7.5), copingMat);
   rail.position.set(-44, 0.65, 55);
-  rail.castShadow = true;
-  plazaCastersGroup.add(rail);
+  rail.castShadow = false;
+  plazaGroundGroup.add(rail);
   for (const rz of [51.8, 58.2]) {
     const leg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.65, 0.14), darkMat);
     leg.position.set(-44, 0.32, rz);
-    plazaCastersGroup.add(leg);
+    plazaGroundGroup.add(leg);
   }
 
   // Planter strip & ornamental destructible trees around shop corners
@@ -3432,7 +3541,7 @@ function createSchoolCampusBlock(
     schoolSignFace,
   ]);
   signBeam.position.set(cx, 7.0, -83.5);
-  signBeam.castShadow = true;
+  signBeam.castShadow = false;
   schoolCastersGroup.add(signBeam);
 
   // Cute Yellow Bus-Stop Shelter tucked safely west of the pull-in bay at (-53, 0, -88)
@@ -3988,7 +4097,7 @@ function createHospitalCampusBlock(
     hospSignFace,
   ]);
   signBeam.position.set(cx, 7.1, -83.5);
-  signBeam.castShadow = true;
+  signBeam.castShadow = false;
   hospCastersGroup.add(signBeam);
 
   // Flanking Ambulance Bay totem signs outside the 22m wide pull-in lane
@@ -4273,7 +4382,7 @@ function createTipZone(
     signFaceMat,
   ]);
   signFrame.position.set(38, 6.9, 85.2);
-  signFrame.castShadow = true;
+  signFrame.castShadow = false;
   tipCastersGroup.add(signFrame);
 
   // Heavy concrete bumper walls framing the bay
@@ -4659,7 +4768,7 @@ function createCouncilDepot(
     depotSignFaceMat,
   ]);
   depotSign.position.set(depotX, 6.72, frontZ - 0.22);
-  depotSign.castShadow = true;
+  depotSign.castShadow = false;
   depotCastersGroup.add(depotSign);
 
   // Side office window on front-left flank
@@ -4688,18 +4797,18 @@ function createCouncilDepot(
   ]) {
     const leg = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.95, 0.1), darkMetalMat);
     leg.position.set(rackX + px, 0.98, rackZ + pz);
-    depotCastersGroup.add(leg);
+    depotGroundGroup.add(leg);
   }
   for (const sy of [0.45, 1.15, 1.85]) {
     const shelf = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.08, 0.78), rollerSteelMat);
     shelf.position.set(rackX, sy, rackZ);
-    depotCastersGroup.add(shelf);
+    depotGroundGroup.add(shelf);
   }
   const toolbox1 = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.32, 0.36), oilRedMat);
   toolbox1.position.set(rackX - 0.42, 1.35, rackZ);
   const toolbox2 = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.28, 0.34), oilBlueMat);
   toolbox2.position.set(rackX + 0.4, 1.33, rackZ);
-  depotCastersGroup.add(toolbox1, toolbox2);
+  depotGroundGroup.add(toolbox1, toolbox2);
 
   // 3 Industrial Oil Drums along left flank
   const drumSpecs: [number, number, THREE.MeshStandardMaterial][] = [
@@ -4710,8 +4819,8 @@ function createCouncilDepot(
   for (const [dx, dz, mat] of drumSpecs) {
     const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 1.05, 8), mat);
     drum.position.set(dx, 0.54, dz);
-    drum.castShadow = true;
-    depotCastersGroup.add(drum);
+    drum.castShadow = false;
+    depotGroundGroup.add(drum);
   }
 
   // Stack of 2 spare chunky truck tyres
@@ -4719,7 +4828,7 @@ function createCouncilDepot(
     const tyre = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.19, 6, 12), tyreMat);
     tyre.rotation.x = Math.PI / 2;
     tyre.position.set(depotX - 6.75, 0.22 + ty * 0.38, 95.1);
-    depotCastersGroup.add(tyre);
+    depotGroundGroup.add(tyre);
   }
 
   // Right Flank: 3 Tidy Spare Council Wheelie Bins + Blue Air Compressor Tank
@@ -4729,35 +4838,35 @@ function createCouncilDepot(
     const bz = 99.6 - b * 1.05;
     const bodyMesh = new THREE.Mesh(new THREE.BoxGeometry(0.62, 1.02, 0.62), binBodyMat);
     bodyMesh.position.set(bx, 0.52, bz);
-    bodyMesh.castShadow = true;
+    bodyMesh.castShadow = false;
     const lidMesh = new THREE.Mesh(
       new THREE.BoxGeometry(0.68, 0.14, 0.68),
       flatMat(spareBinLids[b], 0.65)
     );
     lidMesh.position.set(bx, 1.08, bz);
-    depotCastersGroup.add(bodyMesh, lidMesh);
+    depotGroundGroup.add(bodyMesh, lidMesh);
   }
 
   // Air compressor cylinder tank on right flank
   const compTank = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 1.15, 8), oilBlueMat);
   compTank.rotation.z = Math.PI / 2;
   compTank.position.set(depotX + 6.65, 0.52, 95.9);
-  compTank.castShadow = true;
+  compTank.castShadow = false;
   const compMotor = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.36, 0.38), darkMetalMat);
   compMotor.position.set(depotX + 6.65, 0.96, 95.9);
-  depotCastersGroup.add(compTank, compMotor);
+  depotGroundGroup.add(compTank, compMotor);
 
   // Corner safety bollards framing the South St entrance (purely visual / far edges so truck never snags)
   for (const bx of [depotX - 7.45, depotX + 7.45]) {
     const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.95, 7), oilAmberMat);
     bollard.position.set(bx, 0.48, 84.4);
-    bollard.castShadow = true;
+    bollard.castShadow = false;
     const bollardCap = new THREE.Mesh(
       new THREE.CylinderGeometry(0.15, 0.15, 0.18, 7),
       blueGlowMat
     );
     bollardCap.position.set(bx, 0.85, 84.4);
-    depotCastersGroup.add(bollard, bollardCap);
+    depotGroundGroup.add(bollard, bollardCap);
   }
 
   // Single clean physics box collider for the Depot Garage & Workshop building (z = 101.2..110.8)
@@ -4989,7 +5098,7 @@ function createPoliceStation(
     policeSignFace,
   ]);
   signBoard.position.set(0, 7.65, -6.18);
-  signBoard.castShadow = true;
+  signBoard.castShadow = false;
   building.add(signBoard);
 
   // Decorative gold star medallion above portico
@@ -5742,7 +5851,7 @@ function createBaysideGymBlock(
     gymSignFace,
   ]);
   gymSignBoard.position.set(0, 6.75, 5.85);
-  gymSignBoard.castShadow = true;
+  gymSignBoard.castShadow = false;
   gym.add(gymSignBoard);
 
   // --- GIANT ROOFTOP LOW-POLY DUMBBELL SCULPTURE! ---
@@ -6011,7 +6120,7 @@ function createBaysideHotelBlock(
     hotelSignFace,
   ]);
   crownSign.position.set(0, towerH + 2.25, towerD / 2 - 0.3);
-  crownSign.castShadow = true;
+  crownSign.castShadow = false;
   hotel.add(crownSign);
 
   hotelCasters.add(hotel);
@@ -6067,7 +6176,7 @@ function createBaysideHotelBlock(
     hotelSignFace,
   ]);
   porticoSign.position.set(3.0, 5.85, 9.75);
-  porticoSign.castShadow = true;
+  porticoSign.castShadow = false;
   lobby.add(porticoSign);
 
   hotelCasters.add(lobby);
@@ -6341,8 +6450,8 @@ function createBaysideOceanfront(
     if (pz >= 22 && pz <= 42) continue; // Sunset Beach Bar deck
     const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.95, 6), railWoodMat);
     post.position.set(93.85, 0.52, pz);
-    post.castShadow = true;
-    coastCasters.add(post);
+    post.castShadow = false;
+    coastGround.add(post);
   }
 
   // --- Beachside Cafe (East Esplanade, taxi bay at (82, 0, -28), radius 8.5) ---
@@ -6452,7 +6561,7 @@ function createBaysideOceanfront(
     cafeDarkMat,
   ]);
   cafeSignBoard.position.set(-3.12, 4.95, 0);
-  cafeSignBoard.castShadow = true;
+  cafeSignBoard.castShadow = false;
   cafeGroup.add(cafeSignBoard);
 
   // Outdoor bistro tables & striped patio umbrellas on the oceanfront terrace (x = +4.8 local => world x = 97.2)
@@ -6627,7 +6736,7 @@ function createBaysideOceanfront(
     darkWoodMat,
   ]);
   barSignBoard.position.set(-3.38, 4.45, 0);
-  barSignBoard.castShadow = true;
+  barSignBoard.castShadow = false;
   barGroup.add(barSignBoard);
 
   // Colorful Patio Bar Stools lining the oceanfront tiki bar & lounge tables!
@@ -6722,12 +6831,12 @@ function createBaysideOceanfront(
   for (const fz of [6.5, 17.5]) {
     const fPole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3.0, 6), poleWhiteMat);
     fPole.position.set(107.2, 1.5, fz);
-    fPole.castShadow = true;
+    fPole.castShadow = false;
     const fTop = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.45, 0.95), flagRedMat);
     fTop.position.set(107.2, 2.7, fz + 0.45);
     const fBot = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.45, 0.95), flagYellowMat);
     fBot.position.set(107.2, 2.25, fz + 0.45);
-    coastCasters.add(fPole, fTop, fBot);
+    coastGround.add(fPole, fTop, fBot);
   }
 
   // --- 5 Soft Sand Traps along the Golden Beach (clear of Lifeguard Safe Zone & Towers!) ---
@@ -6876,7 +6985,7 @@ function createBaysideOceanfront(
     sail.position.set(0, 3.6, 0.6);
     sail.scale.set(0.22, 1.0, 1.0);
     boat.add(hull, hullStripe, mast, sail);
-    coastCasters.add(boat);
+    coastGround.add(boat);
   }
 
   // Outer invisible deep-sea boundary wall at x = 198 (COLLISION_GROUPS.STATIC) so nobody drives off the world!
@@ -7077,7 +7186,7 @@ function createBaysideInlandStreetscape(
 
     const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 3.05, 7), whitePostMat);
     post.position.y = 1.62;
-    post.castShadow = true;
+    post.castShadow = false;
     signGroup.add(post);
 
     const finial = new THREE.Mesh(new THREE.OctahedronGeometry(0.16, 0), accentMat);
@@ -7098,10 +7207,10 @@ function createBaysideInlandStreetscape(
       signFace,
     ]);
     blade.position.set(0, 2.58, 0);
-    blade.castShadow = true;
+    blade.castShadow = false;
     signGroup.add(blade);
 
-    streetCasters.add(signGroup);
+    streetGround.add(signGroup);
   }
 
   staticGroundGroup.add(streetGround);
@@ -7311,7 +7420,7 @@ function createAlpineHotChocChaletBlock(
     signFace,
   ]);
   signBoard.position.set(0, 5.55, d / 2 + 0.5);
-  signBoard.castShadow = true;
+  signBoard.castShadow = false;
   chalet.add(signBoard);
 
   casters.add(chalet);
@@ -7627,8 +7736,8 @@ function createAlpineSkiMountainAndHazards(
       gateGroup.add(flag);
     }
   }
-  mergeStaticChildren(gateGroup, { castShadow: true, receiveShadow: true });
-  mtnCasters.add(gateGroup);
+  mergeStaticChildren(gateGroup, { castShadow: false, receiveShadow: true, freezeMatrix: true });
+  mtnGround.add(gateGroup);
 
   // --- 2b. 4 Snowy Ski Jump Kickers along the Downhill Pistes (x = 122..196) ---
   // Smooth entry apron -> upward-angled launch deck facing downhill (-X) for HUGE truck airtime!
@@ -7755,8 +7864,8 @@ function createAlpineSkiMountainAndHazards(
     const lipDropH = Math.max(1.2, yLip - ySlopeLip);
     addStaticBox(world, xLip + 0.55, ySlopeLip + lipDropH * 0.5 - 0.1, kz, 0.55, lipDropH * 0.5, kickerW / 2);
   }
-  mergeStaticChildren(kickerGroup, { castShadow: true, receiveShadow: true });
-  mtnCasters.add(kickerGroup);
+  mergeStaticChildren(kickerGroup, { castShadow: false, receiveShadow: true, freezeMatrix: true });
+  mtnGround.add(kickerGroup);
 
   // --- 2c. 6 Slalom Boulder & Fallen-Log Chicane Obstacles across the Pistes (x = 148..214) ---
   const obstacleGroup = new THREE.Group();
@@ -7826,8 +7935,8 @@ function createAlpineSkiMountainAndHazards(
     flagBanner.position.set(obs.x, gy + 2.15, obs.z + (obs.isRed ? -1.85 : 1.85));
     obstacleGroup.add(flagPole, flagBanner);
   }
-  mergeStaticChildren(obstacleGroup, { castShadow: true, receiveShadow: true });
-  mtnCasters.add(obstacleGroup);
+  mergeStaticChildren(obstacleGroup, { castShadow: false, receiveShadow: true, freezeMatrix: true });
+  mtnGround.add(obstacleGroup);
 
   // --- 2d. 3 Snow-Making Cannon Props & Orange Ski-Course Safety Net Fences ---
   const pistePropsGroup = new THREE.Group();
@@ -7920,8 +8029,8 @@ function createAlpineSkiMountainAndHazards(
     endPole.position.set(line.endX, endY + 0.78, line.z);
     pistePropsGroup.add(endPole);
   }
-  mergeStaticChildren(pistePropsGroup, { castShadow: true, receiveShadow: true });
-  mtnCasters.add(pistePropsGroup);
+  mergeStaticChildren(pistePropsGroup, { castShadow: false, receiveShadow: true, freezeMatrix: true });
+  mtnGround.add(pistePropsGroup);
 
   // --- 3. Rocky Alpine Cliff Edges along North & South Mountain Flanks + Towering Summit Peaks (x > 268) ---
   const cliffSpecs: Array<[number, number, number, number]> = [
@@ -8417,7 +8526,7 @@ function createAlpineSkiMountainAndHazards(
     driftPuff.receiveShadow = true;
     snowbankGroup.add(driftPuff);
   }
-  mergeStaticChildren(snowbankGroup, { castShadow: false, receiveShadow: true });
+  mergeStaticChildren(snowbankGroup, { castShadow: false, receiveShadow: true, freezeMatrix: true });
   mtnGround.add(snowbankGroup);
 
   staticGroundGroup.add(mtnGround);
@@ -8459,33 +8568,55 @@ function createClouds(scene: THREE.Scene): void {
     [95, 51, -135, 1.45],
   ];
 
-  for (let i = 0; i < cloudSpecs.length; i++) {
-    const [cx, cy, cz, scale] = cloudSpecs[i];
-    const cloud = new THREE.Group();
-    const puffs: [number, number, number, number][] = [
-      [0, 0, 0, 4.4],
-      [3.7, -0.4, 0.6, 3.2],
-      [-3.5, -0.5, -0.4, 3.1],
-      [1.4, 1.3, -0.5, 2.8],
-      [-1.5, 0.9, 0.9, 2.6],
-    ];
-    for (const [px, py, pz, r] of puffs) {
-      const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(r * scale, 1), cloudMat);
-      puff.position.set(px * scale, py * scale, pz * scale);
-      puff.scale.set(1.2, 0.72, 1.0);
-      cloud.add(puff);
-    }
-    mergeStaticChildren(cloud, { castShadow: false, receiveShadow: false });
-    cloud.position.set(cx, cy, cz);
-    const baseX = cx;
-    const speed = 0.4 + (i % 3) * 0.2;
-    const anchor = cloud.children[0];
-    anchor.onBeforeRender = () => {
-      const t = performance.now() * 0.001;
-      cloud.position.x = ((baseX + t * speed + 185) % 370) - 185;
-    };
-    scene.add(cloud);
+  // Build 1 merged unit cloud geometry and render all 15 drifting clouds in 1 InstancedMesh draw call!
+  const unitCloud = new THREE.Group();
+  const puffs: [number, number, number, number][] = [
+    [0, 0, 0, 4.4],
+    [3.7, -0.4, 0.6, 3.2],
+    [-3.5, -0.5, -0.4, 3.1],
+    [1.4, 1.3, -0.5, 2.8],
+    [-1.5, 0.9, 0.9, 2.6],
+  ];
+  for (const [px, py, pz, r] of puffs) {
+    const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 1), cloudMat);
+    puff.position.set(px, py, pz);
+    puff.scale.set(1.2, 0.72, 1.0);
+    unitCloud.add(puff);
   }
+  mergeStaticChildren(unitCloud, { castShadow: false, receiveShadow: false });
+  const mergedCloud = unitCloud.children[0] as THREE.Mesh;
+
+  const inst = new THREE.InstancedMesh(
+    mergedCloud.geometry,
+    mergedCloud.material,
+    cloudSpecs.length
+  );
+  inst.castShadow = false;
+  inst.receiveShadow = false;
+  inst.frustumCulled = false;
+
+  const dummyPos = new THREE.Vector3();
+  const dummyQuat = new THREE.Quaternion();
+  const dummyScale = new THREE.Vector3();
+  const dummyMat = new THREE.Matrix4();
+
+  const updateCloudInstances = (t: number) => {
+    for (let i = 0; i < cloudSpecs.length; i++) {
+      const [baseX, cy, cz, scale] = cloudSpecs[i];
+      const speed = 0.4 + (i % 3) * 0.2;
+      const x = ((baseX + t * speed + 185) % 370) - 185;
+      dummyPos.set(x, cy, cz);
+      dummyScale.setScalar(scale);
+      dummyMat.compose(dummyPos, dummyQuat, dummyScale);
+      inst.setMatrixAt(i, dummyMat);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+  };
+  updateCloudInstances(0);
+  inst.onBeforeRender = () => {
+    updateCloudInstances(performance.now() * 0.001);
+  };
+  scene.add(inst);
 }
 
 function createPerimeterWorld(
@@ -9199,6 +9330,42 @@ export function createSuburb(
         })
       : flatMat(isBayside ? 0x9ad177 : 0x69c552, 0.93);
 
+  // Batch all 22 textured house front lawns & 22 textured driveways into 2 InstancedMeshes (44 -> 2 draw calls!)
+  const useInstancedLotGround = !isAlpine;
+  const lawnPatchInst = useInstancedLotGround
+    ? new THREE.InstancedMesh(
+        new THREE.BoxGeometry(14.0, 0.03, 9.8),
+        lawnPatchMat,
+        activeHouseSpecs.length
+      )
+    : null;
+  const drivewayInst = useInstancedLotGround
+    ? new THREE.InstancedMesh(
+        new THREE.BoxGeometry(3.6, 0.04, 11.0),
+        drivewayMat,
+        activeHouseSpecs.length
+      )
+    : null;
+  if (lawnPatchInst) {
+    lawnPatchInst.castShadow = false;
+    lawnPatchInst.receiveShadow = true;
+    lawnPatchInst.userData.noMerge = true;
+    lawnPatchInst.matrixAutoUpdate = false;
+    staticGroundGroup.add(lawnPatchInst);
+  }
+  if (drivewayInst) {
+    drivewayInst.castShadow = false;
+    drivewayInst.receiveShadow = true;
+    drivewayInst.userData.noMerge = true;
+    drivewayInst.matrixAutoUpdate = false;
+    staticGroundGroup.add(drivewayInst);
+  }
+  const instDummyPos = new THREE.Vector3();
+  const instDummyQuat = new THREE.Quaternion();
+  const instDummyScale = new THREE.Vector3(1, 1, 1);
+  const instDummyMat = new THREE.Matrix4();
+  const instUpAxis = new THREE.Vector3(0, 1, 0);
+
   for (let i = 0; i < activeHouseSpecs.length; i++) {
     const spec = activeHouseSpecs[i];
     const lotNormal = new THREE.Vector3(...spec.lotNormal);
@@ -9232,20 +9399,33 @@ export function createSuburb(
     const houseYaw = Math.atan2(lotNormal.x, lotNormal.z);
 
     // Distinct bright manicured front lawn patch
-    const lawnPatch = new THREE.Mesh(new THREE.BoxGeometry(14.0, 0.03, 9.8), lawnPatchMat);
-    lawnPatch.position.copy(kerbBase).addScaledVector(lotNormal, 6.4);
-    lawnPatch.position.y = 0.01;
-    lawnPatch.rotation.y = houseYaw;
-    lawnPatch.receiveShadow = true;
-    staticGroundGroup.add(lawnPatch);
+    if (lawnPatchInst && drivewayInst) {
+      instDummyQuat.setFromAxisAngle(instUpAxis, houseYaw);
+      instDummyPos.copy(kerbBase).addScaledVector(lotNormal, 6.4);
+      instDummyPos.y = 0.01;
+      instDummyMat.compose(instDummyPos, instDummyQuat, instDummyScale);
+      lawnPatchInst.setMatrixAt(i, instDummyMat);
 
-    // Concrete driveway
-    const driveway = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.04, 11.0), drivewayMat);
-    driveway.position.copy(drivewayCenter);
-    driveway.position.y = 0.022;
-    driveway.rotation.y = houseYaw;
-    driveway.receiveShadow = true;
-    staticGroundGroup.add(driveway);
+      instDummyPos.copy(drivewayCenter);
+      instDummyPos.y = 0.022;
+      instDummyMat.compose(instDummyPos, instDummyQuat, instDummyScale);
+      drivewayInst.setMatrixAt(i, instDummyMat);
+    } else {
+      const lawnPatch = new THREE.Mesh(new THREE.BoxGeometry(14.0, 0.03, 9.8), lawnPatchMat);
+      lawnPatch.position.copy(kerbBase).addScaledVector(lotNormal, 6.4);
+      lawnPatch.position.y = 0.01;
+      lawnPatch.rotation.y = houseYaw;
+      lawnPatch.receiveShadow = true;
+      staticGroundGroup.add(lawnPatch);
+
+      // Concrete driveway
+      const driveway = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.04, 11.0), drivewayMat);
+      driveway.position.copy(drivewayCenter);
+      driveway.position.y = 0.022;
+      driveway.rotation.y = houseYaw;
+      driveway.receiveShadow = true;
+      staticGroundGroup.add(driveway);
+    }
 
     // Register destructible House blueprint (DestructiblesManager builds mesh & physics!)
     destructibleSpawns.push({
@@ -9537,6 +9717,13 @@ export function createSuburb(
     isAlpine
   );
 
+  if (lawnPatchInst) {
+    lawnPatchInst.instanceMatrix.needsUpdate = true;
+  }
+  if (drivewayInst) {
+    drivewayInst.instanceMatrix.needsUpdate = true;
+  }
+
   // Batch static ground & tall shadow-casting suburb geometry into minimal vertex-colored draw calls
   mergeStaticChildren(staticGroundGroup, {
     castShadow: false,
@@ -9547,6 +9734,18 @@ export function createSuburb(
   mergeStaticChildren(staticCastersGroup, {
     castShadow: true,
     receiveShadow: true,
+    freezeMatrix: true,
+    skip: (o) => Boolean(o.userData.noMerge),
+  });
+  mergeStaticEmissiveChildren(staticGroundGroup, {
+    castShadow: false,
+    receiveShadow: false,
+    freezeMatrix: true,
+    skip: (o) => Boolean(o.userData.noMerge),
+  });
+  mergeStaticEmissiveChildren(staticCastersGroup, {
+    castShadow: false,
+    receiveShadow: false,
     freezeMatrix: true,
     skip: (o) => Boolean(o.userData.noMerge),
   });

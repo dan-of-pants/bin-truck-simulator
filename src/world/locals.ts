@@ -7,6 +7,7 @@ import {
   SpeechBubbleSource,
   SuburbLayout,
 } from '../types';
+import { mergeStaticChildren } from '../utils/optimize';
 
 export interface LocalsCallbacks {
   onLocalSpeak?: (bubble: SpeechBubbleSource, isPanic: boolean) => void;
@@ -121,6 +122,7 @@ interface LocalAgent {
   pendingFineAmount: number;
   reportDumpPos: THREE.Vector3;
   reportLastWholeSec: number;
+  isDistanceCulled: boolean;
 }
 
 interface PooledProjectile {
@@ -646,6 +648,7 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
   );
   torso.position.y = persona.isBathrobe ? -0.02 : 0.06;
   torso.castShadow = true;
+  torso.receiveShadow = true;
   root.add(torso);
 
   // Bathrobe sash, Hi-Vis reflective stripes, or Police uniform details
@@ -668,12 +671,12 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
   } else if (persona.isBathrobe) {
     const sash = new THREE.Mesh(
       new THREE.CylinderGeometry(0.275, 0.285, 0.09, 8),
-      flatMat(0xf8f9fa, 0.9)
+      flatMat(0xf8f9fa, 0.85)
     );
     sash.position.y = -0.04;
     root.add(sash);
   } else if (persona.isHiVis) {
-    const stripeMat = flatMat(0xeef4f8, 0.35);
+    const stripeMat = flatMat(0xeef4f8, 0.65);
     const band1 = new THREE.Mesh(new THREE.CylinderGeometry(0.252, 0.248, 0.07, 8), stripeMat);
     band1.position.y = -0.04;
     const band2 = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 0.07, 8), stripeMat);
@@ -686,7 +689,6 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
   headGroup.position.set(0, 0.54, 0);
 
   const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.22, 1), skinMat);
-  head.castShadow = true;
   headGroup.add(head);
 
   // Grumpy face (+Z is forward)
@@ -715,19 +717,17 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
   if (persona.headwear === 'sunhat') {
     const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.42, 0.04, 10), hatMat);
     brim.position.y = 0.15;
-    brim.castShadow = true;
     const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.23, 0.16, 10), hatMat);
     crown.position.y = 0.24;
-    crown.castShadow = true;
     headGroup.add(brim, crown);
   } else if (persona.headwear === 'beanie') {
     const dome = new THREE.Mesh(new THREE.SphereGeometry(0.23, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.55), hatMat);
     dome.position.y = 0.06;
-    const pom = new THREE.Mesh(new THREE.IcosahedronGeometry(0.065, 0), flatMat(0xffffff, 0.9));
+    const pom = new THREE.Mesh(new THREE.IcosahedronGeometry(0.065, 0), flatMat(0xffffff, 0.85));
     pom.position.y = 0.31;
     headGroup.add(dome, pom);
   } else if (persona.headwear === 'curlers') {
-    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.225, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.55), flatMat(0xc9c9c9, 0.9));
+    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.225, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.55), flatMat(0xc9c9c9, 0.85));
     hair.position.y = 0.04;
     headGroup.add(hair);
     const curlerOffsets: [number, number, number][] = [
@@ -750,11 +750,10 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
     peak.position.set(0, 0.13, 0.2);
     headGroup.add(crown, peak);
   } else if (persona.headwear === 'police_cap') {
-    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.225, 0.225, 0.08, 10), flatMat(0xf1f5f9, 0.6));
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.225, 0.225, 0.08, 10), flatMat(0xf1f5f9, 0.72));
     band.position.y = 0.16;
     const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.22, 0.13, 10), hatMat);
     crown.position.y = 0.25;
-    crown.castShadow = true;
     const peak = new THREE.Mesh(new THREE.BoxGeometry(0.27, 0.035, 0.22), darkMat);
     peak.position.set(0, 0.13, 0.21);
     peak.rotation.x = 0.12;
@@ -771,7 +770,7 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
     headGroup.add(band, crown, peak, capBadge);
   } else {
     // Bald shiny dome with grey side tufts
-    const tuftMat = flatMat(0xd0d4d8, 0.9);
+    const tuftMat = flatMat(0xd0d4d8, 0.85);
     for (const tx of [-0.21, 0.21]) {
       const tuft = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.09, 0.16), tuftMat);
       tuft.position.set(tx, 0.04, -0.02);
@@ -799,6 +798,12 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
   koHaloGroup.visible = false;
   headGroup.add(koHaloGroup);
 
+  mergeStaticChildren(headGroup, {
+    castShadow: false,
+    receiveShadow: true,
+    skip: (obj) => obj === koHaloGroup,
+  });
+
   root.add(headGroup);
 
   // Arms (pivoted at shoulder)
@@ -807,7 +812,6 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
     pivot.position.set(sideX * 0.31, 0.28, 0);
     const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.44, 0.13), shirtMat);
     sleeve.position.y = -0.2;
-    sleeve.castShadow = true;
     const fist = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, 0.11), skinMat);
     fist.position.y = -0.46;
     pivot.add(sleeve, fist);
@@ -838,6 +842,7 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
   phoneMesh.position.set(-0.04, -0.49, 0.04);
   phoneMesh.rotation.set(0.25, 0.3, 0.12);
   phoneMesh.visible = false;
+  mergeStaticChildren(phoneMesh, { castShadow: false, receiveShadow: false });
   rightArmPivot.add(phoneMesh);
 
   // Cute tiny low-poly blue watering can (toggled visible during 'water_garden' routine)
@@ -845,7 +850,6 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
   const canBlueMat = flatMat(0x2196f3, 0.55);
   const canTrimMat = flatMat(0x90e0ef, 0.45);
   const canBody = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.115, 0.21, 8), canBlueMat);
-  canBody.castShadow = true;
   const canSpout = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.036, 0.22, 6), canBlueMat);
   canSpout.position.set(0, 0.04, 0.15);
   canSpout.rotation.x = Math.PI * 0.34;
@@ -860,7 +864,15 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
   wateringCan.position.set(0, -0.5, 0.1);
   wateringCan.rotation.x = 0.42;
   wateringCan.visible = false;
+  mergeStaticChildren(wateringCan, { castShadow: false, receiveShadow: true });
   rightArmPivot.add(wateringCan);
+
+  mergeStaticChildren(leftArmPivot, { castShadow: false, receiveShadow: true });
+  mergeStaticChildren(rightArmPivot, {
+    castShadow: false,
+    receiveShadow: true,
+    skip: (obj) => obj === phoneMesh || obj === wateringCan,
+  });
 
   root.add(leftArmPivot, rightArmPivot);
 
@@ -870,16 +882,30 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
     pivot.position.set(sideX * 0.13, -0.24, 0);
     const leg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.52, 0.14), pantsMat);
     leg.position.y = -0.26;
-    leg.castShadow = true;
     const foot = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.11, 0.24), slipperMat);
     foot.position.set(0, -0.55, 0.05);
-    foot.castShadow = true;
     pivot.add(leg, foot);
+    mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
     return pivot;
   };
   const leftLegPivot = makeLeg(-1);
   const rightLegPivot = makeLeg(1);
   root.add(leftLegPivot, rightLegPivot);
+
+  // Merge static torso/uniform meshes directly on root (single shadow caster per local!)
+  mergeStaticChildren(root, {
+    castShadow: true,
+    receiveShadow: true,
+    skip: (obj) =>
+      obj === headGroup ||
+      obj === leftArmPivot ||
+      obj === rightArmPivot ||
+      obj === leftLegPivot ||
+      obj === rightLegPivot ||
+      obj === koHaloGroup ||
+      obj === phoneMesh ||
+      obj === wateringCan,
+  });
 
   return {
     root,
@@ -897,12 +923,12 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
 function createProjectileMesh(kind: ProjectileKind): THREE.Object3D {
   if (kind === 'rock') {
     const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.18, 0), flatMat(0x7c8594, 0.92));
-    rock.castShadow = true;
+    rock.castShadow = false;
     return rock;
   }
   if (kind === 'brick') {
     const brick = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.13, 0.15), flatMat(0xb94a38, 0.88));
-    brick.castShadow = true;
+    brick.castShadow = false;
     return brick;
   }
   if (kind === 'bag') {
@@ -910,22 +936,21 @@ function createProjectileMesh(kind: ProjectileKind): THREE.Object3D {
     const bagMat = flatMat(0x232930, 0.76);
     const body = new THREE.Mesh(new THREE.IcosahedronGeometry(0.21, 0), bagMat);
     body.scale.set(1.0, 1.15, 0.95);
-    body.castShadow = true;
     const knot = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.14, 6), flatMat(0x4a5568, 0.82));
     knot.position.y = 0.23;
     knot.rotation.x = Math.PI;
     group.add(body, knot);
+    mergeStaticChildren(group, { castShadow: false, receiveShadow: true });
     return group;
   }
   // 'slipper'
   const group = new THREE.Group();
   const slipperMat = flatMat(0xffb703, 0.86);
-  const sole = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.07, 0.32), flatMat(0x523a28, 0.9));
+  const sole = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.07, 0.32), flatMat(0x523a28, 0.86));
   const upper = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.09, 0.19), slipperMat);
   upper.position.set(0, 0.06, 0.05);
-  sole.castShadow = true;
-  upper.castShadow = true;
   group.add(sole, upper);
+  mergeStaticChildren(group, { castShadow: false, receiveShadow: true });
   return group;
 }
 
@@ -1185,6 +1210,7 @@ export class LocalsManager {
       pendingFineAmount: 0,
       reportDumpPos: new THREE.Vector3(),
       reportLastWholeSec: 7,
+      isDistanceCulled: false,
     };
 
     // Ragdoll tumble if bumped hard by the truck or traffic vehicle!
@@ -1804,7 +1830,8 @@ export class LocalsManager {
   public update(
     dt: number,
     truckPos: THREE.Vector3,
-    onFootTarget?: { pos: THREE.Vector3; active: boolean; isHidden: boolean }
+    onFootTarget?: { pos: THREE.Vector3; active: boolean; isHidden: boolean },
+    cullDist = 130
   ): void {
     const clampedDt = Math.min(Math.max(dt, 0.001), 0.05);
     this.elapsedTime += clampedDt;
@@ -1824,6 +1851,7 @@ export class LocalsManager {
     const targetingPlayer = Boolean(onFootTarget?.active);
     const isPlayerHidden = Boolean(targetingPlayer && onFootTarget?.isHidden);
     const activeTargetPos = targetingPlayer && onFootTarget ? onFootTarget.pos : truckPos;
+    const cullDistSq = cullDist > 0 ? cullDist * cullDist : Infinity;
 
     for (let i = 0; i < this.agents.length; i++) {
       const agent = this.agents[i];
@@ -1841,6 +1869,10 @@ export class LocalsManager {
       if (rig.root.userData.blackHolePulled) {
         if (agent.isReportingDump) {
           this.cancelWitnessReport(agent, 'hit');
+        }
+        if (agent.isDistanceCulled) {
+          rig.root.visible = true;
+          agent.isDistanceCulled = false;
         }
         rig.root.userData.blackHolePulled = false;
         agent.animTime += clampedDt;
@@ -1882,6 +1914,46 @@ export class LocalsManager {
           agent.activeBubble = null;
           continue;
         }
+      }
+
+      // Distance culling for far-away non-active locals (keeps physics/positions intact, skips animation)
+      const canDistanceCull =
+        !agent.entity.isGrabbed &&
+        !agent.entity.isInHopper &&
+        agent.state !== 'grabbed' &&
+        agent.state !== 'hoppered' &&
+        !agent.isReportingDump &&
+        !agent.persona.isPolice;
+
+      if (canDistanceCull) {
+        const cdx = body.position.x - activeTargetPos.x;
+        const cdz = body.position.z - activeTargetPos.z;
+        if (cdx * cdx + cdz * cdz > cullDistSq) {
+          if (!agent.isDistanceCulled) {
+            rig.root.visible = false;
+            agent.isDistanceCulled = true;
+          }
+          if (agent.state === 'idle' || agent.state === 'annoyed') {
+            this.dampStandingVelocity(body, clampedDt);
+          }
+          agent.prevPosX = body.position.x;
+          agent.prevPosZ = body.position.z;
+          if (agent.speechCooldown > 0) {
+            agent.speechCooldown = Math.max(0, agent.speechCooldown - clampedDt);
+          }
+          if (agent.activeBubble) {
+            agent.activeBubble.ttl -= clampedDt;
+            if (agent.activeBubble.ttl <= 0) {
+              agent.activeBubble = null;
+            }
+          }
+          continue;
+        }
+      }
+
+      if (agent.isDistanceCulled) {
+        rig.root.visible = true;
+        agent.isDistanceCulled = false;
       }
 
       // Measure true horizontal ground speed from position delta (fixes walking-in-place!)
