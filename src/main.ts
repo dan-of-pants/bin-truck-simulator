@@ -49,6 +49,7 @@ import { AlpineResortManager } from './world/alpine';
 import { TipWorkersManager } from './world/tipWorkers';
 import { WaypointBeacon } from './world/waypoint';
 import { WoodChipperSystem } from './world/chipper';
+import { InteriorManager, type InteriorActionContext } from './world/interiors';
 import { JailbreakController, RadioSkyDropController } from './world/jail';
 import { BlackHoleManager } from './world/blackhole';
 import { GoreEffectsManager } from './world/gore';
@@ -293,6 +294,7 @@ function bootstrap(): void {
   const waypointBeacon = new WaypointBeacon(scene);
   const truckRig = createTruckModel();
   const woodChipper = new WoodChipperSystem(scene, truckRig, layout);
+  const interiorManager = new InteriorManager(scene);
   const initialTruckPos = startedInJail
     ? layout.policeStation.truckOutsidePos.clone()
     : new THREE.Vector3(layout.truckSpawnPos.x, 0.05, layout.truckSpawnPos.z);
@@ -379,6 +381,7 @@ function bootstrap(): void {
     penaltyFee = 0,
     penaltyReason: string | null = null
   ): void {
+    interiorManager.forceExitImmediate();
     depotModal = null;
     isPaused = false;
     const { payout } = computeShiftPayout(binsEmptied, totalTownBins);
@@ -660,6 +663,40 @@ function bootstrap(): void {
     return false;
   }
 
+  function buildInteriorActionContext(): InteriorActionContext {
+    return {
+      bankCash: saveData.bankCash,
+      playerHp: onFootPlayer.getHp(),
+      playerMaxHp: onFootPlayer.getMaxHp(),
+      spendCash: (amount: number) => {
+        if (saveData.bankCash < amount) return false;
+        saveData.bankCash -= amount;
+        saveProgress(saveData);
+        return true;
+      },
+      healPlayer: (amount: number) => onFootPlayer.heal(amount),
+      refillStamina: (amount: number) => onFootPlayer.refillStamina(amount),
+      adjustMenace: (delta: number) => adjustMenace(delta),
+      clearPoliceAndMenace: () => {
+        menace = 0;
+        trafficManager.clearPolice();
+        trafficManager.resetArrestTimers();
+      },
+      showToast: (text, variant = 'info') => hud.showToast(text, variant),
+      spawnPopup: (text, pos, color = 'gold') => spawnWorldPopup(text, pos, color),
+      playSound: (sfx) => {
+        if (sfx === 'cash') audio.playCashRegister();
+        else if (sfx === 'heal') audio.playHealGulp();
+        else if (sfx === 'bell') audio.playTaxiBell();
+        else if (sfx === 'crash') audio.playCrash('wood', 0.65);
+        else if (sfx === 'punch') audio.playPunchHit();
+        else if (sfx === 'gibberish') audio.playAngryGibberish(true);
+        else if (sfx === 'arcade') audio.playComboChime(4);
+        else if (sfx === 'jukebox') audio.playComboChime(6);
+      },
+    };
+  }
+
   // --- Gore VFX Manager (Strictly OFF by default; toggled in Settings / Pause Menu) ---
   const goreFx = new GoreEffectsManager(scene);
   goreFx.setEnabled(userSettings.bloodAndGore);
@@ -774,6 +811,7 @@ function bootstrap(): void {
       hud.showToast(`OUCH! ${source} hit you (-${damage} HP, ${newHp} left)! Visit the Servo for a Pie!`, 'menace');
     },
     onPlayerHospitalized: () => {
+      interiorManager.forceExitImmediate();
       const bill = Math.min(saveData.bankCash, 50);
       saveData.bankCash -= bill;
       saveProgress(saveData);
@@ -802,6 +840,19 @@ function bootstrap(): void {
     },
     onPunch: (hitPos, forwardDir, damage, knockback) => {
       audio.playGrabClank();
+      if (interiorManager.isInside()) {
+        const res = interiorManager.handlePunchInside(
+          hitPos,
+          forwardDir,
+          damage,
+          knockback,
+          buildInteriorActionContext()
+        );
+        if (res.hitProp || res.hitNpc) {
+          truckController.triggerCameraShake(0.22, 0.14);
+        }
+        return;
+      }
       jailbreak.handlePlayerPunch(hitPos, (p) => onFootPlayer.teleportTo(p));
       const tipPunchRes = tipWorkers.applyPlayerPunch(hitPos, forwardDir, damage, knockback);
       if (tipPunchRes.hitCount > 0) {
@@ -2144,8 +2195,24 @@ function bootstrap(): void {
       nearbyDriveableVehicle !== null &&
       (!canEnterTruckNow || distOnFootToCar < distOnFootToTruck);
 
+    const insideBuilding = interiorManager.isInside();
+    const interiorTransitioning = interiorManager.isTransitioning();
+    const interiorBounds = interiorManager.getInteriorBounds();
+    const nearbyDoorway =
+      onFootPlayer.isActive() &&
+      !insideBuilding &&
+      !interiorTransitioning &&
+      !jailbreak.isPlayerInJail() &&
+      layout.doorways
+        ? interiorManager.getNearestDoorway(
+            onFootPlayer.getWorldPosition(),
+            layout.doorways,
+            (idx) => destructiblesManager.isHouseIntact(idx)
+          )
+        : null;
+
     // --- Toggle On-Foot / Enter-Exit Bin Truck or Neighbourhood Car [G] ---
-    if (!modalOpen && !skiLiftJustReleased && !alpineManager.isTruckRidingLift() && input.toggleOnFootPressed) {
+    if (!modalOpen && !insideBuilding && !interiorTransitioning && !skiLiftJustReleased && !alpineManager.isTruckRidingLift() && input.toggleOnFootPressed) {
       if (mechController.isActive()) {
         hud.showToast('Transform back to Truck [M] before hopping out!', 'info');
       } else if (borrowedVehicle.isActive()) {
@@ -2275,7 +2342,7 @@ function bootstrap(): void {
     }
 
     // --- Radio Truck Sky-Drop while On Foot ([R] / [B]) ---
-    if (!modalOpen && onFootPlayer.isActive() && input.radioDropPressed) {
+    if (!modalOpen && !insideBuilding && !interiorTransitioning && onFootPlayer.isActive() && input.radioDropPressed) {
       if (saveData.upgrades.radioDropUnlocked < 1) {
         hud.showToast('📡 Unlock Radio Truck Sky-Drop ($380) in the Garage!', 'info');
       } else {
@@ -2614,8 +2681,28 @@ function bootstrap(): void {
       armInput = { ...armInput, dumpHopperComboPressed: false };
     }
 
+    // --- Pocket Interior Interactions & Doorway Entry ([E] / [Space]) ---
+    if (!modalOpen && !interiorTransitioning && onFootPlayer.isActive() && armInput.armActionPressed) {
+      if (insideBuilding) {
+        if (
+          interiorManager.tryInteractInside(
+            onFootPlayer.getWorldPosition(),
+            buildInteriorActionContext(),
+            () => {}
+          )
+        ) {
+          suppressOnFootJump = true;
+          armInput = { ...armInput, armActionPressed: false };
+        }
+      } else if (nearbyDoorway) {
+        interiorManager.beginEnter(nearbyDoorway);
+        suppressOnFootJump = true;
+        armInput = { ...armInput, armActionPressed: false };
+      }
+    }
+
     // --- Jail Cell Interact ([E] / [Space], works both while jailed AND in free roam!) ---
-    if (!modalOpen && onFootPlayer.isActive() && input.armActionPressed) {
+    if (!modalOpen && !insideBuilding && onFootPlayer.isActive() && input.armActionPressed) {
       if (jailbreak.tryInteract(onFootPlayer.getWorldPosition(), (p) => onFootPlayer.teleportTo(p))) {
         suppressOnFootJump = true;
         armInput = { ...armInput, armActionPressed: false };
@@ -2623,7 +2710,7 @@ function bootstrap(): void {
     }
 
     // --- Suburb Servo Pie & Iced Coffee Healing ($15, +60 HP) ---
-    if (!modalOpen && inServoZone && armInput.armActionPressed && servoBuyCooldown <= 0) {
+    if (!modalOpen && !insideBuilding && inServoZone && armInput.armActionPressed && servoBuyCooldown <= 0) {
       servoBuyCooldown = 1.0;
       suppressOnFootJump = true;
       const curHp = onFootPlayer.getHp();
@@ -2690,17 +2777,30 @@ function bootstrap(): void {
     }
 
     const onFootPosBefore = onFootPlayer.getWorldPosition();
-    const onFootInPond = layout.isInPond(onFootPosBefore.x, onFootPosBefore.z);
+    const onFootInPond = !insideBuilding && layout.isInPond(onFootPosBefore.x, onFootPosBefore.z);
     const onFootTelemetry = onFootPlayer.update(
       dt,
-      modalOpen ? { ...input, throttle: 0, steer: 0, armActionPressed: false, punchPressed: false } : input,
+      modalOpen || interiorTransitioning
+        ? { ...input, throttle: 0, steer: 0, armActionPressed: false, punchPressed: false }
+        : input,
       camera,
       activeTelemetry.worldPosition,
       onFootInPond,
-      suppressOnFootJump
+      suppressOnFootJump,
+      interiorBounds
     );
 
-    if (onFootTelemetry.active) {
+    if (!isPaused) {
+      interiorManager.update(
+        dt,
+        onFootTelemetry.worldPosition,
+        onFootTelemetry.active && onFootTelemetry.isHidden,
+        (pos, yaw) => onFootPlayer.teleportTo(pos, yaw),
+        (delta) => adjustMenace(delta)
+      );
+    }
+
+    if (onFootTelemetry.active && !insideBuilding) {
       jailbreak.update(dt, onFootTelemetry.worldPosition);
     }
 
@@ -2797,13 +2897,13 @@ function bootstrap(): void {
         truckVelTmp,
         onFootTelemetry.active ? onFootTelemetry.speedKmh : activeTelemetry.speedKmh,
         menace,
-        mechController.isActive() || modalOpen || jailbreak.isPlayerInJail(),
+        mechController.isActive() || modalOpen || jailbreak.isPlayerInJail() || insideBuilding,
         onFootTelemetry.active,
         cullActors + 18
       );
 
       // Police On-Foot Pursuit Tackle Check (player can run, punch, swim or hide after being pulled from truck!)
-      if (onFootTelemetry.active && !modalOpen && !jailbreak.isPlayerInJail()) {
+      if (onFootTelemetry.active && !modalOpen && !jailbreak.isPlayerInJail() && !insideBuilding) {
         const officerPositions: THREE.Vector3[] = [];
         for (let i = 0; i < dynamicGrabbables.length; i++) {
           const g = dynamicGrabbables[i];
@@ -3191,8 +3291,8 @@ function bootstrap(): void {
 
     // 10. Procedural & Directional Audio
     audio.updateEngine(
-      isPaused ? 0 : onFootTelemetry.active ? 0.06 : activeTelemetry.rpmNormalized,
-      onFootTelemetry.active || isPaused ? 0 : activeTelemetry.speedKmh
+      isPaused || insideBuilding ? 0 : onFootTelemetry.active ? 0.06 : activeTelemetry.rpmNormalized,
+      onFootTelemetry.active || isPaused || insideBuilding ? 0 : activeTelemetry.speedKmh
     );
     audio.setWoodChipperWhir(
       woodChipperActive && isDrivingBinTruck && !isPaused,
@@ -3219,9 +3319,9 @@ function bootstrap(): void {
       audio.updatePoliceSiren(true, 1.5, 0);
     } else {
       const sirenState = trafficManager.getClosestSirenState(focusPos, activeTelemetry.rightDir);
-      audio.updatePoliceSiren(!isPaused && sirenState.active, sirenState.distance, sirenState.pan);
+      audio.updatePoliceSiren(!isPaused && !insideBuilding && sirenState.active, sirenState.distance, sirenState.pan);
     }
-    audio.setBlackHoleHum(isPaused ? 0 : blackHole.getHumIntensity(focusPos));
+    audio.setBlackHoleHum(isPaused || insideBuilding ? 0 : blackHole.getHumIntensity(focusPos));
 
     // 11. Exhaust smoke puffs
     updateExhaust(
@@ -3320,7 +3420,12 @@ function bootstrap(): void {
       amphibiousUnlocked: saveData.upgrades.amphibiousUnlocked >= 1,
       isHidden: onFootTelemetry.isHidden,
       inJail: jailbreak.isPlayerInJail(),
-      jailPrompt: onFootTelemetry.active ? jailbreak.getActivePrompt(onFootTelemetry.worldPosition) : null,
+      jailPrompt: onFootTelemetry.active && !insideBuilding ? jailbreak.getActivePrompt(onFootTelemetry.worldPosition) : null,
+      isInsideBuilding: insideBuilding,
+      interiorLabel: interiorManager.getCurrentLabel(),
+      doorwayPrompt: nearbyDoorway ? `🚪 [E] Enter ${nearbyDoorway.label}` : null,
+      interiorPrompt: insideBuilding ? interiorManager.getInteriorPrompt(onFootTelemetry.worldPosition) : null,
+      interiorFadeAlpha: interiorManager.getFadeAlpha(),
       playerHp: onFootTelemetry.hp,
       playerMaxHp: onFootTelemetry.maxHp,
       playerStamina: onFootTelemetry.stamina,
@@ -3414,6 +3519,8 @@ function bootstrap(): void {
     for (let i = 0; i < alpineBubbles.length; i++) combinedBubbles.push(alpineBubbles[i]);
     const tipWorkerBubbles = tipWorkers.getActiveBubbles();
     for (let i = 0; i < tipWorkerBubbles.length; i++) combinedBubbles.push(tipWorkerBubbles[i]);
+    const interiorBubbles = interiorManager.getActiveBubbles();
+    for (let i = 0; i < interiorBubbles.length; i++) combinedBubbles.push(interiorBubbles[i]);
 
     hud.update(hudState);
     hud.updateSpeechBubbles(combinedBubbles, camera);

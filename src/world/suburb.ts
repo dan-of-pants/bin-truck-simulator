@@ -9,6 +9,7 @@ import {
 } from '../utils/textures';
 import {
   AlpineInfo,
+  BuildingDoorway,
   COLLISION_GROUPS,
   DestructibleSpawn,
   HousePlot,
@@ -9739,6 +9740,221 @@ export function createSuburb(
     drivewayInst.instanceMatrix.needsUpdate = true;
   }
 
+  // 9b. Enterable Building Front Doorways & Batched Low-Poly Welcome Mats (0 extra draw calls!)
+  const doorways: BuildingDoorway[] = [];
+  const matSurfaceOffsets = new Map<string, number>();
+  const neighborhoodSeedBase = isAlpine ? 3000 : isBayside ? 2000 : 1000;
+
+  const registerDoorway = (doorway: BuildingDoorway, surfaceOffsetY: number): void => {
+    doorways.push(doorway);
+    matSurfaceOffsets.set(doorway.id, surfaceOffsetY);
+  };
+
+  // Every residential HousePlot across all 3 neighbourhoods (aligned with front porch / front steps)
+  for (let i = 0; i < houses.length; i++) {
+    const h = houses[i];
+    const houseW = h.width ?? 10.0;
+    const houseD = h.depth ?? 8.4;
+    // Direction from house front wall toward the street/kerb (-lotNormal)
+    const dirToRoadX = -h.lotNormal.x;
+    const dirToRoadZ = -h.lotNormal.z;
+    const exitYaw = Math.atan2(dirToRoadX, dirToRoadZ);
+    // Align laterally with each neighbourhood's front door & porch steps in destructibles.ts
+    const doorLocalX = isBayside ? houseW * 0.16 : isAlpine ? -0.55 : -0.6;
+    // Safely outside house static box collider (depth/2) and clear of front porch/steps geometry
+    const frontOffset = houseD / 2 + (isBayside ? 2.85 : isAlpine ? 3.05 : 2.15);
+    const entryX = h.housePos.x + h.streetTangent.x * doorLocalX + dirToRoadX * frontOffset;
+    const entryZ = h.housePos.z + h.streetTangent.z * doorLocalX + dirToRoadZ * frontOffset;
+    const entryY = getTerrainHeightAt(entryX, entryZ);
+    const houseLabel = isBayside
+      ? `Coastal Villa #${i + 1}`
+      : isAlpine
+        ? `Alpine Chalet #${i + 1}`
+        : `House #${i + 1}`;
+
+    registerDoorway(
+      {
+        id: `house_${i}`,
+        kind: 'house',
+        label: houseLabel,
+        entryPos: new THREE.Vector3(entryX, entryY, entryZ),
+        exitYaw,
+        houseIndex: i,
+        seed: neighborhoodSeedBase + (i + 1) * 37,
+      },
+      0.025 // Front lawn patch top sits at y = 0.025
+    );
+  }
+
+  // Servo storefront doorway across all 3 neighbourhoods (shop collider ends at z = 22.1; counter at x >= -22.35)
+  const servoEntryX = -23.6;
+  const servoEntryZ = 23.0;
+  registerDoorway(
+    {
+      id: 'servo',
+      kind: 'servo',
+      label: isAlpine ? 'Alpine Servo' : isBayside ? 'Bayside Servo' : 'Sunnyvale Servo',
+      entryPos: new THREE.Vector3(
+        servoEntryX,
+        getTerrainHeightAt(servoEntryX, servoEntryZ),
+        servoEntryZ
+      ),
+      exitYaw: Math.atan2(0, 1), // Facing South (+Z) toward parking bay & servoZone
+      seed: neighborhoodSeedBase + 901,
+    },
+    0.042 // Corner shop plaza slab top
+  );
+
+  // Police Station front entrance doorway across all 3 neighbourhoods (outside building z = 97.95 & step1 z = 95.9, clear of jail cell x <= -44)
+  const policeEntryX = -36.0;
+  const policeEntryZ = 95.2;
+  registerDoorway(
+    {
+      id: 'police_lobby',
+      kind: 'police_lobby',
+      label: 'Police Station Lobby',
+      entryPos: new THREE.Vector3(
+        policeEntryX,
+        getTerrainHeightAt(policeEntryX, policeEntryZ),
+        policeEntryZ
+      ),
+      exitYaw: Math.atan2(0, -1), // Facing North (-Z) toward South St
+      seed: neighborhoodSeedBase + 907,
+    },
+    0.045 // Police bay driveway top
+  );
+
+  // Bayside Heights 4 Esplanade & Civic Landmark Doorways
+  if (isBayside) {
+    // Bayside Grand Hotel foyer doors (lobby collider ends at z = -98.6, facing South +Z toward taxi bay)
+    registerDoorway(
+      {
+        id: 'bayside_hotel',
+        kind: 'hotel',
+        label: 'Bayside Grand Hotel',
+        entryPos: new THREE.Vector3(38.0, getTerrainHeightAt(38.0, -97.6), -97.6),
+        exitYaw: Math.atan2(0, 1),
+        seed: 2911,
+      },
+      0.043 // Travertine resort plaza slab top
+    );
+
+    // Beachfront Cafe terrace entrance (cafe collider west face at x = 89.25, on cafeDeck x >= 88.0, facing West -X)
+    registerDoorway(
+      {
+        id: 'bayside_cafe',
+        kind: 'cafe',
+        label: 'Beachfront Cafe',
+        entryPos: new THREE.Vector3(88.5, getTerrainHeightAt(88.5, -28.0), -28.0),
+        exitYaw: Math.atan2(-1, 0),
+        seed: 2921,
+      },
+      0.18 // Wooden cafe terrace deck top
+    );
+
+    // Surfside Beach Bar entrance (bar collider west face at x = 89.25, on barDeck x >= 88.0, facing West -X)
+    registerDoorway(
+      {
+        id: 'bayside_bar',
+        kind: 'bar',
+        label: 'Surfside Beach Bar',
+        entryPos: new THREE.Vector3(88.5, getTerrainHeightAt(88.5, 32.0), 32.0),
+        exitYaw: Math.atan2(-1, 0),
+        seed: 2931,
+      },
+      0.18 // Wooden tiki lounge deck top
+    );
+
+    // Bayside Beach Gym front entrance (gym collider south face at z = -97.4, facing South +Z toward taxi bay)
+    registerDoorway(
+      {
+        id: 'bayside_gym',
+        kind: 'gym',
+        label: 'Bayside Beach Gym',
+        entryPos: new THREE.Vector3(-38.0, getTerrainHeightAt(-38.0, -96.4), -96.4),
+        exitYaw: Math.atan2(0, 1),
+        seed: 2941,
+      },
+      0.043 // Gym sandstone plaza slab top
+    );
+  }
+
+  // Mt. Snowy Alpine Resort Landmark Doorways
+  if (isAlpine) {
+    // Hot Choc Chalet entrance (chalet collider ends at z = -97.8, veranda deck ends at z = -94.6, facing South +Z)
+    registerDoorway(
+      {
+        id: 'alpine_chalet',
+        kind: 'chalet',
+        label: 'Hot Choc Chalet',
+        entryPos: new THREE.Vector3(-36.0, getTerrainHeightAt(-36.0, -94.0), -94.0),
+        exitYaw: Math.atan2(0, 1),
+        seed: 3911,
+      },
+      0.035 // Snow block base top
+    );
+
+    // Summit Après-Ski Lodge entrance on y = 42.0 plateau (lodge collider at x >= 246.8, wooden deck at x >= 243.6, facing West -X)
+    const summitEntryX = 243.0;
+    const summitEntryZ = -8.0;
+    registerDoorway(
+      {
+        id: 'alpine_summit_lodge',
+        kind: 'summit_lodge',
+        label: 'Summit Après-Ski Lodge',
+        entryPos: new THREE.Vector3(
+          summitEntryX,
+          getTerrainHeightAt(summitEntryX, summitEntryZ),
+          summitEntryZ
+        ),
+        exitYaw: Math.atan2(-1, 0),
+        seed: 3921,
+      },
+      0.0 // Exact summit snow plateau height => mat center sits at getTerrainHeightAt(x, z) + 0.02 (42.02)
+    );
+  }
+
+  // Build flat low-poly Welcome Mats & Threshold Trim Frames directly into staticGroundGroup before merging!
+  const welcomeMatsGroup = new THREE.Group();
+  const coirMat = flatMat(0xb88246, 0.9, 0.05);
+  const goldTrimMat = flatMat(0xf4c44e, 0.8, 0.05);
+  const cyanTrimMat = flatMat(0x22d3ee, 0.8, 0.05);
+
+  for (let i = 0; i < doorways.length; i++) {
+    const dw = doorways[i];
+    const baseSurfaceY =
+      getTerrainHeightAt(dw.entryPos.x, dw.entryPos.z) + (matSurfaceOffsets.get(dw.id) ?? 0);
+    const trimMat = dw.kind === 'house' ? goldTrimMat : cyanTrimMat;
+
+    const matGroup = new THREE.Group();
+    matGroup.position.set(dw.entryPos.x, baseSurfaceY, dw.entryPos.z);
+    matGroup.rotation.y = dw.exitYaw;
+
+    // Subtle bright cyan/gold threshold trim frame
+    const trimFrame = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.03, 1.07), trimMat);
+    trimFrame.position.y = 0.015;
+    trimFrame.castShadow = false;
+    trimFrame.receiveShadow = true;
+    matGroup.add(trimFrame);
+
+    // Warm golden-brown coir welcome mat (exact 1.5 x 0.04 x 0.95)
+    const coirPad = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.04, 0.95), coirMat);
+    coirPad.position.y = 0.02;
+    coirPad.castShadow = false;
+    coirPad.receiveShadow = true;
+    matGroup.add(coirPad);
+
+    // Subtle inlaid welcome threshold bar along the street-facing lip
+    const accentBar = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.008, 0.08), trimMat);
+    accentBar.position.set(0, 0.044, 0.28);
+    accentBar.castShadow = false;
+    accentBar.receiveShadow = true;
+    matGroup.add(accentBar);
+
+    welcomeMatsGroup.add(matGroup);
+  }
+  staticGroundGroup.add(welcomeMatsGroup);
+
   // Batch static ground & tall shadow-casting suburb geometry into minimal vertex-colored draw calls
   mergeStaticChildren(staticGroundGroup, {
     castShadow: false,
@@ -9938,6 +10154,7 @@ export function createSuburb(
     roadSegments,
     destructibleSpawns,
     parkedCarSpawns,
+    doorways,
     getHouseLawnAt,
     isInTipZone,
     isInSchoolZone,

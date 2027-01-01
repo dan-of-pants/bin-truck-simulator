@@ -117,6 +117,16 @@ const HUD_CSS = `
   );
 }
 
+/* Smooth Interior Transition Fade Curtain */
+.bts-interior-fade {
+  position: fixed;
+  inset: 0;
+  background: #090d16;
+  pointer-events: none;
+  z-index: 95;
+  opacity: 0;
+}
+
 /* 3D Speech Bubble Layer */
 .bts-bubble-layer {
   position: absolute;
@@ -938,6 +948,31 @@ const HUD_CSS = `
   animation: bts-police-siren-flash 0.5s linear infinite;
 }
 
+/* Cozy Indoor Location Banner */
+.bts-interior-banner {
+  display: none;
+  pointer-events: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 18px;
+  border-radius: 999px;
+  border: 3px solid #1b1f2a;
+  background: linear-gradient(90deg, #fef3c7 0%, #fde68a 52%, #fed7aa 100%);
+  color: #451a03;
+  font-size: 13.5px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  text-align: center;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.72);
+  white-space: nowrap;
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 14px rgba(251, 191, 36, 0.55);
+}
+
+.bts-interior-banner.visible {
+  display: inline-flex;
+}
+
 .bts-police-banner {
   display: none;
   pointer-events: none;
@@ -1536,6 +1571,12 @@ const HUD_CSS = `
   display: block;
 }
 
+.bts-minimap-card.indoors-dim {
+  opacity: 0.38;
+  filter: saturate(0.45);
+  transition: opacity 0.24s ease, filter 0.24s ease;
+}
+
 .bts-minimap-canvas {
   display: block;
   width: 160px;
@@ -1810,6 +1851,20 @@ const HUD_CSS = `
   background: linear-gradient(135deg, #fde047 0%, #f97316 100%);
   color: #1b1f2a;
   box-shadow: 4px 4px 0 #1b1f2a, 0 0 16px rgba(249, 115, 22, 0.72);
+  animation: bts-pulse-prompt 1.05s ease-in-out infinite;
+}
+
+.bts-context-prompt.mode-doorway {
+  background: linear-gradient(135deg, #fde047 0%, #fbbf24 55%, #fb923c 100%);
+  color: #1b1f2a;
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 16px rgba(251, 191, 36, 0.78);
+  animation: bts-pulse-prompt 1.05s ease-in-out infinite;
+}
+
+.bts-context-prompt.mode-interior {
+  background: linear-gradient(135deg, #a7f3d0 0%, #34d399 52%, #fde047 100%);
+  color: #064e3b;
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 16px rgba(52, 211, 153, 0.78);
   animation: bts-pulse-prompt 1.05s ease-in-out infinite;
 }
 
@@ -3516,6 +3571,8 @@ export class HudOverlay {
   // Top-center elements
   private readonly audioBannerEl: HTMLDivElement;
   private readonly drivingBannerEl: HTMLDivElement;
+  private readonly interiorBannerEl: HTMLDivElement;
+  private readonly interiorFadeEl: HTMLDivElement;
   private readonly skiLiftBannerEl: HTMLDivElement;
   private readonly iceBannerEl: HTMLDivElement;
   private readonly blackHoleBannerEl: HTMLDivElement;
@@ -3714,6 +3771,9 @@ export class HudOverlay {
   private lastShopModalSig = '';
   private lastPauseModalSig = '';
   private lastDrivingBannerSig = '';
+  private lastInteriorBannerSig = '';
+  private lastInteriorFadeAlpha = 0;
+  private lastMinimapIndoorsDim = false;
   private lastRidingSkiLift = false;
   private lastOnIce = false;
   private lastGamepadConnected: boolean | null = null;
@@ -3744,6 +3804,11 @@ export class HudOverlay {
     const vignetteEl = document.createElement('div');
     vignetteEl.className = 'bts-vignette';
     this.container.appendChild(vignetteEl);
+
+    // 0b. Smooth Black Fade Curtain for Pocket Interior Transitions
+    this.interiorFadeEl = document.createElement('div');
+    this.interiorFadeEl.className = 'bts-interior-fade';
+    this.container.appendChild(this.interiorFadeEl);
 
     // 1. Speech Bubble Layer + 3D World Score Popup Layer
     this.bubbleLayer = document.createElement('div');
@@ -3915,6 +3980,9 @@ export class HudOverlay {
     this.drivingBannerEl = document.createElement('div');
     this.drivingBannerEl.className = 'bts-driving-banner';
 
+    this.interiorBannerEl = document.createElement('div');
+    this.interiorBannerEl.className = 'bts-interior-banner';
+
     this.skiLiftBannerEl = document.createElement('div');
     this.skiLiftBannerEl.className = 'bts-skilift-banner';
     this.skiLiftBannerEl.textContent =
@@ -3973,6 +4041,7 @@ export class HudOverlay {
     topCenter.append(
       this.audioBannerEl,
       this.drivingBannerEl,
+      this.interiorBannerEl,
       this.skiLiftBannerEl,
       this.iceBannerEl,
       this.blackHoleBannerEl,
@@ -5259,6 +5328,40 @@ export class HudOverlay {
       } else {
         this.drivingBannerEl.classList.remove('visible', 'siren-active');
       }
+    }
+
+    // Smooth interior transition fade curtain (skip DOM write when 0 and already 0)
+    const fadeAlpha = Math.max(0, Math.min(1, state.interiorFadeAlpha ?? 0));
+    if (fadeAlpha !== 0 || this.lastInteriorFadeAlpha !== 0) {
+      if (
+        Math.abs(fadeAlpha - this.lastInteriorFadeAlpha) > 0.002 ||
+        (fadeAlpha === 0 && this.lastInteriorFadeAlpha !== 0) ||
+        (fadeAlpha === 1 && this.lastInteriorFadeAlpha !== 1)
+      ) {
+        this.lastInteriorFadeAlpha = fadeAlpha;
+        this.interiorFadeEl.style.opacity = fadeAlpha === 0 ? '0' : fadeAlpha.toFixed(3);
+      }
+    }
+
+    // Cozy Indoor Location Banner (top-center) & subtle outdoor minimap dimming while inside
+    const isInsideBuilding = Boolean(state.isInsideBuilding);
+    const interiorLabel = isInsideBuilding && state.interiorLabel ? state.interiorLabel : '';
+    const interiorBannerSig = interiorLabel
+      ? `${interiorLabel}|${state.gamepadConnected ? 1 : 0}`
+      : '';
+    if (interiorBannerSig !== this.lastInteriorBannerSig) {
+      this.lastInteriorBannerSig = interiorBannerSig;
+      if (interiorLabel) {
+        const exitKey = state.gamepadConnected ? 'A' : 'E';
+        this.interiorBannerEl.textContent = `🏠 INSIDE: ${interiorLabel.toUpperCase()} — Press [${exitKey}] at Exit Door to leave`;
+        this.interiorBannerEl.classList.add('visible');
+      } else {
+        this.interiorBannerEl.classList.remove('visible');
+      }
+    }
+    if (isInsideBuilding !== this.lastMinimapIndoorsDim) {
+      this.lastMinimapIndoorsDim = isInsideBuilding;
+      this.minimapCardEl.classList.toggle('indoors-dim', isInsideBuilding);
     }
 
     // Alpine Ski Lift Ride & Black Ice top-center banners
@@ -7568,6 +7671,14 @@ export class HudOverlay {
     if (state.jailPrompt) {
       text = state.jailPrompt;
       modeClass = 'mode-jail';
+    } else if (state.isInsideBuilding) {
+      if (state.interiorPrompt) {
+        text = state.interiorPrompt;
+        modeClass = 'mode-interior';
+      }
+    } else if (state.isOnFoot && state.doorwayPrompt) {
+      text = state.doorwayPrompt;
+      modeClass = 'mode-doorway';
     } else if (state.inServoZone) {
       text = `🥧☕ PRESS [${servoKey}] — Pie & Iced Coffee ($15, +60 HP)`;
       modeClass = 'mode-servo';

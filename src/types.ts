@@ -321,6 +321,27 @@ export interface AlpineInfo {
   snowbankZones: SandTrapZone[];
 }
 
+export type InteriorKind =
+  | 'servo'
+  | 'house'
+  | 'bar'
+  | 'cafe'
+  | 'gym'
+  | 'hotel'
+  | 'police_lobby'
+  | 'chalet'
+  | 'summit_lodge';
+
+export interface BuildingDoorway {
+  id: string;
+  kind: InteriorKind;
+  label: string;
+  entryPos: THREE.Vector3;
+  exitYaw: number;
+  houseIndex?: number;
+  seed: number;
+}
+
 export interface SuburbLayout {
   neighborhoodId: NeighborhoodId;
   neighborhoodName: string;
@@ -363,6 +384,8 @@ export interface SuburbLayout {
   destructibleSpawns: DestructibleSpawn[];
   /** Spawn blueprints for dynamic knockable parked cars */
   parkedCarSpawns: ParkedCarSpawn[];
+  /** Enterable building front doorways for the on-foot Pocket Interiors system */
+  doorways?: BuildingDoorway[];
   /** Checks whether a world XZ point is driving onto someone's lawn; returns houseIndex or -1 */
   getHouseLawnAt(x: number, z: number): number;
   /** Checks whether a world XZ point is inside the Tip / Dump Zone */
@@ -630,6 +653,11 @@ export interface GameHudState {
   isHidden: boolean;
   inJail: boolean;
   jailPrompt: string | null;
+  isInsideBuilding?: boolean;
+  interiorLabel?: string | null;
+  doorwayPrompt?: string | null;
+  interiorPrompt?: string | null;
+  interiorFadeAlpha?: number;
   playerHp: number;
   playerMaxHp: number;
   playerStamina: number;

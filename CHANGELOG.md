@@ -3,6 +3,16 @@
 All notable changes to **Bin Truck Simulator** are documented here.
 Each version bumped in `package.json` is automatically packaged with the standalone `bin-truck-simulator-offline.html` file and published to GitHub Releases on push to `main`.
 
+## [0.3.0] - 2027-01-01
+
+### New Features
+- **Enterable Pocket Interiors Across All 3 Neighbourhoods**: Walk up to any glowing welcome mat on foot and press `[E]` (or Gamepad `A`) to step inside spacious, zero-overworld-FPS-cost low-poly interiors with smooth fade transitions and room-clamped camera!
+  - **9 Distinct Interior Templates**: Servo (order Pies & Iced Coffee, play the *Bin Blaster* arcade cabinet, trash snack shelves), Suburban/Coastal/Alpine Houses (seeded per house, raid the fridge, hide behind the couch to cool menace, brawl startled homeowners & smash the footy TV), Bayside Beach Bar (buy Pub Schnitty, smack the jukebox, start bar brawls), Beachfront Cafe, Bayside Gym (swing the heavy punching bag, buy protein shakes), Grand Hotel Lobby (ring the reception bell, power nap), Police Station Lobby (pinch the Sergeant's glazed donut or bribe $80 to wipe your menace & police pursuit), Alpine Hot Choc Chalet, and Summit Après-Ski Lodge (fireplace hearth & fondue bar).
+  - Demolished houses cleanly disable their front doorway until the next shift.
+
+### Changes
+- **Simplified Graphics Presets (`LOW` & `HIGH`)**: Removed the `MEDIUM` preset and raised `camera.far` past the 390m sky dome on both presets to eliminate sky-clipping visual glitches.
+
 ## [0.2.2] - 2027-01-01
 
 ### Bug Fixes & Polish
