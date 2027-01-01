@@ -411,6 +411,7 @@ export class AlpineResortManager {
   // Snowbank bogging throttle
   private snowbankSlowCooldown = 0;
   private snowbankSprayAccum = 0;
+  private skiJumpLaunchCooldown = 0;
 
   // Falling snowflakes (THREE.Points)
   private snowfallPoints: THREE.Points | null = null;
@@ -1861,11 +1862,92 @@ export class AlpineResortManager {
     const cullDistSq = cullDist * cullDist;
 
     this.updateSkiLift(stepDt, truckBody);
+    this.updateSkiJumpKickers(stepDt, truckBody);
     this.updateSnowmen(focusPos, cullDistSq);
     this.updateSkiers(stepDt, truckBody, focusPos, cullDistSq);
     this.updateSnowbankBogging(stepDt, truckBody);
     this.updateSnowPuffs(stepDt);
     this.updateSnowfall(stepDt, focusPos);
+  }
+
+  private updateSkiJumpKickers(dt: number, truckBody: CANNON.Body): void {
+    if (this.skiJumpLaunchCooldown > 0) {
+      this.skiJumpLaunchCooldown = Math.max(0, this.skiJumpLaunchCooldown - dt);
+    }
+    if (this.attachedChairIndex !== -1) return;
+
+    const tx = truckBody.position.x;
+    const ty = truckBody.position.y;
+    const tz = truckBody.position.z;
+    if (tx < 114 || tx > 206) return;
+
+    const kickerSpecs: ReadonlyArray<readonly [number, number]> = [
+      [196, -34],
+      [164, 18],
+      [136, -28],
+      [122, 32],
+    ];
+    const halfW = 4.9;
+    const getBaseSlopeY = (x: number): number => {
+      if (x <= 96) return 0;
+      if (x >= 228) return 42.0;
+      return ((x - 96) / 132) * 42.0;
+    };
+
+    for (let i = 0; i < kickerSpecs.length; i++) {
+      const [kx, kz] = kickerSpecs[i];
+      if (Math.abs(tz - kz) > halfW) continue;
+      const xIn = kx + 7.6;
+      const xLip = kx - 4.4;
+      if (tx < xLip - 1.5 || tx > xIn) continue;
+
+      const rampY = this.layout.getTerrainHeightAt?.(tx, tz) ?? getBaseSlopeY(tx);
+      const minChassisY = rampY + 1.05;
+
+      // Smoothly lift truck onto the snow kicker ramp with ZERO wedging or bumper snag!
+      if (ty < minChassisY + 0.35) {
+        if (ty < minChassisY) {
+          truckBody.position.y = minChassisY;
+        }
+        const vx = truckBody.velocity.x;
+        // Climbing the kicker deck downhill (-X) -> impart smooth upward ramp velocity
+        if (vx < -2.0 && tx >= xLip - 0.2) {
+          const targetVy = Math.min(8.5, Math.abs(vx) * 0.34);
+          if (truckBody.velocity.y < targetVy) {
+            truckBody.velocity.y = targetVy;
+          }
+        }
+      }
+
+      // Juicy ski-jump launch boost when crossing the checkered takeoff lip downhill!
+      if (
+        this.skiJumpLaunchCooldown <= 0 &&
+        tx >= xLip - 1.3 &&
+        tx <= xLip + 1.1 &&
+        ty <= minChassisY + 1.2 &&
+        truckBody.velocity.x < -4.5
+      ) {
+        this.skiJumpLaunchCooldown = 1.4;
+        const downhillSpeed = Math.abs(truckBody.velocity.x);
+        const launchVy = THREE.MathUtils.clamp(downhillSpeed * 0.62 + 4.0, 6.8, 14.5);
+        truckBody.velocity.y = Math.max(truckBody.velocity.y, launchVy);
+        truckBody.velocity.x -= 2.2;
+        for (let s = 0; s < 10; s++) {
+          this.spawnSnowPuff(
+            tx + (Math.random() - 0.5) * 2.2,
+            rampY + 0.25,
+            tz + (Math.random() - 0.5) * 2.6,
+            (Math.random() - 0.5) * 4.5,
+            2.5 + Math.random() * 4.5,
+            (Math.random() - 0.5) * 4.5,
+            0.45,
+            1.4,
+            0.75
+          );
+        }
+      }
+      break;
+    }
   }
 
   private updateSkiLift(dt: number, truckBody: CANNON.Body): void {

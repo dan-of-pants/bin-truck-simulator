@@ -76,6 +76,8 @@ interface HopperRubbishPiece {
   rotVel: THREE.Vector3;
   radius: number;
   baseScale: number;
+  inertiaFactor: number;
+  frictionFactor: number;
   age: number;
   templateIdx: number;
 }
@@ -149,7 +151,7 @@ interface EjectedCubeVisual {
   floorY?: number;
 }
 
-const RUBBISH_POOL_SIZE = 56;
+const RUBBISH_POOL_SIZE = 96;
 const HOPPER_MIN_X = -0.82;
 const HOPPER_MAX_X = 0.82;
 const HOPPER_FLOOR_Y = 1.12;
@@ -503,6 +505,29 @@ export class HopperContentsManager {
     return this.woodChipperActive;
   }
 
+  public hasAnyOccupants(): boolean {
+    return this.occupants.length > 0;
+  }
+
+  /**
+   * Returns the minimum hopperFill % occupied by items the active woodchipper CANNOT shred
+   * (e.g. vehicles when Wood Chipper is Level 1). Prevents the chipper from falsely draining
+   * hopper fill to 0% while unshreddable cars are still sitting inside!
+   */
+  public getUnshreddableFillFloor(capacityMultiplier = 1): number {
+    if (!this.woodChipperActive) return 0;
+    const capMult = Math.max(0.5, capacityMultiplier);
+    let total = 0;
+    for (let i = 0; i < this.occupants.length; i++) {
+      const occ = this.occupants[i];
+      if (occ.state !== 'riding' && occ.state !== 'slipping_back') continue;
+      if (occ.entity.kind === 'vehicle' && this.woodChipperTier < 2) {
+        total += Math.max(26, occ.entity.hopperFillValue / capMult);
+      }
+    }
+    return clamp(total, 0, 100);
+  }
+
   public drainHopperFillForChipper(): boolean {
     if (!this.woodChipperActive) return false;
     for (let i = 0; i < this.rubbishPool.length; i++) {
@@ -676,24 +701,25 @@ export class HopperContentsManager {
 
   private initRubbishPool(): void {
     const templates: Array<{ geo: THREE.BufferGeometry; color: number; radius: number }> = [
-      // Soda cans
-      { geo: new THREE.CylinderGeometry(0.06, 0.06, 0.16, 6), color: 0xe63946, radius: 0.09 },
-      { geo: new THREE.CylinderGeometry(0.06, 0.06, 0.16, 6), color: 0x00b4d8, radius: 0.09 },
-      { geo: new THREE.CylinderGeometry(0.058, 0.058, 0.15, 6), color: 0x52b788, radius: 0.09 },
-      // Cardboard boxes
-      { geo: new THREE.BoxGeometry(0.24, 0.13, 0.19), color: 0xd4a373, radius: 0.12 },
-      { geo: new THREE.BoxGeometry(0.2, 0.09, 0.24), color: 0xf4a261, radius: 0.11 },
-      // Banana peels
-      { geo: new THREE.ConeGeometry(0.085, 0.24, 5), color: 0xffd60a, radius: 0.1 },
-      // Milk cartons
-      { geo: new THREE.BoxGeometry(0.11, 0.24, 0.11), color: 0xf1faee, radius: 0.11 },
-      // Crumpled bin bags & paper
-      { geo: new THREE.IcosahedronGeometry(0.12, 0), color: 0x2b303a, radius: 0.12 },
-      { geo: new THREE.IcosahedronGeometry(0.1, 0), color: 0xe9ecef, radius: 0.1 },
-      { geo: new THREE.IcosahedronGeometry(0.11, 0), color: 0x6a994e, radius: 0.11 },
+      // Chunky tied garbage sacks (black & garden green — form visual bulk inside the hopper!)
+      { geo: new THREE.DodecahedronGeometry(0.18, 0), color: 0x242a33, radius: 0.17 },
+      { geo: new THREE.DodecahedronGeometry(0.16, 0), color: 0x3b4856, radius: 0.155 },
+      { geo: new THREE.DodecahedronGeometry(0.17, 0), color: 0x4f7d3a, radius: 0.16 },
+      // Cardboard boxes & takeout cartons
+      { geo: new THREE.BoxGeometry(0.32, 0.18, 0.25), color: 0xb98b5b, radius: 0.165 },
+      { geo: new THREE.BoxGeometry(0.26, 0.13, 0.30), color: 0xd99b52, radius: 0.155 },
+      // Milk cartons & bundled newspapers
+      { geo: new THREE.BoxGeometry(0.15, 0.28, 0.15), color: 0xe8edf0, radius: 0.135 },
+      { geo: new THREE.BoxGeometry(0.24, 0.08, 0.20), color: 0xd4d8de, radius: 0.13 },
+      // Soda cans & bottles
+      { geo: new THREE.CylinderGeometry(0.08, 0.08, 0.21, 6), color: 0xe05246, radius: 0.115 },
+      { geo: new THREE.CylinderGeometry(0.08, 0.08, 0.21, 6), color: 0x2a9fd6, radius: 0.115 },
+      { geo: new THREE.CylinderGeometry(0.075, 0.075, 0.20, 6), color: 0x52b788, radius: 0.11 },
+      // Banana peels / bright organic scraps
+      { geo: new THREE.ConeGeometry(0.10, 0.27, 5), color: 0xf4c430, radius: 0.12 },
     ];
 
-    const mats = templates.map((t) => makeFlatMat(t.color, 0.82, 0.06));
+    const mats = templates.map((t) => makeFlatMat(t.color, 0.84, 0.06));
     for (let i = 0; i < templates.length; i++) {
       this.rubbishTemplates.push({ geo: templates[i].geo, mat: mats[i] });
     }
@@ -702,7 +728,7 @@ export class HopperContentsManager {
       const tIdx = i % templates.length;
       const tpl = templates[tIdx];
       const mesh = new THREE.Mesh(tpl.geo, mats[tIdx]);
-      mesh.castShadow = true;
+      mesh.castShadow = false;
       mesh.receiveShadow = true;
       mesh.visible = false;
       this.truckRig.bodyGroup.add(mesh);
@@ -714,7 +740,9 @@ export class HopperContentsManager {
         vel: new THREE.Vector3(),
         rotVel: new THREE.Vector3(),
         radius: tpl.radius,
-        baseScale: 0.9 + (i % 4) * 0.08,
+        baseScale: 0.92 + (i % 5) * 0.09,
+        inertiaFactor: 0.36 + ((i * 37) % 100) * 0.0034, // 0.36..0.70 unique per piece
+        frictionFactor: 0.72 + ((i * 53) % 100) * 0.006, // 0.72..1.32 unique per piece
         age: 0,
         templateIdx: tIdx,
       });
@@ -874,14 +902,12 @@ export class HopperContentsManager {
     }
 
     const rubbishPalette = [
-      new THREE.Color(0x5ea832), // olive / garden green
-      new THREE.Color(0xc49562), // cardboard tan
-      new THREE.Color(0x2f3640), // bin-bag charcoal
-      new THREE.Color(0xe6b822), // bright can yellow
-      new THREE.Color(0x4688d6), // recycling blue
-      new THREE.Color(0xe05246), // red soda can
-      new THREE.Color(0x7c8d62), // earthy olive
-      new THREE.Color(0xd99b52), // kraft box
+      new THREE.Color(0x272d36), // dark black bin-bag plastic
+      new THREE.Color(0x323a44), // charcoal plastic sack
+      new THREE.Color(0x465b38), // muted compressed garden waste
+      new THREE.Color(0x7c6244), // damp crushed kraft cardboard
+      new THREE.Color(0x3d4652), // compressed dark slate wrap
+      new THREE.Color(0x5b6b49), // olive composted scraps
     ];
 
     const peoplePalette = useGoreCrimson
@@ -942,8 +968,16 @@ export class HopperContentsManager {
       const cx = (pos.getX(i) + pos.getX(i + 1) + pos.getX(i + 2)) / 3;
       const cy = (pos.getY(i) + pos.getY(i + 1) + pos.getY(i + 2)) / 3;
       const cz = (pos.getZ(i) + pos.getZ(i + 1) + pos.getZ(i + 2)) / 3;
-      const h = hash3(cx * 3.17, cy * 4.73, cz * 2.31);
-      const col = palette[Math.floor(h * palette.length) % palette.length];
+      // Smooth spatial clustering so compressed bags/materials look organic instead of checkerboard triangles
+      const clusterWave =
+        0.5 +
+        0.28 * Math.sin(cx * 2.1 + cz * 1.45 + cy * 1.8) +
+        0.22 * Math.cos(cz * 2.35 - cx * 1.7);
+      const idx = Math.min(
+        palette.length - 1,
+        Math.max(0, Math.floor(clusterWave * palette.length))
+      );
+      const col = palette[idx];
       for (let k = 0; k < 3; k++) {
         colors[(i + k) * 3] = col.r;
         colors[(i + k) * 3 + 1] = col.g;
@@ -2289,8 +2323,12 @@ export class HopperContentsManager {
           kind: 'rubbish',
           count: shreddedLoose * 3,
         });
-      } else if (this.hasCompactedRubbish || this.hasCompactedPeople || hopperFill > 0.5) {
-        if (hopperFill <= 0.5) {
+      } else if (
+        this.hasCompactedRubbish ||
+        this.hasCompactedPeople ||
+        hopperFill > this.getUnshreddableFillFloor(1) + 0.8
+      ) {
+        if (hopperFill <= this.getUnshreddableFillFloor(1) + 0.8) {
           this.hasCompactedRubbish = false;
           this.hasCompactedPeople = false;
           this.applyCompactedFillPalette('rubbish');
@@ -2562,51 +2600,121 @@ export class HopperContentsManager {
   }
 
   private updateRubbishPieces(dt: number, slabSurfaceY: number): void {
-    const fx = this.tmpForceLocal.x * 0.62;
+    const baseFx = this.tmpForceLocal.x;
     const fy = this.tmpForceLocal.y;
-    const fz = this.tmpForceLocal.z * 0.62;
+    const baseFz = this.tmpForceLocal.z;
+    const activeIndices: number[] = [];
 
+    // 1. Integrate individual velocity & gravity with per-piece inertia/friction variation
     for (let i = 0; i < this.rubbishPool.length; i++) {
       const p = this.rubbishPool[i];
       if (!p.active) continue;
+      activeIndices.push(i);
 
       p.age += dt;
-      p.vel.x += fx * dt;
+      p.vel.x += baseFx * p.inertiaFactor * dt;
       p.vel.y += fy * dt;
-      p.vel.z += fz * dt;
+      p.vel.z += baseFz * p.inertiaFactor * dt;
 
       // Air drag
-      const drag = Math.max(0, 1 - 1.1 * dt);
+      const drag = Math.max(0, 1 - 1.15 * dt);
       p.vel.multiplyScalar(drag);
-
       p.pos.addScaledVector(p.vel, dt);
+    }
+
+    // 2. Fast pairwise 3D soft-sphere separation so loose rubbish piles & stacks naturally
+    // instead of converging into a single overlapping point after taking corners!
+    const nActive = activeIndices.length;
+    for (let a = 0; a < nActive; a++) {
+      const p = this.rubbishPool[activeIndices[a]];
+      for (let b = a + 1; b < nActive; b++) {
+        const q = this.rubbishPool[activeIndices[b]];
+        const dx = q.pos.x - p.pos.x;
+        const dy = q.pos.y - p.pos.y;
+        const dz = q.pos.z - p.pos.z;
+        const minDist = (p.radius + q.radius) * 1.12;
+        const distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq >= minDist * minDist) continue;
+
+        let nx: number;
+        let ny: number;
+        let nz: number;
+        let dist: number;
+        if (distSq > 0.00001) {
+          dist = Math.sqrt(distSq);
+          nx = dx / dist;
+          ny = dy / dist;
+          nz = dz / dist;
+        } else {
+          // Deterministic radial nudge + upward stacking if coincident
+          const angle = (a * 2.39996 + b * 1.17) % (Math.PI * 2);
+          nx = Math.cos(angle) * 0.72;
+          ny = 0.45;
+          nz = Math.sin(angle) * 0.72;
+          dist = 0;
+        }
+
+        const overlap = (minDist - dist) * 0.48;
+        // Slight vertical stacking bias when horizontally very close so pieces heap up cleanly!
+        const horizSq = dx * dx + dz * dz;
+        const stackLift = horizSq < (minDist * 0.45) * (minDist * 0.45) ? overlap * 0.35 : 0;
+
+        p.pos.x -= nx * overlap;
+        p.pos.y -= ny * overlap;
+        p.pos.z -= nz * overlap;
+        q.pos.x += nx * overlap;
+        q.pos.y += ny * overlap + stackLift;
+        q.pos.z += nz * overlap;
+
+        // Gentle normal velocity impulse to keep piles loose and lively without jitter
+        const rvx = q.vel.x - p.vel.x;
+        const rvy = q.vel.y - p.vel.y;
+        const rvz = q.vel.z - p.vel.z;
+        const relAlongNormal = rvx * nx + rvy * ny + rvz * nz;
+        if (relAlongNormal < 0) {
+          const imp = -relAlongNormal * 0.38;
+          p.vel.x -= nx * imp;
+          p.vel.y -= ny * imp;
+          p.vel.z -= nz * imp;
+          q.vel.x += nx * imp;
+          q.vel.y += ny * imp;
+          q.vel.z += nz * imp;
+        }
+      }
+    }
+
+    // 3. Enforce hopper floor, rim, and wall bounds + sync mesh transforms
+    for (let a = 0; a < nActive; a++) {
+      const p = this.rubbishPool[activeIndices[a]];
 
       const minX = HOPPER_MIN_X + p.radius;
       const maxX = HOPPER_MAX_X - p.radius;
       const minZ = HOPPER_MIN_Z + p.radius;
       const maxZ = HOPPER_MAX_Z - p.radius;
-      // Slight dome bumpiness matching the compacted heap
       const nx = p.pos.x / 0.82;
       const nz = (p.pos.z - 1.15) / 1.6;
-      const domeOffset = Math.max(0, 1 - 0.32 * (nx * nx + nz * nz)) * 0.14;
+      const domeOffset =
+        slabSurfaceY > HOPPER_FLOOR_Y + 0.04
+          ? Math.max(0, 1 - 0.32 * (nx * nx + nz * nz)) * 0.12
+          : 0;
       const floorY = slabSurfaceY + domeOffset + p.radius;
 
-      // Floor collision & friction
+      // Floor collision & varied per-piece friction
       if (p.pos.y < floorY) {
         p.pos.y = floorY;
         if (p.vel.y < -0.65) {
-          p.vel.y = -p.vel.y * 0.34;
+          p.vel.y = -p.vel.y * 0.32;
           p.rotVel.x += (Math.random() - 0.5) * 4;
           p.rotVel.z += (Math.random() - 0.5) * 4;
         } else {
           p.vel.y = 0;
         }
-        const groundFriction = Math.max(0, 1 - 6.5 * dt);
+        const groundFriction = Math.max(0, 1 - 6.8 * p.frictionFactor * dt);
         p.vel.x *= groundFriction;
         p.vel.z *= groundFriction;
         p.rotVel.multiplyScalar(Math.max(0, 1 - 7.5 * dt));
 
-        // Subtle rolling spin when sliding across heap
+        // Subtle rolling spin when sliding across bed/heap
         p.rotVel.z -= p.vel.x * 2.2 * dt;
         p.rotVel.x += p.vel.z * 2.2 * dt;
       }
@@ -2620,18 +2728,18 @@ export class HopperContentsManager {
       // Wall bounces
       if (p.pos.x < minX) {
         p.pos.x = minX;
-        p.vel.x = Math.abs(p.vel.x) * 0.38;
+        p.vel.x = Math.abs(p.vel.x) * 0.36;
       } else if (p.pos.x > maxX) {
         p.pos.x = maxX;
-        p.vel.x = -Math.abs(p.vel.x) * 0.38;
+        p.vel.x = -Math.abs(p.vel.x) * 0.36;
       }
 
       if (p.pos.z < minZ) {
         p.pos.z = minZ;
-        p.vel.z = Math.abs(p.vel.z) * 0.38;
+        p.vel.z = Math.abs(p.vel.z) * 0.36;
       } else if (p.pos.z > maxZ) {
         p.pos.z = maxZ;
-        p.vel.z = -Math.abs(p.vel.z) * 0.38;
+        p.vel.z = -Math.abs(p.vel.z) * 0.36;
       }
 
       p.mesh.position.copy(p.pos);
@@ -2757,6 +2865,42 @@ export class HopperContentsManager {
             this.tmpWorldPos.z
           );
         }
+      }
+    }
+
+    // Gentle pairwise XZ separation between riding occupants so people/props don't merge into one spot!
+    for (let a = 0; a < this.occupants.length; a++) {
+      const occA = this.occupants[a];
+      if (occA.state !== 'riding') continue;
+      for (let b = a + 1; b < this.occupants.length; b++) {
+        const occB = this.occupants[b];
+        if (occB.state !== 'riding') continue;
+        const dx = occB.localPos.x - occA.localPos.x;
+        const dz = occB.localPos.z - occA.localPos.z;
+        const minSep =
+          occA.entity.kind === 'vehicle' || occB.entity.kind === 'vehicle' ? 0.72 : 0.48;
+        const dSq = dx * dx + dz * dz;
+        if (dSq >= minSep * minSep) continue;
+        let nx: number;
+        let nz: number;
+        let d: number;
+        if (dSq > 0.0001) {
+          d = Math.sqrt(dSq);
+          nx = dx / d;
+          nz = dz / d;
+        } else {
+          const ang = (a * 2.1 + b * 1.3) % (Math.PI * 2);
+          nx = Math.cos(ang);
+          nz = Math.sin(ang);
+          d = 0;
+        }
+        const push = (minSep - d) * 0.42;
+        occA.localPos.x = clamp(occA.localPos.x - nx * push, HOPPER_MIN_X + 0.22, HOPPER_MAX_X - 0.22);
+        occA.localPos.z = clamp(occA.localPos.z - nz * push, HOPPER_MIN_Z + 0.35, HOPPER_MAX_Z - 0.35);
+        occB.localPos.x = clamp(occB.localPos.x + nx * push, HOPPER_MIN_X + 0.22, HOPPER_MAX_X - 0.22);
+        occB.localPos.z = clamp(occB.localPos.z + nz * push, HOPPER_MIN_Z + 0.35, HOPPER_MAX_Z - 0.35);
+        occA.entity.mesh.position.copy(occA.localPos);
+        occB.entity.mesh.position.copy(occB.localPos);
       }
     }
   }

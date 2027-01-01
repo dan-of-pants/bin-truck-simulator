@@ -2427,8 +2427,9 @@ function bootstrap(): void {
             (curManifest.vipSkiers ?? 0) +
             curManifest.locals +
             curManifest.cops;
+          const hasOccupants = hopperContents.hasAnyOccupants();
           const dumped = armSystem.dumpHopperAtTip();
-          if (dumped.dumpedFill > 0.5 || peopleInside > 0) {
+          if (dumped.dumpedFill > 0.5 || peopleInside > 0 || hasOccupants) {
             adjustMenace(-15);
             incrementObjective('dump_tip', 1);
             truckController.triggerHopperBounce(1.3);
@@ -2583,8 +2584,9 @@ function bootstrap(): void {
           (curManifest.vipSkiers ?? 0) +
           curManifest.locals +
           curManifest.cops;
+        const hasOccupants = hopperContents.hasAnyOccupants();
         const { dumpedFill } = armSystem.dumpHopperAnywhere();
-        if (dumpedFill > 2 || peopleInside > 0 || dumpDelivered) {
+        if (dumpedFill > 2 || peopleInside > 0 || hasOccupants || dumpDelivered) {
           const rearDir = new THREE.Vector3(0, 0, 1).applyQuaternion(wQuat).normalize();
           const dumpOrigin = wPos.clone().addScaledVector(rearDir, 4.2);
           hopperContents.dumpAllRubbishToRoad(wPos, wQuat);

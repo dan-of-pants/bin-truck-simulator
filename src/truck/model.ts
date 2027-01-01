@@ -123,17 +123,17 @@ function createWheel(
 }
 
 function createHopperFillMesh(): THREE.Mesh {
-  // Build a low-poly bumpy rubbish mound whose base sits at local y = 0 and peak at y ~ 1.45
-  // so scaling `scale.y` from 0.01 to 1.0 grows smoothly up from the hopper floor.
-  const width = 1.78;
-  const length = 3.2;
-  const maxHeight = 1.38;
-  const segX = 6;
+  // Build a cohesive, lumpy compacted garbage bale whose base sits at local y = 0 and peak at y ~ 1.32.
+  // Only shown when rubbish has actually been compacted (compactedFloor > 2%); loose uncompacted rubbish
+  // is rendered purely by genuine 3D physics objects inside the hopper!
+  const width = 1.82;
+  const length = 3.24;
+  const maxHeight = 1.32;
+  const segX = 7;
   const segY = 3;
-  const segZ = 10;
+  const segZ = 11;
 
   const baseGeo = new THREE.BoxGeometry(width, maxHeight, length, segX, segY, segZ);
-  // Shift base to y = 0
   baseGeo.translate(0, maxHeight * 0.5, 0);
 
   const nonIndexed = baseGeo.toNonIndexed();
@@ -142,12 +142,7 @@ function createHopperFillMesh(): THREE.Mesh {
   const pos = nonIndexed.getAttribute('position');
   const v = new THREE.Vector3();
 
-  // Deterministic pseudo-noise for bumpy low-poly trash mound
-  const hash = (x: number, y: number, z: number): number => {
-    const n = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453;
-    return n - Math.floor(n);
-  };
-
+  // Organic rounded garbage-bale lumps (no flat geometric grid look)
   for (let i = 0; i < pos.count; i++) {
     v.fromBufferAttribute(pos, i);
     const nx = v.x / (width * 0.5);
@@ -155,30 +150,26 @@ function createHopperFillMesh(): THREE.Mesh {
     const ny = v.y / maxHeight;
 
     if (ny > 0.02) {
-      // Dome profile + craggy rubbish bumps
-      const edgeTaper = Math.max(0.25, 1 - 0.35 * (nx * nx * 0.7 + nz * nz * 0.5));
-      const bump =
-        Math.sin(v.x * 4.3 + v.z * 2.9) * 0.14 +
-        Math.cos(v.z * 5.1 - v.x * 3.7) * 0.11 +
-        (hash(Math.round(v.x * 5), Math.round(v.y * 5), Math.round(v.z * 5)) - 0.5) * 0.14;
-      v.y = Math.max(0.05, v.y * edgeTaper + bump * ny);
-      // Slight inward taper near top so it doesn't poke through hopper walls
-      v.x *= 1 - ny * 0.05;
+      const edgeTaper = Math.max(0.32, 1 - 0.38 * (nx * nx * 0.68 + nz * nz * 0.45));
+      const lump =
+        Math.sin(v.x * 2.6 + v.z * 1.9) * 0.14 +
+        Math.cos(v.z * 3.1 - v.x * 2.2) * 0.11 +
+        Math.sin(v.x * 5.2 - v.z * 4.4) * 0.05;
+      v.y = Math.max(0.06, v.y * edgeTaper + lump * ny);
+      v.x *= 1 - ny * 0.06;
       v.z *= 1 - ny * 0.04;
     }
     pos.setXYZ(i, v.x, v.y, v.z);
   }
 
-  // Assign bright per-triangle vertex colors for low-poly rubbish look
-  const palette = [
-    new THREE.Color(0x5ea832), // garden green
-    new THREE.Color(0xe6b822), // banana / cardboard yellow
-    new THREE.Color(0x4688d6), // recycling blue
-    new THREE.Color(0xe05246), // red carton
-    new THREE.Color(0xc49562), // kraft cardboard
-    new THREE.Color(0xe87a24), // orange packaging
-    new THREE.Color(0xd968a6), // pink wrapper
-    new THREE.Color(0x88999e), // crushed tin can
+  // Cohesive earthy/industrial compressed garbage bale tones (clustered smoothly — no rainbow checkerboard!)
+  const balePalette = [
+    new THREE.Color(0x272d36), // dark black bin-bag plastic
+    new THREE.Color(0x323a44), // charcoal plastic sack
+    new THREE.Color(0x465b38), // muted compressed garden waste
+    new THREE.Color(0x7c6244), // damp crushed kraft cardboard
+    new THREE.Color(0x3d4652), // compressed dark slate wrap
+    new THREE.Color(0x5b6b49), // olive composted scraps
   ];
 
   const colors = new Float32Array(pos.count * 3);
@@ -186,8 +177,16 @@ function createHopperFillMesh(): THREE.Mesh {
     const cx = (pos.getX(i) + pos.getX(i + 1) + pos.getX(i + 2)) / 3;
     const cy = (pos.getY(i) + pos.getY(i + 1) + pos.getY(i + 2)) / 3;
     const cz = (pos.getZ(i) + pos.getZ(i + 1) + pos.getZ(i + 2)) / 3;
-    const idx = Math.floor(hash(cx * 3.1, cy * 4.7, cz * 2.3) * palette.length) % palette.length;
-    const col = palette[idx];
+    // Low-frequency spatial clustering so adjacent faces form coherent compressed bags/boxes
+    const clusterWave =
+      0.5 +
+      0.28 * Math.sin(cx * 2.1 + cz * 1.45 + cy * 1.8) +
+      0.22 * Math.cos(cz * 2.35 - cx * 1.7);
+    const idx = Math.min(
+      balePalette.length - 1,
+      Math.max(0, Math.floor(clusterWave * balePalette.length))
+    );
+    const col = balePalette[idx];
     for (let k = 0; k < 3; k++) {
       colors[(i + k) * 3] = col.r;
       colors[(i + k) * 3 + 1] = col.g;
@@ -199,8 +198,8 @@ function createHopperFillMesh(): THREE.Mesh {
   nonIndexed.computeVertexNormals();
 
   const fillMat = makeFlatMat(0xffffff, {
-    roughness: 0.85,
-    metalness: 0.05,
+    roughness: 0.9,
+    metalness: 0.04,
     vertexColors: true,
   });
 
@@ -208,7 +207,8 @@ function createHopperFillMesh(): THREE.Mesh {
   mesh.name = 'HopperFillMesh';
   mesh.position.set(0, 1.02, 1.15);
   mesh.scale.set(1, 0.01, 1);
-  mesh.castShadow = true;
+  mesh.visible = false;
+  mesh.castShadow = false;
   mesh.receiveShadow = true;
   return mesh;
 }

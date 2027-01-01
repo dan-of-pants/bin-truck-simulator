@@ -3,6 +3,16 @@
 All notable changes to **Bin Truck Simulator** are documented here.
 Each version bumped in `package.json` is automatically packaged with the standalone `bin-truck-simulator-offline.html` file and published to GitHub Releases on push to `main`.
 
+## [0.2.2] - 2027-01-01
+
+### Bug Fixes & Polish
+- **Level 1 Wood Chipper + Unshreddable Cars**: Cars loaded while the Level 1 Wood Chipper is active now retain their hopper capacity (never falsely draining to 0%) and can always be dumped at the Tip or onto the road.
+- **Smooth Un-Stuckable Alpine Ski Jumps**: Replaced the rigid static box colliders on the 4 Alpine ski jump kickers with smooth terrain height profiles + downhill takeoff launch boosts so the Bin Truck glides cleanly over jumps from any angle and launches smoothly for big air without ever getting trapped.
+- **Overhauled Hopper Rubbish Visuals & Non-Clumping Physics**:
+  - Removed the rainbow geometric triangle-quilt slab for loose rubbish — uncompacted loads now display up to 96 richer 3D physical trash bags, boxes, cartons, cans, newspapers, and scraps (`castShadow = false` for high performance).
+  - Compacted waste now displays as a cohesive dark lumpy garbage bale only after pressing Compact (`[R]`).
+  - Added fast pairwise 3D soft-sphere separation and per-piece friction/inertia variation to loose hopper rubbish (and riding occupants) so objects stack and spread naturally around corners instead of converging into a single overlapping point.
+
 ## [0.2.1] - 2027-01-01
 
 ### Improvements & Fixes

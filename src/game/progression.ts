@@ -113,7 +113,7 @@ export interface UpgradeDefinition {
   description: string;
 }
 
-export const APP_VERSION = '0.2.1';
+export const APP_VERSION = '0.2.2';
 
 const SAVE_STORAGE_KEY = 'bts_save_v1';
 const SETTINGS_STORAGE_KEY = 'bts_settings_v1';

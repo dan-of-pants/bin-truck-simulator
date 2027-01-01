@@ -264,6 +264,7 @@ export class HydraulicArmSystem {
   private compactedFloor = 0;
   private compactedDensity = 0;
   private visualHopperFill = 0;
+  private hasCompactedSinceEmpty = false;
   private nonBinItemsInHopper = 0;
   private woodChipperActive = false;
   private isCompacting = false;
@@ -1239,6 +1240,7 @@ export class HydraulicArmSystem {
     this.compactedFloor = 0;
     this.compactedDensity = 0;
     this.visualHopperFill = 0;
+    this.hasCompactedSinceEmpty = false;
     this.nonBinItemsInHopper = 0;
     if (this.isCompacting) {
       this.compactStartFill = 0;
@@ -1349,12 +1351,14 @@ export class HydraulicArmSystem {
       const rightHasTarget = this.targetedEntity !== null;
       const leftHasTarget = dualEnabled && this.leftTargetedEntity !== null;
 
+      const unshreddableFull =
+        (this.hopperContents?.getUnshreddableFillFloor(this.hopperCapacityMultiplier) ?? 0) >= 99.5;
       // Right arm action
       if (this.phase === 'idle') {
         const shouldUseRight = !dualEnabled || rightHasTarget || !leftHasTarget;
         if (shouldUseRight) {
           if (
-            !this.woodChipperActive &&
+            (!this.woodChipperActive || unshreddableFull) &&
             this.hopperFill >= 99.5 &&
             !this.isSuperHeavy(this.targetedEntity) &&
             this.targetedEntity?.kind !== 'ski_lift_chair'
@@ -1377,7 +1381,7 @@ export class HydraulicArmSystem {
       if (dualEnabled) {
         if (this.leftPhase === 'idle' && leftHasTarget) {
           if (
-            !this.woodChipperActive &&
+            (!this.woodChipperActive || unshreddableFull) &&
             this.hopperFill >= 99.5 &&
             !this.isSuperHeavy(this.leftTargetedEntity) &&
             this.leftTargetedEntity?.kind !== 'ski_lift_chair'
@@ -1424,13 +1428,22 @@ export class HydraulicArmSystem {
       this.syncLeftHeldEntityToClaw();
     }
 
-    // 9. Wood Chipper continuous hopper drain & compactor paddle + hopper fill visual heap
-    if (this.woodChipperActive && (this.hopperFill > 0 || this.compactedFloor > 0)) {
-      this.hopperFill = Math.max(0, this.hopperFill - 28 * stepDt);
-      this.compactedFloor = Math.max(0, this.compactedFloor - 28 * stepDt);
-      if (this.hopperFill <= 0.1) {
-        this.nonBinItemsInHopper = 0;
-        this.compactedDensity = Math.max(0, this.compactedDensity - 28 * stepDt);
+    // 9. Wood Chipper continuous hopper drain & compactor paddle + compacted bale visual heap
+    // Respect unshreddable items (e.g. cars when Wood Chipper is only Level 1!) so they keep
+    // occupying hopper capacity and can always be dumped!
+    if (this.woodChipperActive) {
+      const unshreddableMin =
+        this.hopperContents?.getUnshreddableFillFloor(this.hopperCapacityMultiplier) ?? 0;
+      if (this.hopperFill > unshreddableMin || this.compactedFloor > unshreddableMin) {
+        this.hopperFill = Math.max(unshreddableMin, this.hopperFill - 28 * stepDt);
+        this.compactedFloor = Math.max(unshreddableMin, this.compactedFloor - 28 * stepDt);
+        if (this.hopperFill <= 0.1) {
+          this.nonBinItemsInHopper = 0;
+          this.hasCompactedSinceEmpty = false;
+          this.compactedDensity = Math.max(0, this.compactedDensity - 28 * stepDt);
+        }
+      } else if (unshreddableMin > this.hopperFill) {
+        this.hopperFill = unshreddableMin;
       }
     }
     this.updateCompactor(stepDt);
@@ -1483,6 +1496,7 @@ export class HydraulicArmSystem {
     this.compactedDensity = 0;
     this.nonBinItemsInHopper = 0;
     this.visualHopperFill = 0;
+    this.hasCompactedSinceEmpty = false;
     if (this.isCompacting) {
       this.compactStartFill = 0;
       this.compactTargetFill = 0;
@@ -2035,7 +2049,7 @@ export class HydraulicArmSystem {
     );
     entity.isEmptied = true;
 
-    this.hopperContents?.addRubbishVisuals(9);
+    this.hopperContents?.addRubbishVisuals(14);
     this.callbacks.onBinEmptied?.(entity, added);
     this.callbacks.onTruckBounce?.(0.6);
 
@@ -2784,6 +2798,7 @@ export class HydraulicArmSystem {
     // Fire crunch event & particles at peak compression
     if (!this.hasFiredCompactCrunch && t >= 0.44) {
       this.hasFiredCompactCrunch = true;
+      this.hasCompactedSinceEmpty = true;
       const compactOutcome = this.hopperContents?.onCompactorTriggered(
         this.compactedFloor,
         this.hopperFill > 5,
@@ -2828,10 +2843,14 @@ export class HydraulicArmSystem {
 
   private updateHopperFillVisual(dt: number): void {
     const blend = dt > 0 ? Math.min(1, dt * 8) : 1;
-    this.visualHopperFill = lerp(this.visualHopperFill, this.hopperFill, blend);
+    // Show the lumpy dark compacted bale ONLY after the player actually compacts waste;
+    // loose uncompacted rubbish is rendered purely by genuine 3D physics objects in the hopper!
+    const targetBaleFill =
+      this.hasCompactedSinceEmpty && this.compactedFloor > 2.0 ? this.compactedFloor : 0;
+    this.visualHopperFill = lerp(this.visualHopperFill, targetBaleFill, blend);
 
     const mesh = this.truckRig.hopperFillMesh;
-    if (this.visualHopperFill <= 0.4) {
+    if (this.visualHopperFill <= 1.2) {
       mesh.visible = false;
       mesh.scale.set(
         this.hopperFillBaseScale.x,
@@ -2842,7 +2861,7 @@ export class HydraulicArmSystem {
     }
 
     mesh.visible = true;
-    const fillNorm = clamp(this.visualHopperFill / 100, 0.02, 1);
+    const fillNorm = clamp(this.visualHopperFill / 100, 0.1, 1);
 
     // Cartoon squash-and-stretch pulse while compactor crushes the rubbish
     let squashY = 1;

@@ -7822,47 +7822,9 @@ function createAlpineSkiMountainAndHazards(
       kickerGroup.add(pennant);
     }
 
-    // Matching angled CANNON.Body static ramp wedges (entry apron + launch deck + front support wall)
-    const apronDx = xIn - xMid; // 3.2
-    const apronDy = yIn - yMid; // +0.56
-    const apronLen = Math.hypot(apronDx, apronDy);
-    const apronTheta = Math.atan2(apronDy, apronDx);
-    const apronHalfY = 0.45;
-    const apronNX = -Math.sin(apronTheta);
-    const apronNY = Math.cos(apronTheta);
-    const apronBody = new CANNON.Body({
-      mass: 0,
-      shape: new CANNON.Box(new CANNON.Vec3(apronLen / 2 + 0.08, apronHalfY, kickerW / 2)),
-      position: new CANNON.Vec3(
-        (xIn + xMid) / 2 - apronNX * apronHalfY,
-        (yIn + yMid) / 2 - apronNY * apronHalfY,
-        kz
-      ),
-      collisionFilterGroup: COLLISION_GROUPS.GROUND,
-      collisionFilterMask: -1,
-    });
-    apronBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 0, 1), apronTheta);
-    world.addBody(apronBody);
-
-    const deckLen = Math.hypot(deckDx, deckDy);
-    const deckHalfY = 0.65;
-    const deckBody = new CANNON.Body({
-      mass: 0,
-      shape: new CANNON.Box(new CANNON.Vec3(deckLen / 2 + 0.06, deckHalfY, kickerW / 2)),
-      position: new CANNON.Vec3(
-        (xMid + xLip) / 2 - deckNormalX * deckHalfY,
-        (yMid + yLip) / 2 - deckNormalY * deckHalfY,
-        kz
-      ),
-      collisionFilterGroup: COLLISION_GROUPS.GROUND,
-      collisionFilterMask: -1,
-    });
-    deckBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 0, 1), deckTheta);
-    world.addBody(deckBody);
-
-    // Solid downhill face blocker so driving uphill doesn't clip underneath the kicker
-    const lipDropH = Math.max(1.2, yLip - ySlopeLip);
-    addStaticBox(world, xLip + 0.55, ySlopeLip + lipDropH * 0.5 - 0.1, kz, 0.55, lipDropH * 0.5, kickerW / 2);
+    // Visual-only snow kicker ramp! Physics elevation & juicy downhill launch boost are handled
+    // smoothly via getTerrainHeightAt(x, z) + AlpineResortManager.updateSkiJumpKickers() so the
+    // flat-bottomed Bin Truck NEVER wedges or gets stuck on a static box collider from any angle!
   }
   mergeStaticChildren(kickerGroup, { castShadow: false, receiveShadow: true, freezeMatrix: true });
   mtnGround.add(kickerGroup);
@@ -9004,12 +8966,56 @@ export function createSuburb(
   const staticGroundGroup = new THREE.Group();
   const staticCastersGroup = new THREE.Group();
 
-  // Exact terrain elevation lookup (0 everywhere in Sunnyvale/Bayside; drivable +42m ski mountain in Alpine!)
-  const getTerrainHeightAt = (x: number, _z: number): number => {
+  // Exact terrain elevation lookup (0 everywhere in Sunnyvale/Bayside; drivable +42m ski mountain + smooth snow jump kickers in Alpine!)
+  const alpineKickerSpecs: ReadonlyArray<readonly [number, number]> = [
+    [196, -34],
+    [164, 18],
+    [136, -28],
+    [122, 32],
+  ];
+  const getBaseSlopeHeight = (x: number): number => {
     if (!isAlpine) return 0;
     if (x <= 96) return 0;
     if (x >= 228) return 42.0;
     return ((x - 96) / 132) * 42.0;
+  };
+  const getTerrainHeightAt = (x: number, z: number): number => {
+    if (!isAlpine) return 0;
+    const baseY = getBaseSlopeHeight(x);
+    if (x < 112 || x > 208) return baseY;
+    const halfW = 4.7;
+    const edgeBevel = 0.7;
+    for (let i = 0; i < alpineKickerSpecs.length; i++) {
+      const [kx, kz] = alpineKickerSpecs[i];
+      const dz = Math.abs(z - kz);
+      if (dz > halfW + edgeBevel) continue;
+      const xIn = kx + 7.6;
+      const xMid = kx + 4.4;
+      const xLip = kx - 4.4;
+      const xBack = xLip - 2.4;
+      if (x < xBack || x > xIn) continue;
+
+      const ySlopeMid = getBaseSlopeHeight(xMid);
+      const yMid = ySlopeMid + 0.42;
+      const yLip = yMid + 0.96;
+
+      let targetY = baseY;
+      if (x >= xMid) {
+        const t = (xIn - x) / (xIn - xMid);
+        targetY = baseY + (yMid - getBaseSlopeHeight(x)) * Math.max(0, Math.min(1, t));
+      } else if (x >= xLip) {
+        const t = (xMid - x) / (xMid - xLip);
+        targetY = yMid + (yLip - yMid) * Math.max(0, Math.min(1, t));
+      } else {
+        // Gentle downhill back-taper so driving uphill onto a kicker glides smoothly too
+        const t = (x - xBack) / (xLip - xBack);
+        targetY = baseY + (yLip - baseY) * Math.max(0, Math.min(1, t));
+      }
+
+      const zBlend = dz <= halfW ? 1 : Math.max(0, 1 - (dz - halfW) / edgeBevel);
+      return baseY + (targetY - baseY) * zBlend;
+    }
+    return baseY;
   };
 
   // 1. Physics ground:
