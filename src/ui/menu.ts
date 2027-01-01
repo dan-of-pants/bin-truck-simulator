@@ -717,7 +717,7 @@ export class TitleMenuOverlay {
     this.callbacks = callbacks;
     this.armRangeCirclesState = callbacks.initialShowArmRangeCircles ?? true;
     this.bloodAndGoreState = callbacks.initialBloodAndGore ?? false;
-    this.graphicsQualityState = callbacks.initialGraphicsQuality ?? 'medium';
+    this.graphicsQualityState = callbacks.initialGraphicsQuality ?? 'low';
     this.showFpsCounterState = callbacks.initialShowFpsCounter ?? false;
 
     this.injectStyles();
@@ -822,17 +822,15 @@ export class TitleMenuOverlay {
       const next: GraphicsQuality = this.callbacks.onCycleGraphicsQuality
         ? this.callbacks.onCycleGraphicsQuality()
         : this.graphicsQualityState === 'low'
-          ? 'medium'
-          : this.graphicsQualityState === 'medium'
-            ? 'high'
-            : 'low';
+          ? 'high'
+          : 'low';
       this.setGraphicsQuality(next);
     });
 
     const graphicsHintEl = document.createElement('div');
     graphicsHintEl.className = 'bts-menu-settings-hint';
     graphicsHintEl.textContent =
-      'Recommended: Low or Medium for laptops & integrated GPUs';
+      'Recommended: Low for laptops & integrated GPUs, High for dedicated GPUs';
 
     const fpsCounterBtn = document.createElement('button');
     fpsCounterBtn.type = 'button';
@@ -1244,17 +1242,9 @@ export class TitleMenuOverlay {
 
   private updateGraphicsQualityPill(): void {
     const label =
-      this.graphicsQualityState === 'low'
-        ? 'LOW (Max FPS)'
-        : this.graphicsQualityState === 'high'
-          ? 'HIGH (Visuals)'
-          : 'MEDIUM (Balanced)';
+      this.graphicsQualityState === 'high' ? 'HIGH (Visuals)' : 'LOW (Max FPS)';
     this.graphicsQualityPill.textContent = label;
     this.graphicsQualityPill.classList.toggle('quality-low', this.graphicsQualityState === 'low');
-    this.graphicsQualityPill.classList.toggle(
-      'quality-medium',
-      this.graphicsQualityState === 'medium',
-    );
     this.graphicsQualityPill.classList.toggle(
       'quality-high',
       this.graphicsQualityState === 'high',

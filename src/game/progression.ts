@@ -27,35 +27,19 @@ export interface GraphicsPresetConfig {
 export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPresetConfig> = {
   low: {
     label: 'LOW (Max FPS)',
-    maxDpr: 0.85,
+    maxDpr: 0.9,
     bloomDefault: false,
     shadowsEnabled: false,
     shadowMapSize: 512,
     shadowExtent: 34,
     shadowUpdateInterval: 3,
     useEnvMap: false,
-    cullDistActors: 92,
-    cullDistProps: 82,
-    farClip: 290,
-    fogNear: 110,
-    fogFar: 235,
+    cullDistActors: 95,
+    cullDistProps: 85,
+    farClip: 480,
+    fogNear: 115,
+    fogFar: 245,
     solverIterations: 5,
-  },
-  medium: {
-    label: 'MEDIUM (Balanced)',
-    maxDpr: 1.0,
-    bloomDefault: false,
-    shadowsEnabled: true,
-    shadowMapSize: 768,
-    shadowExtent: 40,
-    shadowUpdateInterval: 2,
-    useEnvMap: true,
-    cullDistActors: 128,
-    cullDistProps: 116,
-    farClip: 380,
-    fogNear: 135,
-    fogFar: 300,
-    solverIterations: 7,
   },
   high: {
     label: 'HIGH (Visuals)',
@@ -68,7 +52,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPresetConfig> = {
     useEnvMap: true,
     cullDistActors: 175,
     cullDistProps: 165,
-    farClip: 480,
+    farClip: 500,
     fogNear: 155,
     fogFar: 360,
     solverIterations: 8,
@@ -131,7 +115,7 @@ const PLAYER_MAX_STAMINA_BY_TIER = [100, 140, 185, 240] as const;
 const DEFAULT_USER_SETTINGS: UserSettings = {
   showArmRangeCircles: true,
   bloodAndGore: false,
-  graphicsQuality: 'medium',
+  graphicsQuality: 'low',
   showFpsCounter: false,
 };
 
@@ -495,11 +479,7 @@ export function loadUserSettings(): UserSettings {
     }
     const obj = parsed as Partial<UserSettings>;
     const validQuality: GraphicsQuality =
-      obj.graphicsQuality === 'low' ||
-      obj.graphicsQuality === 'medium' ||
-      obj.graphicsQuality === 'high'
-        ? obj.graphicsQuality
-        : DEFAULT_USER_SETTINGS.graphicsQuality;
+      obj.graphicsQuality === 'high' ? 'high' : 'low';
     return {
       showArmRangeCircles:
         typeof obj.showArmRangeCircles === 'boolean'
@@ -526,11 +506,7 @@ export function saveUserSettings(settings: UserSettings): void {
   }
   try {
     const validQuality: GraphicsQuality =
-      settings.graphicsQuality === 'low' ||
-      settings.graphicsQuality === 'medium' ||
-      settings.graphicsQuality === 'high'
-        ? settings.graphicsQuality
-        : DEFAULT_USER_SETTINGS.graphicsQuality;
+      settings.graphicsQuality === 'high' ? 'high' : 'low';
     const clean: UserSettings = {
       showArmRangeCircles: Boolean(settings.showArmRangeCircles),
       bloodAndGore: Boolean(settings.bloodAndGore),

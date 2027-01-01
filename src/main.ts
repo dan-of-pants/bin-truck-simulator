@@ -218,9 +218,7 @@ function bootstrap(): void {
   }
 
   function cycleGraphicsQuality(): GraphicsQuality {
-    const order: GraphicsQuality[] = ['low', 'medium', 'high'];
-    const idx = order.indexOf(userSettings.graphicsQuality);
-    const next = order[(idx + 1) % order.length];
+    const next: GraphicsQuality = userSettings.graphicsQuality === 'low' ? 'high' : 'low';
     userSettings = {
       ...userSettings,
       graphicsQuality: next,

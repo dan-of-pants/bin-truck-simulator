@@ -37,7 +37,7 @@ export class PostFxPipeline {
     scene: THREE.Scene,
     camera: THREE.PerspectiveCamera,
     initialEnabled = false,
-    initialQuality: GraphicsQuality = 'medium',
+    initialQuality: GraphicsQuality = 'low',
   ) {
     this.renderer = renderer;
     this.scene = scene;

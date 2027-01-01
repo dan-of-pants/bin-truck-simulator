@@ -480,7 +480,7 @@ export interface UpgradeLevels {
   woodChipperUnlocked: number; // 0..2 (Lv1 Wood Chipper, Lv2 Industrial Car-Shredder!)
 }
 
-export type GraphicsQuality = 'low' | 'medium' | 'high';
+export type GraphicsQuality = 'low' | 'high';
 
 export interface UserSettings {
   showArmRangeCircles: boolean;

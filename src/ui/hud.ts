@@ -81,15 +81,11 @@ function getComboSpiceLabel(comboCount: number): string {
 }
 
 function formatPauseGraphicsLabel(quality: GraphicsQuality): string {
-  if (quality === 'low') return '🖥 Graphics: LOW (Max FPS)';
-  if (quality === 'high') return '🖥 Graphics: HIGH';
-  return '🖥 Graphics: MEDIUM';
+  return quality === 'high' ? '🖥 Graphics: HIGH' : '🖥 Graphics: LOW (Max FPS)';
 }
 
 function formatFpsQualityTag(quality: GraphicsQuality): string {
-  if (quality === 'low') return 'LOW';
-  if (quality === 'high') return 'HIGH';
-  return 'MED';
+  return quality === 'high' ? 'HIGH' : 'LOW';
 }
 
 const HUD_CSS = `
@@ -4778,7 +4774,7 @@ export class HudOverlay {
     this.pauseGraphicsBtn = document.createElement('button');
     this.pauseGraphicsBtn.type = 'button';
     this.pauseGraphicsBtn.className = 'bts-btn bts-btn-pause-option';
-    this.pauseGraphicsBtn.textContent = '🖥 Graphics: MEDIUM';
+    this.pauseGraphicsBtn.textContent = '🖥 Graphics: LOW (Max FPS)';
     this.pauseGraphicsBtn.addEventListener('click', () => {
       this.callbacks.onCycleGraphicsQuality?.();
     });
