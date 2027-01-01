@@ -39,6 +39,7 @@ export interface HopperCallbacks {
     accentHex?: number;
   }) => void;
   onDeadDumpedGore?: (pos: THREE.Vector3) => void;
+  onCarShredBlocked?: (entity: GrabbableEntity) => void;
 }
 
 export type HopperDropOffJobKind =
@@ -430,7 +431,9 @@ export class HopperContentsManager {
   private goreEnabled = false;
   private goreStainLevel = 0;
   private woodChipperActive = false;
+  private woodChipperTier = 0;
   private shredTickTimer = 0;
+  private carBlockCooldown = 0;
 
   private hasCompactedRubbish = false;
   private hasCompactedPeople = false;
@@ -490,6 +493,10 @@ export class HopperContentsManager {
     if (!active) {
       this.shredTickTimer = 0;
     }
+  }
+
+  public setWoodChipperTier(tier: number): void {
+    this.woodChipperTier = Math.max(0, Math.floor(tier));
   }
 
   public isWoodChipperActive(): boolean {
@@ -2164,10 +2171,29 @@ export class HopperContentsManager {
   }
 
   private updateWoodChipperShredding(dt: number, hopperFill: number): void {
-    // 1. Rapidly shred riding/slipping occupants (~0.2s after entering or turning chipper ON)
+    if (this.carBlockCooldown > 0) {
+      this.carBlockCooldown = Math.max(0, this.carBlockCooldown - dt);
+    }
+    const shredDelay = this.woodChipperTier >= 2 ? 0.14 : 0.22;
+
+    // 1. Rapidly shred riding/slipping occupants (Lv1 CANNOT shred cars; Lv2 shreds cars + faster!)
     for (let i = this.occupants.length - 1; i >= 0; i--) {
       const occ = this.occupants[i];
       if (occ.state !== 'riding' && occ.state !== 'slipping_back') continue;
+
+      if (occ.entity.kind === 'vehicle' && this.woodChipperTier < 2) {
+        // Level 1 blades spark & clang off heavy vehicle steel without shredding it!
+        occ.entity.mesh.position.set(
+          occ.localPos.x + (Math.random() - 0.5) * 0.05,
+          occ.localPos.y + (Math.random() - 0.5) * 0.04,
+          occ.localPos.z
+        );
+        if (this.carBlockCooldown <= 0) {
+          this.carBlockCooldown = 3.0;
+          this.callbacks.onCarShredBlocked?.(occ.entity);
+        }
+        continue;
+      }
 
       occ.shredTimer += dt;
       // Visually draw the item inward & jitter between the spinning shredder drums
@@ -2179,7 +2205,7 @@ export class HopperContentsManager {
         occ.localPos.z
       );
 
-      if (occ.shredTimer < 0.2) continue;
+      if (occ.shredTimer < shredDelay) continue;
 
       const entity = occ.entity;
       let kind: 'wood' | 'gore' | 'clean' | 'metal' | 'rubbish' = 'rubbish';

@@ -3,6 +3,15 @@
 All notable changes to **Bin Truck Simulator** are documented here.
 Each version bumped in `package.json` is automatically packaged with the standalone `bin-truck-simulator-offline.html` file and published to GitHub Releases on push to `main`.
 
+## [0.2.1] - 2027-01-01
+
+### Improvements & Fixes
+- **Wood Chipper Tier 2 Upgrade**: Split Wood Chipper into 2 levels at the Council Depot — **Lv 1 (`$520`)** shreds trees, rubbish, props, and people (bounces off cars with sparks!), while **Lv 2 Industrial Car-Shredder (`$950`)** shreds entire cars and chops faster.
+- **Discreet Retracting Blades**: Wood chipper drums now tuck completely inside recessed inner hopper-wall slots when switched OFF, never poking through the outer truck walls.
+- **Airborne Shredding Plume Particles**: Added material-colored temporary airborne plumes launching out the rear chute while shredding (golden sawdust & leaves for trees, crimson mist for gore, rainbow confetti puffs for clean mode, metallic smoke & sparks for cars, dusty trash clouds for rubbish).
+- **Wood Chipper Idle & Grinding Audio**: Upgraded wood chipper synth with a clear subtle idle blade whir when ON and an aggressive distorted grinding roar while actively chewing through material.
+- **GitHub Release Workflow Fix**: Passed explicit `--repo "$GH_REPO"` to `gh release` commands so the automated offline HTML release publishes cleanly without requiring a local `.git` directory in the release job.
+
 ## [0.2.0] - 2026-12-31
 
 ### New Features

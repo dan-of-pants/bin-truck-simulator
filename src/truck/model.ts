@@ -671,22 +671,25 @@ export function createTruckModel(): TruckVisualRig {
   const buildChipperDrum = (sideSign: -1 | 1): THREE.Group => {
     const drum = new THREE.Group();
     drum.name = sideSign < 0 ? 'ChipperLeftDrum' : 'ChipperRightDrum';
-    // Retracted X = ±1.08 (tucked into inner hopper walls), y = 1.65, z centered along 0.25..2.35
-    drum.position.set(sideSign * 1.08, 1.65, 1.3);
+    // Tucked discreetly inside inner hopper wall (x = ±0.96, scale.x compressed & hidden when OFF!)
+    // Inner hopper wall is at ~±0.95, outer wall at ±1.18 -> compact radius 0.195 stays strictly inside!
+    drum.position.set(sideSign * 0.96, 1.65, 1.3);
+    drum.scale.set(0.05, 1, 1);
+    drum.visible = false;
 
-    // Heavy steel main shaft (length 2.05m along local Z)
-    const shaftGeo = new THREE.CylinderGeometry(0.115, 0.115, 2.05, 8);
+    // Heavy steel main shaft (length 2.02m along local Z)
+    const shaftGeo = new THREE.CylinderGeometry(0.095, 0.095, 2.02, 8);
     shaftGeo.rotateX(Math.PI / 2);
     const shaft = new THREE.Mesh(shaftGeo, chipperShaftMat);
     drum.add(shaft);
 
-    // 8 alternating chunky serrated steel saw discs with angled shredder teeth
+    // 8 alternating chunky serrated steel saw discs with angled shredder teeth (compact radius 0.195)
     const discCount = 8;
-    const discGeo = new THREE.CylinderGeometry(0.23, 0.23, 0.055, 8);
+    const discGeo = new THREE.CylinderGeometry(0.175, 0.175, 0.05, 8);
     discGeo.rotateX(Math.PI / 2);
-    const toothGeo = new THREE.BoxGeometry(0.11, 0.13, 0.06);
+    const toothGeo = new THREE.BoxGeometry(0.085, 0.095, 0.055);
     for (let d = 0; d < discCount; d++) {
-      const zOff = -0.84 + (d / (discCount - 1)) * 1.68;
+      const zOff = -0.82 + (d / (discCount - 1)) * 1.64;
       const baseAngle = d * (Math.PI / 8) + (sideSign > 0 ? Math.PI / 16 : 0);
 
       const disc = new THREE.Mesh(discGeo, chipperBladeMat);
@@ -697,16 +700,16 @@ export function createTruckModel(): TruckVisualRig {
       for (let t = 0; t < 4; t++) {
         const a = baseAngle + (t * Math.PI) / 2;
         const tooth = new THREE.Mesh(toothGeo, chipperBladeMat);
-        tooth.position.set(Math.cos(a) * 0.24, Math.sin(a) * 0.24, zOff);
+        tooth.position.set(Math.cos(a) * 0.185, Math.sin(a) * 0.185, zOff);
         tooth.rotation.z = a + sideSign * 0.35;
         drum.add(tooth);
       }
     }
 
     // Hazard-yellow mounting end-caps on front & rear bearings
-    const capGeo = new THREE.CylinderGeometry(0.175, 0.175, 0.09, 8);
+    const capGeo = new THREE.CylinderGeometry(0.135, 0.135, 0.08, 8);
     capGeo.rotateX(Math.PI / 2);
-    for (const endZ of [-1.01, 1.01]) {
+    for (const endZ of [-0.99, 0.99]) {
       const cap = new THREE.Mesh(capGeo, hazardYellowMat);
       cap.position.set(0, 0, endZ);
       drum.add(cap);
@@ -752,15 +755,20 @@ export function createTruckModel(): TruckVisualRig {
   hoodHazardStrip.rotation.x = 0.34;
   chipperChuteGroup.add(hoodHazardStrip);
 
-  // Side reinforcement gussets & drum rail actuator caps
+  // Side reinforcement gussets & sleek recessed inner-wall shutter slots (strictly inside hopper walls!)
   for (const side of [-1, 1] as const) {
     const gusset = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.44, 0.46), chassisDarkMat);
     gusset.position.set(side * 0.4, 2.12, 3.34);
     gusset.rotation.x = -0.22;
     chipperChuteGroup.add(gusset);
 
-    const railCap = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.16, 2.16), hazardYellowMat);
-    railCap.position.set(side * 0.94, 1.98, 1.3);
+    // Recessed inner-wall steel slot pocket where blades tuck cleanly out of sight
+    const slotHousing = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.42, 2.14), chassisDarkMat);
+    slotHousing.position.set(side * 0.96, 1.65, 1.3);
+    chipperChuteGroup.add(slotHousing);
+
+    const railCap = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 2.16), hazardYellowMat);
+    railCap.position.set(side * 0.95, 1.9, 1.3);
     chipperChuteGroup.add(railCap);
   }
 

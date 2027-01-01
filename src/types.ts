@@ -477,7 +477,7 @@ export interface UpgradeLevels {
   vestTier: number; // 0..2
   staminaTier: number; // 0..3 (On-foot max stamina & regen!)
   combatTier: number; // 0..3 (Punch damage, knockback & lower stamina cost!)
-  woodChipperUnlocked: number; // 0..1 (Toggleable hopper shredder blades!)
+  woodChipperUnlocked: number; // 0..2 (Lv1 Wood Chipper, Lv2 Industrial Car-Shredder!)
 }
 
 export type GraphicsQuality = 'low' | 'medium' | 'high';

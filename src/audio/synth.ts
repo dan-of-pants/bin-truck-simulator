@@ -181,6 +181,10 @@ export class ProceduralAudioSynth implements AudioSynth {
   private chipperDrumFilter: BiquadFilterNode | null = null;
   private chipperAirFilter: BiquadFilterNode | null = null;
   private chipperGain: GainNode | null = null;
+  private chipperGrindOscA: OscillatorNode | null = null;
+  private chipperGrindOscB: OscillatorNode | null = null;
+  private chipperGrindFilter: BiquadFilterNode | null = null;
+  private chipperGrindGain: GainNode | null = null;
   private chipperActive = false;
   private chipperLoad = 0;
 
@@ -3173,22 +3177,35 @@ export class ProceduralAudioSynth implements AudioSynth {
 
     const now = this.ctx.currentTime;
     if (active) {
-      const targetGain = 0.09 + clampedLoad * 0.08;
-      this.chipperOscA.frequency.setTargetAtTime(115 + clampedLoad * 46, now, 0.055);
-      this.chipperOscB.frequency.setTargetAtTime(172 + clampedLoad * 68, now, 0.055);
-      this.chipperBladeLfo.frequency.setTargetAtTime(26 + clampedLoad * 14, now, 0.055);
-      this.chipperDrumFilter.frequency.setTargetAtTime(420 + clampedLoad * 680, now, 0.055);
-      this.chipperDrumFilter.Q.setTargetAtTime(2.4 + clampedLoad * 1.4, now, 0.06);
-      this.chipperAirFilter.frequency.setTargetAtTime(950 + clampedLoad * 850, now, 0.055);
-      this.chipperGain.gain.setTargetAtTime(targetGain, now, 0.065);
+      // Subtle, clear mechanical blade whir at idle (load = 0) that revs & grits up under load
+      const idleWhirGain = 0.145 + clampedLoad * 0.085;
+      this.chipperOscA.frequency.setTargetAtTime(210 - clampedLoad * 32, now, 0.05);
+      this.chipperOscB.frequency.setTargetAtTime(318 - clampedLoad * 44, now, 0.05);
+      this.chipperBladeLfo.frequency.setTargetAtTime(24 + clampedLoad * 18, now, 0.05);
+      this.chipperDrumFilter.frequency.setTargetAtTime(960 + clampedLoad * 950, now, 0.05);
+      this.chipperDrumFilter.Q.setTargetAtTime(1.25 + clampedLoad * 1.4, now, 0.05);
+      this.chipperAirFilter.frequency.setTargetAtTime(1850 + clampedLoad * 1100, now, 0.05);
+      this.chipperGain.gain.setTargetAtTime(idleWhirGain, now, 0.06);
+
+      // Aggressive distorted grinding channel that roars in hard while material is being chewed up!
+      if (this.chipperGrindGain && this.chipperGrindOscA && this.chipperGrindOscB && this.chipperGrindFilter) {
+        const grindLevel = clampedLoad > 0.02 ? Math.pow(clampedLoad, 0.72) * 0.34 : 0;
+        this.chipperGrindOscA.frequency.setTargetAtTime(92 + clampedLoad * 28, now, 0.04);
+        this.chipperGrindOscB.frequency.setTargetAtTime(137 + clampedLoad * 42, now, 0.04);
+        this.chipperGrindFilter.frequency.setTargetAtTime(880 + clampedLoad * 1150, now, 0.04);
+        this.chipperGrindGain.gain.setTargetAtTime(grindLevel, now, 0.035);
+      }
     } else {
-      // Smoothly spin down the shredder drum and airflow to silence
-      this.chipperOscA.frequency.setTargetAtTime(72, now, 0.14);
-      this.chipperOscB.frequency.setTargetAtTime(108, now, 0.14);
-      this.chipperBladeLfo.frequency.setTargetAtTime(14, now, 0.14);
-      this.chipperDrumFilter.frequency.setTargetAtTime(240, now, 0.14);
-      this.chipperAirFilter.frequency.setTargetAtTime(520, now, 0.14);
-      this.chipperGain.gain.setTargetAtTime(0, now, 0.12);
+      // Smoothly spin down the shredder drum, grind layer, and airflow to silence
+      this.chipperOscA.frequency.setTargetAtTime(96, now, 0.14);
+      this.chipperOscB.frequency.setTargetAtTime(145, now, 0.14);
+      this.chipperBladeLfo.frequency.setTargetAtTime(11, now, 0.14);
+      this.chipperDrumFilter.frequency.setTargetAtTime(340, now, 0.14);
+      this.chipperAirFilter.frequency.setTargetAtTime(620, now, 0.14);
+      this.chipperGain.gain.setTargetAtTime(0, now, 0.11);
+      if (this.chipperGrindGain) {
+        this.chipperGrindGain.gain.setTargetAtTime(0, now, 0.06);
+      }
     }
   }
 
@@ -4169,34 +4186,34 @@ export class ProceduralAudioSynth implements AudioSynth {
   private setupWoodChipper(ctx: AudioContext, dest: AudioNode): void {
     const now = ctx.currentTime;
 
-    // Dual detuned sawtooth/triangle shredder drum oscillators (~115 Hz & ~172 Hz)
+    // 1. Subtle Idle Whir Channel: spinning steel saw-drum hum + brisk airflow whoosh
     const oscA = ctx.createOscillator();
     oscA.type = 'sawtooth';
-    oscA.frequency.setValueAtTime(115, now);
+    oscA.frequency.setValueAtTime(210, now);
 
     const oscB = ctx.createOscillator();
     oscB.type = 'triangle';
-    oscB.frequency.setValueAtTime(172, now);
+    oscB.frequency.setValueAtTime(318, now);
 
     const mixA = ctx.createGain();
-    mixA.gain.setValueAtTime(0.55, now);
+    mixA.gain.setValueAtTime(0.45, now);
 
     const mixB = ctx.createGain();
-    mixB.gain.setValueAtTime(0.5, now);
+    mixB.gain.setValueAtTime(0.55, now);
 
-    // 26 Hz blade-tooth flutter LFO modulating amplitude and subtle drum pitch grit
+    // Rhythmic 24 Hz blade-tooth flutter LFO modulating amplitude and slight pitch grit
     const bladeLfo = ctx.createOscillator();
     bladeLfo.type = 'triangle';
-    bladeLfo.frequency.setValueAtTime(26, now);
+    bladeLfo.frequency.setValueAtTime(24, now);
 
     const flutterGain = ctx.createGain();
-    flutterGain.gain.setValueAtTime(0.76, now);
+    flutterGain.gain.setValueAtTime(0.82, now);
 
     const flutterDepth = ctx.createGain();
-    flutterDepth.gain.setValueAtTime(0.24, now);
+    flutterDepth.gain.setValueAtTime(0.18, now);
 
     const pitchFlutterDepth = ctx.createGain();
-    pitchFlutterDepth.gain.setValueAtTime(5.5, now);
+    pitchFlutterDepth.gain.setValueAtTime(6.0, now);
 
     bladeLfo.connect(flutterDepth);
     flutterDepth.connect(flutterGain.gain);
@@ -4204,23 +4221,24 @@ export class ProceduralAudioSynth implements AudioSynth {
     pitchFlutterDepth.connect(oscA.frequency);
     pitchFlutterDepth.connect(oscB.frequency);
 
+    // Warm lowpass keeps the idle blade whir clearly audible & smooth (never thin or buried)
     const drumFilter = ctx.createBiquadFilter();
-    drumFilter.type = 'bandpass';
-    drumFilter.frequency.setValueAtTime(420, now);
-    drumFilter.Q.setValueAtTime(2.4, now);
+    drumFilter.type = 'lowpass';
+    drumFilter.frequency.setValueAtTime(960, now);
+    drumFilter.Q.setValueAtTime(1.25, now);
 
     const drumMix = ctx.createGain();
-    drumMix.gain.setValueAtTime(0.85, now);
+    drumMix.gain.setValueAtTime(0.72, now);
 
-    // High-speed airflow pink-noise whoosh
+    // Brisk spinning-blade airflow whoosh
     const airSrc = ctx.createBufferSource();
     airSrc.buffer = this.pinkNoiseBuffer ?? this.whiteNoiseBuffer;
     airSrc.loop = true;
 
     const airFilter = ctx.createBiquadFilter();
     airFilter.type = 'bandpass';
-    airFilter.frequency.setValueAtTime(950, now);
-    airFilter.Q.setValueAtTime(1.15, now);
+    airFilter.frequency.setValueAtTime(1850, now);
+    airFilter.Q.setValueAtTime(0.9, now);
 
     const airMix = ctx.createGain();
     airMix.gain.setValueAtTime(0.55, now);
@@ -4242,11 +4260,78 @@ export class ProceduralAudioSynth implements AudioSynth {
 
     chipperGain.connect(dest);
 
+    // 2. Aggressive Grinding Channel (silenced at idle, roars in with distorted tooth crunch while chopping!)
+    const grindOscA = ctx.createOscillator();
+    grindOscA.type = 'sawtooth';
+    grindOscA.frequency.setValueAtTime(92, now);
+
+    const grindOscB = ctx.createOscillator();
+    grindOscB.type = 'square';
+    grindOscB.frequency.setValueAtTime(137, now);
+
+    const grindLfo = ctx.createOscillator();
+    grindLfo.type = 'sawtooth';
+    grindLfo.frequency.setValueAtTime(38, now);
+
+    const grindLfoDepth = ctx.createGain();
+    grindLfoDepth.gain.setValueAtTime(34, now);
+    grindLfo.connect(grindLfoDepth);
+    grindLfoDepth.connect(grindOscA.frequency);
+    grindLfoDepth.connect(grindOscB.frequency);
+
+    const grindNoise = ctx.createBufferSource();
+    grindNoise.buffer = this.whiteNoiseBuffer ?? this.pinkNoiseBuffer;
+    grindNoise.loop = true;
+
+    const grindNoiseMix = ctx.createGain();
+    grindNoiseMix.gain.setValueAtTime(0.45, now);
+
+    const grindOscMixA = ctx.createGain();
+    grindOscMixA.gain.setValueAtTime(0.55, now);
+    const grindOscMixB = ctx.createGain();
+    grindOscMixB.gain.setValueAtTime(0.42, now);
+
+    const shaper = ctx.createWaveShaper();
+    if (this.crunchCurve) {
+      shaper.curve = this.crunchCurve;
+    }
+
+    const grindFilter = ctx.createBiquadFilter();
+    grindFilter.type = 'bandpass';
+    grindFilter.frequency.setValueAtTime(1250, now);
+    grindFilter.Q.setValueAtTime(1.1, now);
+
+    const grindGain = ctx.createGain();
+    grindGain.gain.setValueAtTime(0, now);
+
+    grindOscA.connect(grindOscMixA);
+    grindOscB.connect(grindOscMixB);
+    grindNoise.connect(grindNoiseMix);
+    grindOscMixA.connect(shaper);
+    grindOscMixB.connect(shaper);
+    grindNoiseMix.connect(shaper);
+    shaper.connect(grindFilter);
+    grindFilter.connect(grindGain);
+    grindGain.connect(dest);
+
     oscA.start(now);
     oscB.start(now);
     bladeLfo.start(now);
     airSrc.start(now);
-    this.continuousSources.push(oscA, oscB, bladeLfo, airSrc);
+    grindOscA.start(now);
+    grindOscB.start(now);
+    grindLfo.start(now);
+    grindNoise.start(now);
+    this.continuousSources.push(
+      oscA,
+      oscB,
+      bladeLfo,
+      airSrc,
+      grindOscA,
+      grindOscB,
+      grindLfo,
+      grindNoise
+    );
 
     this.chipperOscA = oscA;
     this.chipperOscB = oscB;
@@ -4254,6 +4339,10 @@ export class ProceduralAudioSynth implements AudioSynth {
     this.chipperDrumFilter = drumFilter;
     this.chipperAirFilter = airFilter;
     this.chipperGain = chipperGain;
+    this.chipperGrindOscA = grindOscA;
+    this.chipperGrindOscB = grindOscB;
+    this.chipperGrindFilter = grindFilter;
+    this.chipperGrindGain = grindGain;
   }
 
   private triggerTurboBlowoff(ctx: AudioContext, dest: AudioNode, now: number): void {

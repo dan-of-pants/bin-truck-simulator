@@ -366,6 +366,7 @@ function bootstrap(): void {
   function applyAllUpgrades(): void {
     armSystem.applyUpgrades(saveData.upgrades);
     armSystem.setShowRangeCircles(userSettings.showArmRangeCircles);
+    hopperContents.setWoodChipperTier(saveData.upgrades.woodChipperUnlocked);
     truckController.applyTurboUpgrade(saveData.upgrades.turboTier);
     truckController.applyArmorUpgrade(saveData.upgrades.truckArmorTier);
     truckController.setAmphibiousMode(saveData.upgrades.amphibiousUnlocked >= 1);
@@ -1472,6 +1473,25 @@ function bootstrap(): void {
       goreFx.spawnBloodBurst(pos, 16, 4.5);
       audio.playGoreSquish(0.95);
     },
+    onCarShredBlocked: (entity) => {
+      const bp = truckController.getBody().position;
+      const bq = truckController.getBody().quaternion;
+      const wPos = new THREE.Vector3(bp.x, bp.y, bp.z);
+      const wQuat = new THREE.Quaternion(bq.x, bq.y, bq.z, bq.w);
+      const rearDir = new THREE.Vector3(0, 0, 1).applyQuaternion(wQuat).normalize();
+      const sideDir = new THREE.Vector3(1, 0, 0).applyQuaternion(wQuat).normalize();
+      const upDir = new THREE.Vector3(0, 1, 0).applyQuaternion(wQuat).normalize();
+      const sparkPos = wPos.clone().addScaledVector(rearDir, 1.4).addScaledVector(upDir, 2.2);
+      woodChipper.emitPlume(sparkPos, rearDir, sideDir, 'metal', 10);
+      chipperLoadTimer = Math.max(chipperLoadTimer, 0.45);
+      audio.playCrash('metal', 0.65);
+      truckController.triggerCameraShake(0.22, 0.16);
+      spawnWorldPopup('NEED LV 2 CHIPPER!', sparkPos, 'gold');
+      hud.showToast(
+        `⚠ Lv 1 Wood Chipper can't shred ${entity.label}! Upgrade to Lv 2 Industrial Car-Shredder ($950) at the Council Depot!`,
+        'info'
+      );
+    },
     onItemShredded: ({ kind, count, entity, accentHex }) => {
       const bp = truckController.getBody().position;
       const bq = truckController.getBody().quaternion;
@@ -1486,7 +1506,7 @@ function bootstrap(): void {
         .addScaledVector(upDir, 2.05);
 
       woodChipper.emitSpray(chutePos, rearDir, sideDir, kind, count, accentHex);
-      chipperLoadTimer = 0.75;
+      chipperLoadTimer = 1.05;
       audio.playWoodChipperShred(kind);
       truckController.triggerCameraShake(kind === 'metal' ? 0.34 : 0.18, 0.16);
 

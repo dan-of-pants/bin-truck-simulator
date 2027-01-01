@@ -113,7 +113,7 @@ export interface UpgradeDefinition {
   description: string;
 }
 
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.2.1';
 
 const SAVE_STORAGE_KEY = 'bts_save_v1';
 const SETTINGS_STORAGE_KEY = 'bts_settings_v1';
@@ -199,11 +199,14 @@ export const UPGRADE_CATALOG: readonly UpgradeDefinition[] = [
     id: 'woodChipperUnlocked',
     name: 'Wood Chipper Attachment [X]',
     icon: '⚙️',
-    maxLevel: 1,
-    costs: [520],
-    levelLabels: ['Toggleable Hopper Shredder Blades'],
+    maxLevel: 2,
+    costs: [520, 950],
+    levelLabels: [
+      'Hopper Shredder (Trees, Rubbish & People)',
+      'Industrial Car-Shredder (Shreds Cars + Faster!)',
+    ],
     description:
-      'Toggle ON/OFF [X] to deploy whirring blades from the hopper walls! Shreds trees into legal wood mulch (no dumping fines!) and anything else into persistent scraps out the rear chute!',
+      'Toggle ON/OFF [X] to deploy whirring hopper blades! Lv1 shreds trees into legal mulch, rubbish & people (cannot shred cars). Lv2 upgrades to titanium teeth that shred entire cars!',
   },
   {
     id: 'amphibiousUnlocked',
