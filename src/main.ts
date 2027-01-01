@@ -40,6 +40,7 @@ import {
   loadUserSettings,
   saveProgress,
   saveUserSettings,
+  unlockAllNeighborhoods,
 } from './game/progression';
 import { createSuburb } from './world/suburb';
 import { PropsManager } from './world/props';
@@ -50,6 +51,7 @@ import { SuburbanSpecialsManager } from './world/specials';
 import { SideJobsManager } from './world/jobs';
 import { CyclistsManager } from './world/cyclists';
 import { AlpineResortManager } from './world/alpine';
+import { Area51Manager } from './world/area51';
 import { TipWorkersManager } from './world/tipWorkers';
 import { WaypointBeacon } from './world/waypoint';
 import { WoodChipperSystem } from './world/chipper';
@@ -156,7 +158,9 @@ function bootstrap(): void {
   scene.add(sunLight);
   scene.add(sunLight.target);
 
-  const atmosphere = new AtmosphereController(scene, hemiLight, sunLight, renderer);
+  const atmosphere = new AtmosphereController(scene, hemiLight, sunLight, renderer, {
+    neighborhoodId: saveData.selectedNeighborhood,
+  });
   atmosphere.setEnvironmentEnabled(activePreset.useEnvMap);
   const postFx = new PostFxPipeline(
     renderer,
@@ -429,6 +433,12 @@ function bootstrap(): void {
       ) {
         saveData.unlockedNeighborhoods.push('alpine');
         newlyUnlocked = 'alpine';
+      } else if (
+        layout.neighborhoodId === 'alpine' &&
+        !saveData.unlockedNeighborhoods.includes('area51')
+      ) {
+        saveData.unlockedNeighborhoods.push('area51');
+        newlyUnlocked = 'area51';
       }
     }
 
@@ -938,6 +948,18 @@ function bootstrap(): void {
       } else if (destructPunchRes.smashedFence) {
         truckController.triggerCameraShake(0.18, 0.14);
       }
+      const area51PunchRes = area51Manager.applyPlayerPunch(hitPos, forwardDir, damage, knockback);
+      if (area51PunchRes.hitCount > 0) {
+        audio.playPunchHit();
+        audio.playAlienChatter();
+        truckController.triggerCameraShake(0.22, 0.14);
+        adjustMenace(4);
+        spawnWorldPopup(
+          area51PunchRes.koCount > 0 ? 'ALIEN K.O.! 👽' : `WHACK! -${damage}`,
+          hitPos,
+          'cyan'
+        );
+      }
       const tipPunchRes = tipWorkers.applyPlayerPunch(hitPos, forwardDir, damage, knockback);
       if (tipPunchRes.hitCount > 0) {
         audio.playPunchHit();
@@ -997,6 +1019,46 @@ function bootstrap(): void {
         `💥 ${label.toUpperCase()} BROKE DOWN! Bailed out on foot — steal another car or return to your Bin Truck!`,
         'menace'
       );
+    },
+  });
+
+  const area51Manager = new Area51Manager(scene, world, layout, propMaterial, {
+    onLaserZap: (pos, isOnFoot) => {
+      audio.playLaserZap();
+      truckController.triggerCameraShake(0.45, 0.28);
+      adjustMenace(6);
+      spawnWorldPopup('⚡ LASER ZAP!', pos, 'red');
+      if (isOnFoot && onFootPlayer.isActive() && !interiorManager.isInside()) {
+        onFootPlayer.takeDamage(20, 'Security Laser Gate');
+      } else if (!onFootPlayer.isActive() && !mechController.isActive() && !borrowedVehicle.isActive()) {
+        truckController.takeDamage(14, 'Security Laser Gate');
+        truckController.triggerHopperBounce(0.95);
+      }
+      hud.showToast('⚡ ZAPPED BY LASER SECURITY GATE! Time the gap or smash a pylon!', 'menace');
+    },
+    onGateDisabled: (pos) => {
+      audio.playCrash('metal', 0.9);
+      audio.playLaserZap();
+      truckController.triggerCameraShake(0.55, 0.35);
+      bumpChaosCombo();
+      adjustMenace(10);
+      spawnWorldPopup('⚡ LASER GATE BUSTED!', pos, 'cyan');
+      hud.showToast('💥 LASER GATE SHORT-CIRCUITED! Road clear!', 'cash');
+    },
+    onBarrelRupture: (pos, causedByPlayer) => {
+      audio.playBarrelSplash();
+      if (!isPlayerResponsibleAt(pos, causedByPlayer)) return;
+      bumpChaosCombo();
+      adjustMenace(4);
+      spawnWorldPopup('☢️ OOZE SPILL!', pos, 'green');
+    },
+    onAlienSpeak: (_bubble, isPanic) => {
+      if (isPanic) audio.playAlienChatter();
+    },
+    onUfoBumped: (pos) => {
+      audio.playAlienChatter();
+      truckController.triggerCameraShake(0.28, 0.18);
+      spawnWorldPopup('🛸 UFO BUMP!', pos, 'cyan');
     },
   });
 
@@ -1122,6 +1184,17 @@ function bootstrap(): void {
             ? ' (Grab the Ski Lift chair to ride up!)'
             : '';
         hud.showToast(`☕ VIP SKIER LOADED! Drop at ${destLabel} & Honk [H]!${liftTip}`, 'info');
+      } else if (entity.kind === 'roswell_alien') {
+        audio.playAlienChatter();
+        hud.showToast(
+          '👽 ROSWELL GREY LOADED! Smuggle to the Secret UFO Launch Pad (🛸) & Honk [H]!',
+          'info'
+        );
+      } else if (entity.kind === 'hazmat_scientist') {
+        hud.showToast(
+          '☢️ HAZMAT SCIENTIST LOADED! Rush to the Bio-Lab Containment Bunker (☢️) & Honk [H]!',
+          'info'
+        );
       }
     },
   });
@@ -1503,15 +1576,23 @@ function bootstrap(): void {
       onPoliceSpeak: () => {
         audio.playAngryGibberish(true);
       },
-      onOfficerDeploy: (pos, truckPos) => {
+      onOfficerDeploy: (pos, truckPos, officerLabel) => {
+        const isArea51Base = layout.neighborhoodId === 'area51';
         const officer = localsManager.spawnAngryLocal(pos, {
-          label: 'Officer Sarge',
-          quote: 'FREEZE, BIN BANDIT! STEP AWAY FROM THE CLAW!',
+          label: officerLabel ?? (isArea51Base ? 'Agent M.I.B.' : 'Officer Sarge'),
+          quote: isArea51Base
+            ? 'NOTHING TO SEE HERE! LOOK AT THE RED LIGHT!'
+            : 'FREEZE, BIN BANDIT! STEP AWAY FROM THE CLAW!',
           truckPos,
           isPoliceOfficer: true,
         });
         dynamicGrabbables.push(officer);
-        hud.showToast('🚨 OFFICER ON FOOT — OUTRUN, HIDE OR BIN HIM!', 'menace');
+        hud.showToast(
+          isArea51Base
+            ? '🕶️ MEN IN BLACK ON FOOT — DODGE THE NEURALYZER OR BIN HIM!'
+            : '🚨 OFFICER ON FOOT — OUTRUN, HIDE OR BIN HIM!',
+          'menace'
+        );
         return officer.id;
       },
       onPoliceSirenBroken: (pos) => {
@@ -1966,6 +2047,10 @@ function bootstrap(): void {
       onResetSave: () => {
         saveData = deleteSavedProgress();
         applyAllUpgrades();
+        return saveData;
+      },
+      onUnlockAllNeighborhoods: () => {
+        unlockAllNeighborhoods(saveData);
         return saveData;
       },
       onToggleMute: () => {
@@ -2523,6 +2608,16 @@ function bootstrap(): void {
       !!layout.chaletShuttleZone &&
       Math.hypot(bodyPos.x - layout.chaletShuttleZone.center.x, bodyPos.z - layout.chaletShuttleZone.center.z) <=
         layout.chaletShuttleZone.radius;
+    const inLaunchPadZone =
+      isDrivingBinTruck &&
+      !!layout.launchPadZone &&
+      Math.hypot(bodyPos.x - layout.launchPadZone.center.x, bodyPos.z - layout.launchPadZone.center.z) <=
+        layout.launchPadZone.radius;
+    const inContainmentZone =
+      isDrivingBinTruck &&
+      !!layout.containmentZone &&
+      Math.hypot(bodyPos.x - layout.containmentZone.center.x, bodyPos.z - layout.containmentZone.center.z) <=
+        layout.containmentZone.radius;
     let activeTaxiZone: TaxiZoneInfo | null = null;
     if (isDrivingBinTruck && layout.taxiZones) {
       for (let i = 0; i < layout.taxiZones.length; i++) {
@@ -2768,6 +2863,38 @@ function bootstrap(): void {
             spawnWorldPopup(`CHALET VIP DUMP! +$${earned}`, wPos, 'gold');
             hud.showToast(`☕ DUMP-DELIVERED ${dRes.deliveredCount} VIP(S) AT CHALET FOR +$${earned}!`, 'cash');
           }
+        } else if (inLaunchPadZone && hopperContents.hasRelevantPassengers('launch_pad')) {
+          const dRes = hopperContents.dumpDeliverMatchingPassengers('launch_pad');
+          if (dRes.deliveredCount > 0) {
+            dumpDelivered = true;
+            const earned = dRes.deliveredCount * 185;
+            saveData.bankCash += earned;
+            sideJobPayThisShift += earned;
+            saveProgress(saveData);
+            adjustMenace(dRes.incapacitatedCount > 0 ? 12 : -10);
+            incrementObjective('side_jobs', 1);
+            sideJobsManager.scheduleRespawn('launch_pad');
+            audio.playAlienChatter();
+            audio.playCashRegister();
+            spawnWorldPopup(`ALIEN LAUNCH! +$${earned}`, wPos, 'cyan');
+            hud.showToast(`🛸 DUMP-SMUGGLED ${dRes.deliveredCount} ALIEN(S) TO LAUNCH PAD FOR +$${earned}!`, 'cash');
+          }
+        } else if (inContainmentZone && hopperContents.hasRelevantPassengers('containment')) {
+          const dRes = hopperContents.dumpDeliverMatchingPassengers('containment');
+          if (dRes.deliveredCount > 0) {
+            dumpDelivered = true;
+            const earned = dRes.deliveredCount * 175;
+            saveData.bankCash += earned;
+            sideJobPayThisShift += earned;
+            saveProgress(saveData);
+            adjustMenace(dRes.incapacitatedCount > 0 ? 12 : -10);
+            incrementObjective('side_jobs', 1);
+            sideJobsManager.scheduleRespawn('containment');
+            audio.playTaxiBell();
+            audio.playCashRegister();
+            spawnWorldPopup(`HAZMAT DELIVERED! +$${earned}`, wPos, 'gold');
+            hud.showToast(`☢️ DUMP-DELIVERED ${dRes.deliveredCount} HAZMAT TECH(S) FOR +$${earned}!`, 'cash');
+          }
         }
 
         const curManifest = hopperContents.getManifest();
@@ -2778,6 +2905,8 @@ function bootstrap(): void {
           curManifest.taxiPassengers +
           (curManifest.strandedSkiers ?? 0) +
           (curManifest.vipSkiers ?? 0) +
+          (curManifest.roswellAliens ?? 0) +
+          (curManifest.hazmatScientists ?? 0) +
           curManifest.locals +
           curManifest.cops;
         const hasOccupants = hopperContents.hasAnyOccupants();
@@ -2960,6 +3089,8 @@ function bootstrap(): void {
     for (let i = 0; i < jobGrabbables.length; i++) combinedGrabbables.push(jobGrabbables[i]);
     const alpineGrabbables = alpineManager.getGrabbables();
     for (let i = 0; i < alpineGrabbables.length; i++) combinedGrabbables.push(alpineGrabbables[i]);
+    const area51Grabbables = area51Manager.getGrabbables();
+    for (let i = 0; i < area51Grabbables.length; i++) combinedGrabbables.push(area51Grabbables[i]);
     for (let i = 0; i < dynamicGrabbables.length; i++) combinedGrabbables.push(dynamicGrabbables[i]);
     const debrisGrabbables = destructiblesManager.getGrabbableDebris();
     for (let i = 0; i < debrisGrabbables.length; i++) combinedGrabbables.push(debrisGrabbables[i]);
@@ -3021,6 +3152,13 @@ function bootstrap(): void {
       if (!alpineManager.isTruckRidingLift()) {
         alpineManager.update(dt, truckBody, focusPos, cullActors + 10);
       }
+      area51Manager.update(
+        dt,
+        truckBody,
+        focusPos,
+        onFootTelemetry.active && !insideBuilding ? onFootTelemetry.worldPosition : null,
+        cullActors + 14
+      );
       trafficManager.update(
         dt,
         onFootTelemetry.active && !onFootTelemetry.isHidden ? onFootTelemetry.worldPosition : activeTelemetry.worldPosition,
@@ -3377,6 +3515,74 @@ function bootstrap(): void {
         } else {
           hud.showToast('STOP AT THE HOT CHOC CHALET TO LET VIPS OUT!', 'info');
         }
+      } else if (inLaunchPadZone && hopperContents.hasRelevantPassengers('launch_pad')) {
+        if (activeTelemetry.speedKmh < 6.0) {
+          dropOffCooldown = 2.5;
+          const res = hopperContents.attemptDropOff(
+            'launch_pad',
+            activeTelemetry.worldPosition,
+            activeTelemetry.worldQuaternion
+          );
+          if (res.escapedCount > 0) {
+            const earned = res.escapedCount * 185;
+            saveData.bankCash += earned;
+            sideJobPayThisShift += earned;
+            saveProgress(saveData);
+            adjustMenace(res.incapacitatedCount > 0 ? 10 : -12);
+            incrementObjective('side_jobs', 1);
+            sideJobsManager.scheduleRespawn('launch_pad');
+            audio.playAlienChatter();
+            audio.playCashRegister();
+            spawnWorldPopup(`🛸 BEAMED UP! +$${earned}`, activeTelemetry.worldPosition, 'cyan');
+            hud.showToast(
+              res.stuckCount > 0
+                ? `👽 ALIEN SMUGGLE PAID +$${earned}! (${res.stuckCount} stuck — dump hopper [Shift+Q] to deliver!)`
+                : `🛸 ROSWELL ALIEN SMUGGLE PAID +$${earned}! (-12 Menace)`,
+              'cash'
+            );
+          } else {
+            hud.showToast(
+              `⚠ Alien couldn't climb out! Dump the entire hopper [Shift+Q] / [LB+X] at the UFO Launch Pad to deliver!`,
+              'info'
+            );
+          }
+        } else {
+          hud.showToast('STOP ON THE UFO LAUNCH PAD TO BEAM ALIENS UP!', 'info');
+        }
+      } else if (inContainmentZone && hopperContents.hasRelevantPassengers('containment')) {
+        if (activeTelemetry.speedKmh < 6.0) {
+          dropOffCooldown = 2.5;
+          const res = hopperContents.attemptDropOff(
+            'containment',
+            activeTelemetry.worldPosition,
+            activeTelemetry.worldQuaternion
+          );
+          if (res.escapedCount > 0) {
+            const earned = res.escapedCount * 175;
+            saveData.bankCash += earned;
+            sideJobPayThisShift += earned;
+            saveProgress(saveData);
+            adjustMenace(res.incapacitatedCount > 0 ? 10 : -10);
+            incrementObjective('side_jobs', 1);
+            sideJobsManager.scheduleRespawn('containment');
+            audio.playTaxiBell();
+            audio.playCashRegister();
+            spawnWorldPopup(`☢️ CONTAINED! +$${earned}`, activeTelemetry.worldPosition, 'gold');
+            hud.showToast(
+              res.stuckCount > 0
+                ? `☢️ HAZMAT COURIER PAID +$${earned}! (${res.stuckCount} stuck — dump hopper [Shift+Q] to deliver!)`
+                : `☢️ HAZMAT CONTAINMENT COURIER PAID +$${earned}! (-10 Menace)`,
+              'cash'
+            );
+          } else {
+            hud.showToast(
+              `⚠ Scientist couldn't climb out! Dump the entire hopper [Shift+Q] / [LB+X] at Containment Bunker to deliver!`,
+              'info'
+            );
+          }
+        } else {
+          hud.showToast('STOP AT CONTAINMENT BUNKER ALPHA TO LET SCIENTISTS OUT!', 'info');
+        }
       }
     }
 
@@ -3406,9 +3612,12 @@ function bootstrap(): void {
       !inSkiPatrolZone &&
       !inSummitLodgeZone &&
       !inChaletShuttleZone &&
+      !inLaunchPadZone &&
+      !inContainmentZone &&
       (!wasHonking || hornDisturbCooldown <= 0)
     ) {
       hornDisturbCooldown = 3.2;
+      area51Manager.notifyHorn(activeTelemetry.worldPosition, 26);
       for (const house of layout.houses) {
         const dx = house.housePos.x - tx;
         const dz = house.housePos.z - tz;
@@ -3534,6 +3743,8 @@ function bootstrap(): void {
       inSkiPatrolZone,
       inSummitLodgeZone,
       inChaletShuttleZone,
+      inLaunchPadZone,
+      inContainmentZone,
       ridingSkiLift: alpineManager.isTruckRidingLift(),
       onIce,
       inServoZone,
@@ -3625,6 +3836,18 @@ function bootstrap(): void {
         chaletShuttleZ: layout.chaletShuttleZone?.center.z,
         skiLiftBaseX: layout.alpine?.enabled ? layout.alpine.liftBasePos.x : undefined,
         skiLiftBaseZ: layout.alpine?.enabled ? layout.alpine.liftBasePos.z : undefined,
+        launchPadX: layout.launchPadZone?.center.x,
+        launchPadZ: layout.launchPadZone?.center.z,
+        containmentX: layout.containmentZone?.center.x,
+        containmentZ: layout.containmentZone?.center.z,
+        hangars: layout.area51?.enabled
+          ? layout.area51.hangars.map((h) => ({
+              x: h.centerX,
+              z: h.centerZ,
+              w: h.roadAxis === 'x' ? h.length : h.width,
+              d: h.roadAxis === 'x' ? h.width : h.length,
+            }))
+          : undefined,
         taxiZones: minimapTaxiZones,
         blackHole: blackHole.getClosestPosition(focusPos),
         waypoint: waypointBeacon.getPosition(),
@@ -3652,6 +3875,8 @@ function bootstrap(): void {
     for (let i = 0; i < cyclistBubbles.length; i++) combinedBubbles.push(cyclistBubbles[i]);
     const alpineBubbles = alpineManager.getActiveBubbles();
     for (let i = 0; i < alpineBubbles.length; i++) combinedBubbles.push(alpineBubbles[i]);
+    const area51Bubbles = area51Manager.getActiveBubbles();
+    for (let i = 0; i < area51Bubbles.length; i++) combinedBubbles.push(area51Bubbles[i]);
     const tipWorkerBubbles = tipWorkers.getActiveBubbles();
     for (let i = 0; i < tipWorkerBubbles.length; i++) combinedBubbles.push(tipWorkerBubbles[i]);
     const interiorBubbles = interiorManager.getActiveBubbles();

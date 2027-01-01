@@ -85,6 +85,12 @@ export const NEIGHBORHOOD_CATALOG: readonly NeighborhoodDefinition[] = [
     subtitle: 'Icy chalet roads • Skiers, snowbanks, ski-lift rides & alpine rescue!',
     badge: '🏔️',
   },
+  {
+    id: 'area51',
+    name: 'Sector 51 Secret Base',
+    subtitle: 'Classified desert base • Drive-through UFO hangars, laser gates, MIB & aliens!',
+    badge: '🛸',
+  },
 ] as const;
 
 export interface UpgradeDefinition {
@@ -97,7 +103,7 @@ export interface UpgradeDefinition {
   description: string;
 }
 
-export const APP_VERSION = '0.4.2';
+export const APP_VERSION = '0.5.0';
 export const GAME_VERSION = APP_VERSION;
 export const JAIL_ARREST_FINE = 200;
 export const HOSPITAL_MEDICAL_BILL = 120;
@@ -291,6 +297,10 @@ const VALID_NEIGHBORHOOD_IDS = new Set<NeighborhoodId>(
   NEIGHBORHOOD_CATALOG.map((entry) => entry.id),
 );
 
+export function isValidNeighborhoodId(value: unknown): value is NeighborhoodId {
+  return typeof value === 'string' && VALID_NEIGHBORHOOD_IDS.has(value as NeighborhoodId);
+}
+
 function createFreshSave(): SaveProgressData {
   return {
     version: SAVE_VERSION,
@@ -326,12 +336,8 @@ function sanitizeUnlockedNeighborhoods(raw: unknown): NeighborhoodId[] {
   const result: NeighborhoodId[] = ['sunnyvale'];
   if (Array.isArray(raw)) {
     for (const item of raw) {
-      if (
-        typeof item === 'string' &&
-        VALID_NEIGHBORHOOD_IDS.has(item as NeighborhoodId) &&
-        !result.includes(item as NeighborhoodId)
-      ) {
-        result.push(item as NeighborhoodId);
+      if (isValidNeighborhoodId(item) && !result.includes(item)) {
+        result.push(item);
       }
     }
   }
@@ -345,9 +351,9 @@ function sanitizeSaveData(raw: unknown): SaveProgressData {
   const obj = raw as Partial<SaveProgressData>;
   const unlockedNeighborhoods = sanitizeUnlockedNeighborhoods(obj.unlockedNeighborhoods);
   const selectedNeighborhood: NeighborhoodId =
-    typeof obj.selectedNeighborhood === 'string' &&
-    unlockedNeighborhoods.includes(obj.selectedNeighborhood as NeighborhoodId)
-      ? (obj.selectedNeighborhood as NeighborhoodId)
+    isValidNeighborhoodId(obj.selectedNeighborhood) &&
+    unlockedNeighborhoods.includes(obj.selectedNeighborhood)
+      ? obj.selectedNeighborhood
       : 'sunnyvale';
 
   return {
@@ -470,6 +476,24 @@ export function saveProgress(data: SaveProgressData): boolean {
   } catch {
     return false;
   }
+}
+
+export function unlockAllNeighborhoods(save: SaveProgressData): void {
+  const allNeighborhoods: NeighborhoodId[] = ['sunnyvale', 'bayside', 'alpine', 'area51'];
+  const current = Array.isArray(save.unlockedNeighborhoods) ? save.unlockedNeighborhoods : [];
+  const merged: NeighborhoodId[] = [];
+  for (const id of current) {
+    if (isValidNeighborhoodId(id) && !merged.includes(id)) {
+      merged.push(id);
+    }
+  }
+  for (const id of allNeighborhoods) {
+    if (!merged.includes(id)) {
+      merged.push(id);
+    }
+  }
+  save.unlockedNeighborhoods = merged;
+  saveProgress(save);
 }
 
 export function resetSavedProgress(): SaveProgressData {

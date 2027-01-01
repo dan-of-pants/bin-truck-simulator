@@ -23,7 +23,9 @@ type PassengerKind =
   | 'swimmer'
   | 'taxi_passenger'
   | 'stranded_skier'
-  | 'vip_skier';
+  | 'vip_skier'
+  | 'roswell_alien'
+  | 'hazmat_scientist';
 type PassengerState =
   | 'waiting'
   | 'grabbed'
@@ -94,6 +96,18 @@ interface VipSkierStyle {
   beanieColor: number;
   mugColor: number;
   skinColor: number;
+}
+
+interface RoswellAlienStyle {
+  skinColor: number;
+  bodyColor: number;
+  glowColor: number;
+}
+
+interface HazmatScientistStyle {
+  suitColor: number;
+  trimColor: number;
+  specimenColor: number;
 }
 
 interface PassengerRig {
@@ -170,6 +184,8 @@ const TARGET_WAITING_SWIMMERS = 3;
 const TARGET_WAITING_TAXIS = 3;
 const TARGET_WAITING_STRANDED_SKIERS = 3;
 const TARGET_WAITING_VIP_SKIERS = 3;
+const TARGET_WAITING_ROSWELL_ALIENS = 4;
+const TARGET_WAITING_HAZMAT_SCIENTISTS = 3;
 const RESPAWN_DELAY_SEC = 10.0;
 
 const KID_STYLES: KidStyle[] = [
@@ -564,6 +580,57 @@ const VIP_SKIER_GRAB_QUOTES = [
   "DON'T SPILL MY HOT CHOCOLATE!",
   'LUXURY CLAW SHUTTLE! FIVE STARS!',
   'SO GLAMOROUS! UP TO THE LODGE!',
+];
+
+const ROSWELL_ALIEN_STYLES: RoswellAlienStyle[] = [
+  { skinColor: 0xc5ced6, bodyColor: 0xaeb9c4, glowColor: 0x39ff14 },
+  { skinColor: 0xbac6d0, bodyColor: 0x9aa7b4, glowColor: 0x4ade80 },
+  { skinColor: 0xd0d9e1, bodyColor: 0xb4c0cb, glowColor: 0x22c55e },
+  { skinColor: 0xb2bec8, bodyColor: 0x94a3b8, glowColor: 0x39ff14 },
+];
+
+const HAZMAT_SCIENTIST_STYLES: HazmatScientistStyle[] = [
+  { suitColor: 0xfacc15, trimColor: 0x18181b, specimenColor: 0x39ff14 },
+  { suitColor: 0xfde047, trimColor: 0x1f2937, specimenColor: 0x4ade80 },
+  { suitColor: 0xfbbf24, trimColor: 0x111827, specimenColor: 0x22c55e },
+];
+
+const ALIEN_WAIT_QUOTES = [
+  'PSST! SMUGGLE ME TO THE LAUNCH PAD!',
+  'MIB ARE ON MY TAIL — BIN ME!',
+  'TAKE ME TO THE UFO PAD!',
+  'BEAM ME INTO THE HOPPER, EARTHLING!',
+];
+
+const ALIEN_GRAB_QUOTES = [
+  'WHOA! EARTHLING CLAW TECHNOLOGY!',
+  'HIDE ME UNDER THE BIN BAGS!',
+  'ENGAGE WARP DRIVE TO THE UFO PAD!',
+];
+
+const ALIEN_HOPPER_QUOTES = [
+  'SMUGGLE ME TO THE LAUNCH PAD! 🛸',
+  'MIB ARE ON MY TAIL — FLOOR IT!',
+  'COZY IN HERE! SMELLS LIKE EARTHLING SNACKS!',
+];
+
+const HAZMAT_WAIT_QUOTES = [
+  'CONTAINMENT BREACH! RUSH ME TO THE BIO-LAB!',
+  'MY SPECIMEN IS GLOWING — DRIVE!',
+  'DROP ME AT CONTAINMENT BUNKER!',
+  'GEIGER COUNTER IS PEGGED — HURRY!',
+];
+
+const HAZMAT_GRAB_QUOTES = [
+  'CAREFUL WITH THE SPECIMEN CASE!',
+  'IS THIS CLAW RADIATION-SHIELDED?!',
+  "DON'T SHAKE THE CONTAINMENT VIAL!",
+];
+
+const HAZMAT_HOPPER_QUOTES = [
+  'DROP ME AT CONTAINMENT BUNKER! ☢️',
+  'MY SPECIMEN IS HUMMING LOUDER — DRIVE!',
+  'HOPE THIS BIN TRUCK IS LEAD-LINED!',
 ];
 
 function flatMat(
@@ -1637,6 +1704,286 @@ function createVipSkierRig(style: VipSkierStyle): PassengerRig {
   };
 }
 
+function createRoswellAlienRig(style: RoswellAlienStyle): PassengerRig {
+  const root = new THREE.Group();
+  const bodyPivot = new THREE.Group();
+  root.add(bodyPivot);
+
+  // Smooth pale-grey Roswell skin & slender silver-grey limbs
+  const craniumMat = new THREE.MeshStandardMaterial({
+    color: style.skinColor,
+    roughness: 0.42,
+    metalness: 0.14,
+    flatShading: false,
+  });
+  const bodyMat = flatMat(style.bodyColor, 0.56, 0.16);
+  const eyeMat = new THREE.MeshStandardMaterial({
+    color: 0x05070a,
+    roughness: 0.06,
+    metalness: 0.48,
+    flatShading: false,
+  });
+  const glintMat = new THREE.MeshBasicMaterial({ color: 0xe2f8ff });
+  const neonGreenMat = flatMat(style.glowColor, 0.2, 0.15, 0x22c55e, 1.4);
+
+  // Slender tapered silver-grey torso (physics half-height = 0.80)
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.105, 0.52, 8), bodyMat);
+  torso.position.y = 0.02;
+  torso.castShadow = true;
+  torso.receiveShadow = true;
+  bodyPivot.add(torso);
+
+  // Narrow slender neck
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.07, 0.15, 7), craniumMat);
+  neck.position.y = 0.34;
+  bodyPivot.add(neck);
+
+  // Oversized smooth pale-grey Roswell cranium + huge glossy black angled almond eyes!
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.6, 0);
+
+  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.29, 14, 10), craniumMat);
+  cranium.scale.set(1.0, 1.18, 1.04);
+  cranium.position.set(0, 0.09, -0.01);
+  headGroup.add(cranium);
+
+  // Tapered classic Grey alien jawline / chin
+  const chin = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.26, 10), craniumMat);
+  chin.rotation.x = Math.PI;
+  chin.position.set(0, -0.14, 0.04);
+  headGroup.add(chin);
+
+  // Huge glossy black angled almond eyes (+Z forward)
+  for (const side of [-1, 1] as const) {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.115, 10, 8), eyeMat);
+    eye.scale.set(1.22, 0.68, 0.42);
+    eye.position.set(side * 0.115, -0.01, 0.235);
+    eye.rotation.z = side * 0.44;
+    eye.rotation.y = side * 0.32;
+    headGroup.add(eye);
+
+    // Subtle specular eye glint
+    const glint = new THREE.Mesh(new THREE.SphereGeometry(0.022, 6, 5), glintMat);
+    glint.position.set(side * 0.135, 0.025, 0.278);
+    headGroup.add(glint);
+  }
+
+  // Tiny alien mouth slit
+  const mouth = new THREE.Mesh(
+    new THREE.BoxGeometry(0.065, 0.014, 0.02),
+    flatMat(0x475569, 0.7)
+  );
+  mouth.position.set(0, -0.165, 0.165);
+  headGroup.add(mouth);
+
+  bodyPivot.add(headGroup);
+
+  // Slender waving silver-grey arms with elongated alien hands
+  const makeArm = (sideX: number): THREE.Group => {
+    const pivot = new THREE.Group();
+    pivot.position.set(sideX * 0.19, 0.24, 0);
+    const upperArm = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.036, 0.48, 7), bodyMat);
+    upperArm.position.y = -0.22;
+    const hand = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.11, 0.04), craniumMat);
+    hand.position.y = -0.49;
+    pivot.add(upperArm, hand);
+    mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
+    return pivot;
+  };
+  const leftArmPivot = makeArm(-1);
+  const rightArmPivot = makeArm(1);
+  bodyPivot.add(leftArmPivot, rightArmPivot);
+
+  // Slender silver-grey legs
+  const makeLeg = (sideX: number): THREE.Group => {
+    const pivot = new THREE.Group();
+    pivot.position.set(sideX * 0.085, -0.22, 0);
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.04, 0.5, 7), bodyMat);
+    leg.position.y = -0.25;
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.06, 0.18), bodyMat);
+    foot.position.set(0, -0.52, 0.04);
+    pivot.add(leg, foot);
+    mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
+    return pivot;
+  };
+  const leftLegPivot = makeLeg(-1);
+  const rightLegPivot = makeLeg(1);
+  bodyPivot.add(leftLegPivot, rightLegPivot);
+
+  // Glowing NEON-GREEN pulsing alien UFO pickup beacon overhead!
+  const beaconGroup = new THREE.Group();
+  beaconGroup.position.set(0, 1.62, 0);
+
+  const alienDiamond = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), neonGreenMat);
+  alienDiamond.scale.set(0.9, 1.25, 0.9);
+  const saucerRing = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.05, 6, 16), neonGreenMat);
+  saucerRing.rotation.x = Math.PI * 0.5;
+  const beaconRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.28, 0.42, 16),
+    new THREE.MeshBasicMaterial({
+      color: 0x39ff14,
+      transparent: true,
+      opacity: 0.65,
+      side: THREE.DoubleSide,
+    })
+  );
+  beaconRing.rotation.x = Math.PI * 0.5;
+  beaconGroup.add(alienDiamond, saucerRing, beaconRing);
+  root.add(beaconGroup);
+
+  return {
+    root,
+    bodyPivot,
+    headGroup,
+    leftArmPivot,
+    rightArmPivot,
+    leftLegPivot,
+    rightLegPivot,
+    beaconGroup,
+  };
+}
+
+function createHazmatScientistRig(style: HazmatScientistStyle): PassengerRig {
+  const root = new THREE.Group();
+  const bodyPivot = new THREE.Group();
+  root.add(bodyPivot);
+
+  const suitMat = flatMat(style.suitColor, 0.66, 0.06);
+  const trimMat = flatMat(style.trimColor, 0.72, 0.14);
+  const visorMat = new THREE.MeshStandardMaterial({
+    color: 0x0f172a,
+    emissive: 0x064e3b,
+    emissiveIntensity: 0.3,
+    roughness: 0.1,
+    metalness: 0.82,
+    flatShading: true,
+  });
+  const specimenGlowMat = flatMat(style.specimenColor, 0.18, 0.1, 0x22c55e, 1.5);
+  const amberBeaconMat = flatMat(0xf59e0b, 0.22, 0.18, 0xd97706, 1.35);
+  const caseMat = flatMat(0x27272a, 0.42, 0.55);
+
+  // Bulky bright yellow hazmat torso (adult proportions, half-height = 0.85)
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.27, 0.6, 8), suitMat);
+  torso.position.y = 0.05;
+  torso.castShadow = true;
+  torso.receiveShadow = true;
+  bodyPivot.add(torso);
+
+  // Black biohazard seam zipper + belt + air-scrubber pack on back
+  const zipper = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.58, 0.04), trimMat);
+  zipper.position.set(0, 0.05, 0.26);
+  const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.278, 0.278, 0.075, 8), trimMat);
+  belt.position.y = -0.14;
+  const airPack = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.38, 0.14), trimMat);
+  airPack.position.set(0, 0.08, -0.25);
+  const packGauge = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.1, 0.04), specimenGlowMat);
+  packGauge.position.set(0, 0.12, -0.33);
+  bodyPivot.add(zipper, belt, airPack, packGauge);
+
+  // Yellow hazmat hood + dark reflective visor!
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.55, 0);
+
+  const hood = new THREE.Mesh(new THREE.IcosahedronGeometry(0.25, 1), suitMat);
+  hood.scale.set(1.02, 1.08, 1.04);
+  const hoodCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.23, 0.26, 0.12, 8), suitMat);
+  hoodCollar.position.y = -0.16;
+  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.31, 0.19, 0.08), visorMat);
+  visor.position.set(0, 0.03, 0.205);
+  const visorFrame = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.22, 0.05), trimMat);
+  visorFrame.position.set(0, 0.03, 0.19);
+  headGroup.add(hood, hoodCollar, visorFrame, visor);
+  mergeStaticChildren(headGroup, { castShadow: false, receiveShadow: true });
+  bodyPivot.add(headGroup);
+
+  // Arms — black heavy gloves; left hand carries a glowing green specimen briefcase!
+  const makeArm = (sideX: number, withBriefcase: boolean): THREE.Group => {
+    const pivot = new THREE.Group();
+    pivot.position.set(sideX * 0.32, 0.26, 0);
+    const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.42, 0.145), suitMat);
+    sleeve.position.y = -0.19;
+    const glove = new THREE.Mesh(new THREE.BoxGeometry(0.125, 0.125, 0.125), trimMat);
+    glove.position.y = -0.45;
+    pivot.add(sleeve, glove);
+
+    if (withBriefcase) {
+      const briefcase = new THREE.Group();
+      briefcase.position.set(0, -0.66, 0.05);
+      const handle = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.08, 0.16), trimMat);
+      handle.position.y = 0.17;
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.28, 0.38), caseMat);
+      const glowWindow = new THREE.Mesh(new THREE.BoxGeometry(0.148, 0.15, 0.24), specimenGlowMat);
+      const latch1 = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.04, 0.04), amberBeaconMat);
+      latch1.position.set(0, 0.11, -0.11);
+      const latch2 = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.04, 0.04), amberBeaconMat);
+      latch2.position.set(0, 0.11, 0.11);
+      briefcase.add(handle, body, glowWindow, latch1, latch2);
+      pivot.add(briefcase);
+    }
+    mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
+    return pivot;
+  };
+  const leftArmPivot = makeArm(-1, true);
+  const rightArmPivot = makeArm(1, false);
+  bodyPivot.add(leftArmPivot, rightArmPivot);
+
+  // Legs — yellow hazmat trousers + black boots
+  const makeLeg = (sideX: number): THREE.Group => {
+    const pivot = new THREE.Group();
+    pivot.position.set(sideX * 0.135, -0.24, 0);
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.155, 0.46, 0.155), suitMat);
+    leg.position.y = -0.23;
+    const boot = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.14, 0.25), trimMat);
+    boot.position.set(0, -0.53, 0.045);
+    pivot.add(leg, boot);
+    mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
+    return pivot;
+  };
+  const leftLegPivot = makeLeg(-1);
+  const rightLegPivot = makeLeg(1);
+  bodyPivot.add(leftLegPivot, rightLegPivot);
+
+  mergeStaticChildren(bodyPivot, {
+    castShadow: true,
+    receiveShadow: true,
+    skip: (obj) =>
+      obj === headGroup ||
+      obj === leftArmPivot ||
+      obj === rightArmPivot ||
+      obj === leftLegPivot ||
+      obj === rightLegPivot,
+  });
+
+  // Pulsing AMBER BIOHAZARD pickup beacon overhead!
+  const beaconGroup = new THREE.Group();
+  beaconGroup.position.set(0, 1.58, 0);
+
+  const core = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.09, 8), trimMat);
+  core.rotation.x = Math.PI * 0.5;
+  beaconGroup.add(core);
+  // Three glowing amber biohazard trefoil lobes around center
+  for (let k = 0; k < 3; k++) {
+    const angle = (k / 3) * Math.PI * 2 + Math.PI * 0.5;
+    const lobe = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.042, 6, 12), amberBeaconMat);
+    lobe.position.set(Math.cos(angle) * 0.14, Math.sin(angle) * 0.14, 0);
+    beaconGroup.add(lobe);
+  }
+  const outerRing = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.045, 6, 16), amberBeaconMat);
+  beaconGroup.add(outerRing);
+  root.add(beaconGroup);
+
+  return {
+    root,
+    bodyPivot,
+    headGroup,
+    leftArmPivot,
+    rightArmPivot,
+    leftLegPivot,
+    rightLegPivot,
+    beaconGroup,
+  };
+}
+
 function createBuriedSnowdriftMesh(skiColor: number): THREE.Group {
   const drift = new THREE.Group();
   drift.name = 'BuriedSkierSnowdrift';
@@ -1704,6 +2051,8 @@ export class SideJobsManager {
   private readonly taxiSpots: SpawnSpot[] = [];
   private readonly strandedSkierSpots: SpawnSpot[] = [];
   private readonly vipSkierSpots: SpawnSpot[] = [];
+  private readonly roswellAlienSpots: SpawnSpot[] = [];
+  private readonly hazmatScientistSpots: SpawnSpot[] = [];
   private readonly agents: PassengerAgent[] = [];
   private readonly grabbables: GrabbableEntity[] = [];
   private readonly snowPopParticles: SnowPopParticle[] = [];
@@ -1716,6 +2065,8 @@ export class SideJobsManager {
   private nextTaxiSpotCursor = 0;
   private nextStrandedSkierCursor = 0;
   private nextVipSkierCursor = 0;
+  private nextRoswellAlienCursor = 0;
+  private nextHazmatScientistCursor = 0;
   private passengerCounter = 0;
   private bubbleCounter = 0;
   private elapsed = 0;
@@ -1727,6 +2078,8 @@ export class SideJobsManager {
   private taxiRespawnTimer = -1;
   private skiPatrolRespawnTimer = -1;
   private alpineShuttleRespawnTimer = -1;
+  private launchPadRespawnTimer = -1;
+  private containmentRespawnTimer = -1;
 
   constructor(
     scene: THREE.Scene,
@@ -1761,6 +2114,8 @@ export class SideJobsManager {
       checkZone(this.layout.skiPatrolZone) &&
       checkZone(this.layout.summitLodgeZone) &&
       checkZone(this.layout.chaletShuttleZone) &&
+      checkZone(this.layout.launchPadZone) &&
+      checkZone(this.layout.containmentZone) &&
       checkZone(this.layout.servoZone)
     );
   }
@@ -1776,9 +2131,10 @@ export class SideJobsManager {
 
   private buildCandidateSpots(): void {
     const isAlpine = this.layout.neighborhoodId === 'alpine';
+    const isArea51 = this.layout.neighborhoodId === 'area51';
 
-    // 1. Kerbside Bus Stop spots (ONLY when layout.hasSchool and NOT alpine!)
-    if (!isAlpine && this.layout.hasSchool) {
+    // 1. Kerbside Bus Stop spots (ONLY when layout.hasSchool and NOT alpine/area51!)
+    if (!isAlpine && !isArea51 && this.layout.hasSchool) {
       const preferredHouseIndices = [1, 5, 17, 9, 20, 3, 12, 15, 7, 19];
       const usedIndices = new Set<number>();
 
@@ -1835,8 +2191,8 @@ export class SideJobsManager {
       }
     }
 
-    // 2. Injured / Ill Patient kerbside verge spots (ONLY when layout.hasHospital and NOT alpine!)
-    if (!isAlpine && this.layout.hasHospital) {
+    // 2. Injured / Ill Patient kerbside verge spots (ONLY when layout.hasHospital and NOT alpine/area51!)
+    if (!isAlpine && !isArea51 && this.layout.hasHospital) {
       const rawPatientSpots: Array<{ x: number; z: number; nx: number; nz: number }> = [
         { x: -28, z: -6.75, nx: 0, nz: 1 },
         { x: -6.75, z: 26, nx: 1, nz: 0 },
@@ -2004,9 +2360,154 @@ export class SideJobsManager {
         }
       }
     }
+
+    // 5. Area 51 (Sector 51) Exclusive Side Jobs: Roswell Grey Aliens + Hazmat Scientists!
+    if (isArea51) {
+      const addUniqueSpot = (
+        target: SpawnSpot[],
+        pos: THREE.Vector3,
+        roadNormal: THREE.Vector3,
+        houseIndex = -1
+      ): void => {
+        if (!this.isClearOfZones(pos.x, pos.z)) return;
+        for (let k = 0; k < target.length; k++) {
+          const dx = target[k].pos.x - pos.x;
+          const dz = target[k].pos.z - pos.z;
+          if (dx * dx + dz * dz < 10 * 10) return;
+        }
+        const norm = roadNormal.lengthSq() > 0.001 ? roadNormal.clone().normalize() : new THREE.Vector3(0, 0, 1);
+        target.push({
+          pos: new THREE.Vector3(pos.x, this.layout.getTerrainHeightAt?.(pos.x, pos.z) ?? 0, pos.z),
+          roadNormal: norm,
+          yaw: Math.atan2(norm.x, norm.z),
+          houseIndex,
+        });
+      };
+
+      const hangars = this.layout.area51?.hangars ?? [];
+
+      // 5A. Roswell Grey Aliens near military barracks (houses) & hangar edges!
+      for (let i = 0; i < this.layout.houses.length; i++) {
+        const house = this.layout.houses[i];
+        const spotPos = house.kerbPos
+          .clone()
+          .addScaledVector(house.streetTangent, -4.1)
+          .addScaledVector(house.lotNormal, 0.35);
+        const roadNormal = house.lotNormal.clone().negate().normalize();
+        addUniqueSpot(this.roswellAlienSpots, spotPos, roadNormal, house.index);
+      }
+      for (let i = 0; i < hangars.length; i++) {
+        const h = hangars[i];
+        if (h.roadAxis === 'x') {
+          addUniqueSpot(
+            this.roswellAlienSpots,
+            new THREE.Vector3(h.centerX - h.length * 0.5 - 3.0, 0, h.centerZ + 6.9),
+            new THREE.Vector3(0, 0, -1)
+          );
+          addUniqueSpot(
+            this.roswellAlienSpots,
+            new THREE.Vector3(h.centerX + h.length * 0.5 + 3.0, 0, h.centerZ - 6.9),
+            new THREE.Vector3(0, 0, 1)
+          );
+        } else {
+          addUniqueSpot(
+            this.roswellAlienSpots,
+            new THREE.Vector3(h.centerX + 6.9, 0, h.centerZ - h.length * 0.5 - 3.0),
+            new THREE.Vector3(-1, 0, 0)
+          );
+          addUniqueSpot(
+            this.roswellAlienSpots,
+            new THREE.Vector3(h.centerX - 6.9, 0, h.centerZ + h.length * 0.5 + 3.0),
+            new THREE.Vector3(1, 0, 0)
+          );
+        }
+      }
+
+      // 5B. Hazmat Scientists near hangars & desert aprons!
+      for (let i = 0; i < hangars.length; i++) {
+        const h = hangars[i];
+        if (h.roadAxis === 'x') {
+          addUniqueSpot(
+            this.hazmatScientistSpots,
+            new THREE.Vector3(h.centerX + h.length * 0.5 + 3.4, 0, h.centerZ + 6.9),
+            new THREE.Vector3(0, 0, -1)
+          );
+          addUniqueSpot(
+            this.hazmatScientistSpots,
+            new THREE.Vector3(h.centerX - h.length * 0.5 - 3.4, 0, h.centerZ - 6.9),
+            new THREE.Vector3(0, 0, 1)
+          );
+        } else {
+          addUniqueSpot(
+            this.hazmatScientistSpots,
+            new THREE.Vector3(h.centerX - 6.9, 0, h.centerZ - h.length * 0.5 - 3.4),
+            new THREE.Vector3(1, 0, 0)
+          );
+          addUniqueSpot(
+            this.hazmatScientistSpots,
+            new THREE.Vector3(h.centerX + 6.9, 0, h.centerZ + h.length * 0.5 + 3.4),
+            new THREE.Vector3(-1, 0, 0)
+          );
+        }
+      }
+
+      const rawDesertApronSpecs: Array<{ x: number; z: number; nx: number; nz: number }> = [
+        { x: 6.9, z: -26, nx: -1, nz: 0 },
+        { x: -6.9, z: 24, nx: 1, nz: 0 },
+        { x: -28, z: -6.9, nx: 0, nz: 1 },
+        { x: 28, z: 6.9, nx: 0, nz: -1 },
+        { x: 69.1, z: -34, nx: 1, nz: 0 },
+        { x: -69.1, z: -24, nx: -1, nz: 0 },
+        { x: -28, z: 69.1, nx: 0, nz: 1 },
+        { x: 32, z: -69.1, nx: 0, nz: -1 },
+      ];
+      for (const spec of rawDesertApronSpecs) {
+        addUniqueSpot(
+          this.hazmatScientistSpots,
+          new THREE.Vector3(spec.x, 0, spec.z),
+          new THREE.Vector3(spec.nx, 0, spec.nz)
+        );
+      }
+
+      // Guarantee generous fallback spots for both Area 51 jobs
+      if (this.roswellAlienSpots.length < 4) {
+        for (const spec of rawDesertApronSpecs) {
+          addUniqueSpot(
+            this.roswellAlienSpots,
+            new THREE.Vector3(spec.x, 0, spec.z),
+            new THREE.Vector3(spec.nx, 0, spec.nz)
+          );
+        }
+      }
+      if (this.hazmatScientistSpots.length < 4) {
+        for (let i = 0; i < this.layout.houses.length; i += 2) {
+          const h = this.layout.houses[i];
+          const pos = h.kerbPos
+            .clone()
+            .addScaledVector(h.streetTangent, 4.1)
+            .addScaledVector(h.lotNormal, 0.35);
+          addUniqueSpot(
+            this.hazmatScientistSpots,
+            pos,
+            h.lotNormal.clone().negate(),
+            h.index
+          );
+        }
+      }
+    }
   }
 
   private spawnInitialPassengers(): void {
+    if (this.layout.neighborhoodId === 'area51') {
+      if (this.roswellAlienSpots.length > 0) {
+        this.ensureWaitingCount('roswell_alien', TARGET_WAITING_ROSWELL_ALIENS);
+      }
+      if (this.hazmatScientistSpots.length > 0) {
+        this.ensureWaitingCount('hazmat_scientist', TARGET_WAITING_HAZMAT_SCIENTISTS);
+      }
+      return;
+    }
+
     if (this.layout.neighborhoodId === 'alpine') {
       if (this.strandedSkierSpots.length > 0) {
         this.ensureWaitingCount('stranded_skier', TARGET_WAITING_STRANDED_SKIERS);
@@ -2045,7 +2546,11 @@ export class SideJobsManager {
               ? this.taxiSpots
               : kind === 'stranded_skier'
                 ? this.strandedSkierSpots
-                : this.vipSkierSpots;
+                : kind === 'vip_skier'
+                  ? this.vipSkierSpots
+                  : kind === 'roswell_alien'
+                    ? this.roswellAlienSpots
+                    : this.hazmatScientistSpots;
 
     const occupiedSpots = new Set<SpawnSpot>();
     for (let i = 0; i < this.agents.length; i++) {
@@ -2066,7 +2571,11 @@ export class SideJobsManager {
               ? this.nextTaxiSpotCursor
               : kind === 'stranded_skier'
                 ? this.nextStrandedSkierCursor
-                : this.nextVipSkierCursor;
+                : kind === 'vip_skier'
+                  ? this.nextVipSkierCursor
+                  : kind === 'roswell_alien'
+                    ? this.nextRoswellAlienCursor
+                    : this.nextHazmatScientistCursor;
 
     const setCursor = (next: number): void => {
       if (kind === 'school_child') this.nextBusStopCursor = next;
@@ -2074,7 +2583,9 @@ export class SideJobsManager {
       else if (kind === 'swimmer') this.nextSwimmerSpotCursor = next;
       else if (kind === 'taxi_passenger') this.nextTaxiSpotCursor = next;
       else if (kind === 'stranded_skier') this.nextStrandedSkierCursor = next;
-      else this.nextVipSkierCursor = next;
+      else if (kind === 'vip_skier') this.nextVipSkierCursor = next;
+      else if (kind === 'roswell_alien') this.nextRoswellAlienCursor = next;
+      else this.nextHazmatScientistCursor = next;
     };
 
     for (let offset = 0; offset < list.length; offset++) {
@@ -2174,8 +2685,10 @@ export class SideJobsManager {
     const isTaxi = kind === 'taxi_passenger';
     const isStrandedSkier = kind === 'stranded_skier';
     const isVipSkier = kind === 'vip_skier';
+    const isRoswellAlien = kind === 'roswell_alien';
+    const isHazmatScientist = kind === 'hazmat_scientist';
 
-    const halfH = isChild ? 0.62 : isSwimmer ? 0.8 : 0.85;
+    const halfH = isChild ? 0.62 : isSwimmer || isRoswellAlien ? 0.8 : 0.85;
     const terrainY = this.layout.getTerrainHeightAt?.(spot.pos.x, spot.pos.z) ?? spot.pos.y;
     const spawnY = isSwimmer
       ? (this.layout.ocean?.waterSurfaceY ?? 0.1)
@@ -2222,7 +2735,7 @@ export class SideJobsManager {
       buriedDriftMesh.position.set(spot.pos.x, terrainY - 0.04, spot.pos.z);
       buriedDriftMesh.rotation.y = spot.yaw;
       this.scene.add(buriedDriftMesh);
-    } else {
+    } else if (isVipSkier) {
       const style = VIP_SKIER_STYLES[idx % VIP_SKIER_STYLES.length];
       const dest = this.pickVipDestination();
       vipDestId = dest.id;
@@ -2231,13 +2744,29 @@ export class SideJobsManager {
       rig = createVipSkierRig(style);
       rig.root.userData.vipDestination = dest.id;
       rig.root.userData.vipDestinationLabel = dest.label;
+    } else if (isRoswellAlien) {
+      const style = ROSWELL_ALIEN_STYLES[idx % ROSWELL_ALIEN_STYLES.length];
+      label = 'Roswell Grey Alien';
+      rig = createRoswellAlienRig(style);
+    } else {
+      const style = HAZMAT_SCIENTIST_STYLES[idx % HAZMAT_SCIENTIST_STYLES.length];
+      label = 'Hazmat Scientist';
+      rig = createHazmatScientistRig(style);
     }
 
     rig.root.position.set(spot.pos.x, spawnY, spot.pos.z);
     rig.root.rotation.y = spot.yaw;
     this.scene.add(rig.root);
 
-    const mass = isChild ? 36 : isSwimmer ? 58 : isTaxi ? 62 : isVipSkier ? 62 : 60;
+    const mass = isChild
+      ? 36
+      : isRoswellAlien
+        ? 48
+        : isSwimmer
+          ? 58
+          : isTaxi || isVipSkier || isHazmatScientist
+            ? 62
+            : 60;
     const body = new CANNON.Body({
       mass: isStrandedSkier ? 0 : mass,
       type: isStrandedSkier ? CANNON.Body.KINEMATIC : CANNON.Body.DYNAMIC,
@@ -2263,9 +2792,27 @@ export class SideJobsManager {
       body,
       mesh: rig.root,
       mass,
-      hopperFillValue: isChild ? 10 : isSwimmer || isTaxi || isVipSkier ? 12 : 14,
-      cashValue: isChild ? 45 : isSwimmer ? 80 : isStrandedSkier ? 85 : isVipSkier ? 90 : isTaxi ? 75 : 65,
-      menaceValue: isChild ? 6 : isSwimmer || isStrandedSkier ? 0 : 4,
+      hopperFillValue: isChild
+        ? 10
+        : isSwimmer || isTaxi || isVipSkier || isRoswellAlien || isHazmatScientist
+          ? 12
+          : 14,
+      cashValue: isChild
+        ? 45
+        : isSwimmer
+          ? 80
+          : isStrandedSkier
+            ? 85
+            : isVipSkier
+              ? 90
+              : isTaxi
+                ? 75
+                : isRoswellAlien
+                  ? 60
+                  : isHazmatScientist
+                    ? 55
+                    : 65,
+      menaceValue: isChild || isRoswellAlien ? 6 : isSwimmer || isStrandedSkier || isHazmatScientist ? 0 : 4,
       isBin: false,
       isEmptied: false,
       isTipped: false,
@@ -2338,7 +2885,11 @@ export class SideJobsManager {
                 ? 'OW!! MY OTHER ANKLE!!'
                 : isVipSkier
                   ? 'HEY! MY HOT CHOCOLATE!!'
-                  : 'OW!! MY OTHER LEG!!';
+                  : isRoswellAlien
+                    ? 'ACK! WATCH MY BIG CRANIUM!'
+                    : isHazmatScientist
+                      ? 'WHOA! WATCH THE RADIOACTIVE CASE!'
+                      : 'OW!! MY OTHER LEG!!';
         this.speak(agent, bumpQuote, 'panic', true, 2.6, true);
       }
     });
@@ -2378,12 +2929,16 @@ export class SideJobsManager {
                 ? pickRandom(STRANDED_SKIER_GRAB_QUOTES)
                 : isVipSkier
                   ? pickRandom(VIP_SKIER_GRAB_QUOTES)
-                  : pickRandom(PATIENT_GRAB_QUOTES);
+                  : isRoswellAlien
+                    ? pickRandom(ALIEN_GRAB_QUOTES)
+                    : isHazmatScientist
+                      ? pickRandom(HAZMAT_GRAB_QUOTES)
+                      : pickRandom(PATIENT_GRAB_QUOTES);
         this.speak(
           agent,
           grabQuote,
-          isChild || isTaxi || isVipSkier ? 'cheer' : 'panic',
-          !isTaxi && !isVipSkier,
+          isChild || isTaxi || isVipSkier || isRoswellAlien ? 'cheer' : 'panic',
+          !isTaxi && !isVipSkier && !isRoswellAlien,
           2.5,
           true
         );
@@ -2429,7 +2984,11 @@ export class SideJobsManager {
                 ? 'NOT DOWN THE BLACK DIAMOND!!'
                 : isVipSkier
                   ? 'MY FUR PARKA!! ONE STAR!!'
-                  : 'NOT THIS WAY TO THE HOSPITAL!!';
+                  : isRoswellAlien
+                    ? 'NOT BACK INTO ORBIT!!'
+                    : isHazmatScientist
+                      ? 'CONTAINMENT FAILURE!! MY SPECIMEN!!'
+                      : 'NOT THIS WAY TO THE HOSPITAL!!';
         this.speak(agent, yeetQuote, 'panic', true, 2.6, true);
       }
     };
@@ -2458,12 +3017,16 @@ export class SideJobsManager {
                 ? vipDestId === 'summit'
                   ? 'UP THE SKI LIFT TO SUMMIT LODGE! 🏔️'
                   : 'TO THE HOT CHOC CHALET, DRIVER! ☕'
-                : pickRandom(PATIENT_HOPPER_QUOTES);
+                : isRoswellAlien
+                  ? pickRandom(ALIEN_HOPPER_QUOTES)
+                  : isHazmatScientist
+                    ? pickRandom(HAZMAT_HOPPER_QUOTES)
+                    : pickRandom(PATIENT_HOPPER_QUOTES);
       this.speak(
         agent,
         hopperQuote,
-        isChild || isTaxi || isVipSkier ? 'cheer' : 'panic',
-        !isChild && !isTaxi && !isVipSkier,
+        isChild || isTaxi || isVipSkier || isRoswellAlien ? 'cheer' : 'panic',
+        !isChild && !isTaxi && !isVipSkier && !isRoswellAlien,
         3.2,
         true
       );
@@ -2559,7 +3122,9 @@ export class SideJobsManager {
       | 'swimmer'
       | 'taxi_passenger'
       | 'stranded_skier'
-      | 'vip_skier';
+      | 'vip_skier'
+      | 'roswell_alien'
+      | 'hazmat_scientist';
   }> {
     const markers: Array<{
       x: number;
@@ -2570,7 +3135,9 @@ export class SideJobsManager {
         | 'swimmer'
         | 'taxi_passenger'
         | 'stranded_skier'
-        | 'vip_skier';
+        | 'vip_skier'
+        | 'roswell_alien'
+        | 'hazmat_scientist';
     }> = [];
     for (let i = 0; i < this.agents.length; i++) {
       const a = this.agents[i];
@@ -2599,14 +3166,23 @@ export class SideJobsManager {
   }
 
   public scheduleRespawn(
-    jobKind: 'school' | 'hospital' | 'lifeguard' | 'taxi' | 'ski_patrol' | 'alpine_shuttle'
+    jobKind:
+      | 'school'
+      | 'hospital'
+      | 'lifeguard'
+      | 'taxi'
+      | 'ski_patrol'
+      | 'alpine_shuttle'
+      | 'launch_pad'
+      | 'containment'
   ): void {
+    const isArea51 = this.layout.neighborhoodId === 'area51';
     if (jobKind === 'school') {
-      if (this.layout.neighborhoodId !== 'alpine' && this.layout.hasSchool && !this.lastIsEvening) {
+      if (this.layout.neighborhoodId !== 'alpine' && !isArea51 && this.layout.hasSchool && !this.lastIsEvening) {
         this.schoolRespawnTimer = RESPAWN_DELAY_SEC;
       }
     } else if (jobKind === 'hospital') {
-      if (this.layout.neighborhoodId !== 'alpine' && this.layout.hasHospital) {
+      if (this.layout.neighborhoodId !== 'alpine' && !isArea51 && this.layout.hasHospital) {
         this.hospitalRespawnTimer = RESPAWN_DELAY_SEC;
       }
     } else if (jobKind === 'lifeguard') {
@@ -2624,6 +3200,14 @@ export class SideJobsManager {
     } else if (jobKind === 'alpine_shuttle') {
       if (this.layout.neighborhoodId === 'alpine') {
         this.alpineShuttleRespawnTimer = RESPAWN_DELAY_SEC;
+      }
+    } else if (jobKind === 'launch_pad') {
+      if (isArea51) {
+        this.launchPadRespawnTimer = RESPAWN_DELAY_SEC;
+      }
+    } else if (jobKind === 'containment') {
+      if (isArea51) {
+        this.containmentRespawnTimer = RESPAWN_DELAY_SEC;
       }
     }
   }
@@ -2723,7 +3307,7 @@ export class SideJobsManager {
     const hideCullDistSq = cullDist > 0 ? hideCullDist * hideCullDist : Infinity;
 
     // 0. School Bus Evening Curfew (in Sunnyvale when layout.hasSchool)
-    if (isEvening && this.layout.hasSchool) {
+    if (isEvening && this.layout.hasSchool && this.layout.neighborhoodId !== 'area51') {
       // Cancel/pause any pending school bus respawns!
       this.schoolRespawnTimer = -1;
       let sentAnyHome = false;
@@ -2791,6 +3375,22 @@ export class SideJobsManager {
         this.alpineShuttleRespawnTimer = -1;
         this.pruneFinishedAgents();
         this.ensureWaitingCount('vip_skier', TARGET_WAITING_VIP_SKIERS);
+      }
+    }
+    if (this.launchPadRespawnTimer > 0 && this.layout.neighborhoodId === 'area51') {
+      this.launchPadRespawnTimer -= stepDt;
+      if (this.launchPadRespawnTimer <= 0) {
+        this.launchPadRespawnTimer = -1;
+        this.pruneFinishedAgents();
+        this.ensureWaitingCount('roswell_alien', TARGET_WAITING_ROSWELL_ALIENS);
+      }
+    }
+    if (this.containmentRespawnTimer > 0 && this.layout.neighborhoodId === 'area51') {
+      this.containmentRespawnTimer -= stepDt;
+      if (this.containmentRespawnTimer <= 0) {
+        this.containmentRespawnTimer = -1;
+        this.pruneFinishedAgents();
+        this.ensureWaitingCount('hazmat_scientist', TARGET_WAITING_HAZMAT_SCIENTISTS);
       }
     }
 
@@ -3157,7 +3757,9 @@ export class SideJobsManager {
       agent.kind === 'swimmer' ||
       agent.kind === 'taxi_passenger' ||
       agent.kind === 'stranded_skier' ||
-      agent.kind === 'vip_skier'
+      agent.kind === 'vip_skier' ||
+      agent.kind === 'roswell_alien' ||
+      agent.kind === 'hazmat_scientist'
     ) {
       const pulse = 1 + Math.sin(this.elapsed * 6.5 + agent.animTime) * 0.14;
       rig.beaconGroup.scale.setScalar(pulse);
@@ -3323,6 +3925,48 @@ export class SideJobsManager {
             : pickRandom(VIP_SKIER_CHALET_QUOTES);
         this.speak(agent, quote, 'cheer', false, 3.4, false);
       }
+    } else if (agent.kind === 'roswell_alien') {
+      // Charming Roswell Grey Alien peering around for MIB & waving both slender arms!
+      const eager = dist < 26;
+      rig.bodyPivot.position.y = eager ? Math.abs(Math.sin(agent.animTime * 8.0)) * 0.06 : 0;
+      rig.bodyPivot.rotation.set(0, 0, Math.sin(agent.animTime * 2.6) * 0.06);
+
+      const waveRate = eager ? 13.0 : 6.0;
+      rig.rightArmPivot.rotation.x = -2.65;
+      rig.rightArmPivot.rotation.z =
+        0.42 + Math.sin(agent.animTime * waveRate) * (eager ? 0.52 : 0.28);
+      rig.leftArmPivot.rotation.x = eager ? -2.4 : -1.85;
+      rig.leftArmPivot.rotation.z =
+        -0.42 - Math.cos(agent.animTime * waveRate * 1.05) * (eager ? 0.45 : 0.22);
+      rig.leftLegPivot.rotation.x = 0;
+      rig.rightLegPivot.rotation.x = 0;
+      // Nervous wide-eyed scan for Men in Black!
+      rig.headGroup.rotation.y = Math.sin(agent.animTime * 3.4) * 0.36;
+      rig.headGroup.rotation.z = Math.cos(agent.animTime * 2.2) * 0.1;
+
+      if (dist < 24 && agent.speechCooldown <= 0) {
+        this.speak(agent, pickRandom(ALIEN_WAIT_QUOTES), 'cheer', false, 3.4, false);
+      }
+    } else if (agent.kind === 'hazmat_scientist') {
+      // Nervous Hazmat Scientist cradling glowing specimen briefcase & frantically flagging truck!
+      const urgent = dist < 26;
+      rig.bodyPivot.position.y = urgent ? Math.abs(Math.sin(agent.animTime * 7.5)) * 0.045 : 0;
+      rig.bodyPivot.rotation.set(0.08, 0, Math.sin(agent.animTime * 3.5) * 0.06);
+
+      const waveRate = urgent ? 12.5 : 6.5;
+      rig.rightArmPivot.rotation.x = -2.6;
+      rig.rightArmPivot.rotation.z =
+        0.35 + Math.sin(agent.animTime * waveRate) * (urgent ? 0.5 : 0.25);
+      // Left arm clutches the glowing specimen briefcase tightly at side
+      rig.leftArmPivot.rotation.x = -0.35 + Math.sin(agent.animTime * 4.5) * 0.08;
+      rig.leftArmPivot.rotation.z = -0.18;
+      rig.leftLegPivot.rotation.x = 0;
+      rig.rightLegPivot.rotation.x = 0;
+      rig.headGroup.rotation.y = Math.sin(agent.animTime * 4.2) * 0.26;
+
+      if (dist < 24 && agent.speechCooldown <= 0) {
+        this.speak(agent, pickRandom(HAZMAT_WAIT_QUOTES), 'panic', false, 3.4, false);
+      }
     } else {
       // Patient waiting animations (Bandaged hunched wince vs Queasy clutching stomach sway)
       rig.bodyPivot.position.y = 0;
@@ -3447,13 +4091,18 @@ export class SideJobsManager {
     if (
       agent.kind === 'school_child' ||
       agent.kind === 'taxi_passenger' ||
-      agent.kind === 'vip_skier'
+      agent.kind === 'vip_skier' ||
+      agent.kind === 'roswell_alien'
     ) {
       rig.leftArmPivot.rotation.x = -2.5 + Math.sin(t) * 0.45;
       rig.rightArmPivot.rotation.x = -2.5 + Math.cos(t) * 0.45;
       rig.leftArmPivot.rotation.z = -0.35;
       rig.rightArmPivot.rotation.z = 0.35;
-    } else if (agent.kind === 'swimmer' || agent.kind === 'stranded_skier') {
+    } else if (
+      agent.kind === 'swimmer' ||
+      agent.kind === 'stranded_skier' ||
+      agent.kind === 'hazmat_scientist'
+    ) {
       rig.leftArmPivot.rotation.x = -2.0 + Math.sin(t) * 0.5;
       rig.rightArmPivot.rotation.x = -2.0 + Math.cos(t) * 0.5;
       rig.leftArmPivot.rotation.z = -0.4;

@@ -4,11 +4,13 @@ import {
   NEIGHBORHOOD_CATALOG,
   exportSaveCode,
   importSaveCode,
+  unlockAllNeighborhoods,
 } from '../game/progression';
 
 export interface TitleMenuCallbacks {
   onStartGame: (neighborhoodId: NeighborhoodId) => void;
   onResetSave: () => SaveProgressData;
+  onUnlockAllNeighborhoods?: () => SaveProgressData;
   onExportSaveCode?: () => string;
   onImportSaveCode?: (
     code: string,
@@ -298,6 +300,13 @@ const MENU_CSS = `
   font-weight: 700;
   color: #475569;
   line-height: 1.3;
+}
+
+.bts-menu-btn-unlock {
+  padding: 12px 16px;
+  font-size: 14.5px;
+  background: linear-gradient(180deg, #fef08a 0%, #86efac 100%);
+  color: #052e16;
 }
 
 .bts-menu-btn-danger {
@@ -695,6 +704,7 @@ export class TitleMenuOverlay {
   private readonly importInputEl: HTMLInputElement;
   private readonly importFileInputEl: HTMLInputElement;
   private readonly transferStatusEl: HTMLDivElement;
+  private readonly unlockAllBtn: HTMLButtonElement;
   private readonly resetSaveBtn: HTMLButtonElement;
   private readonly deletedFlashEl: HTMLDivElement;
   private importPanelOpen = false;
@@ -1039,6 +1049,12 @@ export class TitleMenuOverlay {
       this.importFileInputEl,
     );
 
+    this.unlockAllBtn = document.createElement('button');
+    this.unlockAllBtn.type = 'button';
+    this.unlockAllBtn.className = 'bts-menu-btn bts-menu-btn-unlock';
+    this.unlockAllBtn.textContent = '🔓 Unlock All Neighbourhoods';
+    this.unlockAllBtn.addEventListener('click', () => this.handleUnlockAllNeighborhoodsClick());
+
     this.resetSaveBtn = document.createElement('button');
     this.resetSaveBtn.type = 'button';
     this.resetSaveBtn.className = 'bts-menu-btn bts-menu-btn-danger';
@@ -1060,6 +1076,7 @@ export class TitleMenuOverlay {
       settingsHeading,
       settingsBox,
       transferBox,
+      this.unlockAllBtn,
       this.resetSaveBtn,
       this.deletedFlashEl,
       settingsBackBtn,
@@ -1290,6 +1307,18 @@ export class TitleMenuOverlay {
     // 2. Neighbourhood Cards
     this.renderNeighborhoodCards();
 
+    // 2b. Unlock All Neighbourhoods sandbox button
+    const allUnlocked = NEIGHBORHOOD_CATALOG.every((def) =>
+      this.saveData.unlockedNeighborhoods?.includes(def.id),
+    );
+    if (allUnlocked) {
+      this.unlockAllBtn.disabled = true;
+      this.unlockAllBtn.textContent = '✓ All 4 Neighbourhoods Unlocked';
+    } else {
+      this.unlockAllBtn.disabled = false;
+      this.unlockAllBtn.textContent = '🔓 Unlock All Neighbourhoods';
+    }
+
     // 3. Reset Save button & confirmation state
     if (!this.hasSave) {
       this.resetSaveBtn.disabled = true;
@@ -1359,15 +1388,36 @@ export class TitleMenuOverlay {
         const lockNote = document.createElement('div');
         lockNote.className = 'bts-menu-hood-lock-note';
         lockNote.textContent =
-          def.id === 'alpine'
-            ? 'Clear 100% of Bayside Heights bins to unlock'
-            : 'Clear 100% of Sunnyvale bins to unlock';
+          def.id === 'area51'
+            ? 'Clear all bins in Mt. Snowy Alpine Resort to unlock'
+            : def.id === 'alpine'
+              ? 'Clear 100% of Bayside Heights bins to unlock'
+              : 'Clear 100% of Sunnyvale bins to unlock';
         info.appendChild(lockNote);
       }
 
       cardBtn.append(badge, info);
       this.hoodListEl.appendChild(cardBtn);
     }
+  }
+
+  private handleUnlockAllNeighborhoodsClick(): void {
+    const updated = this.callbacks.onUnlockAllNeighborhoods
+      ? this.callbacks.onUnlockAllNeighborhoods()
+      : (() => {
+          unlockAllNeighborhoods(this.saveData);
+          return this.saveData;
+        })();
+    this.saveData = updated;
+    this.hasSave = true;
+    this.resetConfirmPending = false;
+    this.showDeletedConfirmation = false;
+    this.refreshStateUI();
+    this.setTransferStatus(
+      'success',
+      '✓ All 4 neighbourhoods unlocked! Select Sector 51 Secret Base from Play!',
+    );
+    this.syncFocus(false);
   }
 
   private handleResetSaveClick(): void {

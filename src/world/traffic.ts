@@ -47,7 +47,7 @@ export interface TrafficCallbacks {
   ) => void;
   onPoliceDispatched?: (count: number) => void;
   onPoliceSpeak?: (bubble: SpeechBubbleSource) => void;
-  onOfficerDeploy?: (pos: THREE.Vector3, truckPos: THREE.Vector3) => string | void;
+  onOfficerDeploy?: (pos: THREE.Vector3, truckPos: THREE.Vector3, officerLabel?: string) => string | void;
   onCouncilFine?: (amount: number, reason: string) => void;
   onDriverPulledFromTruck?: (officerSpawnPos: THREE.Vector3) => void;
   onPlayerArrested?: (reason: string) => void;
@@ -264,6 +264,26 @@ const TRAFFIC_CAR_SPECS: ReadonlyArray<{ style: CivilianCarStyle; color: number 
   { style: 'ute', color: 0x52b788 }, // Leafy green
 ];
 
+const AREA51_TRAFFIC_CAR_SPECS: ReadonlyArray<{ style: CivilianCarStyle; color: number }> = [
+  { style: 'ute', color: 0x4b5b38 }, // Military olive utility jeep
+  { style: 'sedan', color: 0x1a1f28 }, // Dark government sedan
+  { style: 'ute', color: 0xc2a878 }, // Desert-tan base truck
+  { style: 'wagon', color: 0x556340 }, // Military olive patrol jeep
+  { style: 'van', color: 0xb89f72 }, // Desert-tan base supply van
+  { style: 'sedan', color: 0x242a35 }, // Dark government sedan
+  { style: 'ute', color: 0x465434 }, // Olive drab utility truck
+  { style: 'van', color: 0x596646 }, // Military olive comms van
+];
+
+const AREA51_PARKED_COLORS: readonly number[] = [
+  0x4b5b38, // Military olive
+  0xc2a878, // Desert tan
+  0x1b2029, // Dark government charcoal
+  0x5a6844, // Drab khaki olive
+  0xb59b6d, // Sand tan
+  0x11151d, // Stealth gov black
+];
+
 const PARKED_STYLES: readonly ParkedCarStyle[] = ['sedan', 'hatchback', 'ute'];
 
 const DRIVER_LABELS: readonly string[] = [
@@ -277,6 +297,15 @@ const DRIVER_LABELS: readonly string[] = [
   'Flustered Postie',
 ];
 
+const AREA51_DRIVER_LABELS: readonly string[] = [
+  'Base Technician',
+  'Pentagon Analyst',
+  'Colonel Grump',
+  'Classified Courier',
+  'Radar Specialist',
+  'Bunker Quartermaster',
+];
+
 const DRIVER_EJECT_QUOTES: readonly string[] = [
   'MY NO-CLAIMS BONUS!',
   'WATCH THE PAINTWORK!',
@@ -288,6 +317,14 @@ const DRIVER_EJECT_QUOTES: readonly string[] = [
   "I'M LATE FOR BINGO!",
 ];
 
+const AREA51_DRIVER_EJECT_QUOTES: readonly string[] = [
+  'THAT WAS GOVERNMENT ISSUE!!',
+  'I HAVE LEVEL-9 CLEARANCE!',
+  'CALLING THE PENTAGON!',
+  'WHO LET A BIN TRUCK ON THE TARMAC?!',
+  'MY CLASSIFIED TRANSMISSION!!',
+];
+
 const POLICE_PURSUIT_QUOTES: readonly string[] = [
   'PULL OVER, BIN BANDIT!',
   'DROP THE GARDEN GNOME!',
@@ -297,6 +334,15 @@ const POLICE_PURSUIT_QUOTES: readonly string[] = [
   'CEASE ALL BIN MISCHIEF!',
   'HAND OVER THE HYDRAULICS!',
   'YOU ARE ON COUNCIL WATCHLIST!',
+];
+
+const AREA51_POLICE_PURSUIT_QUOTES: readonly string[] = [
+  'AGENT K TO BASE: ROGUE BIN TRUCK IN SECTOR 51!',
+  'NOTHING TO SEE HERE — PULL OVER!',
+  'PREPARE FOR NEURALYZATION!',
+  'YOU NEVER SAW THAT FLYING SAUCER!',
+  'CLASSIFIED SECTOR! HALT THAT COMPACTOR!',
+  'SWAMP GAS REFLECTING OFF A BIN TRUCK — PULL OVER!',
 ];
 
 function flatMat(
@@ -321,6 +367,10 @@ const SHARED_DARK_TRIM_MAT = flatMat(0x22262e, 0.6, 0.2);
 const SHARED_BULLBAR_MAT = flatMat(0x1b1f26, 0.55, 0.25);
 const SHARED_CIV_GLASS_MAT = flatMat(0x8ecae6, 0.4, 0.24);
 const SHARED_POLICE_GLASS_MAT = flatMat(0x26384d, 0.4, 0.24);
+const SHARED_MIB_BLACK_MAT = flatMat(0x0b0d12, 0.22, 0.48);
+const SHARED_MIB_GLASS_MAT = flatMat(0x06080d, 0.14, 0.62);
+const SHARED_MIB_CHROME_MAT = flatMat(0xcfd8e3, 0.18, 0.88);
+const SHARED_AREA51_STRIPE_MAT = flatMat(0x364128, 0.62, 0.14);
 const SHARED_POLICE_WHITE_MAT = flatMat(0xf4f7fb, 0.42, 0.18);
 const SHARED_CHECK_BLUE_MAT = flatMat(0x1d4ed8, 0.42, 0.18);
 const SHARED_VAN_STRIPE_MAT = flatMat(0xe76f51, 0.42, 0.18);
@@ -549,7 +599,8 @@ function getVehicleDimensions(style: CivilianCarStyle | 'police'): {
 function createVehicleVisual(
   style: CivilianCarStyle | 'police',
   color: number,
-  dynamicHeadlights = false
+  dynamicHeadlights = false,
+  isArea51 = false
 ): VehicleVisualRig {
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
@@ -560,10 +611,22 @@ function createVehicleVisual(
   const halfW = dims.width * 0.5;
   const halfL = dims.length * 0.5;
   const isPolice = style === 'police';
+  const isMibInterceptor = isPolice && isArea51;
+  const isDarkGovSedan = isArea51 && !isPolice && style === 'sedan';
 
-  const bodyMat = flatMat(isPolice ? 0x13203d : color, 0.42, 0.18);
-  const policeWhiteMat = isPolice ? SHARED_POLICE_WHITE_MAT : bodyMat;
-  const glassMat = isPolice ? SHARED_POLICE_GLASS_MAT : SHARED_CIV_GLASS_MAT;
+  const bodyMat = isMibInterceptor
+    ? SHARED_MIB_BLACK_MAT
+    : flatMat(isPolice ? 0x13203d : color, 0.42, 0.18);
+  const policeWhiteMat = isMibInterceptor
+    ? SHARED_MIB_BLACK_MAT
+    : isPolice
+      ? SHARED_POLICE_WHITE_MAT
+      : bodyMat;
+  const glassMat = isMibInterceptor || isDarkGovSedan
+    ? SHARED_MIB_GLASS_MAT
+    : isPolice
+      ? SHARED_POLICE_GLASS_MAT
+      : SHARED_CIV_GLASS_MAT;
   const bumperMat = SHARED_BUMPER_MAT;
   const darkTrimMat = SHARED_DARK_TRIM_MAT;
 
@@ -594,8 +657,8 @@ function createVehicleVisual(
   lower.receiveShadow = true;
   bodyGroup.add(lower);
 
-  // Police white side doors + battenburg checker stripe
-  if (isPolice) {
+  // Police white side doors + battenburg checker stripe (skipped for stealth MIB black interceptors!)
+  if (isPolice && !isMibInterceptor) {
     const whiteMid = new THREE.Mesh(
       new THREE.BoxGeometry(dims.width + 0.03, lowerH * 0.92, dims.cabinLength * 0.96),
       policeWhiteMat
@@ -619,13 +682,23 @@ function createVehicleVisual(
         bodyGroup.add(tile);
       }
     }
+  } else if (isMibInterceptor) {
+    // Sleek subtle chrome side beltline trim for MIB Black Interceptor SUV/Sedan
+    for (const sx of [-1, 1]) {
+      const trim = new THREE.Mesh(
+        new THREE.BoxGeometry(0.035, 0.06, dims.length - 0.45),
+        SHARED_MIB_CHROME_MAT
+      );
+      trim.position.set(sx * (halfW + 0.015), 0.64, 0);
+      bodyGroup.add(trim);
+    }
   }
 
-  // Delivery van accent stripe
+  // Delivery van accent stripe (military drab band in Area 51)
   if (style === 'van') {
     const stripe = new THREE.Mesh(
       new THREE.BoxGeometry(dims.width + 0.04, 0.24, dims.length - 0.35),
-      SHARED_VAN_STRIPE_MAT
+      isArea51 ? SHARED_AREA51_STRIPE_MAT : SHARED_VAN_STRIPE_MAT
     );
     stripe.position.set(0, 0.88, 0.1);
     bodyGroup.add(stripe);
@@ -721,10 +794,10 @@ function createVehicleVisual(
   rearBumper.position.set(0, 0.38, halfL + 0.04);
   bodyGroup.add(rearBumper);
 
-  // Grille on front (-Z)
+  // Grille on front (-Z) — subtle chrome grille for MIB Black Interceptors!
   const grille = new THREE.Mesh(
-    new THREE.BoxGeometry(0.76, 0.24, 0.07),
-    darkTrimMat
+    new THREE.BoxGeometry(isMibInterceptor ? 0.88 : 0.76, 0.24, 0.07),
+    isMibInterceptor ? SHARED_MIB_CHROME_MAT : darkTrimMat
   );
   grille.position.set(0, 0.62, -halfL - 0.01);
   bodyGroup.add(grille);
@@ -795,10 +868,15 @@ function createVehicleVisual(
       bodyGroup.add(bar);
     }
 
-    // Roof lightbar
+    // Roof lightbar (hidden low-profile slim strobe bar + roof comms aerial on MIB Interceptors!)
     const roofTopY = cabinY + dims.cabinHeight * 0.5;
-    const barBase = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.08, 0.28), darkTrimMat);
-    barBase.position.set(0, roofTopY + 0.05, dims.cabinOffsetZ - 0.1);
+    const barZ = isMibInterceptor ? dims.cabinOffsetZ - 0.42 : dims.cabinOffsetZ - 0.1;
+    const barH = isMibInterceptor ? 0.05 : 0.08;
+    const barBase = new THREE.Mesh(
+      new THREE.BoxGeometry(isMibInterceptor ? 1.04 : 1.22, barH, isMibInterceptor ? 0.16 : 0.28),
+      darkTrimMat
+    );
+    barBase.position.set(0, roofTopY + barH * 0.5, barZ);
     bodyGroup.add(barBase);
 
     redBeaconMat = new THREE.MeshStandardMaterial({
@@ -818,30 +896,37 @@ function createVehicleVisual(
       flatShading: true,
     });
 
-    const redBeacon = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.18, 0.24), redBeaconMat);
-    redBeacon.position.set(-0.36, roofTopY + 0.17, dims.cabinOffsetZ - 0.1);
+    const beaconH = isMibInterceptor ? 0.09 : 0.18;
+    const beaconD = isMibInterceptor ? 0.14 : 0.24;
+    const beaconW = isMibInterceptor ? 0.36 : 0.44;
+    const beaconY = roofTopY + barH + beaconH * 0.5;
+
+    const redBeacon = new THREE.Mesh(new THREE.BoxGeometry(beaconW, beaconH, beaconD), redBeaconMat);
+    redBeacon.position.set(isMibInterceptor ? -0.28 : -0.36, beaconY, barZ);
     redBeacon.castShadow = false;
     bodyGroup.add(redBeacon);
     dynamicSet.add(redBeacon);
 
-    const centerBeacon = new THREE.Mesh(
-      new THREE.BoxGeometry(0.24, 0.16, 0.22),
-      SHARED_CENTER_BEACON_MAT
-    );
-    centerBeacon.position.set(0, roofTopY + 0.16, dims.cabinOffsetZ - 0.1);
-    centerBeacon.castShadow = false;
-    bodyGroup.add(centerBeacon);
-    dynamicSet.add(centerBeacon);
+    if (!isMibInterceptor) {
+      const centerBeacon = new THREE.Mesh(
+        new THREE.BoxGeometry(0.24, 0.16, 0.22),
+        SHARED_CENTER_BEACON_MAT
+      );
+      centerBeacon.position.set(0, roofTopY + 0.16, barZ);
+      centerBeacon.castShadow = false;
+      bodyGroup.add(centerBeacon);
+      dynamicSet.add(centerBeacon);
+    }
 
-    const blueBeacon = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.18, 0.24), blueBeaconMat);
-    blueBeacon.position.set(0.36, roofTopY + 0.17, dims.cabinOffsetZ - 0.1);
+    const blueBeacon = new THREE.Mesh(new THREE.BoxGeometry(beaconW, beaconH, beaconD), blueBeaconMat);
+    blueBeacon.position.set(isMibInterceptor ? 0.28 : 0.36, beaconY, barZ);
     blueBeacon.castShadow = false;
     bodyGroup.add(blueBeacon);
     dynamicSet.add(blueBeacon);
 
     // Lightweight additive glowing lightbar halo spheres (vivid glow with zero extra scene lights!)
     redHaloMesh = new THREE.Mesh(SHARED_SIREN_HALO_GEO, SHARED_RED_HALO_MAT);
-    redHaloMesh.position.set(-0.36, roofTopY + 0.19, dims.cabinOffsetZ - 0.1);
+    redHaloMesh.position.set(isMibInterceptor ? -0.28 : -0.36, beaconY + 0.02, barZ);
     redHaloMesh.castShadow = false;
     redHaloMesh.receiveShadow = false;
     redHaloMesh.visible = false;
@@ -849,20 +934,39 @@ function createVehicleVisual(
     dynamicSet.add(redHaloMesh);
 
     blueHaloMesh = new THREE.Mesh(SHARED_SIREN_HALO_GEO, SHARED_BLUE_HALO_MAT);
-    blueHaloMesh.position.set(0.36, roofTopY + 0.19, dims.cabinOffsetZ - 0.1);
+    blueHaloMesh.position.set(isMibInterceptor ? 0.28 : 0.36, beaconY + 0.02, barZ);
     blueHaloMesh.castShadow = false;
     blueHaloMesh.receiveShadow = false;
     blueHaloMesh.visible = false;
     bodyGroup.add(blueHaloMesh);
     dynamicSet.add(blueHaloMesh);
 
-    // Rear whip antenna
-    const antenna = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.015, 0.025, 0.85, 5),
-      darkTrimMat
-    );
-    antenna.position.set(halfW - 0.2, 1.35, halfL - 0.32);
-    bodyGroup.add(antenna);
+    // Roof comms aerial (MIB gets a central roof comms puck + sleek twin whip aerials!)
+    if (isMibInterceptor) {
+      const commsPuck = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.14, 0.18, 0.07, 8),
+        darkTrimMat
+      );
+      commsPuck.position.set(0, roofTopY + 0.035, dims.cabinOffsetZ + 0.55);
+      const roofAerial = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.014, 0.022, 1.05, 5),
+        SHARED_MIB_CHROME_MAT
+      );
+      roofAerial.position.set(0, roofTopY + 0.56, dims.cabinOffsetZ + 0.55);
+      const aerialTip = new THREE.Mesh(
+        new THREE.SphereGeometry(0.032, 6, 5),
+        SHARED_MIB_CHROME_MAT
+      );
+      aerialTip.position.set(0, roofTopY + 1.08, dims.cabinOffsetZ + 0.55);
+      bodyGroup.add(commsPuck, roofAerial, aerialTip);
+    } else {
+      const antenna = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.015, 0.025, 0.85, 5),
+        darkTrimMat
+      );
+      antenna.position.set(halfW - 0.2, 1.35, halfL - 0.32);
+      bodyGroup.add(antenna);
+    }
   }
 
   // Merge all static chassis/cabin/window/bumper/stripe/bullbar meshes into 1 draw call per car!
@@ -949,6 +1053,7 @@ export class TrafficAndPoliceManager {
   private readonly scene: THREE.Scene;
   private readonly world: CANNON.World;
   private readonly layout: SuburbLayout;
+  private readonly isArea51: boolean;
   private readonly vehicleMaterial: CANNON.Material;
   private readonly callbacks: TrafficCallbacks;
 
@@ -1019,14 +1124,17 @@ export class TrafficAndPoliceManager {
     this.scene = scene;
     this.world = world;
     this.layout = layout;
+    this.isArea51 = layout.neighborhoodId === 'area51';
     this.vehicleMaterial = vehicleMaterial;
     this.callbacks = callbacks;
     this.totalCruiserBudget =
-      layout.neighborhoodId === 'alpine'
-        ? 9
-        : layout.neighborhoodId === 'bayside'
-          ? 7
-          : 4;
+      this.isArea51
+        ? 10
+        : layout.neighborhoodId === 'alpine'
+          ? 9
+          : layout.neighborhoodId === 'bayside'
+            ? 7
+            : 4;
 
     for (const node of layout.roadNodes ?? []) {
       this.nodeMap.set(node.id, node);
@@ -1066,7 +1174,7 @@ export class TrafficAndPoliceManager {
    */
   private initPoliceRigPool(): void {
     for (let i = 0; i < 2; i++) {
-      const rig = createVehicleVisual('police', 0x13203d);
+      const rig = createVehicleVisual('police', this.isArea51 ? 0x0b0d12 : 0x13203d, false, this.isArea51);
       rig.root.visible = false;
       rig.root.position.set(0, -100, 0);
       if (rig.redBeaconMat) rig.redBeaconMat.emissiveIntensity = 0.05;
@@ -1118,11 +1226,15 @@ export class TrafficAndPoliceManager {
     }
 
     // 2. Major civic & commercial building obstacles (School, Hospital, Corner Shops)
-    this.buildingObstacles.push(
-      { kind: 'circle', x: -38, z: -118, radius: 24 },
-      { kind: 'circle', x: 38, z: -124, radius: 26 },
-      { kind: 'circle', x: -38, z: 18, radius: 18 }
-    );
+    if (layout.hasSchool) {
+      this.buildingObstacles.push({ kind: 'circle', x: -38, z: -118, radius: 24 });
+    }
+    if (layout.hasHospital) {
+      this.buildingObstacles.push({ kind: 'circle', x: 38, z: -124, radius: 26 });
+    }
+    if (!this.isArea51) {
+      this.buildingObstacles.push({ kind: 'circle', x: -38, z: 18, radius: 18 });
+    }
   }
 
   /**
@@ -1656,7 +1768,10 @@ export class TrafficAndPoliceManager {
     for (let i = 0; i < spawns.length; i++) {
       const spawn = spawns[i];
       const style = PARKED_STYLES[i % PARKED_STYLES.length];
-      const rig = createVehicleVisual(style, spawn.color);
+      const paintColor = this.isArea51
+        ? AREA51_PARKED_COLORS[i % AREA51_PARKED_COLORS.length]
+        : spawn.color;
+      const rig = createVehicleVisual(style, paintColor, false, this.isArea51);
       this.scene.add(rig.root);
 
       const body = createVehicleBody(style, 1150, this.vehicleMaterial, 0.32, 0.55, true);
@@ -1914,8 +2029,10 @@ export class TrafficAndPoliceManager {
     const truckSpawn = this.layout.truckSpawnPos;
     const spawnedPositions: THREE.Vector3[] = [];
 
+    const trafficSpecs = this.isArea51 ? AREA51_TRAFFIC_CAR_SPECS : TRAFFIC_CAR_SPECS;
+
     for (let i = 0; i < TRAFFIC_CAR_COUNT; i++) {
-      const spec = TRAFFIC_CAR_SPECS[i % TRAFFIC_CAR_SPECS.length];
+      const spec = trafficSpecs[i % trafficSpecs.length];
 
       // Pick a well-spaced edge: put the first 2 cars visibly near the player's starting avenue, spread the rest across the grid
       let chosen = edges[(i * Math.max(1, Math.floor(edges.length / TRAFFIC_CAR_COUNT))) % edges.length];
@@ -1941,7 +2058,7 @@ export class TrafficAndPoliceManager {
         }
       }
 
-      const rig = createVehicleVisual(spec.style, spec.color, true);
+      const rig = createVehicleVisual(spec.style, spec.color, true, this.isArea51);
       this.scene.add(rig.root);
 
       const body = createVehicleBody(spec.style, 1200, this.vehicleMaterial, 0.28, 0.65, false);
@@ -2226,8 +2343,10 @@ export class TrafficAndPoliceManager {
         if (!car.driverEjected) {
           car.driverEjected = true;
           const doorPos = this.computeDoorWorldPos(body, -1.45);
-          const label = pickRandom(DRIVER_LABELS);
-          const quote = pickRandom(DRIVER_EJECT_QUOTES);
+          const label = pickRandom(this.isArea51 ? AREA51_DRIVER_LABELS : DRIVER_LABELS);
+          const quote = pickRandom(
+            this.isArea51 ? AREA51_DRIVER_EJECT_QUOTES : DRIVER_EJECT_QUOTES
+          );
           this.callbacks.onDriverEject?.(
             doorPos,
             label,
@@ -2250,8 +2369,8 @@ export class TrafficAndPoliceManager {
             const doorPos = this.computeDoorWorldPos(body, -1.45);
             this.callbacks.onDriverEject?.(
               doorPos,
-              pickRandom(DRIVER_LABELS),
-              pickRandom(DRIVER_EJECT_QUOTES),
+              pickRandom(this.isArea51 ? AREA51_DRIVER_LABELS : DRIVER_LABELS),
+              pickRandom(this.isArea51 ? AREA51_DRIVER_EJECT_QUOTES : DRIVER_EJECT_QUOTES),
               truckPos.clone(),
               car.lastPlayerContactTimer > 0
             );
@@ -2671,7 +2790,12 @@ export class TrafficAndPoliceManager {
     this.callbacks.onPoliceSirenBroken?.(sirenPos);
 
     if (shout) {
-      this.policeSpeak(cruiser, "MY SIREN! IT'S BUSTED!", 3.8, true);
+      this.policeSpeak(
+        cruiser,
+        this.isArea51 ? 'CLASSIFIED STROBE ARRAY DAMAGED!' : "MY SIREN! IT'S BUSTED!",
+        3.8,
+        true
+      );
     }
   }
 
@@ -2785,7 +2909,14 @@ export class TrafficAndPoliceManager {
         this.hadActivePursuit = true;
         this.evadeTimer = 0;
         this.callbacks.onPoliceDispatched?.(this.getPoliceCount());
-        this.policeSpeak(firstReengaged, 'STOP THE BIN TRUCK!', 4.0, true);
+        this.policeSpeak(
+          firstReengaged,
+          this.isArea51
+            ? 'AGENT K TO BASE: ROGUE BIN TRUCK IN SECTOR 51!'
+            : 'STOP THE BIN TRUCK!',
+          4.0,
+          true
+        );
       }
     }
 
@@ -2811,8 +2942,13 @@ export class TrafficAndPoliceManager {
       this.evadeTimer = 0;
       const count = this.getPoliceCount();
       this.callbacks.onPoliceDispatched?.(count);
-      const introQuote =
-        count === 1 ? 'STOP THE BIN TRUCK!' : 'BACKUP HAS ARRIVED! PULL OVER!';
+      const introQuote = this.isArea51
+        ? count === 1
+          ? 'AGENT K TO BASE: ROGUE BIN TRUCK IN SECTOR 51!'
+          : 'MIB BACKUP ON INTERCEPT! NOTHING TO SEE HERE!'
+        : count === 1
+          ? 'STOP THE BIN TRUCK!'
+          : 'BACKUP HAS ARRIVED! PULL OVER!';
       this.policeSpeak(cruiser, introQuote, 4.0, true);
     }
   }
@@ -2904,7 +3040,9 @@ export class TrafficAndPoliceManager {
       spawnZ += -unitDirX * LANE_OFFSET;
     }
 
-    const rig = this.policeRigPool.pop() ?? createVehicleVisual('police', 0x13203d);
+    const rig =
+      this.policeRigPool.pop() ??
+      createVehicleVisual('police', this.isArea51 ? 0x0b0d12 : 0x13203d, false, this.isArea51);
     this.resetPooledPoliceRig(rig);
     rig.root.visible = true;
     this.scene.add(rig.root);
@@ -2919,7 +3057,7 @@ export class TrafficAndPoliceManager {
     const grabbable: GrabbableEntity = {
       id: policeId,
       kind: 'vehicle',
-      label: 'Police Cruiser',
+      label: this.isArea51 ? 'MIB Interceptor' : 'Police Cruiser',
       body,
       mesh: rig.root,
       mass: body.mass,
@@ -3080,14 +3218,24 @@ export class TrafficAndPoliceManager {
     const sideSign = sideDot >= 0 ? 1 : -1;
     const doorPos = this.computeDoorWorldPos(cruiser.body, sideSign * 1.6);
 
-    const officerId = this.callbacks.onOfficerDeploy?.(doorPos, truckPos.clone());
+    const officerId = this.callbacks.onOfficerDeploy?.(
+      doorPos,
+      truckPos.clone(),
+      this.isArea51 ? 'Agent M.I.B.' : undefined
+    );
     if (typeof officerId === 'string' && officerId.length > 0) {
       cruiser.deployedOfficerIds.push(officerId);
       this.activeOfficerIds.add(officerId);
     }
     this.policeSpeak(
       cruiser,
-      fromWreck ? 'BAILING OUT! FOOT PURSUIT!' : 'OFFICER ON FOOT! HOLD IT!',
+      this.isArea51
+        ? fromWreck
+          ? 'AGENT M.I.B. DEPLOYING ON FOOT!'
+          : 'AGENT M.I.B. ON FOOT! PREPARE FOR NEURALYZATION!'
+        : fromWreck
+          ? 'BAILING OUT! FOOT PURSUIT!'
+          : 'OFFICER ON FOOT! HOLD IT!',
       3.4,
       true
     );
@@ -3216,7 +3364,11 @@ export class TrafficAndPoliceManager {
             cruiser.driverless = true;
             const ejectPos = this.computeDoorWorldPos(body, -1.6);
             ejectPos.y = Math.max((water?.surfaceY ?? 0.05) + 0.35, body.position.y + 0.65);
-            const officerId = this.callbacks.onOfficerDeploy?.(ejectPos, truckPos.clone());
+            const officerId = this.callbacks.onOfficerDeploy?.(
+              ejectPos,
+              truckPos.clone(),
+              this.isArea51 ? 'Agent M.I.B.' : undefined
+            );
             if (typeof officerId === 'string' && officerId.length > 0) {
               cruiser.deployedOfficerIds.push(officerId);
               this.activeOfficerIds.add(officerId);
@@ -3321,7 +3473,12 @@ export class TrafficAndPoliceManager {
             Math.round((cruiser.hp / 3) * cruiser.driveMaxHp)
           );
           if (cruiser.hp <= 0) {
-            this.disableCruiser(cruiser, 'CRUISER DISABLED! ENGINE FRIED!');
+            this.disableCruiser(
+              cruiser,
+              this.isArea51
+                ? 'INTERCEPTOR COMPROMISED! CALLING MIB HQ!'
+                : 'CRUISER DISABLED! ENGINE FRIED!'
+            );
           } else if (cruiser.hp <= 1 && !cruiser.sirenBroken) {
             this.breakCruiserSiren(cruiser, true);
           }
@@ -3341,7 +3498,12 @@ export class TrafficAndPoliceManager {
           this.tryDeployOfficer(cruiser, truckPos, true);
         }
         if (cruiser.flippedTimer > 4.0 && !cruiser.disabled) {
-          this.disableCruiser(cruiser, 'CRUISER TURTLED! WE ARE OUT!');
+          this.disableCruiser(
+            cruiser,
+            this.isArea51
+              ? 'MIB INTERCEPTOR OVERTURNED! NOTHING TO SEE HERE!'
+              : 'CRUISER TURTLED! WE ARE OUT!'
+          );
         }
       } else {
         cruiser.flippedTimer = Math.max(0, cruiser.flippedTimer - dt * 2);
@@ -3708,7 +3870,12 @@ export class TrafficAndPoliceManager {
         } else if (waitingAtShoreline && distToTruck < 70) {
           this.policeSpeak(cruiser, 'COME BACK TO SHORE, BIN BANDIT!', 3.8, false);
         } else if (distToTruck < 45) {
-          this.policeSpeak(cruiser, pickRandom(POLICE_PURSUIT_QUOTES), 3.4, false);
+          this.policeSpeak(
+            cruiser,
+            pickRandom(this.isArea51 ? AREA51_POLICE_PURSUIT_QUOTES : POLICE_PURSUIT_QUOTES),
+            3.4,
+            false
+          );
         }
       }
 
@@ -3738,7 +3905,14 @@ export class TrafficAndPoliceManager {
             this.policeCars[k].pinTimer = 0;
           }
           this.arrestCooldown = PULL_OUT_COOLDOWN;
-          this.policeSpeak(cruiser, 'OUT OF THE CAB! HANDS UP!', 4.0, true);
+          this.policeSpeak(
+            cruiser,
+            this.isArea51
+              ? 'OUT OF THE CAB! PREPARE FOR NEURALYZATION!'
+              : 'OUT OF THE CAB! HANDS UP!',
+            4.0,
+            true
+          );
 
           // Compute spawn position beside the cruiser facing the truck
           const toTruckX = truckPos.x - body.position.x;
@@ -3764,7 +3938,11 @@ export class TrafficAndPoliceManager {
           }
           if (!hasRecentOfficerNearby) {
             cruiser.officerDeployCooldown = 20.0;
-            const officerId = this.callbacks.onOfficerDeploy?.(doorPos.clone(), truckPos.clone());
+            const officerId = this.callbacks.onOfficerDeploy?.(
+              doorPos.clone(),
+              truckPos.clone(),
+              this.isArea51 ? 'Agent M.I.B.' : undefined
+            );
             if (typeof officerId === 'string' && officerId.length > 0) {
               cruiser.deployedOfficerIds.push(officerId);
               this.activeOfficerIds.add(officerId);
@@ -3828,7 +4006,9 @@ export class TrafficAndPoliceManager {
         this.policeDispatchCooldown = 20.0;
         this.policeSpeak(
           closestActive,
-          'LOST THE BIN BANDIT! RETURNING TO BASE!',
+          this.isArea51
+            ? 'TARGET LOST — INITIATING SECTOR MEMORY WIPE!'
+            : 'LOST THE BIN BANDIT! RETURNING TO BASE!',
           4.2,
           true
         );
@@ -4394,6 +4574,17 @@ export class TrafficAndPoliceManager {
   // =========================================================================
 
   private getParkedCarLabel(style: ParkedCarStyle): string {
+    if (this.isArea51) {
+      switch (style) {
+        case 'ute':
+          return 'Military Utility Jeep';
+        case 'hatchback':
+          return 'Base Security Car';
+        case 'sedan':
+        default:
+          return 'Government Sedan';
+      }
+    }
     switch (style) {
       case 'hatchback':
         return 'Parked Hatchback';
@@ -4406,6 +4597,21 @@ export class TrafficAndPoliceManager {
   }
 
   private getTrafficCarLabel(style: CivilianCarStyle): string {
+    if (this.isArea51) {
+      switch (style) {
+        case 'ute':
+          return 'Desert Base Truck';
+        case 'wagon':
+          return 'Military Utility Jeep';
+        case 'van':
+          return 'Base Supply Van';
+        case 'hatchback':
+          return 'Base Recon Car';
+        case 'sedan':
+        default:
+          return 'Government Sedan';
+      }
+    }
     switch (style) {
       case 'hatchback':
         return 'Suburban Hatchback';
@@ -4466,7 +4672,7 @@ export class TrafficAndPoliceManager {
   private makePoliceHandle(cruiser: PoliceCruiserEntity): HijackableVehicleHandle {
     return {
       id: cruiser.id,
-      label: 'Police Cruiser',
+      label: this.isArea51 ? 'MIB Interceptor' : 'Police Cruiser',
       isPolice: true,
       hornStyle: 'police',
       hasTurbo: true,
@@ -4582,8 +4788,10 @@ export class TrafficAndPoliceManager {
           const doorPos = this.computeDoorWorldPos(car.body, -1.55);
           this.callbacks.onDriverEject?.(
             doorPos,
-            pickRandom(DRIVER_LABELS),
-            "HEY! THAT'S MY CAR!! GET BACK HERE!",
+            pickRandom(this.isArea51 ? AREA51_DRIVER_LABELS : DRIVER_LABELS),
+            this.isArea51
+              ? 'HEY! THAT VEHICLE IS CLASSIFIED!!'
+              : "HEY! THAT'S MY CAR!! GET BACK HERE!",
             playerPos.clone(),
             true
           );

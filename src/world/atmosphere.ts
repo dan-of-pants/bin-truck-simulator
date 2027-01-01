@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { type TimeOfDayMode } from '../types';
+import { type NeighborhoodId, type TimeOfDayMode } from '../types';
 
 interface AtmospherePreset {
   skyColor: THREE.Color;
@@ -248,6 +248,201 @@ const ATMOSPHERE_KEYFRAMES: readonly AtmosphereKeyframe[] = [
   },
 ];
 
+// Mojave Desert / Area 51 Secret Base sky palette:
+// Hot pale-azure & sand-haze desert day, vibrant burnt-orange/magenta Nevada sunset,
+// and deep starry desert night with a subtle eerie emerald-green alien horizon glow!
+const AREA51_ATMOSPHERE_KEYFRAMES: readonly AtmosphereKeyframe[] = [
+  // 06:00 — Desert Dawn: dusty rose-ochre sand haze, muted cobalt zenith
+  {
+    hour: 6.0,
+    skyColor: new THREE.Color(0xf6b282),
+    skyTopColor: new THREE.Color(0x4e5f94),
+    skyHorizonColor: new THREE.Color(0xf6b282),
+    skyBottomColor: new THREE.Color(0x9a6446),
+    skyGlowColor: new THREE.Color(0xffd49e),
+    skyGlowIntensity: 1.0,
+    hemiSkyColor: new THREE.Color(0xffd9be),
+    hemiGroundColor: new THREE.Color(0x8f5b3e),
+    hemiIntensity: 0.8,
+    sunColor: new THREE.Color(0xffb57a),
+    sunIntensity: 1.22,
+    sunOffset: new THREE.Vector3(-86, 30, 36),
+    envIntensity: 0.5,
+    exposure: 1.05,
+    headlightFactor: 0.3,
+    sunDiscColor: new THREE.Color(0xffc994),
+    sunHaloColor: new THREE.Color(0xffd6a0),
+    sunOpacity: 0.94,
+    sunScale: 1.28,
+    sunSkyPos: makeSkyPos(-92, 22, 36),
+    moonOpacity: 0.12,
+    moonSkyPos: makeSkyPos(82, 18, -46),
+    starOpacity: 0.1,
+  },
+  // 07:50 — Early Desert Morning: pale azure sky meeting warm sand-haze horizon
+  {
+    hour: 7.5,
+    skyColor: new THREE.Color(0xefd9bc),
+    skyTopColor: new THREE.Color(0x4ba6e6),
+    skyHorizonColor: new THREE.Color(0xf3dec2),
+    skyBottomColor: new THREE.Color(0xc48b5c),
+    skyGlowColor: new THREE.Color(0xfff0be),
+    skyGlowIntensity: 0.72,
+    hemiSkyColor: new THREE.Color(0xf4e8d4),
+    hemiGroundColor: new THREE.Color(0xb07447),
+    hemiIntensity: 0.88,
+    sunColor: new THREE.Color(0xfff0c2),
+    sunIntensity: 1.5,
+    sunOffset: new THREE.Vector3(-60, 56, 36),
+    envIntensity: 0.56,
+    exposure: 1.06,
+    headlightFactor: 0.0,
+    sunDiscColor: new THREE.Color(0xfff5c8),
+    sunHaloColor: new THREE.Color(0xffe090),
+    sunOpacity: 1.0,
+    sunScale: 1.1,
+    sunSkyPos: makeSkyPos(-64, 52, 36),
+    moonOpacity: 0.0,
+    moonSkyPos: makeSkyPos(92, -24, -50),
+    starOpacity: 0.0,
+  },
+  // 12:30 — Blazing Mojave Midday: hot pale-azure zenith & sunlit desert sand-haze
+  {
+    hour: 12.5,
+    skyColor: new THREE.Color(0xedd9bc),
+    skyTopColor: new THREE.Color(0x3f9be3),
+    skyHorizonColor: new THREE.Color(0xf5e2c6),
+    skyBottomColor: new THREE.Color(0xc88d5c),
+    skyGlowColor: new THREE.Color(0xfff4c4),
+    skyGlowIntensity: 0.64,
+    hemiSkyColor: new THREE.Color(0xedf4ff),
+    hemiGroundColor: new THREE.Color(0xb87a4a),
+    hemiIntensity: 0.94,
+    sunColor: new THREE.Color(0xfff5d4),
+    sunIntensity: 1.66,
+    sunOffset: new THREE.Vector3(8, 88, 34),
+    envIntensity: 0.62,
+    exposure: 1.07,
+    headlightFactor: 0.0,
+    sunDiscColor: new THREE.Color(0xfff9d8),
+    sunHaloColor: new THREE.Color(0xffe494),
+    sunOpacity: 1.0,
+    sunScale: 1.04,
+    sunSkyPos: makeSkyPos(8, 88, 34),
+    moonOpacity: 0.0,
+    moonSkyPos: makeSkyPos(20, -68, -55),
+    starOpacity: 0.0,
+  },
+  // 16:30 — Hot Late Afternoon: copper-gold desert light & dusty warm horizon
+  {
+    hour: 16.5,
+    skyColor: new THREE.Color(0xf8c68e),
+    skyTopColor: new THREE.Color(0x3975c4),
+    skyHorizonColor: new THREE.Color(0xffce94),
+    skyBottomColor: new THREE.Color(0xb56d45),
+    skyGlowColor: new THREE.Color(0xffd482),
+    skyGlowIntensity: 0.88,
+    hemiSkyColor: new THREE.Color(0xffe0ba),
+    hemiGroundColor: new THREE.Color(0xa6623d),
+    hemiIntensity: 0.86,
+    sunColor: new THREE.Color(0xffcb82),
+    sunIntensity: 1.54,
+    sunOffset: new THREE.Vector3(62, 64, 38),
+    envIntensity: 0.54,
+    exposure: 1.05,
+    headlightFactor: 0.08,
+    sunDiscColor: new THREE.Color(0xffd48a),
+    sunHaloColor: new THREE.Color(0xffbc66),
+    sunOpacity: 1.0,
+    sunScale: 1.16,
+    sunSkyPos: makeSkyPos(64, 62, 38),
+    moonOpacity: 0.0,
+    moonSkyPos: makeSkyPos(-88, -28, -54),
+    starOpacity: 0.0,
+  },
+  // 18:12 — Vibrant Nevada Desert Sunset: burnt-orange horizon & magenta-plum zenith
+  {
+    hour: 18.2,
+    skyColor: new THREE.Color(0xff6b3d),
+    skyTopColor: new THREE.Color(0x4d1d5c),
+    skyHorizonColor: new THREE.Color(0xff6a38),
+    skyBottomColor: new THREE.Color(0x5c243c),
+    skyGlowColor: new THREE.Color(0xff66b5),
+    skyGlowIntensity: 1.24,
+    hemiSkyColor: new THREE.Color(0xff9e9e),
+    hemiGroundColor: new THREE.Color(0x5c3448),
+    hemiIntensity: 0.8,
+    sunColor: new THREE.Color(0xff7433),
+    sunIntensity: 1.46,
+    sunOffset: new THREE.Vector3(95, 32, 42),
+    envIntensity: 0.48,
+    exposure: 1.05,
+    headlightFactor: 0.58,
+    sunDiscColor: new THREE.Color(0xff7733),
+    sunHaloColor: new THREE.Color(0xff68a8),
+    sunOpacity: 0.96,
+    sunScale: 1.4,
+    sunSkyPos: makeSkyPos(95, 26, 42),
+    moonOpacity: 0.25,
+    moonSkyPos: makeSkyPos(-82, 26, -50),
+    starOpacity: 0.28,
+  },
+  // 19:36 — Desert Twilight: violet-magenta fading into eerie emerald horizon band
+  {
+    hour: 19.6,
+    skyColor: new THREE.Color(0x283e4a),
+    skyTopColor: new THREE.Color(0x0c1029),
+    skyHorizonColor: new THREE.Color(0x264c4a),
+    skyBottomColor: new THREE.Color(0x141d24),
+    skyGlowColor: new THREE.Color(0x42e89d),
+    skyGlowIntensity: 0.54,
+    hemiSkyColor: new THREE.Color(0x587a82),
+    hemiGroundColor: new THREE.Color(0x1d2b2b),
+    hemiIntensity: 0.68,
+    sunColor: new THREE.Color(0x88c9b8),
+    sunIntensity: 0.84,
+    sunOffset: new THREE.Vector3(10, 62, 4),
+    envIntensity: 0.36,
+    exposure: 1.1,
+    headlightFactor: 0.9,
+    sunDiscColor: new THREE.Color(0xff5238),
+    sunHaloColor: new THREE.Color(0xd9468f),
+    sunOpacity: 0.2,
+    sunScale: 1.05,
+    sunSkyPos: makeSkyPos(112, -4, 46),
+    moonOpacity: 0.78,
+    moonSkyPos: makeSkyPos(-68, 56, -46),
+    starOpacity: 0.75,
+  },
+  // 20:30+ — Area 51 Alien Desert Night: deep starry indigo sky with eerie emerald-green horizon glow!
+  {
+    hour: 20.5,
+    skyColor: new THREE.Color(0x112d2a),
+    skyTopColor: new THREE.Color(0x040914),
+    skyHorizonColor: new THREE.Color(0x154438),
+    skyBottomColor: new THREE.Color(0x0a1716),
+    skyGlowColor: new THREE.Color(0x38ff8c),
+    skyGlowIntensity: 0.52,
+    hemiSkyColor: new THREE.Color(0x3b786c),
+    hemiGroundColor: new THREE.Color(0x162622),
+    hemiIntensity: 0.68,
+    sunColor: new THREE.Color(0x8ef5c8),
+    sunIntensity: 0.74,
+    sunOffset: new THREE.Vector3(-55, 78, -40),
+    envIntensity: 0.32,
+    exposure: 1.16,
+    headlightFactor: 1.0,
+    sunDiscColor: new THREE.Color(0xff5a2b),
+    sunHaloColor: new THREE.Color(0x38ff8c),
+    sunOpacity: 0.0,
+    sunScale: 0.75,
+    sunSkyPos: makeSkyPos(118, -32, 48),
+    moonOpacity: 1.0,
+    moonSkyPos: makeSkyPos(-55, 78, -40),
+    starOpacity: 1.0,
+  },
+];
+
 function createPresetScratch(): AtmospherePreset {
   const base = ATMOSPHERE_KEYFRAMES[0];
   return {
@@ -277,9 +472,13 @@ function createPresetScratch(): AtmospherePreset {
   };
 }
 
-function sampleAtmosphereForHour(hour: number, out: AtmospherePreset): void {
-  const first = ATMOSPHERE_KEYFRAMES[0];
-  const last = ATMOSPHERE_KEYFRAMES[ATMOSPHERE_KEYFRAMES.length - 1];
+function sampleAtmosphereForHour(
+  hour: number,
+  out: AtmospherePreset,
+  keyframes: readonly AtmosphereKeyframe[] = ATMOSPHERE_KEYFRAMES
+): void {
+  const first = keyframes[0];
+  const last = keyframes[keyframes.length - 1];
 
   let a = first;
   let b = first;
@@ -294,9 +493,9 @@ function sampleAtmosphereForHour(hour: number, out: AtmospherePreset): void {
     b = last;
     t = 0;
   } else {
-    for (let i = 0; i < ATMOSPHERE_KEYFRAMES.length - 1; i++) {
-      const k0 = ATMOSPHERE_KEYFRAMES[i];
-      const k1 = ATMOSPHERE_KEYFRAMES[i + 1];
+    for (let i = 0; i < keyframes.length - 1; i++) {
+      const k0 = keyframes[i];
+      const k1 = keyframes[i + 1];
       if (hour >= k0.hour && hour <= k1.hour) {
         a = k0;
         b = k1;
@@ -471,6 +670,7 @@ export class AtmosphereController {
   private readonly renderer: THREE.WebGLRenderer;
 
   private mode: TimeOfDayMode = 'day';
+  private isArea51 = false;
   private elapsed = 0;
   private shiftHour = SHIFT_START_HOUR;
   private clockPaused = false;
@@ -542,14 +742,20 @@ export class AtmosphereController {
     scene: THREE.Scene,
     hemiLight: THREE.HemisphereLight,
     sunLight: THREE.DirectionalLight,
-    renderer: THREE.WebGLRenderer
+    renderer: THREE.WebGLRenderer,
+    options?: { isArea51?: boolean; neighborhoodId?: NeighborhoodId }
   ) {
     this.scene = scene;
     this.hemiLight = hemiLight;
     this.sunLight = sunLight;
     this.renderer = renderer;
+    this.isArea51 = Boolean(options?.isArea51 || options?.neighborhoodId === 'area51');
 
-    sampleAtmosphereForHour(this.shiftHour, this.targetState);
+    sampleAtmosphereForHour(
+      this.shiftHour,
+      this.targetState,
+      this.isArea51 ? AREA51_ATMOSPHERE_KEYFRAMES : ATMOSPHERE_KEYFRAMES
+    );
     const initial = this.targetState;
     this.mode = this.getModeForHour(this.shiftHour);
     this.currentSkyColor = initial.skyColor.clone();
@@ -755,6 +961,14 @@ export class AtmosphereController {
     this.applyCelestialVisuals(0, new THREE.Vector3(0, 0, 0));
   }
 
+  public setNeighborhood(neighborhoodId: NeighborhoodId): void {
+    this.setArea51(neighborhoodId === 'area51');
+  }
+
+  public setArea51(enabled: boolean): void {
+    this.isArea51 = enabled;
+  }
+
   public getMode(): TimeOfDayMode {
     return this.mode;
   }
@@ -859,7 +1073,11 @@ export class AtmosphereController {
       this.mode = this.getModeForHour(this.shiftHour);
     }
 
-    sampleAtmosphereForHour(this.shiftHour, this.targetState);
+    sampleAtmosphereForHour(
+      this.shiftHour,
+      this.targetState,
+      this.isArea51 ? AREA51_ATMOSPHERE_KEYFRAMES : ATMOSPHERE_KEYFRAMES
+    );
     const target = this.targetState;
     const blend = 1 - Math.exp(-clampedDt * BLEND_RATE);
 

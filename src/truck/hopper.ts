@@ -48,7 +48,9 @@ export type HopperDropOffJobKind =
   | 'lifeguard'
   | 'taxi'
   | 'ski_patrol'
-  | 'alpine_shuttle';
+  | 'alpine_shuttle'
+  | 'launch_pad'
+  | 'containment';
 
 export interface DropOffResult {
   jobKind: HopperDropOffJobKind;
@@ -342,6 +344,44 @@ const QUOTES_ESCAPE_VIP_SKIER = [
   'BEST VIP SHUTTLE ON THE MOUNTAIN!',
 ];
 
+const QUOTES_RIDE_ALIEN = [
+  'SMUGGLE ME TO THE LAUNCH PAD! 🛸',
+  'DO NOT LET AGENT K SCAN THIS HOPPER!',
+  'FASTER! MY MOTHERSHIP LEAVES AT NINE!',
+  'THIS EARTH VESSEL HAS PRIMITIVE SUSPENSION!',
+];
+
+const QUOTES_SMELLY_ALIEN = [
+  'FASCINATING! EARTHLING BIOMASS SMELLS LIKE PLUTONIUM!',
+  'IS THIS EARTH GARBAGE EDIBLE?!',
+  'HIDE ME UNDER THE BANANA PEELS — MIB ARE LOOKING!',
+];
+
+const QUOTES_ESCAPE_ALIEN = [
+  'FREEDOM! BEAM ME UP, EARTHLING! 🛸',
+  'FIVE GALACTIC STARS! SEE YOU AT ROSWELL!',
+  'TELL AGENT K HE MISSED ME!',
+];
+
+const QUOTES_RIDE_HAZMAT = [
+  'STRAIGHT TO CONTAINMENT BUNKER! ☢️',
+  'WATCH THE BUMPS — THIS SPECIMEN IS GLOWING!',
+  'IS THIS HOPPER RATED FOR BIOHAZARD LEVEL 4?!',
+  "MY GEIGER COUNTER WON'T STOP CLICKING!",
+];
+
+const QUOTES_SMELLY_HAZMAT = [
+  'MY SPECIMEN IS CONTAMINATING THE BIN JUICE!',
+  'WAIT — THE RUBBISH IS STARTING TO GLOW GREEN!',
+  'HOPE THIS BIN TRUCK IS LEAD-LINED!',
+];
+
+const QUOTES_ESCAPE_HAZMAT = [
+  'SPECIMEN SECURED! THANKS DRIVER! ☢️',
+  'MADE IT TO BIO-LAB BEFORE MELTDOWN!',
+  'TOP-NOTCH HAZMAT COURIER SERVICE!',
+];
+
 const MAX_FLOATING_LITTER = 36;
 const WATER_POLLUTION_INTERVAL = 0.55;
 const DROWN_DURATION_SECONDS = 9.0;
@@ -367,6 +407,8 @@ function isPersonKind(kind: GrabbableKind): boolean {
     kind === 'skier' ||
     kind === 'stranded_skier' ||
     kind === 'vip_skier' ||
+    kind === 'roswell_alien' ||
+    kind === 'hazmat_scientist' ||
     kind === 'tip_worker'
   );
 }
@@ -414,6 +456,8 @@ export class HopperContentsManager {
     geo: THREE.BufferGeometry;
     mat: THREE.MeshStandardMaterial;
   }> = [];
+  private glowGreenRubbishMat!: THREE.MeshStandardMaterial;
+  private glowCyanRubbishMat!: THREE.MeshStandardMaterial;
   private readonly floatingLitter: FloatingLitterPiece[] = [];
   private nextRubbishIdx = 0;
   private waterPollutionTimer = 0;
@@ -657,6 +701,10 @@ export class HopperContentsManager {
         return { shirt: 0xf97316, pants: 0x334155, skin: 0xf1c29b };
       case 'vip_skier':
         return { shirt: 0xd946ef, pants: 0xf8fafc, skin: 0xf3c6a0 };
+      case 'roswell_alien':
+        return { shirt: 0x94a3b8, pants: 0x64748b, skin: 0xcbd5e1 };
+      case 'hazmat_scientist':
+        return { shirt: 0xfacc15, pants: 0xeab308, skin: 0xf2c29b };
       case 'tip_worker':
         return { shirt: 0xa3e635, pants: 0x1e293b, skin: 0xf1c29b };
       default:
@@ -723,6 +771,8 @@ export class HopperContentsManager {
     for (let i = 0; i < templates.length; i++) {
       this.rubbishTemplates.push({ geo: templates[i].geo, mat: mats[i] });
     }
+    this.glowGreenRubbishMat = makeFlatMat(0x39ff14, 0.25, 0.12, 0x22c55e, 1.35);
+    this.glowCyanRubbishMat = makeFlatMat(0x22d3ee, 0.22, 0.25, 0x06b6d4, 1.35);
 
     for (let i = 0; i < RUBBISH_POOL_SIZE; i++) {
       const tIdx = i % templates.length;
@@ -1125,6 +1175,20 @@ export class HopperContentsManager {
   }
 
   public addRubbishVisuals(count: number): void {
+    this.spawnRubbishVisualsInternal(count, null);
+  }
+
+  public addGlowingRubbishVisuals(count: number, variant: 'green' | 'cyan'): void {
+    this.spawnRubbishVisualsInternal(
+      count,
+      variant === 'green' ? this.glowGreenRubbishMat : this.glowCyanRubbishMat
+    );
+  }
+
+  private spawnRubbishVisualsInternal(
+    count: number,
+    overrideMat: THREE.MeshStandardMaterial | null
+  ): void {
     const toSpawn = Math.max(0, Math.min(count, RUBBISH_POOL_SIZE));
     for (let n = 0; n < toSpawn; n++) {
       // Prefer inactive piece, else recycle round-robin
@@ -1144,6 +1208,7 @@ export class HopperContentsManager {
 
       slot.active = true;
       slot.age = 0;
+      slot.mesh.material = overrideMat ?? this.rubbishTemplates[slot.templateIdx].mat;
       slot.pos.set(
         (Math.random() - 0.5) * 1.24,
         2.28 + Math.random() * 0.34,
@@ -1441,6 +1506,12 @@ export class HopperContentsManager {
 
     this.occupants.push(occ);
 
+    if (entity.kind === 'radioactive_barrel') {
+      this.addGlowingRubbishVisuals(8, 'green');
+    } else if (entity.kind === 'mini_ufo') {
+      this.addGlowingRubbishVisuals(8, 'cyan');
+    }
+
     if (entity.kind === 'police_officer') {
       this.callbacks.onOfficerBinned?.(entity.id);
     }
@@ -1600,6 +1671,8 @@ export class HopperContentsManager {
     if (jobKind === 'hospital') return occ.entity.kind === 'patient';
     if (jobKind === 'lifeguard') return occ.entity.kind === 'swimmer';
     if (jobKind === 'ski_patrol') return occ.entity.kind === 'stranded_skier';
+    if (jobKind === 'launch_pad') return occ.entity.kind === 'roswell_alien';
+    if (jobKind === 'containment') return occ.entity.kind === 'hazmat_scientist';
     if (jobKind === 'alpine_shuttle') {
       return (
         occ.entity.kind === 'vip_skier' &&
@@ -1708,7 +1781,7 @@ export class HopperContentsManager {
   }
 
   public dumpDeliverMatchingPassengers(
-    jobKind: 'school' | 'hospital' | 'lifeguard' | 'taxi' | 'ski_patrol' | 'alpine_shuttle',
+    jobKind: HopperDropOffJobKind,
     destId?: TaxiDestinationId | AlpineShuttleDestId
   ): { deliveredCount: number; injuredCount: number; incapacitatedCount: number } {
     let deliveredCount = 0;
@@ -2118,6 +2191,8 @@ export class HopperContentsManager {
     let strandedSkiers = 0;
     let vipSkiers = 0;
     const vipDestinations: string[] = [];
+    let roswellAliens = 0;
+    let hazmatScientists = 0;
     let locals = 0;
     let cops = 0;
     let injuredCount = 0;
@@ -2148,6 +2223,10 @@ export class HopperContentsManager {
         if (occ.vipDestination && !vipDestinations.includes(occ.vipDestination)) {
           vipDestinations.push(occ.vipDestination);
         }
+      } else if (occ.entity.kind === 'roswell_alien') {
+        roswellAliens++;
+      } else if (occ.entity.kind === 'hazmat_scientist') {
+        hazmatScientists++;
       } else if (occ.entity.kind === 'police_officer') cops++;
       else if (isNonJobPersonKind(occ.entity.kind)) locals++;
 
@@ -2164,6 +2243,8 @@ export class HopperContentsManager {
       strandedSkiers,
       vipSkiers,
       vipDestinations,
+      roswellAliens,
+      hazmatScientists,
       locals,
       cops,
       injuredCount,
@@ -2349,6 +2430,14 @@ export class HopperContentsManager {
           this.goreStainLevel = Math.min(1, this.goreStainLevel + 0.35);
           this.updateGoreStainVisuals();
         }
+      } else if (entity.kind === 'radioactive_barrel') {
+        kind = 'metal';
+        count = 24;
+        accentHex = 0x39ff14;
+      } else if (entity.kind === 'mini_ufo') {
+        kind = 'metal';
+        count = 24;
+        accentHex = 0x22d3ee;
       } else if (
         entity.kind === 'vehicle' ||
         entity.mesh.userData?.chipperMaterial === 'metal'
@@ -3208,6 +3297,12 @@ export class HopperContentsManager {
       if (kind === 'patient') {
         return { text: pickRandom(QUOTES_SMELLY_PATIENT), mood: 'panic', isPanic: true };
       }
+      if (kind === 'roswell_alien') {
+        return { text: pickRandom(QUOTES_SMELLY_ALIEN), mood: 'cheer', isPanic: false };
+      }
+      if (kind === 'hazmat_scientist') {
+        return { text: pickRandom(QUOTES_SMELLY_HAZMAT), mood: 'panic', isPanic: true };
+      }
       return {
         text: pickRandom(QUOTES_SMELLY_LOCAL),
         mood: kind === 'police_officer' ? 'police' : 'furious',
@@ -3232,6 +3327,12 @@ export class HopperContentsManager {
     }
     if (kind === 'vip_skier') {
       return { text: pickRandom(QUOTES_RIDE_VIP_SKIER), mood: 'annoyed', isPanic: false };
+    }
+    if (kind === 'roswell_alien') {
+      return { text: pickRandom(QUOTES_RIDE_ALIEN), mood: 'cheer', isPanic: false };
+    }
+    if (kind === 'hazmat_scientist') {
+      return { text: pickRandom(QUOTES_RIDE_HAZMAT), mood: 'panic', isPanic: true };
     }
     if (kind === 'skier') {
       return { text: pickRandom(QUOTES_RIDE_SKIER), mood: 'furious', isPanic: false };
@@ -3422,6 +3523,22 @@ export class HopperContentsManager {
         this.triggerOccupantBubble(
           occ,
           pickRandom(QUOTES_ESCAPE_VIP_SKIER),
+          'cheer',
+          false,
+          2.6
+        );
+      } else if (occ.entity.kind === 'roswell_alien') {
+        this.triggerOccupantBubble(
+          occ,
+          pickRandom(QUOTES_ESCAPE_ALIEN),
+          'cheer',
+          false,
+          2.6
+        );
+      } else if (occ.entity.kind === 'hazmat_scientist') {
+        this.triggerOccupantBubble(
+          occ,
+          pickRandom(QUOTES_ESCAPE_HAZMAT),
           'cheer',
           false,
           2.6

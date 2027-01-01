@@ -147,7 +147,7 @@ interface HouseRecord {
 
 interface TowerRecord {
   kind: 'tower';
-  towerStyle: 'lifeguard' | 'pergola' | 'ski_hut';
+  towerStyle: 'lifeguard' | 'pergola' | 'ski_hut' | 'radar_tower';
   spawn: DestructibleSpawn;
   accentColor: number;
   root: THREE.Group;
@@ -335,6 +335,7 @@ export class DestructiblesManager {
   private readonly callbacks: DestructiblesCallbacks;
   private readonly isBayside: boolean;
   private readonly isAlpine: boolean;
+  private readonly isArea51: boolean;
   private readonly getTerrainHeightAt: (x: number, z: number) => number;
 
   private readonly fences: FenceRecord[] = [];
@@ -415,6 +416,7 @@ export class DestructiblesManager {
     this.callbacks = callbacks ?? {};
     this.isBayside = layout.neighborhoodId === 'bayside';
     this.isAlpine = layout.neighborhoodId === 'alpine';
+    this.isArea51 = layout.neighborhoodId === 'area51';
     this.getTerrainHeightAt = (x, z) => layout.getTerrainHeightAt?.(x, z) ?? 0;
 
     this.initDebrisPool();
@@ -678,6 +680,43 @@ export class DestructiblesManager {
         postSnow.position.set(px, 1.12, 0);
         g.add(postSnow);
       }
+    } else if (this.isArea51) {
+      // Military base steel barricade & sandbag-footed security fence with hazard bands
+      const steelMat = flatMat(0x4b5358, 0.72, 0.3);
+      const oliveMat = flatMat(0x5d664f, 0.84);
+      const hazardYellowMat = flatMat(0xeab308, 0.6);
+      const sandbagMat = flatMat(0xb59e78, 0.92);
+
+      // Low concrete/sandbag kerb base
+      const baseStrip = new THREE.Mesh(new THREE.BoxGeometry(length, 0.3, 0.28), sandbagMat);
+      baseStrip.position.y = 0.15;
+      g.add(baseStrip);
+
+      // Twin steel security rails + top barbed-wire carrier bar
+      for (const ry of [0.54, 0.92, 1.16]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(length, 0.06, 0.06), steelMat);
+        rail.position.y = ry;
+        g.add(rail);
+      }
+
+      // Olive-drab chainlink vertical ribs & heavy steel posts with yellow hazard collars
+      const ribCount = Math.max(5, Math.floor(length / 0.75));
+      for (let i = 0; i <= ribCount; i++) {
+        const px = -length / 2 + (i / ribCount) * length;
+        const isPost = i === 0 || i === ribCount || i % 3 === 0;
+        const post = new THREE.Mesh(
+          new THREE.BoxGeometry(isPost ? 0.16 : 0.06, isPost ? 1.24 : 0.88, isPost ? 0.16 : 0.05),
+          isPost ? oliveMat : steelMat
+        );
+        post.position.set(px, isPost ? 0.62 : 0.72, 0);
+        g.add(post);
+
+        if (isPost) {
+          const collar = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.14, 0.19), hazardYellowMat);
+          collar.position.set(px, 1.02, 0);
+          g.add(collar);
+        }
+      }
     } else {
       const mat = flatMat(0xfaf8f5, 0.85);
 
@@ -901,6 +940,49 @@ export class DestructiblesManager {
       coneMesh.receiveShadow = false;
       coneMesh.visible = false;
       poleGroup.add(coneMesh);
+    } else if (this.isArea51) {
+      // Sector 51 Military Security Floodlight Mast with yellow/black hazard pedestal
+      const concreteBaseMat = flatMat(0x7c8082, 0.9);
+      const gunmetalMat = flatMat(0x3a4046, 0.62, 0.38);
+      const hazardMat = flatMat(0xfacc15, 0.55);
+
+      stumpMesh = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.66, 0.48), concreteBaseMat);
+      stumpMesh.position.y = 0.33;
+      stumpMesh.castShadow = false;
+      stumpMesh.receiveShadow = true;
+      stumpMesh.visible = false;
+      root.add(stumpMesh);
+
+      const intactBase = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.66, 0.48), concreteBaseMat);
+      intactBase.position.y = 0.33 - 3.15;
+      poleGroup.add(intactBase);
+
+      const hazardBand = new THREE.Mesh(new THREE.BoxGeometry(0.51, 0.18, 0.51), hazardMat);
+      hazardBand.position.y = 0.52 - 3.15;
+      poleGroup.add(hazardBand);
+
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.14, 5.2, 6), gunmetalMat);
+      pole.position.y = 0.05;
+      poleGroup.add(pole);
+
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.12, 0.14), gunmetalMat);
+      arm.position.set(0.52, 2.58, 0);
+      poleGroup.add(arm);
+
+      const housing = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.22, 0.44), gunmetalMat);
+      housing.position.set(1.02, 2.48, 0);
+      poleGroup.add(housing);
+
+      bulbMesh = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.12, 0.34), this.lampBulbMat);
+      bulbMesh.position.set(1.02, 2.34, 0);
+      poleGroup.add(bulbMesh);
+
+      coneMesh = new THREE.Mesh(this.lampConeGeo, this.lampConeMat);
+      coneMesh.position.set(1.02, 2.34 - 2.6, 0);
+      coneMesh.castShadow = false;
+      coneMesh.receiveShadow = false;
+      coneMesh.visible = false;
+      poleGroup.add(coneMesh);
     } else {
       const poleMat = flatMat(0x455a64, 0.6, 0.35);
 
@@ -1000,22 +1082,25 @@ export class DestructiblesManager {
     const groundY = this.getTerrainHeightAt(spawn.x, spawn.z);
 
     const isPalm = variant === 'palm';
+    const isCactus = variant === 'cactus';
     const barkTex = getTreeBarkTexture(1.5, 2.0);
     const foliageTex = getTreeFoliageTexture(2.0, 2.0);
-    const trunkMat = flatMat(isPalm ? 0xb08968 : 0x7c5338, 0.9, 0.02, {
-      map: barkTex ?? undefined,
-    });
+    const trunkMat = isCactus
+      ? flatMat(0x4c8a47, 0.86, 0.02)
+      : flatMat(isPalm ? 0xb08968 : 0x7c5338, 0.9, 0.02, {
+          map: barkTex ?? undefined,
+        });
     const palmRingMat = flatMat(0x8c6747, 0.88, 0.02);
-    const cutTopMat = flatMat(0xdcb98a, 0.86, 0.02);
+    const cutTopMat = flatMat(isCactus ? 0x8fd674 : 0xdcb98a, 0.86, 0.02);
 
-    // Cute little tree stump that stays behind after the tree snaps (hidden while intact)!
+    // Cute little tree/cactus stump that stays behind after snapping (hidden while intact)!
     const stumpMesh = new THREE.Group();
     const stumpCyl = new THREE.Mesh(
       new THREE.CylinderGeometry(
-        (isPalm ? 0.25 : 0.29) * scale,
-        (isPalm ? 0.35 : 0.39) * scale,
+        (isCactus ? 0.34 : isPalm ? 0.25 : 0.29) * scale,
+        (isCactus ? 0.38 : isPalm ? 0.35 : 0.39) * scale,
         0.58 * scale,
-        isPalm ? 7 : 6
+        isCactus ? 8 : isPalm ? 7 : 6
       ),
       trunkMat
     );
@@ -1034,7 +1119,12 @@ export class DestructiblesManager {
     }
 
     const stumpTop = new THREE.Mesh(
-      new THREE.CylinderGeometry((isPalm ? 0.23 : 0.26) * scale, (isPalm ? 0.23 : 0.26) * scale, 0.04, 6),
+      new THREE.CylinderGeometry(
+        (isCactus ? 0.31 : isPalm ? 0.23 : 0.26) * scale,
+        (isCactus ? 0.31 : isPalm ? 0.23 : 0.26) * scale,
+        0.04,
+        isCactus ? 8 : 6
+      ),
       cutTopMat
     );
     stumpTop.position.y = 0.58 * scale;
@@ -1047,13 +1137,101 @@ export class DestructiblesManager {
     this.scene.add(stumpMesh);
 
     // Upper trunk + canopy group (origin at center of mass so tumbling looks natural!)
-    const upperCenterY = (isPalm ? 2.9 : 2.6) * scale;
+    const upperCenterY = (isCactus ? 2.25 : isPalm ? 2.9 : 2.6) * scale;
     const upperGroup = new THREE.Group();
     upperGroup.position.set(spawn.x, groundY + upperCenterY, spawn.z);
     upperGroup.rotation.y = spawn.yaw;
 
     let canopyColor = 0x58a547;
-    if (isPalm) {
+    if (isCactus) {
+      // Classic ribbed low-poly Nevada Saguaro Cactus with 2 bent upward-curving arms!
+      canopyColor = [0x4b8f44, 0x3e7d3a, 0x559c4c][seedIndex % 3];
+      const cactusMat = flatMat(canopyColor, 0.85, 0.02);
+      const ribMat = flatMat(0x2f642c, 0.88, 0.02);
+      const blossomMat = flatMat(seedIndex % 2 === 0 ? 0xfacc15 : 0xf472b6, 0.65);
+
+      const mainH = 4.25 * scale;
+      const mainR = 0.36 * scale;
+      // Main ribbed vertical stem
+      const mainStem = new THREE.Mesh(
+        new THREE.CylinderGeometry(mainR * 0.92, mainR * 1.08, mainH, 8),
+        cactusMat
+      );
+      mainStem.position.y = mainH * 0.5 - upperCenterY;
+      mainStem.castShadow = true;
+      mainStem.receiveShadow = true;
+      upperGroup.add(mainStem);
+
+      // 4 crisp vertical saguaro ribs running up the main column
+      for (let r = 0; r < 4; r++) {
+        const ribAngle = (r / 4) * Math.PI;
+        const rib = new THREE.Mesh(
+          new THREE.BoxGeometry(mainR * 2.12, mainH * 0.94, 0.08 * scale),
+          ribMat
+        );
+        rib.position.y = mainH * 0.5 - upperCenterY;
+        rib.rotation.y = ribAngle;
+        upperGroup.add(rib);
+      }
+
+      // Rounded top crown dome + occasional desert cactus blossom
+      const topCap = new THREE.Mesh(new THREE.DodecahedronGeometry(mainR * 0.94, 0), cactusMat);
+      topCap.position.y = mainH - upperCenterY;
+      topCap.scale.set(1, 0.78, 1);
+      upperGroup.add(topCap);
+
+      if (seedIndex % 3 === 0) {
+        const flower = new THREE.Mesh(new THREE.DodecahedronGeometry(0.16 * scale, 0), blossomMat);
+        flower.position.y = mainH + 0.24 * scale - upperCenterY;
+        upperGroup.add(flower);
+      }
+
+      // Two classic bent upward-curving saguaro arms (staggered heights on +X and -X)
+      const armSpecs: Array<{ side: number; attachY: number; reach: number; riseH: number }> = [
+        { side: 1, attachY: 2.35 * scale, reach: 0.96 * scale, riseH: 1.55 * scale },
+        { side: -1, attachY: 1.75 * scale, reach: 0.88 * scale, riseH: 1.35 * scale },
+      ];
+      for (const arm of armSpecs) {
+        const armR = 0.24 * scale;
+        // Horizontal shoulder stub
+        const horiz = new THREE.Mesh(
+          new THREE.CylinderGeometry(armR * 0.95, armR, arm.reach, 7),
+          cactusMat
+        );
+        horiz.rotation.z = Math.PI / 2;
+        horiz.position.set(arm.side * (arm.reach * 0.5 + mainR * 0.45), arm.attachY - upperCenterY, 0);
+        horiz.castShadow = true;
+        upperGroup.add(horiz);
+
+        // Rounded elbow joint
+        const elbowX = arm.side * (arm.reach + mainR * 0.35);
+        const elbow = new THREE.Mesh(new THREE.DodecahedronGeometry(armR * 1.05, 0), cactusMat);
+        elbow.position.set(elbowX, arm.attachY - upperCenterY, 0);
+        upperGroup.add(elbow);
+
+        // Vertical upward-pointing ribbed forearm
+        const riser = new THREE.Mesh(
+          new THREE.CylinderGeometry(armR * 0.88, armR, arm.riseH, 7),
+          cactusMat
+        );
+        riser.position.set(elbowX, arm.attachY + arm.riseH * 0.5 - upperCenterY, 0);
+        riser.castShadow = true;
+        upperGroup.add(riser);
+
+        const armRib = new THREE.Mesh(
+          new THREE.BoxGeometry(armR * 2.08, arm.riseH * 0.9, 0.06 * scale),
+          ribMat
+        );
+        armRib.position.set(elbowX, arm.attachY + arm.riseH * 0.5 - upperCenterY, 0);
+        upperGroup.add(armRib);
+
+        // Rounded arm tip cap
+        const armCap = new THREE.Mesh(new THREE.DodecahedronGeometry(armR * 0.9, 0), cactusMat);
+        armCap.position.set(elbowX, arm.attachY + arm.riseH - upperCenterY, 0);
+        armCap.scale.set(1, 0.8, 1);
+        upperGroup.add(armCap);
+      }
+    } else if (isPalm) {
       // Base trunk skirt down to ground while intact
       const baseSkirt = new THREE.Mesh(
         new THREE.CylinderGeometry(0.25 * scale, 0.35 * scale, 0.58 * scale, 7),
@@ -1277,11 +1455,13 @@ export class DestructiblesManager {
     standingProxyBody.sleep();
 
     const standingLabel =
-      variant === 'palm'
-        ? 'Palm Tree'
-        : this.isAlpine && variant === 'pine'
-          ? 'Snowy Pine Tree'
-          : 'Street Tree';
+      variant === 'cactus'
+        ? 'Saguaro Cactus'
+        : variant === 'palm'
+          ? 'Palm Tree'
+          : this.isAlpine && variant === 'pine'
+            ? 'Snowy Pine Tree'
+            : 'Street Tree';
 
     const standingEntity: GrabbableEntity = {
       id: `standing_tree_${seedIndex}`,
@@ -1416,21 +1596,27 @@ export class DestructiblesManager {
     const sunnyWallStyles: readonly HouseWallStyle[] = ['brick', 'weatherboard', 'stucco'];
     const wallStyle: HouseWallStyle = this.isAlpine
       ? 'timber_log'
-      : this.isBayside
+      : this.isBayside || this.isArea51
         ? 'stucco'
         : sunnyWallStyles[houseIndex % sunnyWallStyles.length];
-    const wallTex = getHouseWallTexture(wallStyle, 3, 1.5);
+    const wallTex = this.isArea51
+      ? houseIndex % 2 === 0
+        ? getRoofTexture('corrugated', 3.5, 1.5)
+        : getHouseWallTexture('stucco', 3, 1.5)
+      : getHouseWallTexture(wallStyle, 3, 1.5);
 
     const roofStyle: RoofStyle = this.isAlpine
       ? 'shingle'
-      : hasGable
+      : this.isArea51 || hasGable
         ? 'corrugated'
         : 'tiles';
     const roofTex = this.isAlpine
       ? getRoofTexture('shingle', 3, 2.5)
-      : hasGable
-        ? getRoofTexture('corrugated', 0.4, 0.4)
-        : getRoofTexture('tiles', 4, 2);
+      : this.isArea51
+        ? getRoofTexture('corrugated', 3.5, 2.0)
+        : hasGable
+          ? getRoofTexture('corrugated', 0.4, 0.4)
+          : getRoofTexture('tiles', 4, 2);
     const porchRoofTex = getRoofTexture(roofStyle, 2, 1.2);
     const garageDoorTex = getGarageDoorTexture(1, 1);
 
@@ -2027,6 +2213,280 @@ export class DestructiblesManager {
         skip: (o) => !o.visible,
       });
       root.add(porchGroup);
+    } else if (this.isArea51) {
+      // --- Area 51 Military Barracks / Quonset Hut / Reinforced Concrete Bunker ---
+      const isQuonset = houseIndex % 2 === 0;
+      const steelDarkMat = flatMat(0x2f353b, 0.65, 0.35);
+      const concreteMat = flatMat(0x7c8284, 0.9, 0.05);
+      const sandbagMat = flatMat(0xb69f78, 0.94, 0.02);
+      const hazardMat = flatMat(0xeab308, 0.62, 0.1);
+      const metalTrimMat = flatMat(0x475056, 0.68, 0.28);
+
+      // Reinforced concrete bunker foundation plinth
+      const plinth = new THREE.Mesh(
+        new THREE.BoxGeometry(width + 0.5, 0.44, depth + 0.5),
+        concreteMat
+      );
+      plinth.position.y = 0.22;
+      plinth.receiveShadow = true;
+      wallsGroup.add(plinth);
+
+      // Main barracks / bunker hull
+      const wallBoxH = isQuonset ? height * 0.62 : height;
+      const mainBox = new THREE.Mesh(new THREE.BoxGeometry(width, wallBoxH, depth), wallMat);
+      mainBox.position.y = wallBoxH / 2;
+      mainBox.castShadow = true;
+      mainBox.receiveShadow = true;
+      wallsGroup.add(mainBox);
+
+      // Corner structural steel buttress ribs
+      for (const sx of [-width / 2, width / 2]) {
+        for (const sz of [-depth / 2, depth / 2]) {
+          const rib = new THREE.Mesh(new THREE.BoxGeometry(0.38, wallBoxH, 0.38), metalTrimMat);
+          rib.position.set(sx, wallBoxH / 2, sz);
+          wallsGroup.add(rib);
+        }
+      }
+
+      // Yellow-and-dark military stencil band across upper front wall
+      const stencilBand = new THREE.Mesh(
+        new THREE.BoxGeometry(width * 0.88, 0.28, 0.12),
+        hazardMat
+      );
+      stencilBand.position.set(0, wallBoxH - 0.36, frontZ - 0.05);
+      wallsGroup.add(stencilBand);
+
+      // Heavy steel security blast door at x = -0.6 (matches doorway entryPos!)
+      const blastFrame = new THREE.Mesh(new THREE.BoxGeometry(1.62, 2.48, 0.22), steelDarkMat);
+      blastFrame.position.set(-0.6, 1.44, frontZ - 0.06);
+      wallsGroup.add(blastFrame);
+
+      const blastDoor = new THREE.Mesh(new THREE.BoxGeometry(1.26, 2.22, 0.24), metalTrimMat);
+      blastDoor.position.set(-0.6, 1.4, frontZ - 0.1);
+      wallsGroup.add(blastDoor);
+
+      const doorStripe = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.18, 0.26), hazardMat);
+      doorStripe.position.set(-0.6, 1.75, frontZ - 0.11);
+      wallsGroup.add(doorStripe);
+
+      // Armored bunker utility shutter / vehicle bay roll-up on +X side
+      const utilBay = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.25, 0.2), steelDarkMat);
+      utilBay.position.set(width / 2 - 2.0, 1.34, frontZ - 0.06);
+      wallsGroup.add(utilBay);
+
+      // Recessed armored observation window slits (sharing houseWindowMat for eerie night glow!)
+      const windowPaneDefs: Array<{
+        x: number;
+        y: number;
+        z: number;
+        rotY: number;
+        w?: number;
+        h?: number;
+      }> = [];
+      const addBunkerWindow = (wx: number, wy: number, wz: number, rotY = 0, w = 1.65, h = 0.72) => {
+        const frame = new THREE.Mesh(
+          new THREE.BoxGeometry(w + 0.26, h + 0.24, 0.22),
+          steelDarkMat
+        );
+        frame.position.set(wx, wy, wz);
+        frame.rotation.y = rotY;
+        wallsGroup.add(frame);
+        windowPaneDefs.push({ x: wx, y: wy, z: wz, rotY, w, h });
+      };
+
+      const winY = isQuonset ? 1.88 : 2.55;
+      addBunkerWindow(-width / 2 + 1.85, winY, frontZ - 0.05, 0, 1.7, 0.7);
+      addBunkerWindow(-width / 2 - 0.05, winY, -1.1, Math.PI / 2, 1.8, 0.68);
+      addBunkerWindow(-width / 2 - 0.05, winY, 1.7, Math.PI / 2, 1.8, 0.68);
+      addBunkerWindow(width / 2 + 0.05, winY, 0.4, Math.PI / 2, 2.2, 0.68);
+
+      windowMesh = new THREE.Mesh(
+        buildMergedWindowPanesGeometry(windowPaneDefs),
+        this.houseWindowMat
+      );
+      windowMesh.userData.isHouseWindow = true;
+      windowMesh.castShadow = false;
+      windowMesh.receiveShadow = false;
+      wallsGroup.add(windowMesh);
+
+      // Damage crack panels
+      const crackMat = flatMat(0x1f2224, 0.95);
+      const crackDefs: [number, number, number, number, number, number][] = [
+        [-width * 0.22, wallBoxH * 0.56, frontZ - 0.14, 0, 0, 0.42],
+        [width * 0.14, wallBoxH * 0.6, frontZ - 0.14, 0, 0, -0.55],
+        [-width / 2 - 0.14, wallBoxH * 0.52, 0.2, 0, Math.PI / 2, 0.35],
+        [width / 2 + 0.14, wallBoxH * 0.52, -0.5, 0, Math.PI / 2, -0.4],
+      ];
+      for (const [cx, cy, cz, rx, ry, rz] of crackDefs) {
+        const crack = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.8, 0.06), crackMat);
+        crack.position.set(cx, cy, cz);
+        crack.rotation.set(rx, ry, rz);
+        crack.visible = false;
+        wallsGroup.add(crack);
+        crackMeshes.push(crack);
+      }
+
+      mergeStaticChildren(wallsGroup, {
+        castShadow: true,
+        receiveShadow: true,
+        freezeMatrix: true,
+        skip: (o) => !o.visible || Boolean(o.userData.isHouseWindow),
+      });
+      mergeTexturedChildren(wallsGroup, {
+        castShadow: true,
+        receiveShadow: true,
+        freezeMatrix: true,
+        skip: (o) => !o.visible || Boolean(o.userData.isHouseWindow),
+      });
+      root.add(wallsGroup);
+
+      // Military roof: Quonset corrugated barrel-vault OR Concrete Bunker sloped roof + parapet
+      if (isQuonset) {
+        // Sit barrel vault cleanly atop the lower wallBoxH
+        roofGroup.position.y = wallBoxH;
+        const archR = width * 0.52;
+        const archH = height * 0.68;
+        const archShape = new THREE.Shape();
+        const segs = 12;
+        archShape.moveTo(-archR, 0);
+        for (let s = 1; s <= segs; s++) {
+          const theta = Math.PI - (s / segs) * Math.PI;
+          archShape.lineTo(Math.cos(theta) * archR, Math.sin(theta) * archH);
+        }
+        archShape.closePath();
+
+        const archGeo = new THREE.ExtrudeGeometry(archShape, {
+          depth: depth + 0.65,
+          bevelEnabled: false,
+        });
+        archGeo.translate(0, 0, -(depth + 0.65) / 2);
+        const barrelRoof = new THREE.Mesh(archGeo, roofMat);
+        barrelRoof.castShadow = true;
+        barrelRoof.receiveShadow = true;
+        roofGroup.add(barrelRoof);
+
+        // Exposed exterior curved steel arch ribs
+        for (const rz of [-depth * 0.42, 0, depth * 0.42]) {
+          const ribMesh = new THREE.Mesh(
+            new THREE.BoxGeometry(width + 0.3, 0.24, 0.22),
+            steelDarkMat
+          );
+          ribMesh.position.set(0, 0.12, rz);
+          roofGroup.add(ribMesh);
+        }
+      } else {
+        // Armored Concrete Bunker Roof: thick parapet rim + low pitched corrugated steel cap + AC unit
+        const parapet = new THREE.Mesh(
+          new THREE.BoxGeometry(width + 0.45, 0.58, depth + 0.45),
+          concreteMat
+        );
+        parapet.position.y = 0.24;
+        parapet.castShadow = true;
+        parapet.receiveShadow = true;
+        roofGroup.add(parapet);
+
+        const bunkerCap = new THREE.Mesh(
+          new THREE.BoxGeometry(width - 0.5, 0.52, depth - 0.5),
+          roofMat
+        );
+        bunkerCap.position.y = 0.55;
+        bunkerCap.castShadow = true;
+        bunkerCap.receiveShadow = true;
+        roofGroup.add(bunkerCap);
+
+        const hvacUnit = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.9, 1.45), metalTrimMat);
+        hvacUnit.position.set(-width * 0.22, 1.15, depth * 0.14);
+        roofGroup.add(hvacUnit);
+      }
+
+      mergeStaticChildren(roofGroup, {
+        castShadow: true,
+        receiveShadow: true,
+        freezeMatrix: true,
+        skip: (o) => !o.visible,
+      });
+      mergeTexturedChildren(roofGroup, {
+        castShadow: true,
+        receiveShadow: true,
+        freezeMatrix: true,
+        skip: (o) => !o.visible,
+      });
+      root.add(roofGroup);
+
+      // Rooftop military comms antenna mast (replaces brick chimney!)
+      const mastBaseY = isQuonset ? wallBoxH + height * 0.56 : height + 0.6;
+      chimneyMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.14, 2.9, 6), steelDarkMat);
+      chimneyMesh.position.set(width * 0.28, mastBaseY + 1.35, depth * 0.15);
+      chimneyMesh.castShadow = false;
+      root.add(chimneyMesh);
+
+      // Concrete bunker entry stoop, steel canopy & sandbag corner fortifications (porchGroup)
+      const porchStep = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.34, 1.55), concreteMat);
+      porchStep.position.set(-0.6, 0.17, frontZ - 0.78);
+      porchStep.receiveShadow = true;
+      porchGroup.add(porchStep);
+
+      const steelCanopy = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.2, 1.7), metalTrimMat);
+      steelCanopy.position.set(-0.6, 2.75, frontZ - 0.86);
+      steelCanopy.castShadow = true;
+      porchGroup.add(steelCanopy);
+
+      for (const px of [-2.0, 0.8]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.45, 0.14), steelDarkMat);
+        post.position.set(px, 1.48, frontZ - 1.55);
+        porchGroup.add(post);
+      }
+
+      // Sandbag defensive stacks tucked around the front corners
+      for (const cornerX of [-width / 2 + 0.5, width / 2 - 0.5]) {
+        for (let row = 0; row < 2; row++) {
+          for (let b = 0; b < 3 - row; b++) {
+            const bag = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.26, 0.38), sandbagMat);
+            bag.position.set(
+              cornerX + (b - (2 - row) * 0.5) * 0.58,
+              0.15 + row * 0.24,
+              frontZ - 0.65
+            );
+            porchGroup.add(bag);
+          }
+        }
+      }
+
+      // Military unit stencil signboard above door
+      const unitCanvas = document.createElement('canvas');
+      unitCanvas.width = 256;
+      unitCanvas.height = 64;
+      const uCtx = unitCanvas.getContext('2d');
+      if (uCtx) {
+        uCtx.fillStyle = '#252a2e';
+        uCtx.fillRect(0, 0, 256, 64);
+        uCtx.strokeStyle = '#eab308';
+        uCtx.lineWidth = 4;
+        uCtx.strokeRect(4, 4, 248, 56);
+        uCtx.fillStyle = '#fde047';
+        uCtx.font = '900 28px system-ui, -apple-system, sans-serif';
+        uCtx.textAlign = 'center';
+        uCtx.textBaseline = 'middle';
+        const unitNum = String(houseIndex + 1).padStart(2, '0');
+        uCtx.fillText(`BARRACKS B-${unitNum}`, 128, 34, 230);
+      }
+      const unitTex = new THREE.CanvasTexture(unitCanvas);
+      unitTex.colorSpace = THREE.SRGBColorSpace;
+      const unitSign = new THREE.Mesh(
+        new THREE.PlaneGeometry(2.35, 0.56),
+        new THREE.MeshStandardMaterial({ map: unitTex, roughness: 0.6, flatShading: true })
+      );
+      unitSign.position.set(-0.6, 2.86, frontZ - 1.72);
+      unitSign.rotation.y = Math.PI;
+      porchGroup.add(unitSign);
+
+      mergeStaticChildren(porchGroup, {
+        castShadow: false,
+        receiveShadow: true,
+        freezeMatrix: true,
+        skip: (o) => !o.visible || o === unitSign,
+      });
+      root.add(porchGroup);
     } else {
       // --- Classic Sunnyvale Pitched-Roof Suburban Bungalow ---
       const mainBox = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), wallMat);
@@ -2203,6 +2663,28 @@ export class DestructiblesManager {
         new CANNON.Box(new CANNON.Vec3((width + 0.4) / 2, 0.16, (depth + 0.4) / 2)),
         new CANNON.Vec3(0, height / 2 + 0.16, 0)
       );
+    } else if (this.isArea51) {
+      if (houseIndex % 2 === 0) {
+        // Quonset corrugated barrel-vault roof stepped arch collider
+        const wallBoxH = height * 0.62;
+        const archH = height * 0.68;
+        const tiers = 3;
+        const tierH = archH / tiers;
+        for (let t = 0; t < tiers; t++) {
+          const frac = (t + 0.5) / tiers;
+          const halfW = Math.max(1.2, (width * 0.52) * Math.sqrt(Math.max(0.08, 1 - frac * frac)));
+          body.addShape(
+            new CANNON.Box(new CANNON.Vec3(halfW, tierH / 2, (depth + 0.6) / 2)),
+            new CANNON.Vec3(0, wallBoxH - height / 2 + (t + 0.5) * tierH, 0)
+          );
+        }
+      } else {
+        // Concrete bunker armored roof deck cap
+        body.addShape(
+          new CANNON.Box(new CANNON.Vec3((width + 0.4) / 2, 0.4, (depth + 0.4) / 2)),
+          new CANNON.Vec3(0, height / 2 + 0.4, 0)
+        );
+      }
     } else if (this.isAlpine) {
       // Alpine steep overhanging A-frame chalet roof (2 angled slope boxes matching snow blanket)
       const roofH = 3.55;
@@ -2294,7 +2776,13 @@ export class DestructiblesManager {
     const grabbableEntity: GrabbableEntity = {
       id: `house_chunk_${houseIndex}`,
       kind: 'house_chunk',
-      label: this.isBayside ? 'Coastal Villa' : this.isAlpine ? 'Alpine Chalet' : 'Suburban House',
+      label: this.isArea51
+        ? 'Military Barracks'
+        : this.isBayside
+          ? 'Coastal Villa'
+          : this.isAlpine
+            ? 'Alpine Chalet'
+            : 'Suburban House',
       body: proxyBody,
       mesh: chunkMesh,
       mass: 850,
@@ -2412,14 +2900,159 @@ export class DestructiblesManager {
 
   // --- 5. Destructible & Doc-Ock Grabbable Coastal Towers, Shade Pergolas & Alpine Ski Huts ---
   private buildTowerVisualGroup(
-    towerStyle: 'lifeguard' | 'pergola' | 'ski_hut',
+    towerStyle: 'lifeguard' | 'pergola' | 'ski_hut' | 'radar_tower',
     accentColor: number,
     yOffset = 0,
     castShadow = true
   ): THREE.Group {
     const group = new THREE.Group();
 
-    if (towerStyle === 'lifeguard') {
+    if (towerStyle === 'radar_tower') {
+      // Tall Area 51 Military Lattice Watchtower with Tilted Satellite / Radar Dish!
+      const steelMat = flatMat(0x475058, 0.65, 0.38);
+      const darkSteelMat = flatMat(0x282e34, 0.62, 0.42);
+      const oliveMat = flatMat(0x5d664f, 0.82);
+      const concreteMat = flatMat(0x888d8f, 0.9);
+      const dishWhiteMat = flatMat(0xdce2e6, 0.55, 0.25);
+      const hazardMat = flatMat(0xeab308, 0.55);
+      const beaconMat = flatMat(0x38ff8c, 0.3, 0.1, {
+        emissive: new THREE.Color(0x22c55e),
+        emissiveIntensity: 1.4,
+      });
+
+      // 4 concrete footing pads + tapered steel lattice corner legs rising 4.6m
+      const botOff = 1.45;
+      const topOff = 1.05;
+      const legH = 4.6;
+      const legTilt = Math.atan2(botOff - topOff, legH);
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const pad = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.38, 0.62), concreteMat);
+          pad.position.set(sx * botOff, 0.19 + yOffset, sz * botOff);
+          pad.receiveShadow = true;
+          group.add(pad);
+
+          const leg = new THREE.Mesh(new THREE.BoxGeometry(0.18, legH + 0.15, 0.18), steelMat);
+          leg.position.set(sx * ((botOff + topOff) * 0.5), legH * 0.5 + 0.1 + yOffset, sz * ((botOff + topOff) * 0.5));
+          leg.rotation.z = sx * legTilt;
+          leg.rotation.x = -sz * legTilt;
+          leg.castShadow = true;
+          group.add(leg);
+        }
+      }
+
+      // 2 tiers of horizontal girth rings & criss-cross diagonal steel lattice braces
+      for (let tier = 0; tier < 2; tier++) {
+        const yMid = 1.4 + tier * 2.0 + yOffset;
+        const span = 2.65 - tier * 0.38;
+        const faceOff = 1.32 - tier * 0.19;
+        for (const side of [-1, 1]) {
+          const hBarX = new THREE.Mesh(new THREE.BoxGeometry(span, 0.1, 0.1), darkSteelMat);
+          hBarX.position.set(0, yMid + 0.9, side * faceOff);
+          group.add(hBarX);
+
+          const hBarZ = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, span), darkSteelMat);
+          hBarZ.position.set(side * faceOff, yMid + 0.9, 0);
+          group.add(hBarZ);
+
+          // X-braces on N/S & E/W lattice faces
+          for (const dir of [-1, 1]) {
+            const braceNS = new THREE.Mesh(new THREE.BoxGeometry(span * 1.12, 0.08, 0.08), steelMat);
+            braceNS.position.set(0, yMid, side * faceOff);
+            braceNS.rotation.z = dir * 0.62;
+            group.add(braceNS);
+
+            const braceEW = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, span * 1.12), steelMat);
+            braceEW.position.set(side * faceOff, yMid, 0);
+            braceEW.rotation.x = dir * 0.62;
+            group.add(braceEW);
+          }
+        }
+      }
+
+      // Elevated steel grating observation deck (y = 4.65) + yellow hazard rim + safety railings
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.24, 3.2), darkSteelMat);
+      deck.position.y = 4.65 + yOffset;
+      deck.castShadow = true;
+      deck.receiveShadow = true;
+      group.add(deck);
+
+      const deckRim = new THREE.Mesh(new THREE.BoxGeometry(3.26, 0.12, 3.26), hazardMat);
+      deckRim.position.y = 4.56 + yOffset;
+      group.add(deckRim);
+
+      for (const rx of [-1.52, 1.52]) {
+        const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 3.12), steelMat);
+        topRail.position.set(rx, 5.55 + yOffset, 0);
+        group.add(topRail);
+        for (const rz of [-1.52, 0, 1.52]) {
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.9, 0.08), steelMat);
+          post.position.set(rx, 5.12 + yOffset, rz);
+          group.add(post);
+        }
+      }
+      for (const rz of [-1.52, 1.52]) {
+        const topRail = new THREE.Mesh(new THREE.BoxGeometry(3.12, 0.08, 0.08), steelMat);
+        topRail.position.set(0, 5.55 + yOffset, rz);
+        group.add(topRail);
+      }
+
+      // Armored radar comms cabinet & vertical ladder
+      const cabinet = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.15, 1.05), oliveMat);
+      cabinet.position.set(-0.65, 5.32 + yOffset, -0.55);
+      cabinet.castShadow = true;
+      group.add(cabinet);
+
+      const beacon = new THREE.Mesh(new THREE.OctahedronGeometry(0.2, 0), beaconMat);
+      beacon.position.set(-0.65, 6.08 + yOffset, -0.55);
+      group.add(beacon);
+
+      // Steel ladder climbing up the -X face
+      for (const lz of [-0.26, 0.26]) {
+        const lRail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 4.65, 0.08), darkSteelMat);
+        lRail.position.set(-1.35, 2.35 + yOffset, lz);
+        group.add(lRail);
+      }
+      for (let ry = 0.5; ry <= 4.3; ry += 0.45) {
+        const rung = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 0.56), steelMat);
+        rung.position.set(-1.35, ry + yOffset, 0);
+        group.add(rung);
+      }
+
+      // Central pedestal mast + dramatic tilted parabolic Radar / Satellite Dish!
+      const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.34, 1.45, 8), darkSteelMat);
+      pedestal.position.set(0.35, 5.45 + yOffset, 0.2);
+      pedestal.castShadow = true;
+      group.add(pedestal);
+
+      const dishPivot = new THREE.Group();
+      dishPivot.position.set(0.35, 6.35 + yOffset, 0.2);
+      dishPivot.rotation.z = -0.62; // Tilted ~35 degrees toward sky!
+      dishPivot.rotation.y = 0.35;
+
+      // Parabolic dish shell (wide shallow cone + rim collar)
+      const dishBack = new THREE.Mesh(new THREE.ConeGeometry(1.65, 0.55, 12), dishWhiteMat);
+      dishBack.rotation.x = Math.PI;
+      dishBack.position.y = 0.12;
+      dishBack.castShadow = true;
+      dishPivot.add(dishBack);
+
+      const dishRim = new THREE.Mesh(new THREE.TorusGeometry(1.62, 0.08, 6, 12), steelMat);
+      dishRim.rotation.x = Math.PI / 2;
+      dishRim.position.y = 0.36;
+      dishPivot.add(dishRim);
+
+      // Center receiver feed horn & tripod struts
+      const feedStem = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 1.15, 6), darkSteelMat);
+      feedStem.position.y = 0.72;
+      dishPivot.add(feedStem);
+
+      const feedTip = new THREE.Mesh(new THREE.OctahedronGeometry(0.16, 0), hazardMat);
+      feedTip.position.y = 1.32;
+      dishPivot.add(feedTip);
+
+      group.add(dishPivot);
+    } else if (towerStyle === 'lifeguard') {
       const lgWhite = flatMat(0xf8fafc, 0.82);
       const lgRed = flatMat(0xef4444, 0.82);
       const deckWoodMat = flatMat(0xc89563, 0.82);
@@ -2713,7 +3346,9 @@ export class DestructiblesManager {
     const towerStyle = spawn.towerStyle ?? 'lifeguard';
     const isLifeguard = towerStyle === 'lifeguard';
     const isSkiHut = towerStyle === 'ski_hut';
-    const accentColor = spawn.color ?? (isLifeguard || isSkiHut ? 0xef4444 : 0x22d3ee);
+    const isRadarTower = towerStyle === 'radar_tower';
+    const accentColor =
+      spawn.color ?? (isRadarTower ? 0xeab308 : isLifeguard || isSkiHut ? 0xef4444 : 0x22d3ee);
     const groundY = this.getTerrainHeightAt(spawn.x, spawn.z);
     const baseOffsetY = towerStyle === 'pergola' ? 0.1 : 0;
 
@@ -2722,9 +3357,9 @@ export class DestructiblesManager {
     root.rotation.y = spawn.yaw;
     this.scene.add(root);
 
-    const hx = isSkiHut ? 1.65 : isLifeguard ? 1.5 : 1.85;
-    const hy = isSkiHut ? 2.45 : isLifeguard ? 2.5 : 1.65;
-    const hz = isSkiHut ? 1.65 : isLifeguard ? 1.5 : 1.85;
+    const hx = isRadarTower ? 1.55 : isSkiHut ? 1.65 : isLifeguard ? 1.5 : 1.85;
+    const hy = isRadarTower ? 3.2 : isSkiHut ? 2.45 : isLifeguard ? 2.5 : 1.65;
+    const hz = isRadarTower ? 1.55 : isSkiHut ? 1.65 : isLifeguard ? 1.5 : 1.85;
     const body = new CANNON.Body({
       mass: 0,
       shape: new CANNON.Box(new CANNON.Vec3(hx, hy, hz)),
@@ -2736,9 +3371,9 @@ export class DestructiblesManager {
     this.world.addBody(body);
 
     // Uprooted whole-structure chunk mesh & proxy physics body for Tier 3 & 4 Doc-Ock Arm grabbing!
-    const centerY = isSkiHut ? 2.5 : isLifeguard ? 2.6 : 1.65;
+    const centerY = isRadarTower ? 3.4 : isSkiHut ? 2.5 : isLifeguard ? 2.6 : 1.65;
     const chunkMesh = this.buildTowerVisualGroup(towerStyle, accentColor, -centerY, false);
-    chunkMesh.scale.setScalar(0.84);
+    chunkMesh.scale.setScalar(isRadarTower ? 0.72 : 0.84);
     chunkMesh.visible = false;
 
     const proxyBody = new CANNON.Body({
@@ -2761,7 +3396,13 @@ export class DestructiblesManager {
     const grabbableEntity: GrabbableEntity = {
       id: `tower_${towerStyle}_${seedIndex}`,
       kind: 'house_chunk',
-      label: isSkiHut ? 'Alpine Ski Hut' : isLifeguard ? 'Lifeguard Tower' : 'Coastal Pergola',
+      label: isRadarTower
+        ? 'Radar Watchtower'
+        : isSkiHut
+          ? 'Alpine Ski Hut'
+          : isLifeguard
+            ? 'Lifeguard Tower'
+            : 'Coastal Pergola',
       body: proxyBody,
       mesh: chunkMesh,
       mass: 1650,
@@ -3165,6 +3806,65 @@ export class DestructiblesManager {
     const floorW = Math.max(6.2, width * 0.86);
     const floorD = Math.max(5.4, depth * 0.84);
 
+    if (this.isArea51) {
+      // Military Barracks / Bunker Interior: concrete slab, army bunks, supply crates & tactical radar console!
+      const concreteMat = flatMat(0x6e7375, 0.9, 0.05);
+      const oliveCotMat = flatMat(0x55604a, 0.88, 0.05);
+      const khakiBlanketMat = flatMat(0x8c8266, 0.88, 0.05);
+      const crateMat = flatMat(0x5b6b4d, 0.85, 0.08);
+      const steelLockerMat = flatMat(0x3f474d, 0.68, 0.28);
+      const hazardMat = flatMat(0xeab308, 0.65, 0.1);
+
+      const floorSlab = new THREE.Mesh(new THREE.BoxGeometry(floorW, 0.12, floorD), concreteMat);
+      floorSlab.position.y = 0.06;
+      interior.add(floorSlab);
+
+      // Two olive military bunks / cots on the west side
+      for (const bz of [-1.25, 1.15]) {
+        const frame = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.34, 0.95), steelLockerMat);
+        frame.position.set(-floorW * 0.26, 0.29, bz);
+        const mattress = new THREE.Mesh(new THREE.BoxGeometry(1.96, 0.2, 0.86), oliveCotMat);
+        mattress.position.set(-floorW * 0.26, 0.54, bz);
+        const blanket = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.22, 0.88), khakiBlanketMat);
+        blanket.position.set(-floorW * 0.26 + 0.35, 0.56, bz);
+        interior.add(frame, mattress, blanket);
+      }
+
+      // Tactical briefing desk + glowing radar/intel monitor (using shared tvScreenMat!)
+      const deskX = floorW * 0.2;
+      const deskZ = -0.3;
+      const desk = new THREE.Mesh(new THREE.BoxGeometry(1.95, 0.72, 1.15), steelLockerMat);
+      desk.position.set(deskX, 0.48, deskZ);
+      interior.add(desk);
+
+      const consoleBox = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.72, 0.45), steelLockerMat);
+      consoleBox.position.set(deskX, 1.16, deskZ - 0.22);
+      interior.add(consoleBox);
+
+      const radarScreen = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.52, 0.06), this.tvScreenMat);
+      radarScreen.position.set(deskX, 1.18, deskZ + 0.03);
+      radarScreen.castShadow = false;
+      radarScreen.receiveShadow = false;
+      interior.add(radarScreen);
+
+      // Military supply crates & steel footlockers
+      const crateA = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.75, 0.85), crateMat);
+      crateA.position.set(deskX + 0.25, 0.49, 1.45);
+      const crateBand = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.12, 0.88), hazardMat);
+      crateBand.position.set(deskX + 0.25, 0.72, 1.45);
+      const locker = new THREE.Mesh(new THREE.BoxGeometry(0.75, 1.75, 0.65), steelLockerMat);
+      locker.position.set(-0.2, 0.99, -floorD * 0.36);
+      interior.add(crateA, crateBand, locker);
+
+      mergeStaticChildren(interior, {
+        castShadow: false,
+        receiveShadow: true,
+        freezeMatrix: true,
+        skip: (o) => o === radarScreen,
+      });
+      return interior;
+    }
+
     // 1. Warm hardwood/tiled floor slab
     const floorSlab = new THREE.Mesh(new THREE.BoxGeometry(floorW, 0.12, floorD), floorMat);
     floorSlab.position.y = 0.06;
@@ -3361,9 +4061,39 @@ export class DestructiblesManager {
     trimBand.position.y = upperWallH * 0.28;
     chunk.add(trimBand);
 
-    // Full colorful roof cap (coastal flat terrace or suburban gable/pyramid)
+    // Full colorful roof cap (coastal flat terrace, Area 51 Quonset/bunker, alpine chalet, or suburban gable/pyramid)
     const roofBaseY = upperWallH * 0.32;
-    if (this.isBayside) {
+    if (this.isArea51) {
+      const steelDarkMat = flatMat(0x2f353b, 0.68, 0.3);
+      const hazardMat = flatMat(0xeab308, 0.62);
+      const archH = 2.2 * scale;
+      const archShape = new THREE.Shape();
+      const segs = 10;
+      archShape.moveTo(-w / 2 - 0.18, 0);
+      for (let s = 1; s <= segs; s++) {
+        const theta = Math.PI - (s / segs) * Math.PI;
+        archShape.lineTo(Math.cos(theta) * (w / 2 + 0.18), Math.sin(theta) * archH);
+      }
+      archShape.closePath();
+      const archGeo = new THREE.ExtrudeGeometry(archShape, {
+        depth: d + 0.36,
+        bevelEnabled: false,
+      });
+      archGeo.translate(0, roofBaseY, -(d + 0.36) / 2);
+      chunk.add(new THREE.Mesh(archGeo, roofMat));
+
+      const hazardStrip = new THREE.Mesh(new THREE.BoxGeometry(w * 0.85, 0.14, 0.14), hazardMat);
+      hazardStrip.position.set(0, roofBaseY - 0.08, -d * 0.5 - 0.04);
+      chunk.add(hazardStrip);
+
+      const mast = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.06, 0.09, 2.0 * scale, 6),
+        steelDarkMat
+      );
+      mast.position.set(w * 0.25, roofBaseY + archH * 0.85, d * 0.12);
+      mast.rotation.z = 0.18;
+      chunk.add(mast);
+    } else if (this.isBayside) {
       const cedarMat = flatMat(0xb07d50, 0.82, 0.05);
       const terraceSlab = new THREE.Mesh(new THREE.BoxGeometry(w + 0.22, 0.18, d + 0.22), trimMat);
       terraceSlab.position.y = roofBaseY + 0.09;
@@ -3584,18 +4314,41 @@ export class DestructiblesManager {
         3.4 + Math.random() * 3.2,
         impactDir.z * speedBoost + (Math.random() - 0.5) * 4.2
       );
-      const plankColor = this.isAlpine
+      const plankColor = this.isArea51
         ? i === 3
-          ? 0xf8fafc
-          : 0x6b4423
-        : this.isBayside && i === 3
-          ? 0x4ecdc4
-          : 0xf7f4eb;
-      this.spawnDebrisChunk(cPos, cVel, plankColor, 1.15, 0.6, 0.7, 13, 'wood');
+          ? 0xeab308
+          : i % 2 === 0
+            ? 0x5d664f
+            : 0x4b5358
+        : this.isAlpine
+          ? i === 3
+            ? 0xf8fafc
+            : 0x6b4423
+          : this.isBayside && i === 3
+            ? 0x4ecdc4
+            : 0xf7f4eb;
+      this.spawnDebrisChunk(
+        cPos,
+        cVel,
+        plankColor,
+        1.15,
+        0.6,
+        0.7,
+        13,
+        this.isArea51 ? 'metal' : 'wood'
+      );
     }
 
-    // Wood splinters (+ crisp snow puff in Alpine)
-    this.spawnParticles(pos, 7, this.isAlpine ? 0xeef6ff : 0xf3e8d2, 5.2, 4.2, 0.75, 1.1);
+    // Wood splinters / desert dust / crisp snow puff
+    this.spawnParticles(
+      pos,
+      7,
+      this.isArea51 ? 0xd4a373 : this.isAlpine ? 0xeef6ff : 0xf3e8d2,
+      5.2,
+      4.2,
+      0.75,
+      1.1
+    );
 
     const intensity = THREE.MathUtils.clamp(impactSpeed / 12, 0.35, 1.0);
     this.callbacks.onCrashImpact?.('wood', intensity);
@@ -3770,11 +4523,13 @@ export class DestructiblesManager {
       id: `fallen_tree_${this.nextTreeEntityId++}`,
       kind: 'debris',
       label:
-        record.spawn.treeVariant === 'palm'
-          ? 'Fallen Palm Tree'
-          : this.isAlpine && record.spawn.treeVariant === 'pine'
-            ? 'Snowy Pine Tree'
-            : 'Fallen Tree',
+        record.spawn.treeVariant === 'cactus'
+          ? 'Fallen Cactus'
+          : record.spawn.treeVariant === 'palm'
+            ? 'Fallen Palm Tree'
+            : this.isAlpine && record.spawn.treeVariant === 'pine'
+              ? 'Snowy Pine Tree'
+              : 'Fallen Tree',
       body: dynBody,
       mesh: record.upperGroup,
       mass: 52,
@@ -3818,9 +4573,20 @@ export class DestructiblesManager {
     this.spawnParticles(canopyOrigin, 8, record.canopyColor, 6.2, 5.4, 1.35, 1.8, -8.5);
     if (this.isAlpine) {
       this.spawnParticles(canopyOrigin, 6, 0xf8fafc, 5.8, 4.8, 1.25, 1.5, -9.5);
+    } else if (record.spawn.treeVariant === 'cactus') {
+      this.spawnParticles(canopyOrigin, 6, 0xd4a373, 5.5, 4.2, 1.15, 1.4, -10.5);
     }
     const stumpPos = new THREE.Vector3(record.spawn.x, groundY + 0.7, record.spawn.z);
-    this.spawnParticles(stumpPos, 5, 0x9c6644, 4.5, 3.8, 0.8, 1.0, -14);
+    this.spawnParticles(
+      stumpPos,
+      5,
+      record.spawn.treeVariant === 'cactus' ? 0x74c668 : 0x9c6644,
+      4.5,
+      3.8,
+      0.8,
+      1.0,
+      -14
+    );
 
     const intensity = THREE.MathUtils.clamp(impactSpeed / 13, 0.5, 1.0);
     this.callbacks.onCrashImpact?.('wood', intensity);
@@ -3897,7 +4663,10 @@ export class DestructiblesManager {
       record.root.rotation.z = 0.14;
       record.root.rotation.x = -0.07;
       this.spawnTowerDebris(record, impactDir, impactSpeed, 4, 9);
-      this.callbacks.onCrashImpact?.('wood', THREE.MathUtils.clamp(impactSpeed / 12, 0.55, 0.95));
+      this.callbacks.onCrashImpact?.(
+        record.towerStyle === 'radar_tower' ? 'metal' : 'wood',
+        THREE.MathUtils.clamp(impactSpeed / 12, 0.55, 0.95)
+      );
     } else {
       // Hit 2 (or turbo/mech slam): full timber & panel collapse!
       this.collapseTower(record, impactDir, otherBody, impactSpeed, false, causedByPlayer);
@@ -3937,7 +4706,12 @@ export class DestructiblesManager {
     const groundY = this.getTerrainHeightAt(record.spawn.x, record.spawn.z);
     const pos = new THREE.Vector3(
       record.spawn.x,
-      groundY + (record.towerStyle === 'lifeguard' || record.towerStyle === 'ski_hut' ? 2.4 : 1.6),
+      groundY +
+        (record.towerStyle === 'radar_tower'
+          ? 3.2
+          : record.towerStyle === 'lifeguard' || record.towerStyle === 'ski_hut'
+            ? 2.4
+            : 1.6),
       record.spawn.z
     );
     this.callbacks.onCrashImpact?.('house', 0.9);
@@ -4064,14 +4838,17 @@ export class DestructiblesManager {
   ): void {
     const isLifeguard = record.towerStyle === 'lifeguard';
     const isSkiHut = record.towerStyle === 'ski_hut';
+    const isRadarTower = record.towerStyle === 'radar_tower';
     const groundY = this.getTerrainHeightAt(record.spawn.x, record.spawn.z);
-    const palette = isSkiHut
-      ? [0x6b4423, 0x452b1a, record.accentColor, 0xf8fafc, 0x2563eb, 0x64748b]
-      : isLifeguard
-        ? [0xc89563, 0x9e6f45, 0xef4444, 0xf8fafc, 0x38bdf8, 0xef4444] // timber stilts, red/white roof & buoy!
-        : [0xfaf8f2, 0xc89563, record.accentColor, 0xe6d5b8, 0x38b000]; // white posts, cedar slats, canopy, planters
+    const palette = isRadarTower
+      ? [0x475058, 0x282e34, 0xdce2e6, 0xeab308, 0x5d664f, 0x888d8f]
+      : isSkiHut
+        ? [0x6b4423, 0x452b1a, record.accentColor, 0xf8fafc, 0x2563eb, 0x64748b]
+        : isLifeguard
+          ? [0xc89563, 0x9e6f45, 0xef4444, 0xf8fafc, 0x38bdf8, 0xef4444] // timber stilts, red/white roof & buoy!
+          : [0xfaf8f2, 0xc89563, record.accentColor, 0xe6d5b8, 0x38b000]; // white posts, cedar slats, canopy, planters
 
-    const maxY = isLifeguard || isSkiHut ? 4.8 : 3.2;
+    const maxY = isRadarTower ? 6.2 : isLifeguard || isSkiHut ? 4.8 : 3.2;
     const speedBoost = Math.min(11, Math.max(4.0, impactSpeed * 0.65));
 
     for (let i = 0; i < chunkCount; i++) {
@@ -4096,19 +4873,20 @@ export class DestructiblesManager {
         isBeam ? 1.4 : 1.0,
         isBeam ? 0.65 : 0.9,
         isBeam ? 0.7 : 1.1,
-        14
+        14,
+        isRadarTower ? 'metal' : undefined
       );
     }
 
     const dustOrigin = new THREE.Vector3(
       record.spawn.x,
-      groundY + (isLifeguard || isSkiHut ? 2.6 : 1.6),
+      groundY + (isRadarTower ? 3.2 : isLifeguard || isSkiHut ? 2.6 : 1.6),
       record.spawn.z
     );
     this.spawnParticles(
       dustOrigin,
       particleCount,
-      isSkiHut ? 0xeef6ff : isLifeguard ? 0xf3e4c8 : 0xe9dfd0,
+      isRadarTower ? 0xd4a373 : isSkiHut ? 0xeef6ff : isLifeguard ? 0xf3e4c8 : 0xe9dfd0,
       6.4,
       4.4,
       1.6,
@@ -4293,9 +5071,11 @@ export class DestructiblesManager {
     dustCount: number
   ): void {
     const groundY = this.getTerrainHeightAt(house.spawn.x, house.spawn.z);
-    const palette = this.isAlpine
-      ? [house.wallColor, house.roofColor, 0xf8fafc, 0x64748b, 0x452b1a]
-      : [house.wallColor, house.roofColor, 0x9e5b40, 0xd9d9d9, 0xf8f9fa];
+    const palette = this.isArea51
+      ? [house.wallColor, house.roofColor, 0x475058, 0xb69f78, 0xeab308]
+      : this.isAlpine
+        ? [house.wallColor, house.roofColor, 0xf8fafc, 0x64748b, 0x452b1a]
+        : [house.wallColor, house.roofColor, 0x9e5b40, 0xd9d9d9, 0xf8f9fa];
     for (let i = 0; i < chunkCount; i++) {
       const angle = Math.random() * Math.PI * 2;
       const rad = 1.5 + Math.random() * (Math.max(house.width, house.depth) * 0.45);
@@ -4326,7 +5106,7 @@ export class DestructiblesManager {
     this.spawnParticles(
       dustOrigin,
       dustCount,
-      this.isAlpine ? 0xeef6ff : 0xe8dfd1,
+      this.isArea51 ? 0xd4a373 : this.isAlpine ? 0xeef6ff : 0xe8dfd1,
       7.2,
       4.2,
       2.4,

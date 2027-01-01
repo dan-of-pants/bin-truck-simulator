@@ -83,7 +83,8 @@ type FloorTextureStyle =
   | 'gym_rubber'
   | 'hotel_marble'
   | 'depot_concrete'
-  | 'chalet_timber';
+  | 'chalet_timber'
+  | 'lab_concrete';
 
 interface WindowCutout {
   u0: number;
@@ -172,7 +173,15 @@ interface InteriorNpc {
 }
 
 interface AnimatedGlowTarget {
-  kind: 'fire' | 'tv' | 'arcade' | 'jukebox' | 'bell' | 'treadmill_belt';
+  kind:
+    | 'fire'
+    | 'tv'
+    | 'arcade'
+    | 'jukebox'
+    | 'bell'
+    | 'treadmill_belt'
+    | 'alien_tank'
+    | 'alien_console';
   light?: THREE.PointLight;
   mesh?: THREE.Object3D;
   mat?: THREE.MeshStandardMaterial;
@@ -180,6 +189,12 @@ interface AnimatedGlowTarget {
   baseY: number;
   pulseBoost: number;
   stripes?: THREE.Object3D[];
+  alienLeftArm?: THREE.Object3D;
+  alienRightArm?: THREE.Object3D;
+  alienLeftEye?: THREE.Object3D;
+  alienRightEye?: THREE.Object3D;
+  bubbles?: THREE.Object3D[];
+  ledMats?: THREE.MeshStandardMaterial[];
 }
 
 interface ScenicWindowBinding {
@@ -189,6 +204,7 @@ interface ScenicWindowBinding {
   sunMesh: THREE.Mesh;
   sunMat: THREE.MeshStandardMaterial;
   windowHeight: number;
+  forceNeighborhood?: NeighborhoodId;
 }
 
 interface SavedPropState {
@@ -393,6 +409,7 @@ const FLOOR_STYLE_META: Record<
   hotel_marble: { fallbackColor: 0xb6ab9a, roughness: 0.85, repeatX: 3.5, repeatY: 3.0 },
   depot_concrete: { fallbackColor: 0x6c737b, roughness: 0.91, repeatX: 1.0, repeatY: 1.0 },
   chalet_timber: { fallbackColor: 0x91633a, roughness: 0.87, repeatX: 3.0, repeatY: 2.5 },
+  lab_concrete: { fallbackColor: 0x7b8894, roughness: 0.87, repeatX: 3.5, repeatY: 3.0 },
 };
 
 const cachedFloorTextures = new Map<FloorTextureStyle, THREE.CanvasTexture>();
@@ -639,6 +656,33 @@ function getFloorTexture(style: FloorTextureStyle): THREE.CanvasTexture | null {
           ctx.restore();
         }
       }
+    } else if (style === 'lab_concrete') {
+      // Sterile metallic concrete lab floor panels with crisp seams & corner bolts (zero bloom!)
+      const grid = 4;
+      const cell = size / grid;
+      ctx.fillStyle = '#586470';
+      ctx.fillRect(0, 0, size, size);
+      for (let ix = 0; ix < grid; ix++) {
+        for (let iz = 0; iz < grid; iz++) {
+          ctx.fillStyle = (ix + iz) % 2 === 0 ? '#7e8b96' : '#74818c';
+          ctx.fillRect(ix * cell + 2, iz * cell + 2, cell - 4, cell - 4);
+          // Subtle corner panel rivets
+          ctx.fillStyle = '#4e5964';
+          const rx0 = ix * cell + 10;
+          const rx1 = (ix + 1) * cell - 13;
+          const ry0 = iz * cell + 10;
+          const ry1 = (iz + 1) * cell - 13;
+          ctx.fillRect(rx0, ry0, 3, 3);
+          ctx.fillRect(rx1, ry0, 3, 3);
+          ctx.fillRect(rx0, ry1, 3, 3);
+          ctx.fillRect(rx1, ry1, 3, 3);
+        }
+      }
+      // Subtle sterile brushed concrete micro-grain
+      for (let i = 0; i < 480; i++) {
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(230,245,240,0.045)' : 'rgba(20,30,38,0.06)';
+        ctx.fillRect(rng() * size, rng() * size, 10 + rng() * 18, 1.5);
+      }
     } else {
       // depot_concrete: brushed workshop concrete with expansion joints & yellow safety border
       ctx.fillStyle = '#6c737b';
@@ -690,14 +734,38 @@ function getFloorTexture(style: FloorTextureStyle): THREE.CanvasTexture | null {
   return tex;
 }
 
-function paintShadowBoxSkyCanvas(canvas: HTMLCanvasElement, tod: TimeOfDayMode): void {
+function paintShadowBoxSkyCanvas(
+  canvas: HTMLCanvasElement,
+  tod: TimeOfDayMode,
+  neighborhoodId: NeighborhoodId = 'sunnyvale'
+): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const w = canvas.width;
   const h = canvas.height;
 
   const skyGrad = ctx.createLinearGradient(0, 0, 0, h);
-  if (tod === 'day') {
+  if (neighborhoodId === 'area51') {
+    if (tod === 'day') {
+      // Baked Nevada desert cyan-to-ochre gradient
+      skyGrad.addColorStop(0, '#2d82bd');
+      skyGrad.addColorStop(0.52, '#7ec2d1');
+      skyGrad.addColorStop(0.84, '#e3c083');
+      skyGrad.addColorStop(1, '#d49e5c');
+    } else if (tod === 'sunset') {
+      // Vibrant magenta-orange Mojave sunset
+      skyGrad.addColorStop(0, '#3a145c');
+      skyGrad.addColorStop(0.38, '#b8326a');
+      skyGrad.addColorStop(0.72, '#ea6c2f');
+      skyGrad.addColorStop(1, '#f7bf59');
+    } else {
+      // Deep starry desert night with eerie green horizon glow
+      skyGrad.addColorStop(0, '#040814');
+      skyGrad.addColorStop(0.56, '#0b192c');
+      skyGrad.addColorStop(0.84, '#113d30');
+      skyGrad.addColorStop(1, '#1e7348');
+    }
+  } else if (tod === 'day') {
     skyGrad.addColorStop(0, '#4a8fd4');
     skyGrad.addColorStop(0.55, '#8ec6eb');
     skyGrad.addColorStop(1, '#d2ecfa');
@@ -715,7 +783,7 @@ function paintShadowBoxSkyCanvas(canvas: HTMLCanvasElement, tod: TimeOfDayMode):
 
   if (tod === 'night') {
     // Crisp pinpoint stars across upper night sky
-    ctx.fillStyle = 'rgba(241, 245, 249, 0.9)';
+    ctx.fillStyle = neighborhoodId === 'area51' ? 'rgba(220, 252, 231, 0.95)' : 'rgba(241, 245, 249, 0.9)';
     const stars: readonly [number, number, number][] = [
       [0.1, 0.12, 2],
       [0.21, 0.24, 2],
@@ -733,9 +801,24 @@ function paintShadowBoxSkyCanvas(canvas: HTMLCanvasElement, tod: TimeOfDayMode):
     for (const [sx, sy, sz] of stars) {
       ctx.fillRect(w * sx, h * sy, sz, sz);
     }
+    if (neighborhoodId === 'area51') {
+      // Subtle eerie green alien horizon haze strip
+      const haze = ctx.createLinearGradient(0, h * 0.72, 0, h);
+      haze.addColorStop(0, 'rgba(34, 197, 94, 0)');
+      haze.addColorStop(1, 'rgba(52, 211, 153, 0.34)');
+      ctx.fillStyle = haze;
+      ctx.fillRect(0, h * 0.72, w, h * 0.28);
+    }
   } else {
     // Subtle soft distant cloud wisps in day/sunset
-    ctx.fillStyle = tod === 'sunset' ? 'rgba(254, 215, 170, 0.28)' : 'rgba(255, 255, 255, 0.35)';
+    ctx.fillStyle =
+      neighborhoodId === 'area51'
+        ? tod === 'sunset'
+          ? 'rgba(253, 186, 116, 0.32)'
+          : 'rgba(254, 243, 199, 0.28)'
+        : tod === 'sunset'
+        ? 'rgba(254, 215, 170, 0.28)'
+        : 'rgba(255, 255, 255, 0.35)';
     ctx.beginPath();
     ctx.ellipse(w * 0.28, h * 0.24, w * 0.16, h * 0.055, 0, 0, Math.PI * 2);
     ctx.ellipse(w * 0.52, h * 0.18, w * 0.13, h * 0.045, 0, 0, Math.PI * 2);
@@ -973,10 +1056,12 @@ interface NpcStyleOptions {
   skinColor: number;
   hairColor: number;
   apronColor?: number;
-  hatStyle?: 'none' | 'cap' | 'beanie' | 'police_cap' | 'headband' | 'bowtie' | 'hivis';
+  hatStyle?: 'none' | 'cap' | 'beanie' | 'police_cap' | 'headband' | 'bowtie' | 'hivis' | 'hazmat';
   hatColor?: number;
   holdDumbbells?: boolean;
   hasBeltKeys?: boolean;
+  sunglasses?: boolean;
+  tieColor?: number;
 }
 
 function buildNpcRig(style: NpcStyleOptions, tracker: RoomResourceTracker): InteriorNpcRig {
@@ -1056,6 +1141,24 @@ function buildNpcRig(style: NpcStyleOptions, tracker: RoomResourceTracker): Inte
     bodyPivot.add(bow);
   }
 
+  if (style.tieColor !== undefined) {
+    const whiteShirtMat = createFlatMat(tracker, 0xf1f5f9, 0.78);
+    const tieMat = createFlatMat(tracker, style.tieColor, 0.55);
+    const placket = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.34, 0.03), whiteShirtMat);
+    placket.position.set(0, 1.15, 0.138);
+    const tie = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.32, 0.04), tieMat);
+    tie.position.set(0, 1.13, 0.148);
+    bodyPivot.add(placket, tie);
+  }
+
+  if (style.hatStyle === 'hazmat') {
+    // Yellow hazmat air-filter pack on back
+    const packMat = createFlatMat(tracker, 0x334155, 0.65, 0.25);
+    const pack = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.38, 0.16), packMat);
+    pack.position.set(0, 1.08, -0.2);
+    bodyPivot.add(pack);
+  }
+
   // Arms
   const leftArmPivot = new THREE.Group();
   leftArmPivot.position.set(-0.33, 1.28, 0);
@@ -1101,6 +1204,17 @@ function buildNpcRig(style: NpcStyleOptions, tracker: RoomResourceTracker): Inte
   rEye.position.set(0.08, 0.03, 0.17);
   headGroup.add(lEye, rEye);
 
+  if (style.sunglasses) {
+    const shadeMat = createFlatMat(tracker, 0x090b10, 0.18, 0.65);
+    const lLens = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.072, 0.045), shadeMat);
+    lLens.position.set(-0.085, 0.035, 0.175);
+    const rLens = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.072, 0.045), shadeMat);
+    rLens.position.set(0.085, 0.035, 0.175);
+    const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.024, 0.04), shadeMat);
+    bridge.position.set(0, 0.045, 0.175);
+    headGroup.add(lLens, rLens, bridge);
+  }
+
   const hairTop = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.12, 0.36), hairMat);
   hairTop.position.set(0, 0.16, -0.01);
   headGroup.add(hairTop);
@@ -1135,6 +1249,16 @@ function buildNpcRig(style: NpcStyleOptions, tracker: RoomResourceTracker): Inte
     const band = new THREE.Mesh(new THREE.BoxGeometry(0.39, 0.08, 0.37), bandMat);
     band.position.set(0, 0.1, 0);
     headGroup.add(band);
+  } else if (style.hatStyle === 'hazmat') {
+    const hoodMat = makeTracked(hatCol, 0.72);
+    const hood = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.42, 0.42), hoodMat);
+    hood.position.set(0, 0.02, -0.02);
+    const visor = new THREE.Mesh(
+      new THREE.BoxGeometry(0.34, 0.2, 0.06),
+      createFlatMat(tracker, 0x93c5fd, 0.22, 0.35, 0x38bdf8, 0.14)
+    );
+    visor.position.set(0, 0.04, 0.18);
+    headGroup.add(hood, visor);
   }
 
   // Spinning KO Stars Halo
@@ -1796,25 +1920,74 @@ export class InteriorManager {
   }
 
   private refreshScenicWindows(): void {
-    const skyEmissiveHex =
-      this.timeOfDay === 'day' ? 0x93c5fd : this.timeOfDay === 'sunset' ? 0xf59e0b : 0x1e3a5f;
-    const skyEmissiveInt =
-      this.timeOfDay === 'day' ? 0.28 : this.timeOfDay === 'sunset' ? 0.24 : 0.14;
-    const fallbackSkyHex =
-      this.timeOfDay === 'day' ? 0x7ec0ee : this.timeOfDay === 'sunset' ? 0xd97742 : 0x111f3b;
-
-    const sunCol =
-      this.timeOfDay === 'day' ? 0xfef3c7 : this.timeOfDay === 'sunset' ? 0xfcd34d : 0xe2e8f0;
-    const sunEmissive =
-      this.timeOfDay === 'day' ? 0xfde68a : this.timeOfDay === 'sunset' ? 0xf59e0b : 0xcbd5e1;
-    const sunEmissiveInt =
-      this.timeOfDay === 'day' ? 0.55 : this.timeOfDay === 'sunset' ? 0.62 : 0.45;
     const sunHeightFrac = this.timeOfDay === 'sunset' ? 0.06 : 0.27;
 
     for (let i = 0; i < this.scenicWindows.length; i++) {
       const win = this.scenicWindows[i];
+      const nid = win.forceNeighborhood ?? this.neighborhoodId;
+      const isArea51 = nid === 'area51';
+
+      const skyEmissiveHex = isArea51
+        ? this.timeOfDay === 'day'
+          ? 0xd4b87a
+          : this.timeOfDay === 'sunset'
+          ? 0xe85d4a
+          : 0x16a34a
+        : this.timeOfDay === 'day'
+        ? 0x93c5fd
+        : this.timeOfDay === 'sunset'
+        ? 0xf59e0b
+        : 0x1e3a5f;
+      const skyEmissiveInt = isArea51
+        ? this.timeOfDay === 'day'
+          ? 0.24
+          : this.timeOfDay === 'sunset'
+          ? 0.25
+          : 0.2
+        : this.timeOfDay === 'day'
+        ? 0.28
+        : this.timeOfDay === 'sunset'
+        ? 0.24
+        : 0.14;
+      const fallbackSkyHex = isArea51
+        ? this.timeOfDay === 'day'
+          ? 0x9bc8c4
+          : this.timeOfDay === 'sunset'
+          ? 0xc94f4a
+          : 0x0e2a24
+        : this.timeOfDay === 'day'
+        ? 0x7ec0ee
+        : this.timeOfDay === 'sunset'
+        ? 0xd97742
+        : 0x111f3b;
+
+      const sunCol = isArea51
+        ? this.timeOfDay === 'day'
+          ? 0xfff5c0
+          : this.timeOfDay === 'sunset'
+          ? 0xffb347
+          : 0xd8f5e5
+        : this.timeOfDay === 'day'
+        ? 0xfef3c7
+        : this.timeOfDay === 'sunset'
+        ? 0xfcd34d
+        : 0xe2e8f0;
+      const sunEmissive = isArea51
+        ? this.timeOfDay === 'day'
+          ? 0xfde047
+          : this.timeOfDay === 'sunset'
+          ? 0xf97316
+          : 0x86efac
+        : this.timeOfDay === 'day'
+        ? 0xfde68a
+        : this.timeOfDay === 'sunset'
+        ? 0xf59e0b
+        : 0xcbd5e1;
+      const sunEmissiveInt =
+        this.timeOfDay === 'day' ? 0.55 : this.timeOfDay === 'sunset' ? 0.62 : 0.48;
+
       if (win.skyCanvas && win.skyTex) {
-        paintShadowBoxSkyCanvas(win.skyCanvas, this.timeOfDay);
+        paintShadowBoxSkyCanvas(win.skyCanvas, this.timeOfDay, nid);
         win.skyTex.needsUpdate = true;
       } else {
         win.skyMat.color.setHex(fallbackSkyHex);
@@ -2040,6 +2213,61 @@ export class InteriorManager {
           if (stripe.position.x > 0.76) {
             stripe.position.x -= 1.52;
           }
+        }
+      } else if (g.kind === 'alien_tank') {
+        const boost = Math.min(1, g.pulseBoost);
+        if (g.mesh) {
+          g.mesh.position.y = g.baseY + Math.sin(t * 1.9) * 0.14 + Math.sin(t * 9.0) * boost * 0.05;
+          g.mesh.rotation.y = Math.sin(t * 0.85) * 0.24;
+        }
+        if (g.light) {
+          g.light.intensity = g.baseIntensity + Math.sin(t * 3.4) * 0.28 + boost * 1.85;
+        }
+        if (g.mat) {
+          g.mat.emissiveIntensity = Math.min(0.65, 0.32 + Math.sin(t * 3.4) * 0.05 + boost * 0.28);
+        }
+        if (g.alienLeftArm && g.alienRightArm) {
+          if (boost > 0.05) {
+            g.alienLeftArm.rotation.z = 0.65 + Math.sin(t * 20) * 0.45 * boost;
+            g.alienRightArm.rotation.z = -2.35 + Math.sin(t * 22) * 0.52 * boost;
+          } else {
+            g.alienLeftArm.rotation.z = 0.22 + Math.sin(t * 1.7) * 0.08;
+            g.alienRightArm.rotation.z = -0.22 - Math.sin(t * 1.7 + 1.1) * 0.08;
+          }
+        }
+        if (g.alienLeftEye && g.alienRightEye) {
+          const blinkWave = boost > 0.15 ? Math.abs(Math.sin(t * 14)) : Math.sin(t * 0.9) > 0.96 ? 0.15 : 1.0;
+          const eyeSy = Math.max(0.12, blinkWave);
+          g.alienLeftEye.scale.y = eyeSy;
+          g.alienRightEye.scale.y = eyeSy;
+        }
+        if (g.bubbles) {
+          const riseSpeed = 0.55 + boost * 1.85;
+          for (let b = 0; b < g.bubbles.length; b++) {
+            const bub = g.bubbles[b];
+            bub.position.y += dt * riseSpeed * (0.75 + (b % 3) * 0.22);
+            if (bub.position.y > 3.35) {
+              bub.position.y = 0.72;
+            }
+            const s = 1.0 + boost * 0.45;
+            bub.scale.setScalar(s);
+          }
+        }
+      } else if (g.kind === 'alien_console') {
+        const boost = Math.min(1, g.pulseBoost);
+        if (g.ledMats) {
+          for (let m = 0; m < g.ledMats.length; m++) {
+            const ledMat = g.ledMats[m];
+            const phase = Math.sin(t * (4.5 + m * 1.7) + m * 1.3);
+            const alertFlash = boost > 0.05 ? (Math.sin(t * 24 + m) > 0 ? 0.85 : 0.15) : 0;
+            ledMat.emissiveIntensity = Math.min(0.85, (phase > 0 ? 0.42 : 0.08) + alertFlash * boost);
+          }
+        }
+        if (g.light) {
+          g.light.intensity =
+            boost > 0.05
+              ? g.baseIntensity + (Math.sin(t * 24) > 0 ? 2.1 : 0.2) * boost
+              : g.baseIntensity + Math.sin(t * 4.0) * 0.12;
         }
       }
     }
@@ -2472,6 +2700,9 @@ export class InteriorManager {
       case 'depot':
         this.buildDepotRoom(staticGroup, dynamicGroup, npcGroup);
         break;
+      case 'alien_lab':
+        this.buildAlienLabRoom(staticGroup, dynamicGroup, npcGroup);
+        break;
     }
 
     // Residential wooden front door for houses; commercial exit door elsewhere
@@ -2528,6 +2759,8 @@ export class InteriorManager {
         return { sky: 0xf5dec5, ground: 0x633e28, hemiIntensity: 0.6, mainColor: 0xffd196, mainIntensity: 4.9 };
       case 'depot':
         return { sky: 0xebe8dc, ground: 0x6e7378, hemiIntensity: 0.66, mainColor: 0xfaf2de, mainIntensity: 5.4 };
+      case 'alien_lab':
+        return { sky: 0xcbe8e2, ground: 0x3b4d54, hemiIntensity: 0.64, mainColor: 0xdff5f0, mainIntensity: 5.0 };
       case 'house':
       default:
         return { sky: 0xf5ebdc, ground: 0x85715e, hemiIntensity: 0.66, mainColor: 0xffe7c2, mainIntensity: 5.2 };
@@ -2694,8 +2927,11 @@ export class InteriorManager {
     pos: [number, number, number],
     rotY: number,
     frameColor = 0x5c3a21,
-    frosted = false
+    frosted = false,
+    forceNeighborhood?: NeighborhoodId
   ): void {
+    const effectiveNeighborhood = forceNeighborhood ?? this.neighborhoodId;
+    const isArea51 = effectiveNeighborhood === 'area51';
     // Identify perimeter wall & register rectangular opening cutout
     let wallSide: WallSide = 'north';
     let uCenter = pos[0];
@@ -2800,16 +3036,43 @@ export class InteriorManager {
 
     // 4. BACK LAYER (depth -0.82m): Sky gradient plane tinted by timeOfDay (+ stars at night!)
     const skyPair = createCanvasTexture(128, 128, () => {}, this.resources);
-    const skyEmissiveHex =
-      this.timeOfDay === 'day' ? 0x93c5fd : this.timeOfDay === 'sunset' ? 0xf59e0b : 0x1e3a5f;
-    const skyEmissiveInt =
-      this.timeOfDay === 'day' ? 0.28 : this.timeOfDay === 'sunset' ? 0.24 : 0.14;
-    const fallbackSkyHex =
-      this.timeOfDay === 'day' ? 0x7ec0ee : this.timeOfDay === 'sunset' ? 0xd97742 : 0x111f3b;
+    const skyEmissiveHex = isArea51
+      ? this.timeOfDay === 'day'
+        ? 0xd4b87a
+        : this.timeOfDay === 'sunset'
+        ? 0xe85d4a
+        : 0x16a34a
+      : this.timeOfDay === 'day'
+      ? 0x93c5fd
+      : this.timeOfDay === 'sunset'
+      ? 0xf59e0b
+      : 0x1e3a5f;
+    const skyEmissiveInt = isArea51
+      ? this.timeOfDay === 'day'
+        ? 0.24
+        : this.timeOfDay === 'sunset'
+        ? 0.25
+        : 0.2
+      : this.timeOfDay === 'day'
+      ? 0.28
+      : this.timeOfDay === 'sunset'
+      ? 0.24
+      : 0.14;
+    const fallbackSkyHex = isArea51
+      ? this.timeOfDay === 'day'
+        ? 0x9bc8c4
+        : this.timeOfDay === 'sunset'
+        ? 0xc94f4a
+        : 0x0e2a24
+      : this.timeOfDay === 'day'
+      ? 0x7ec0ee
+      : this.timeOfDay === 'sunset'
+      ? 0xd97742
+      : 0x111f3b;
 
     let skyMat: THREE.MeshStandardMaterial;
     if (skyPair) {
-      paintShadowBoxSkyCanvas(skyPair.canvas, this.timeOfDay);
+      paintShadowBoxSkyCanvas(skyPair.canvas, this.timeOfDay, effectiveNeighborhood);
       skyPair.tex.needsUpdate = true;
       skyMat = createSignMat(this.resources, skyPair.tex, fallbackSkyHex, skyEmissiveHex, skyEmissiveInt);
     } else {
@@ -2820,12 +3083,30 @@ export class InteriorManager {
     winGroup.add(skyPlane);
 
     // Glowing 3D Sun / Moon Disc inside the sky volume (updated dynamically by setTimeOfDay!)
-    const sunCol =
-      this.timeOfDay === 'day' ? 0xfef3c7 : this.timeOfDay === 'sunset' ? 0xfcd34d : 0xe2e8f0;
-    const sunEmissive =
-      this.timeOfDay === 'day' ? 0xfde68a : this.timeOfDay === 'sunset' ? 0xf59e0b : 0xcbd5e1;
+    const sunCol = isArea51
+      ? this.timeOfDay === 'day'
+        ? 0xfff5c0
+        : this.timeOfDay === 'sunset'
+        ? 0xffb347
+        : 0xd8f5e5
+      : this.timeOfDay === 'day'
+      ? 0xfef3c7
+      : this.timeOfDay === 'sunset'
+      ? 0xfcd34d
+      : 0xe2e8f0;
+    const sunEmissive = isArea51
+      ? this.timeOfDay === 'day'
+        ? 0xfde047
+        : this.timeOfDay === 'sunset'
+        ? 0xf97316
+        : 0x86efac
+      : this.timeOfDay === 'day'
+      ? 0xfde68a
+      : this.timeOfDay === 'sunset'
+      ? 0xf59e0b
+      : 0xcbd5e1;
     const sunEmissiveInt =
-      this.timeOfDay === 'day' ? 0.55 : this.timeOfDay === 'sunset' ? 0.62 : 0.45;
+      this.timeOfDay === 'day' ? 0.55 : this.timeOfDay === 'sunset' ? 0.62 : 0.48;
     const sunMat = createFlatMat(this.resources, sunCol, 0.4, 0.0, sunEmissive, sunEmissiveInt);
     const sunRadius = Math.min(width, height) * 0.105;
     const sunMesh = new THREE.Mesh(new THREE.CircleGeometry(sunRadius, 14), sunMat);
@@ -2843,13 +3124,14 @@ export class InteriorManager {
       sunMesh,
       sunMat,
       windowHeight: height,
+      forceNeighborhood,
     });
 
     // 5. MID LAYER (depth -0.52m) & FOREGROUND LAYER (depth -0.25m): Real 3D Low-Poly Diorama!
     const baseBottomY = -height * 0.5;
     const halfSpanX = width * 0.46;
 
-    if (this.neighborhoodId === 'bayside') {
+    if (effectiveNeighborhood === 'bayside') {
       // Mid Layer (-0.52m): Turquoise ocean strip + distant 3D wave crests + headland hill
       const oceanH = height * 0.28;
       winGroup.add(
@@ -2900,7 +3182,7 @@ export class InteriorManager {
       winGroup.add(this.makeCyl(0.055, 0.068, 0.09, 0xdc2626, buoyX, buoyY, -0.32, 7));
       winGroup.add(this.makeCyl(0.04, 0.055, 0.06, 0xf1f5f9, buoyX, buoyY + 0.075, -0.32, 7));
       winGroup.add(this.makeCyl(0.012, 0.012, 0.08, 0x334155, buoyX, buoyY + 0.135, -0.32, 5));
-    } else if (this.neighborhoodId === 'alpine') {
+    } else if (effectiveNeighborhood === 'alpine') {
       // Mid Layer (-0.52m): 3D low-poly snow-capped Alpine peaks + snowy valley floor
       const snowBaseH = height * 0.18;
       winGroup.add(
@@ -2973,6 +3255,84 @@ export class InteriorManager {
       cabRoof.rotation.y = Math.PI * 0.25;
       cabRoof.position.set(cabX, cabY + 0.22, -0.32);
       winGroup.add(cabRoof);
+    } else if (effectiveNeighborhood === 'area51') {
+      // Mid Layer (-0.52m): Baked Nevada desert basin + 3D flat-topped red mesas / desert buttes!
+      const basinH = height * 0.18;
+      winGroup.add(
+        this.makeBox(width - 0.02, basinH, 0.3, 0xc98b4d, 0, baseBottomY + basinH * 0.5, -0.54, 0.92, 0.01)
+      );
+
+      const addRedMesa = (
+        mx: number,
+        topR: number,
+        botR: number,
+        mesaH: number,
+        mz: number,
+        rockHex: number,
+        capHex: number
+      ): void => {
+        const slope = new THREE.Mesh(
+          new THREE.CylinderGeometry(topR, botR, mesaH, 6),
+          createFlatMat(this.resources, rockHex, 0.9, 0.02)
+        );
+        slope.scale.set(1.25, 1.0, 0.32);
+        slope.position.set(mx, baseBottomY + basinH * 0.5 + mesaH * 0.5, mz);
+        winGroup.add(slope);
+
+        const capH = Math.max(0.04, mesaH * 0.16);
+        const cap = new THREE.Mesh(
+          new THREE.CylinderGeometry(topR * 1.02, topR * 1.06, capH, 6),
+          createFlatMat(this.resources, capHex, 0.88, 0.02)
+        );
+        cap.scale.set(1.25, 1.0, 0.33);
+        cap.position.set(mx, baseBottomY + basinH * 0.5 + mesaH - capH * 0.35, mz + 0.005);
+        winGroup.add(cap);
+      };
+
+      addRedMesa(-width * 0.24, width * 0.13, width * 0.24, height * 0.44, -0.56, 0xb24a2b, 0xc9623b);
+      addRedMesa(width * 0.22, width * 0.15, width * 0.27, height * 0.52, -0.52, 0x993a20, 0xb54e30);
+      addRedMesa(-width * 0.02, width * 0.08, width * 0.15, height * 0.31, -0.48, 0xc45c36, 0xd47148);
+
+      // Foreground Layer (-0.25m): Desert sand strip + 3D saguaro cacti + tiny hovering metallic UFO saucer!
+      const sandH = height * 0.12;
+      winGroup.add(
+        this.makeBox(width - 0.02, sandH, 0.24, 0xdcb06d, 0, baseBottomY + sandH * 0.5, -0.24, 0.92, 0.01)
+      );
+
+      const addMiniSaguaro = (cx: number, cactusH: number, cz: number): void => {
+        const cCol = 0x2f7039;
+        const baseY = baseBottomY + sandH;
+        // Main ribbed trunk
+        winGroup.add(this.makeCyl(0.032, 0.038, cactusH, cCol, cx, baseY + cactusH * 0.5, cz, 6));
+        // Left upturned arm
+        winGroup.add(this.makeBox(0.09, 0.036, 0.036, cCol, cx - 0.055, baseY + cactusH * 0.54, cz));
+        winGroup.add(this.makeCyl(0.022, 0.024, cactusH * 0.34, cCol, cx - 0.09, baseY + cactusH * 0.68, cz, 6));
+        // Right upturned arm (slightly lower)
+        winGroup.add(this.makeBox(0.085, 0.036, 0.036, cCol, cx + 0.052, baseY + cactusH * 0.42, cz));
+        winGroup.add(this.makeCyl(0.022, 0.024, cactusH * 0.28, cCol, cx + 0.085, baseY + cactusH * 0.54, cz, 6));
+      };
+      addMiniSaguaro(-width * 0.34, height * 0.38, -0.24);
+      addMiniSaguaro(width * 0.35, height * 0.34, -0.23);
+      addMiniSaguaro(width * 0.14, height * 0.22, -0.28);
+
+      // Tiny hovering metallic UFO saucer silhouette with glowing green underside light!
+      const ufoX = -width * 0.1;
+      const ufoY = height * 0.19;
+      const ufoZ = -0.27;
+      // Metallic disc body
+      winGroup.add(this.makeCyl(0.11, 0.18, 0.045, 0x94a3b8, ufoX, ufoY, ufoZ, 10, 0.3, 0.78));
+      winGroup.add(this.makeCyl(0.18, 0.09, 0.035, 0x64748b, ufoX, ufoY - 0.035, ufoZ, 10, 0.35, 0.72));
+      // Cockpit dome
+      const dome = new THREE.Mesh(
+        new THREE.SphereGeometry(0.075, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.5),
+        createFlatMat(this.resources, 0x86efac, 0.25, 0.2, 0x22c55e, 0.45)
+      );
+      dome.position.set(ufoX, ufoY + 0.02, ufoZ);
+      winGroup.add(dome);
+      // Glowing green underside saucer light ring
+      winGroup.add(
+        this.makeCyl(0.085, 0.065, 0.022, 0x4ade80, ufoX, ufoY - 0.058, ufoZ, 8, 0.3, 0.05, 0x22c55e, 0.75)
+      );
     } else {
       // Sunnyvale:
       // Mid Layer (-0.52m): 3D rolling green low-poly hills + grass floor
@@ -3102,29 +3462,30 @@ export class InteriorManager {
   }
 
   /**
-   * Warm wooden residential front door for Houses (replaces commercial EXIT door!).
+   * Warm wooden residential front door for Houses (or olive-steel military quarters door in Area 51).
    */
   private buildResidentialFrontDoor(staticGroup: THREE.Group): void {
     const zDoor = ROOM_HALF_D - 0.03;
+    const isArea51 = this.neighborhoodId === 'area51';
 
-    const trimMat = createFlatMat(this.resources, 0xf3ead8, 0.82, 0.03);
-    const woodMat = createFlatMat(this.resources, 0x7c4420, 0.78, 0.04);
-    const panelMat = createFlatMat(this.resources, 0x623417, 0.8, 0.04);
-    const brassMat = createFlatMat(this.resources, 0xd4a017, 0.3, 0.8);
+    const trimMat = createFlatMat(this.resources, isArea51 ? 0x374151 : 0xf3ead8, 0.78, isArea51 ? 0.35 : 0.03);
+    const woodMat = createFlatMat(this.resources, isArea51 ? 0x4b5740 : 0x7c4420, 0.72, isArea51 ? 0.32 : 0.04);
+    const panelMat = createFlatMat(this.resources, isArea51 ? 0x394331 : 0x623417, 0.74, isArea51 ? 0.35 : 0.04);
+    const brassMat = createFlatMat(this.resources, isArea51 ? 0xcbd5e1 : 0xd4a017, 0.3, 0.8);
 
-    // Timber architrave frame
+    // Timber / steel architrave frame
     const frame = new THREE.Mesh(new THREE.PlaneGeometry(1.92, 2.62), trimMat);
     frame.position.set(0, 1.31, zDoor);
     frame.rotation.y = Math.PI;
     staticGroup.add(frame);
 
-    // Solid wooden door leaf
+    // Solid wooden / steel door leaf
     const leaf = new THREE.Mesh(new THREE.PlaneGeometry(1.62, 2.44), woodMat);
     leaf.position.set(0, 1.22, zDoor - 0.02);
     leaf.rotation.y = Math.PI;
     staticGroup.add(leaf);
 
-    // 4 recessed decorative timber panels
+    // 4 recessed decorative panels
     for (const px of [-0.36, 0.36]) {
       for (const py of [0.68, 1.72]) {
         const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.76), panelMat);
@@ -3134,21 +3495,21 @@ export class InteriorManager {
       }
     }
 
-    // Brass doorknob & lockplate
+    // Doorknob / heavy steel lever
     const knob = new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 8), brassMat);
     knob.position.set(-0.62, 1.12, zDoor - 0.09);
     staticGroup.add(knob);
 
-    // Warm coir welcome mat on floor
+    // Welcome mat on floor
     const matMesh = new THREE.Mesh(
       new THREE.BoxGeometry(1.75, 0.03, 0.92),
-      createFlatMat(this.resources, 0xa87c4f, 0.94, 0.01)
+      createFlatMat(this.resources, isArea51 ? 0x3b4236 : 0xa87c4f, 0.94, 0.01)
     );
     matMesh.position.set(0, 0.015, ROOM_HALF_D - 0.68);
     staticGroup.add(matMesh);
     const matBorder = new THREE.Mesh(
       new THREE.BoxGeometry(1.55, 0.034, 0.72),
-      createFlatMat(this.resources, 0x7c4a26, 0.94, 0.01)
+      createFlatMat(this.resources, isArea51 ? 0xd4a017 : 0x7c4a26, 0.94, 0.01)
     );
     matBorder.position.set(0, 0.017, ROOM_HALF_D - 0.68);
     staticGroup.add(matBorder);
@@ -3504,16 +3865,17 @@ export class InteriorManager {
       floorStyle: 'servo_lino',
     });
 
+    const isArea51 = this.neighborhoodId === 'area51';
     this.addWallBanner(
       staticGroup,
       5.2,
       1.2,
       [-0.8, 3.25, -ROOM_HALF_D + 0.06],
       0,
-      '#7f1d1d',
+      isArea51 ? '#1c2b1e' : '#7f1d1d',
       '#fbbf24',
-      'SUBURB SERVO 24/7',
-      'HOT PIES • ICED COFFEE • SNACKS',
+      isArea51 ? 'AREA 51 PX & FUEL DEPOT' : 'SUBURB SERVO 24/7',
+      isArea51 ? 'MRE PIES • JET-FUEL COFFEE • CLASSIFIED SNACKS' : 'HOT PIES • ICED COFFEE • SNACKS',
       0xf59e0b,
       0.16
     );
@@ -3601,22 +3963,27 @@ export class InteriorManager {
     // Servo Clerk NPC
     const clerk = this.registerNpc(npcGroup, {
       id: 'npc_servo_clerk',
-      name: 'Servo Clerk',
+      name: isArea51 ? 'PX Quartermaster' : 'Servo Clerk',
       x: -1.6,
       z: -4.75,
       yaw: 0,
       style: {
-        shirtColor: 0xf59e0b,
+        shirtColor: isArea51 ? 0x4b5d3b : 0xf59e0b,
         pantsColor: 0x1e293b,
         skinColor: 0xf3c6a5,
         hairColor: 0x451a03,
         hatStyle: 'cap',
-        hatColor: 0xdc2626,
+        hatColor: isArea51 ? 0x2f3b26 : 0xdc2626,
       },
-      greetQuotes: [
-        "G'day legend! Fresh pies just came out!",
-        'Iced coffee & meat pie combo only $15, mate!',
-      ],
+      greetQuotes: isArea51
+        ? [
+            "G'day soldier! Fresh PX pies & jet-fuel iced coffee!",
+            'Authorized personnel only — $15 gets you a tactical pie combo!',
+          ]
+        : [
+            "G'day legend! Fresh pies just came out!",
+            'Iced coffee & meat pie combo only $15, mate!',
+          ],
       panicQuotes: [
         'OI! PUT THE FISTS DOWN, MATE!!',
         'DON’T MAKE ME PRESS THE SILENT ALARM!!',
@@ -3818,13 +4185,63 @@ export class InteriorManager {
       },
     ];
 
+    const area51Themes: HouseTheme[] = [
+      // Variation 0: Officer Barracks (olive-drab walls, steel wainscoting, camo-green rug & bedspread, footlocker)
+      {
+        wall: 0x737d5c,
+        wainscot: 0x4b5563,
+        trim: 0x374151,
+        ceil: 0xc8cfc4,
+        couch: 0x4a5d3a,
+        rug: 0x3b5230,
+        bedSpread: 0x3c542f,
+        bathTile: 0x8e9994,
+      },
+      // Variation 1: Classified Bunker Quarters (cool slate-concrete walls, hazard-yellow trim, dark tactical charcoal furnishings)
+      {
+        wall: 0x64707d,
+        wainscot: 0x3b4450,
+        trim: 0xd4a017,
+        ceil: 0x4b5563,
+        couch: 0x262d36,
+        rug: 0x333c47,
+        bedSpread: 0x1f262e,
+        bathTile: 0x7c8792,
+      },
+      // Variation 2: Conspiracy Theorist Quarters (warm desert-tan walls, burgundy rug, eerie alien-green bedspread & quirky accents)
+      {
+        wall: 0xd6bfa0,
+        wainscot: 0x7a4e38,
+        trim: 0x5c3622,
+        ceil: 0xe6dac8,
+        couch: 0x5c3d2e,
+        rug: 0x7f1d2d,
+        bedSpread: 0x22c55e,
+        bathTile: 0xb7cbb4,
+      },
+    ];
+
+    const isArea51 = this.neighborhoodId === 'area51';
     const themeSet =
       this.neighborhoodId === 'bayside'
         ? baysideThemes
         : this.neighborhoodId === 'alpine'
         ? alpineThemes
+        : isArea51
+        ? area51Themes
         : sunnyvaleThemes;
     const theme = themeSet[variation];
+
+    const houseFloorStyle: FloorTextureStyle =
+      this.neighborhoodId === 'alpine'
+        ? 'chalet_timber'
+        : isArea51
+        ? variation === 1
+          ? 'lab_concrete'
+          : variation === 0
+          ? 'police_slate'
+          : 'wood_planks'
+        : 'wood_planks';
 
     this.buildRoomShell(staticGroup, {
       wallColor: theme.wall,
@@ -3832,7 +4249,7 @@ export class InteriorManager {
       trimColor: theme.trim,
       ceilingColor: theme.ceil,
       beamColor: theme.trim,
-      floorStyle: this.neighborhoodId === 'alpine' ? 'chalet_timber' : 'wood_planks',
+      floorStyle: houseFloorStyle,
     });
 
     // === INTERIOR PARTITION WALLS (4 Recognizable Rooms + 1.8m Walk-Through Doorways!) ===
@@ -4009,6 +4426,55 @@ export class InteriorManager {
     staticGroup.add(this.makeBox(0.06, 0.38, 0.06, 0xd4a017, -1.5, 1.22, -5.01));
     this.addBoxCollider(-1.65, -5.45, 1.72, 0.9);
 
+    // Area 51 Military Quarters variation accents
+    if (isArea51) {
+      if (variation === 0) {
+        // Officer Barracks: olive-drab steel Footlocker with brass latches in bedroom!
+        const footlocker = new THREE.Group();
+        footlocker.add(this.makeBox(1.12, 0.52, 0.58, 0x3f4f32, 0, 0.26, 0, 0.72, 0.28));
+        footlocker.add(this.makeBox(1.14, 0.06, 0.6, 0x2f3b25, 0, 0.44, 0, 0.65, 0.35));
+        footlocker.add(this.makeBox(0.12, 0.14, 0.06, 0xd4a017, -0.34, 0.38, 0.3, 0.35, 0.75));
+        footlocker.add(this.makeBox(0.12, 0.14, 0.06, 0xd4a017, 0.34, 0.38, 0.3, 0.35, 0.75));
+        this.registerProp(dynamicGroup, 'house_footlocker', 'Army Footlocker', footlocker, -4.9, 0, -1.85);
+      } else if (variation === 1) {
+        // Classified Bunker Quarters: red-stamped CLASSIFIED wall placard in Lounge
+        this.addWallBanner(
+          staticGroup,
+          1.95,
+          0.72,
+          [-4.7, 2.55, -0.27],
+          0,
+          '#1e293b',
+          '#facc15',
+          'SECTOR 51 BUNKER',
+          'CLEARANCE LEVEL 4 • NO PHOTOS',
+          0x000000,
+          0
+        );
+      } else {
+        // Conspiracy Theorist Quarters: UFO corkboard poster + glowing alien lava lamp!
+        this.addWallBanner(
+          staticGroup,
+          2.05,
+          0.88,
+          [-4.7, 2.58, -0.27],
+          0,
+          '#14291d',
+          '#4ade80',
+          'I WANT TO BIN-LIEVE',
+          'ROSWELL • HANGAR 18 • RED STRING',
+          0x22c55e,
+          0.16
+        );
+        // Eerie alien-green lava lamp on coffee table
+        staticGroup.add(this.makeCyl(0.08, 0.11, 0.1, 0x334155, -4.25, 0.53, 1.85, 8, 0.4, 0.6));
+        staticGroup.add(
+          this.makeCyl(0.055, 0.085, 0.28, 0x4ade80, -4.25, 0.71, 1.85, 8, 0.3, 0.05, 0x22c55e, 0.55)
+        );
+        staticGroup.add(this.makeCyl(0.035, 0.055, 0.08, 0x334155, -4.25, 0.89, 1.85, 8, 0.4, 0.6));
+      }
+    }
+
     // =========================================================================
     // ROOM D: BATHROOM (Back-Right: x +0.3..+7.0, z -6.0..-0.5)
     // =========================================================================
@@ -4044,23 +4510,35 @@ export class InteriorManager {
     // =========================================================================
     const homeowner = this.registerNpc(npcGroup, {
       id: 'npc_homeowner',
-      name: pick(['Sharon', 'Greg', 'Dazza', 'Kylie', 'Bruce', 'Cheryl'], rng),
+      name: isArea51
+        ? pick(['Major Vance', 'Sarge Miller', 'Agent Mulder', 'Conspiracy Carl', 'Corporal Jax'], rng)
+        : pick(['Sharon', 'Greg', 'Dazza', 'Kylie', 'Bruce', 'Cheryl'], rng),
       x: -1.65,
       z: 1.9,
       yaw: 0.25,
       style: {
-        shirtColor: pick([0xe06090, 0x2b8ec4, 0x7cb342, 0xe07b39, 0x9d6cc4], rng),
-        pantsColor: pick([0x334155, 0x1e3a8a, 0x713f12], rng),
+        shirtColor: isArea51
+          ? variation === 2
+            ? 0x15803d
+            : 0x4b5d3b
+          : pick([0xe06090, 0x2b8ec4, 0x7cb342, 0xe07b39, 0x9d6cc4], rng),
+        pantsColor: isArea51 ? 0x1f2937 : pick([0x334155, 0x1e3a8a, 0x713f12], rng),
         skinColor: pick([0xf3c6a5, 0xe0ac69, 0xfad4c0], rng),
         hairColor: pick([0x451a03, 0xd97706, 0x9ca3af, 0x1f2937], rng),
-        hatStyle: rng() > 0.65 ? 'beanie' : 'none',
-        hatColor: 0xb91c1c,
+        hatStyle: isArea51 ? (variation === 2 ? 'beanie' : 'cap') : rng() > 0.65 ? 'beanie' : 'none',
+        hatColor: isArea51 ? (variation === 2 ? 0x22c55e : 0x36452a) : 0xb91c1c,
       },
-      greetQuotes: [
-        'HEY!! WHO LET THE BIN MAN INSIDE?!',
-        'EXCUSE ME?! THIS IS MY LIVING ROOM!!',
-        'DID YOU JUST WALK STRAIGHT THROUGH MY FRONT DOOR?!',
-      ],
+      greetQuotes: isArea51
+        ? [
+            'HEY!! DO YOU HAVE SECTOR 51 CLEARANCE FOR THESE QUARTERS?!',
+            'BREACH IN MILITARY QUARTERS!! WHO LET THE GARBO IN?!',
+            'STOP LOOKING AT MY CLASSIFIED UFO FILES!!',
+          ]
+        : [
+            'HEY!! WHO LET THE BIN MAN INSIDE?!',
+            'EXCUSE ME?! THIS IS MY LIVING ROOM!!',
+            'DID YOU JUST WALK STRAIGHT THROUGH MY FRONT DOOR?!',
+          ],
       panicQuotes: [
         'GET OUT OF MY HOUSE!!',
         'I’M CALLING THE COUNCIL RIGHT NOW!!',
@@ -5226,18 +5704,19 @@ export class InteriorManager {
       this.jailEscaped = Boolean(saved.jailEscaped);
     }
 
-    // High-contrast Precinct Signage
+    // High-contrast Precinct Signage (Area 51 Military Brig in Sector 51!)
+    const isArea51 = this.neighborhoodId === 'area51';
     this.addWallBanner(
       staticGroup,
       4.8,
       1.15,
       [1.7, 3.2, -ROOM_HALF_D + 0.06],
       0,
-      '#172554',
-      '#facc15',
-      'SUBURB POLICE PRECINCT',
-      'SERVE • PROTECT • GUARD THE DONUTS',
-      0x3b82f6,
+      isArea51 ? '#0f172a' : '#172554',
+      isArea51 ? '#4ade80' : '#facc15',
+      isArea51 ? 'AREA 51 MILITARY BRIG' : 'SUBURB POLICE PRECINCT',
+      isArea51 ? 'TOP SECRET • DETAIN • GUARD THE DONUTS' : 'SERVE • PROTECT • GUARD THE DONUTS',
+      isArea51 ? 0x22c55e : 0x3b82f6,
       0.16
     );
 
@@ -5249,8 +5728,8 @@ export class InteriorManager {
       -Math.PI * 0.5,
       '#f5ebd6',
       '#b91c1c',
-      'WANTED: BIN BANDIT',
-      'EXTREMELY MENACING • REWARD $1,000',
+      isArea51 ? 'WANTED: ROGUE BIN AGENT' : 'WANTED: BIN BANDIT',
+      isArea51 ? 'CLEARANCE REVOKED • REWARD $1,000' : 'EXTREMELY MENACING • REWARD $1,000',
       0x000000,
       0,
       '#1c1917',
@@ -5392,48 +5871,85 @@ export class InteriorManager {
       }
     }
 
-    // === POLICE NPCs ===
+    // === POLICE / MIB BRIG NPCs ===
     const sergeant = this.registerNpc(npcGroup, {
       id: 'npc_desk_sergeant',
-      name: 'Desk Sergeant Bruce',
+      name: isArea51 ? 'Agent K (Brig Desk)' : 'Desk Sergeant Bruce',
       x: 1.7,
       z: -4.75,
       yaw: 0,
-      style: {
-        shirtColor: 0x1e3a8a,
-        pantsColor: 0x0f172a,
-        skinColor: 0xf1c29b,
-        hairColor: 0x475569,
-        hatStyle: 'police_cap',
-      },
-      greetQuotes: [
-        'Walked straight into the cop shop, eh? Brave move, bin boy!',
-        'Hands off my glazed donuts! $80 clears your paperwork...',
-      ],
-      panicQuotes: ['ASSAULTING AN OFFICER!! BACKUP!!', 'YOU’RE GOING BACK IN THE SLAMMER!!'],
-      koQuotes: ['Ugh... radio... dispatch... bin man got me...'],
+      style: isArea51
+        ? {
+            shirtColor: 0x111418,
+            pantsColor: 0x0b0e12,
+            skinColor: 0xf1c29b,
+            hairColor: 0x334155,
+            hatStyle: 'none',
+            sunglasses: true,
+            tieColor: 0x090b0f,
+          }
+        : {
+            shirtColor: 0x1e3a8a,
+            pantsColor: 0x0f172a,
+            skinColor: 0xf1c29b,
+            hairColor: 0x475569,
+            hatStyle: 'police_cap',
+          },
+      greetQuotes: isArea51
+        ? [
+            'Look right into the flashy thing... or pay $80 to redact your file.',
+            'Hands off the classified glazed donuts, citizen!',
+          ]
+        : [
+            'Walked straight into the cop shop, eh? Brave move, bin boy!',
+            'Hands off my glazed donuts! $80 clears your paperwork...',
+          ],
+      panicQuotes: isArea51
+        ? ['CODE BLACK!! CONTAINMENT BREACH AT THE BRIG!!', 'GET THE NEURALYZER!!']
+        : ['ASSAULTING AN OFFICER!! BACKUP!!', 'YOU’RE GOING BACK IN THE SLAMMER!!'],
+      koQuotes: isArea51
+        ? ['Ugh... tell Sector 51... my sunglasses broke...']
+        : ['Ugh... radio... dispatch... bin man got me...'],
       propAngryQuotes: ['HEY!! THAT’S GOVERNMENT PROPERTY!!', 'NOT THE FILING CABINET!!'],
     });
 
     const cellGuard = this.registerNpc(npcGroup, {
       id: 'npc_cell_guard',
-      name: 'Constable Kev',
+      name: isArea51 ? 'Agent J (MIB Guard)' : 'Constable Kev',
       x: -1.65,
       z: -1.5,
       yaw: -Math.PI * 0.5,
-      style: {
-        shirtColor: 0x1e3a8a,
-        pantsColor: 0x0f172a,
-        skinColor: 0xe6ad80,
-        hairColor: 0x3b2314,
-        hatStyle: 'police_cap',
-        hasBeltKeys: true,
-      },
-      greetQuotes: [
-        'Keep your hands off my key ring, troublemaker!',
-        'Quiet in the holding cell! Got $80 for bail?',
-      ],
-      panicQuotes: ['OI!! HE’S MAKING A BREAK FOR IT!!', 'CODE RED IN THE CELL BLOCK!!'],
+      style: isArea51
+        ? {
+            shirtColor: 0x111418,
+            pantsColor: 0x0b0e12,
+            skinColor: 0xd69a6c,
+            hairColor: 0x18181b,
+            hatStyle: 'none',
+            sunglasses: true,
+            tieColor: 0x090b0f,
+            hasBeltKeys: true,
+          }
+        : {
+            shirtColor: 0x1e3a8a,
+            pantsColor: 0x0f172a,
+            skinColor: 0xe6ad80,
+            hairColor: 0x3b2314,
+            hatStyle: 'police_cap',
+            hasBeltKeys: true,
+          },
+      greetQuotes: isArea51
+        ? [
+            'Nothing to see here, citizen. Keep your hands off my security keys!',
+            'Welcome to Area 51 Military Brig. Got $80 for an off-the-books release?',
+          ]
+        : [
+            'Keep your hands off my key ring, troublemaker!',
+            'Quiet in the holding cell! Got $80 for bail?',
+          ],
+      panicQuotes: isArea51
+        ? ['DETAINEE ESCAPING THE BRIG!! LOCK DOWN SECTOR 51!!', 'HE TOOK MY KEYS!!']
+        : ['OI!! HE’S MAKING A BREAK FOR IT!!', 'CODE RED IN THE CELL BLOCK!!'],
       koQuotes: ['Ugh... dropped the cell keys...'],
       propAngryQuotes: ['SETTLE DOWN IN THERE!!'],
     });
@@ -6005,17 +6521,20 @@ export class InteriorManager {
       floorStyle: 'depot_concrete',
     });
 
-    // High-contrast Industrial Depot Header Banner
+    // High-contrast Industrial Depot Header Banner (Area 51 Motor Pool in Sector 51!)
+    const isArea51 = this.neighborhoodId === 'area51';
     this.addWallBanner(
       staticGroup,
       5.2,
       1.15,
       [-0.5, 3.25, -ROOM_HALF_D + 0.06],
       0,
-      '#1e293b',
+      isArea51 ? '#1a241b' : '#1e293b',
       '#facc15',
-      'COUNCIL DEPOT WORKSHOP',
-      'FLEET MAINTENANCE • UPGRADES • SHIFT DESK',
+      isArea51 ? 'AREA 51 MOTOR POOL' : 'COUNCIL DEPOT WORKSHOP',
+      isArea51
+        ? 'BLACK-OPS FLEET MAINTENANCE • UPGRADES • SHIFT DESK'
+        : 'FLEET MAINTENANCE • UPGRADES • SHIFT DESK',
       0xf59e0b,
       0.16
     );
@@ -6112,22 +6631,27 @@ export class InteriorManager {
     // Friendly Depot Foreman NPC
     const foreman = this.registerNpc(npcGroup, {
       id: 'npc_depot_foreman',
-      name: 'Foreman Gazza',
+      name: isArea51 ? 'Motor Pool Chief Gazza' : 'Foreman Gazza',
       x: -2.5,
       z: -4.8,
       yaw: 0,
       style: {
-        shirtColor: 0xd97706,
+        shirtColor: isArea51 ? 0x4b5d3b : 0xd97706,
         pantsColor: 0x1e293b,
         skinColor: 0xe6ad80,
         hairColor: 0x6b7280,
         hatStyle: 'hivis',
         hatColor: 0xeab308,
       },
-      greetQuotes: [
-        "G'day mate! Truck needs repairs or upgrades? Step right up to the desk!",
-        'Help yourself to the free coffee thermos on the workbench, legend!',
-      ],
+      greetQuotes: isArea51
+        ? [
+            "G'day agent! Alien-tech upgrades or repairs? Step right up to the Motor Pool desk!",
+            'Help yourself to the free Sector 51 coffee thermos on the workbench!',
+          ]
+        : [
+            "G'day mate! Truck needs repairs or upgrades? Step right up to the desk!",
+            'Help yourself to the free coffee thermos on the workbench, legend!',
+          ],
       panicQuotes: ['OI!! THAT’S AN OH&S VIOLATION!!', 'PUT DOWN THE FISTS, YOU’RE ON THE CLOCK!!'],
       koQuotes: ['Ugh... writing up... incident report...'],
       propAngryQuotes: ['HEY!! WATCH MY SOCKET SETS!!', 'DON’T KICK THE SAFETY CONES!!'],
@@ -6188,5 +6712,580 @@ export class InteriorManager {
     };
     this.registerProp(dynamicGroup, 'depot_cone_1', 'Safety Cone', makeCone(), -3.6, 0, 1.9);
     this.registerProp(dynamicGroup, 'depot_cone_2', 'Safety Cone', makeCone(), 4.2, 0, 2.2);
+  }
+
+  // =========================================================================
+  // 11. HANGAR 18 — ALIEN CONTAINMENT LAB (SECTOR 51)
+  // =========================================================================
+  private buildAlienLabRoom(
+    staticGroup: THREE.Group,
+    dynamicGroup: THREE.Group,
+    npcGroup: THREE.Group
+  ): void {
+    this.buildRoomShell(staticGroup, {
+      wallColor: 0xc9d3db,
+      wainscotColor: 0x34424d,
+      trimColor: 0xc2951d,
+      ceilingColor: 0x384552,
+      beamColor: 0x242e38,
+      floorStyle: 'lab_concrete',
+    });
+
+    // Auto-fit Top Secret Hangar 18 Signage
+    this.addWallBanner(
+      staticGroup,
+      5.4,
+      1.05,
+      [0, 3.48, -ROOM_HALF_D + 0.06],
+      0,
+      '#061c14',
+      '#4ade80',
+      'HANGAR 18 — ALIEN CONTAINMENT LAB',
+      'SECTOR 51 • BIO-CONTAINMENT LEVEL 5 • EYES ONLY',
+      0x22c55e,
+      0.22
+    );
+
+    this.addWallBanner(
+      staticGroup,
+      2.3,
+      1.15,
+      [-ROOM_HALF_W + 0.06, 2.35, -1.75],
+      Math.PI * 0.5,
+      '#1c1608',
+      '#facc15',
+      'CLASSIFIED PROTOCOL',
+      'DO NOT TAP GLASS • DO NOT PRESS RED BUTTON',
+      0x000000,
+      0
+    );
+
+    // Recessed 3D Area 51 Nevada Desert Shadow-Box Windows on East & West Walls
+    this.buildScenicWindow(
+      staticGroup,
+      2.6,
+      1.45,
+      [ROOM_HALF_W - 0.04, 2.3, 1.85],
+      -Math.PI * 0.5,
+      0x26323d,
+      false,
+      'area51'
+    );
+    this.buildScenicWindow(
+      staticGroup,
+      2.4,
+      1.45,
+      [-ROOM_HALF_W + 0.04, 2.3, 1.85],
+      Math.PI * 0.5,
+      0x26323d,
+      false,
+      'area51'
+    );
+
+    // =========================================================================
+    // LANDMARK 1: GLOWING NEON-GREEN ALIEN STASIS TANK (Center-Back)
+    // =========================================================================
+    const tankX = 0;
+    const tankZ = -3.85;
+    // Heavy octagonal steel pedestal & hazard trim ring
+    staticGroup.add(this.makeCyl(1.18, 1.26, 0.52, 0x2a343f, tankX, 0.26, tankZ, 12, 0.5, 0.55));
+    staticGroup.add(this.makeCyl(1.22, 1.22, 0.09, 0xd4a017, tankX, 0.54, tankZ, 12, 0.6, 0.25));
+    // Glowing emerald liquid floor glow plate
+    staticGroup.add(
+      this.makeCyl(0.92, 0.92, 0.05, 0x4ade80, tankX, 0.6, tankZ, 12, 0.35, 0.05, 0x10b981, 0.55)
+    );
+    // Upper steel containment cap + ceiling conduit pipes
+    staticGroup.add(this.makeCyl(1.22, 1.18, 0.44, 0x2a343f, tankX, 3.68, tankZ, 12, 0.5, 0.55));
+    staticGroup.add(this.makeCyl(1.24, 1.24, 0.08, 0xd4a017, tankX, 3.44, tankZ, 12, 0.6, 0.25));
+    staticGroup.add(this.makeCyl(0.32, 0.38, 0.55, 0x3f4c59, tankX, 4.12, tankZ, 10, 0.45, 0.6));
+    // 4 Vertical Steel Reinforcement Struts framing the glass cylinder
+    for (let s = 0; s < 4; s++) {
+      const a = Math.PI * 0.25 + (s * Math.PI) / 2;
+      staticGroup.add(
+        this.makeCyl(
+          0.06,
+          0.06,
+          2.96,
+          0x475569,
+          tankX + Math.cos(a) * 1.04,
+          2.02,
+          tankZ + Math.sin(a) * 1.04,
+          6,
+          0.45,
+          0.65
+        )
+      );
+    }
+    // Coolant hoses connecting tank to North wall
+    for (const hx of [-0.65, 0.65]) {
+      staticGroup.add(this.makeBox(0.14, 0.14, 1.4, 0x16a34a, tankX + hx, 3.72, tankZ - 1.35, 0.4, 0.3));
+    }
+    this.addBoxCollider(tankX, tankZ, 2.58, 2.58);
+
+    // Translucent Glowing Emerald Stasis Cylinder (kept on roomRoot for smooth alpha + emissive pulse!)
+    const tankGlassMat = new THREE.MeshStandardMaterial({
+      color: 0x34d399,
+      emissive: 0x10b981,
+      emissiveIntensity: 0.32,
+      roughness: 0.16,
+      metalness: 0.08,
+      transparent: true,
+      opacity: 0.32,
+      depthWrite: false,
+    });
+    this.resources.materials.push(tankGlassMat);
+    const tankGlass = new THREE.Mesh(new THREE.CylinderGeometry(0.96, 0.96, 2.84, 18), tankGlassMat);
+    tankGlass.position.set(tankX, 2.02, tankZ);
+    this.roomRoot.add(tankGlass);
+
+    // Floating Roswell Grey Alien Rig suspended inside the Stasis Tank!
+    const alienGroup = new THREE.Group();
+    alienGroup.position.set(tankX, 1.85, tankZ);
+    const alienSkinMat = createFlatMat(this.resources, 0x9ab89c, 0.65, 0.05, 0x14532d, 0.14);
+    const alienEyeMat = createFlatMat(this.resources, 0x05070a, 0.12, 0.45);
+
+    // Slender torso & neck
+    const alienTorso = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.12, 0.56, 8), alienSkinMat);
+    alienTorso.position.y = 0;
+    alienGroup.add(alienTorso);
+    const alienNeck = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.14, 7), alienSkinMat);
+    alienNeck.position.y = 0.33;
+    alienGroup.add(alienNeck);
+
+    // Oversized classic Roswell bulbous head
+    const alienHead = new THREE.Mesh(new THREE.SphereGeometry(0.28, 12, 10), alienSkinMat);
+    alienHead.scale.set(0.92, 1.24, 0.96);
+    alienHead.position.set(0, 0.66, 0.02);
+    alienGroup.add(alienHead);
+
+    // Huge glossy slanted black almond eyes (individually scalable for blinking!)
+    const eyeGeo = new THREE.SphereGeometry(0.09, 8, 8);
+    const alienLeftEye = new THREE.Mesh(eyeGeo, alienEyeMat);
+    alienLeftEye.scale.set(0.82, 1.22, 0.42);
+    alienLeftEye.rotation.z = 0.32;
+    alienLeftEye.position.set(-0.11, 0.66, 0.25);
+    const alienRightEye = new THREE.Mesh(eyeGeo, alienEyeMat);
+    alienRightEye.scale.set(0.82, 1.22, 0.42);
+    alienRightEye.rotation.z = -0.32;
+    alienRightEye.position.set(0.11, 0.66, 0.25);
+    alienGroup.add(alienLeftEye, alienRightEye);
+
+    // Articulated alien arms (wave enthusiastically when player taps glass!)
+    const alienLeftArm = new THREE.Group();
+    alienLeftArm.position.set(-0.2, 0.22, 0);
+    const lArmMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.036, 0.54, 6), alienSkinMat);
+    lArmMesh.position.y = -0.25;
+    alienLeftArm.add(lArmMesh);
+
+    const alienRightArm = new THREE.Group();
+    alienRightArm.position.set(0.2, 0.22, 0);
+    const rArmMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.036, 0.54, 6), alienSkinMat);
+    rArmMesh.position.y = -0.25;
+    alienRightArm.add(rArmMesh);
+    alienGroup.add(alienLeftArm, alienRightArm);
+
+    // Dangling slender legs
+    for (const lx of [-0.085, 0.085]) {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.038, 0.58, 6), alienSkinMat);
+      leg.position.set(lx, -0.54, 0.02);
+      leg.rotation.x = 0.14;
+      alienGroup.add(leg);
+    }
+    this.roomRoot.add(alienGroup);
+
+    // Rising glowing emerald stasis bubbles inside tank
+    const bubbleMat = createFlatMat(this.resources, 0x86efac, 0.25, 0.05, 0x4ade80, 0.65);
+    const bubbles: THREE.Object3D[] = [];
+    const bubbleOffsets: readonly [number, number, number, number][] = [
+      [-0.52, 0.9, 0.35, 0.06],
+      [0.48, 1.45, 0.38, 0.075],
+      [-0.36, 2.25, -0.45, 0.055],
+      [0.56, 2.65, -0.22, 0.065],
+      [0.14, 1.15, 0.58, 0.05],
+      [-0.62, 1.9, -0.1, 0.07],
+    ];
+    for (const [bx, by, bz, br] of bubbleOffsets) {
+      const bMesh = new THREE.Mesh(new THREE.SphereGeometry(br, 6, 6), bubbleMat);
+      bMesh.position.set(tankX + bx, by, tankZ + bz);
+      this.roomRoot.add(bMesh);
+      bubbles.push(bMesh);
+    }
+
+    const tankLight = new THREE.PointLight(0x34d399, 2.2, 10, 1.4);
+    tankLight.position.set(tankX, 2.05, tankZ + 0.55);
+    this.roomRoot.add(tankLight);
+
+    const tankAnim: AnimatedGlowTarget = {
+      kind: 'alien_tank',
+      light: tankLight,
+      mesh: alienGroup,
+      mat: tankGlassMat,
+      baseIntensity: 2.2,
+      baseY: 1.85,
+      pulseBoost: 0,
+      alienLeftArm,
+      alienRightArm,
+      alienLeftEye,
+      alienRightEye,
+      bubbles,
+    };
+    this.animatedGlows.push(tankAnim);
+
+    // =========================================================================
+    // LANDMARK 2: UFO REVERSE-ENGINEERING CONSOLE + BIG RED CLASSIFIED BUTTON
+    // =========================================================================
+    const conX = -4.55;
+    const conZ = -3.65;
+    // Metallic computer bank chassis
+    staticGroup.add(this.makeBox(2.75, 1.02, 1.18, 0x2f3b47, conX, 0.51, conZ, 0.5, 0.45));
+    // Angled control deck
+    const deck = this.makeBox(2.78, 0.14, 0.82, 0x475569, conX, 1.08, conZ + 0.24, 0.45, 0.5);
+    deck.rotation.x = 0.22;
+    staticGroup.add(deck);
+    // Upright back display hood
+    staticGroup.add(this.makeBox(2.75, 1.08, 0.46, 0x1e293b, conX, 1.56, conZ - 0.34, 0.5, 0.45));
+    this.addBoxCollider(conX, conZ, 2.86, 1.32);
+
+    // UFO Telemetry Blueprint Monitor Canvas
+    const ufoScreenPair = createCanvasTexture(
+      384,
+      192,
+      (ctx, w, h) => {
+        ctx.fillStyle = '#041210';
+        ctx.fillRect(0, 0, w, h);
+        ctx.strokeStyle = '#22c55e';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(6, 6, w - 12, h - 12);
+        // Subtle green grid
+        ctx.strokeStyle = 'rgba(34, 197, 94, 0.22)';
+        ctx.lineWidth = 1;
+        for (let gx = 32; gx < w; gx += 32) {
+          ctx.beginPath();
+          ctx.moveTo(gx, 10);
+          ctx.lineTo(gx, h - 10);
+          ctx.stroke();
+        }
+        // Wireframe UFO saucer diagram
+        ctx.strokeStyle = '#4ade80';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.ellipse(w * 0.5, h * 0.52, 86, 22, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(w * 0.5, h * 0.44, 34, Math.PI, 0);
+        ctx.stroke();
+        ctx.fillStyle = '#86efac';
+        drawAutoFitText(ctx, 'UFO REVERSE-ENG TELEMETRY', w * 0.5, 26, w - 30, 20, 12, 'bold', 'monospace');
+        ctx.fillStyle = '#facc15';
+        drawAutoFitText(ctx, 'WARP CORE: STANDBY • DO NOT TOUCH', w * 0.5, h - 22, w - 30, 16, 11, 'bold', 'monospace');
+      },
+      this.resources
+    );
+    const ufoScreen = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.38, 0.88),
+      createSignMat(this.resources, ufoScreenPair?.tex ?? null, 0x10b981, 0x22c55e, 0.26)
+    );
+    ufoScreen.position.set(conX, 1.58, conZ - 0.1);
+    staticGroup.add(ufoScreen);
+
+    // GIANT RED CLASSIFIED BUTTON in yellow-black hazard housing
+    staticGroup.add(this.makeBox(0.56, 0.14, 0.46, 0xeab308, conX, 1.16, conZ + 0.32, 0.55, 0.2));
+    staticGroup.add(
+      this.makeCyl(0.16, 0.18, 0.14, 0xdc2626, conX, 1.28, conZ + 0.32, 12, 0.3, 0.15, 0xef4444, 0.45)
+    );
+
+    // Blinking Colored Console LEDs (added to roomRoot so they blink & flash on button press!)
+    const ledColors = [0xef4444, 0x22c55e, 0x38bdf8, 0xfacc15, 0x4ade80, 0xf97316];
+    const ledMats: THREE.MeshStandardMaterial[] = [];
+    for (let i = 0; i < ledColors.length; i++) {
+      const col = ledColors[i];
+      const mat = createFlatMat(this.resources, col, 0.3, 0.1, col, 0.35);
+      ledMats.push(mat);
+      const lx = i < 3 ? conX - 1.05 + i * 0.28 : conX + 0.48 + (i - 3) * 0.28;
+      const led = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.08, 0.13), mat);
+      led.position.set(lx, 1.16, conZ + 0.26);
+      this.roomRoot.add(led);
+    }
+
+    const consoleLight = new THREE.PointLight(0xef4444, 0.45, 7, 1.5);
+    consoleLight.position.set(conX, 1.75, conZ + 0.55);
+    this.roomRoot.add(consoleLight);
+    const consoleAnim: AnimatedGlowTarget = {
+      kind: 'alien_console',
+      light: consoleLight,
+      baseIntensity: 0.45,
+      baseY: 1.5,
+      pulseBoost: 0,
+      ledMats,
+    };
+    this.animatedGlows.push(consoleAnim);
+
+    // =========================================================================
+    // LANDMARK 3: SPECIMEN MINI-FRIDGE (North-East)
+    // =========================================================================
+    const frX = 4.95;
+    const frZ = -4.65;
+    staticGroup.add(this.makeBox(1.22, 1.75, 0.96, 0x334155, frX, 0.875, frZ, 0.42, 0.55));
+    staticGroup.add(this.makeBox(1.24, 0.16, 0.98, 0xeab308, frX, 1.78, frZ, 0.55, 0.15));
+    // Glowing green specimen window showing neon-green energy cans
+    staticGroup.add(
+      this.makeBox(0.92, 1.18, 0.08, 0x86efac, frX, 0.98, frZ + 0.46, 0.25, 0.1, 0x22c55e, 0.28)
+    );
+    for (let row = 0; row < 2; row++) {
+      for (let col = 0; col < 3; col++) {
+        staticGroup.add(
+          this.makeCyl(
+            0.075,
+            0.075,
+            0.22,
+            0x4ade80,
+            frX - 0.26 + col * 0.26,
+            0.68 + row * 0.48,
+            frZ + 0.32,
+            7,
+            0.35,
+            0.3,
+            0x22c55e,
+            0.42
+          )
+        );
+      }
+    }
+    this.addBoxCollider(frX, frZ, 1.32, 1.06);
+
+    // =========================================================================
+    // LANDMARK 4: CLASSIFIED FILING DESK (East-Center)
+    // =========================================================================
+    const deskX = 5.35;
+    const deskZ = -0.55;
+    staticGroup.add(this.makeBox(1.32, 0.92, 2.05, 0x374151, deskX, 0.46, deskZ, 0.55, 0.45));
+    staticGroup.add(this.makeBox(1.42, 0.08, 2.15, 0x94a3b8, deskX, 0.96, deskZ, 0.45, 0.5));
+    // Manila TOP SECRET folders + red stamp + desk monitor
+    staticGroup.add(this.makeBox(0.42, 0.05, 0.32, 0xe8d094, deskX - 0.2, 1.03, deskZ - 0.45));
+    staticGroup.add(this.makeBox(0.22, 0.055, 0.08, 0xdc2626, deskX - 0.2, 1.035, deskZ - 0.45));
+    staticGroup.add(this.makeBox(0.38, 0.05, 0.3, 0xe2c785, deskX - 0.14, 1.03, deskZ + 0.45));
+    staticGroup.add(this.makeBox(0.14, 0.48, 0.64, 0x0f172a, deskX + 0.32, 1.24, deskZ));
+    staticGroup.add(
+      this.makeBox(0.04, 0.38, 0.54, 0x4ade80, deskX + 0.24, 1.24, deskZ, 0.3, 0.08, 0x22c55e, 0.25)
+    );
+    this.addBoxCollider(deskX, deskZ, 1.48, 2.18);
+
+    // =========================================================================
+    // 2 INDOOR NPCs: LAB SCIENTIST (YELLOW HAZMAT) & MEN IN BLACK AGENT
+    // =========================================================================
+    const scientist = this.registerNpc(npcGroup, {
+      id: 'npc_lab_scientist',
+      name: 'Dr. Zoid (Hazmat Lab)',
+      x: -2.25,
+      z: -3.55,
+      yaw: 0.3,
+      style: {
+        shirtColor: 0xeab308,
+        pantsColor: 0xca8a04,
+        skinColor: 0xf3c6a5,
+        hairColor: 0x9ca3af,
+        apronColor: 0xf1f5f9,
+        hatStyle: 'hazmat',
+        hatColor: 0xeab308,
+      },
+      greetQuotes: [
+        'WHOA! Clearance check! Please do NOT tap the stasis glass or press the big red button!',
+        'Welcome to Hangar 18! Try the glowing Alien Energy in the specimen fridge — only $12!',
+      ],
+      panicQuotes: [
+        'HAZMAT SUIT BREACH!! CALL BIO-CONTAINMENT!!',
+        'I’M A SCIENTIST, NOT A PUNCHING BAG!!',
+      ],
+      koQuotes: ['Ugh... peer review... rejected...'],
+      propAngryQuotes: [
+        'HEY!! THAT CRATE HAD ANTI-GRAVITY BOLTS IN IT!!',
+        'STOP SMASHING GOVERNMENT HARDWARE!!',
+      ],
+    });
+
+    const mibAgent = this.registerNpc(npcGroup, {
+      id: 'npc_mib_agent',
+      name: 'Agent X (MIB Guard)',
+      x: 2.45,
+      z: -3.55,
+      yaw: -0.3,
+      style: {
+        shirtColor: 0x111418,
+        pantsColor: 0x0b0e12,
+        skinColor: 0xe6ad80,
+        hairColor: 0x18181b,
+        hatStyle: 'none',
+        sunglasses: true,
+        tieColor: 0x090b0f,
+      },
+      greetQuotes: [
+        'You are NOT authorized in Hangar 18, citizen. And you definitely didn’t see an alien.',
+        'That’s just a swamp-gas weather balloon in the tank. Move along.',
+      ],
+      panicQuotes: [
+        'HOSTILE CIVILIAN IN HANGAR 18!! ENGAGE NEURALYZER!!',
+        'NOT THE BESPOKE BLACK SUIT!!',
+      ],
+      koQuotes: ['Ugh... flash me... when I wake up...'],
+      propAngryQuotes: [
+        'CITIZEN!! STEP AWAY FROM THE CLASSIFIED CRATES!!',
+        'THAT’S COMING OUT OF THE BLACK BUDGET!!',
+      ],
+    });
+
+    // =========================================================================
+    // INTERACTIVE STATIONS
+    // =========================================================================
+    const alienTelepathicToasts = [
+      "👽 *TELEPATHIC VOICE:* 'HEY! GOT ANY SERVO MEAT PIES OUT THERE?'",
+      "👽 *TELEPATHIC VOICE:* 'STOP TAPPING THE GLASS, EARTHLING! MY ANTENNA HURTS!'",
+      "👽 *TELEPATHIC VOICE:* 'YOUR BIN TRUCK HAS BETTER TECH THAN OUR MOTHERSHIP!'",
+      "👽 *TELEPATHIC VOICE:* 'TELL MY MOM I MISSED THE SAUCER BACK TO ZETA RETICULI!'",
+    ];
+    let tankTapCount = 0;
+
+    const redButtonEvents = [
+      {
+        popup: '📡 ALPHA CENTAURI PINGED!',
+        toast: '⚠️ ACCIDENTALLY PINGED ALPHA CENTAURI! (Read receipt received!)',
+        sciQuote: 'NOOO!! YOU JUST SENT OUR GPS TO ALPHA CENTAURI!!',
+        mibQuote: 'GREAT. NOW I HAVE TO FILL OUT 400 PAGES OF INTERGALACTIC PAPERWORK.',
+      },
+      {
+        popup: '🛸 WARP DRIVE CALIBRATED!',
+        toast: '🛸 WARP DRIVE CALIBRATED! (The break-room microwave just teleported!)',
+        sciQuote: 'WHOA!! THE WARP CORE ACTUALLY STABILIZED!!',
+        mibQuote: 'STEP AWAY FROM THE CLASSIFIED CONSOLE, BIN MAN!',
+      },
+      {
+        popup: '☢️ GRAVITY REVERSAL ABORTED!',
+        toast: '⚠️ GRAVITY REVERSAL ABORTED AT 99%! Everybody’s hair is standing up!',
+        sciQuote: 'MY CLIPBOARD WAS FLOATING!! STOP PRESSING THAT!!',
+        mibQuote: 'THAT WAS THE SELF-DESTRUCT... I MEAN, WEATHER BALLOON BUTTON!',
+      },
+      {
+        popup: '👽 BIN ROUTE BROADCASTED!',
+        toast: '📡 BROADCASTED YOUR WHEELIE BIN SCHEDULE TO THE ANDROMEDA GALAXY!',
+        sciQuote: 'WHY ARE 14 MOTHERSHIPS PUTTING OUT YELLOW RECYCLING BINS?!',
+        mibQuote: 'LOOK RIGHT HERE INTO THE NEURALYZER, PLEASE...',
+      },
+    ];
+    let redButtonCount = 0;
+
+    this.stations.push(
+      {
+        id: 'alien_stasis_tank',
+        localPos: new THREE.Vector3(tankX, 0, -1.95),
+        prompt: '👽 [E] Tap Stasis Tank Glass',
+        cooldown: 1.2,
+        cooldownTimer: 0,
+        onInteract: (ctx) => {
+          tankAnim.pulseBoost = 2.2;
+          const msg = alienTelepathicToasts[tankTapCount % alienTelepathicToasts.length];
+          tankTapCount++;
+          ctx.playSound('gibberish');
+          ctx.playSound('bell');
+          ctx.spawnPopup('👽 *TELEPATHIC WAVE!*', new THREE.Vector3(tankX, INTERIOR_FLOOR_Y + 2.75, tankZ + 0.5), 'green');
+          ctx.showToast(msg, 'info');
+          if (mibAgent.state !== 'ko') {
+            this.setNpcBubble(mibAgent, 'HEY! DO NOT COMMUNICATE WITH THE WEATHER BALLOON!', 'police', 3.2);
+          } else if (scientist.state !== 'ko') {
+            this.setNpcBubble(scientist, 'WHOA! Specimen 51 actually waved back at you!!', 'cheer', 3.2);
+          }
+        },
+      },
+      {
+        id: 'alien_red_button',
+        localPos: new THREE.Vector3(conX, 0, -2.35),
+        prompt: '🔴 [E] Press Big Red Classified Button',
+        cooldown: 1.6,
+        cooldownTimer: 0,
+        onInteract: (ctx) => {
+          consoleAnim.pulseBoost = 2.4;
+          const ev = redButtonEvents[redButtonCount % redButtonEvents.length];
+          redButtonCount++;
+          ctx.playSound('arcade');
+          ctx.playSound('bell');
+          ctx.spawnPopup(ev.popup, new THREE.Vector3(conX, INTERIOR_FLOOR_Y + 2.1, conZ + 0.4), 'red');
+          ctx.showToast(ev.toast, 'menace');
+          if (scientist.state !== 'ko') {
+            scientist.waveTimer = 1.3;
+            this.setNpcBubble(scientist, ev.sciQuote, 'panic', 3.4);
+          }
+          if (mibAgent.state !== 'ko') {
+            this.setNpcBubble(mibAgent, ev.mibQuote, 'police', 3.4);
+          }
+        },
+      },
+      {
+        id: 'alien_energy_fridge',
+        localPos: new THREE.Vector3(4.65, 0, -3.35),
+        prompt: '🧪 [E] Drink Glowing Alien Energy ($12) — +45 HP & Full Stamina',
+        cooldown: 1.0,
+        cooldownTimer: 0,
+        onInteract: (ctx) => {
+          if (!ctx.spendCash(12)) {
+            ctx.showToast('Need $12 for Glowing Alien Energy!', 'info');
+            if (scientist.state !== 'ko') {
+              this.setNpcBubble(scientist, 'Funding is tight — $12 per radioactive energy can!', 'annoyed', 2.8);
+            }
+            return;
+          }
+          ctx.healPlayer(45);
+          ctx.refillStamina(999);
+          ctx.playSound('drink');
+          ctx.playSound('heal');
+          ctx.spawnPopup('🧪 +45 HP • FULL STAMINA', new THREE.Vector3(frX, INTERIOR_FLOOR_Y + 2.05, frZ + 0.4), 'green');
+          ctx.showToast(
+            '🧪 Chugged Glowing Alien Energy! Your teeth are glowing neon green! (+45 HP & Full Stamina)',
+            'cash'
+          );
+          if (scientist.state !== 'ko') {
+            this.setNpcBubble(scientist, 'Side effects include mild levitation and glowing molars!', 'cheer', 3.2);
+          }
+        },
+      }
+    );
+
+    // =========================================================================
+    // PUNCHABLE LAB CRATES, CHAIRS & TELEMETRY MONITOR CART
+    // =========================================================================
+    const makeLabCrate = (accentHex: number): THREE.Group => {
+      const g = new THREE.Group();
+      g.add(this.makeBox(0.82, 0.66, 0.66, 0x3b4754, 0, 0.33, 0, 0.55, 0.4));
+      g.add(this.makeBox(0.86, 0.1, 0.7, 0x1e293b, 0, 0.62, 0, 0.5, 0.45));
+      g.add(this.makeBox(0.54, 0.14, 0.06, accentHex, 0, 0.34, 0.33, 0.35, 0.1, accentHex, 0.35));
+      return g;
+    };
+    this.registerProp(dynamicGroup, 'lab_crate_1', 'Specimen Crate', makeLabCrate(0x22c55e), -5.2, 0, -0.35);
+    this.registerProp(dynamicGroup, 'lab_crate_2', 'UFO Parts Crate', makeLabCrate(0xeab308), 2.85, 0, -4.95);
+
+    this.registerProp(
+      dynamicGroup,
+      'lab_chair_1',
+      'Lab Chair',
+      this.buildChairGroup(0x334155, 0x0f766e),
+      3.85,
+      0,
+      -0.55
+    );
+    this.registerProp(
+      dynamicGroup,
+      'lab_chair_2',
+      'Lab Chair',
+      this.buildChairGroup(0x334155, 0x1e293b),
+      3.25,
+      0,
+      2.15
+    );
+
+    // Rolling Lab Oscilloscope Monitor Cart
+    const monitorCart = new THREE.Group();
+    monitorCart.add(this.makeBox(0.76, 0.86, 0.58, 0x475569, 0, 0.43, 0, 0.5, 0.45));
+    monitorCart.add(this.makeBox(0.66, 0.52, 0.42, 0x1e293b, 0, 1.12, 0, 0.45, 0.4));
+    monitorCart.add(
+      this.makeBox(0.54, 0.38, 0.05, 0x4ade80, 0, 1.14, 0.21, 0.25, 0.08, 0x22c55e, 0.32)
+    );
+    this.registerProp(dynamicGroup, 'lab_monitor_cart', 'Lab Monitor', monitorCart, -2.55, 0, 1.45);
   }
 }

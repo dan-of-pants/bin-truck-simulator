@@ -2005,6 +2005,21 @@ const HUD_CSS = `
   animation: bts-pulse-prompt 1.05s ease-in-out infinite;
 }
 
+.bts-context-prompt.mode-launch-pad {
+  background: linear-gradient(135deg, #22d3ee 0%, #10b981 55%, #4ade80 100%);
+  color: #052e16;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.65);
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 18px rgba(74, 222, 128, 0.85);
+  animation: bts-pulse-prompt 1.0s ease-in-out infinite;
+}
+
+.bts-context-prompt.mode-containment {
+  background: linear-gradient(135deg, #f59e0b 0%, #eab308 55%, #fef08a 100%);
+  color: #1b1f2a;
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 18px rgba(245, 158, 11, 0.85);
+  animation: bts-pulse-prompt 1.0s ease-in-out infinite;
+}
+
 .bts-context-prompt.mode-yeet {
   background: #fb923c;
   color: #1b1f2a;
@@ -2300,6 +2315,14 @@ const HUD_CSS = `
 
 .bts-manifest-item.kind-vip-skiers {
   color: #67e8f9;
+}
+
+.bts-manifest-item.kind-roswell-aliens {
+  color: #4ade80;
+}
+
+.bts-manifest-item.kind-hazmat-scientists {
+  color: #fde047;
 }
 
 .bts-manifest-warn {
@@ -4850,9 +4873,11 @@ export class HudOverlay {
       const lockNoteEl = document.createElement('div');
       lockNoteEl.className = 'bts-neighborhood-lock-note';
       lockNoteEl.textContent =
-        def.id === 'alpine'
-          ? 'Clear 100% of Bayside bins to unlock'
-          : 'Clear 100% of Sunnyvale bins to unlock';
+        def.id === 'area51'
+          ? 'Clear all bins in Mt. Snowy Alpine Resort to unlock'
+          : def.id === 'alpine'
+            ? 'Clear 100% of Bayside bins to unlock'
+            : 'Clear 100% of Sunnyvale bins to unlock';
 
       info.append(nameRow, subEl, lockNoteEl);
       btn.append(badge, info);
@@ -6362,6 +6387,42 @@ export class HudOverlay {
       ctx.stroke();
     }
 
+    // 2b. Area 51 Metallic Drive-Through Hangar Footprints (subtle metallic boxes over roads)
+    if (minimap.hangars && minimap.hangars.length > 0) {
+      ctx.save();
+      for (const h of minimap.hangars) {
+        const hx = toMapX(h.x);
+        const hy = toMapY(h.z);
+        const hw = Math.max(8, h.w * scale);
+        const hd = Math.max(8, h.d * scale);
+        const rx = hx - hw * 0.5;
+        const ry = hy - hd * 0.5;
+        const r = Math.min(3, hw * 0.22, hd * 0.22);
+
+        ctx.beginPath();
+        ctx.roundRect(rx, ry, hw, hd, r);
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.34)';
+        ctx.fill();
+        ctx.lineWidth = 1.3;
+        ctx.strokeStyle = 'rgba(226, 232, 240, 0.8)';
+        ctx.stroke();
+
+        // Subtle metallic roof ridge line
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        if (hw >= hd) {
+          ctx.moveTo(rx + 2, hy);
+          ctx.lineTo(rx + hw - 2, hy);
+        } else {
+          ctx.moveTo(hx, ry + 2);
+          ctx.lineTo(hx, ry + hd - 2);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
     const pulse = 0.5 + 0.5 * Math.sin(nowMs * 0.007);
 
     // 3. Civic Landmarks: Tip Zone, Sunnyvale School, Suburb Hospital
@@ -6779,6 +6840,73 @@ export class HudOverlay {
       ctx.restore();
     }
 
+    // 3l. Area 51 Secret UFO Launch Pad (glowing cyan/green 🛸)
+    if (
+      minimap.launchPadX !== undefined &&
+      minimap.launchPadZ !== undefined &&
+      Number.isFinite(minimap.launchPadX) &&
+      Number.isFinite(minimap.launchPadZ)
+    ) {
+      const lpX = toMapX(minimap.launchPadX);
+      const lpY = toMapY(minimap.launchPadZ);
+      ctx.save();
+      ctx.translate(lpX, lpY);
+      ctx.beginPath();
+      ctx.arc(0, 0, 9.0 + pulse * 2.6, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(34, 211, 238, ${(0.28 + pulse * 0.24).toFixed(2)})`;
+      ctx.fill();
+
+      const grad = ctx.createLinearGradient(-7, -7, 7, 7);
+      grad.addColorStop(0, '#22d3ee');
+      grad.addColorStop(1, '#4ade80');
+      ctx.beginPath();
+      ctx.arc(0, 0, 7.5, 0, Math.PI * 2);
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = '#052e16';
+      ctx.stroke();
+
+      ctx.font = '900 8.5px "Segoe UI Emoji", "Trebuchet MS", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#052e16';
+      ctx.fillText('🛸', 0, 0.5);
+      ctx.restore();
+    }
+
+    // 3m. Area 51 Bio-Lab Containment Bunker (amber ☢️)
+    if (
+      minimap.containmentX !== undefined &&
+      minimap.containmentZ !== undefined &&
+      Number.isFinite(minimap.containmentX) &&
+      Number.isFinite(minimap.containmentZ)
+    ) {
+      const cbX = toMapX(minimap.containmentX);
+      const cbY = toMapY(minimap.containmentZ);
+      ctx.save();
+      ctx.translate(cbX, cbY);
+      ctx.beginPath();
+      ctx.arc(0, 0, 8.8 + pulse * 2.4, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(245, 158, 11, ${(0.28 + pulse * 0.22).toFixed(2)})`;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, 7.4, 0, Math.PI * 2);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = '#1b1f2a';
+      ctx.stroke();
+
+      ctx.font = '900 8.5px "Segoe UI Emoji", "Trebuchet MS", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#1b1f2a';
+      ctx.fillText('☢️', 0, 0.5);
+      ctx.restore();
+    }
+
     // 4. Wheelie bins (emptied faded, remaining bright orange)
     for (const bin of minimap.bins) {
       const bx = toMapX(bin.x);
@@ -6877,6 +7005,34 @@ export class HudOverlay {
           ctx.fill();
           ctx.lineWidth = 1.4;
           ctx.strokeStyle = paxPulse > 0.5 ? '#06b6d4' : '#facc15';
+          ctx.stroke();
+        } else if (pax.kind === 'roswell_alien') {
+          // Bright neon-green pulsing Roswell alien dot
+          ctx.beginPath();
+          ctx.arc(px, py, 5.2 + paxPulse * 2.6, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(74, 222, 128, ${(0.34 + paxPulse * 0.3).toFixed(2)})`;
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(px, py, 3.5 + paxPulse * 0.55, 0, Math.PI * 2);
+          ctx.fillStyle = paxPulse > 0.5 ? '#4ade80' : '#22c55e';
+          ctx.fill();
+          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = '#052e16';
+          ctx.stroke();
+        } else if (pax.kind === 'hazmat_scientist') {
+          // Bright yellow-amber pulsing Hazmat Scientist dot
+          ctx.beginPath();
+          ctx.arc(px, py, 5.2 + paxPulse * 2.5, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(251, 191, 36, ${(0.34 + paxPulse * 0.28).toFixed(2)})`;
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(px, py, 3.4 + paxPulse * 0.55, 0, Math.PI * 2);
+          ctx.fillStyle = paxPulse > 0.5 ? '#fde047' : '#f59e0b';
+          ctx.fill();
+          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = '#1b1f2a';
           ctx.stroke();
         } else {
           // Pulsing red/white dot for hospital patient
@@ -7313,6 +7469,52 @@ export class HudOverlay {
       ctx.restore();
     }
 
+    // 2b. Area 51 Metallic Drive-Through Hangar Footprints (subtle rounded boxes over roads)
+    if (minimap.hangars && minimap.hangars.length > 0) {
+      ctx.save();
+      for (const h of minimap.hangars) {
+        const hx = toMapX(h.x);
+        const hy = toMapY(h.z);
+        const hw = Math.max(18, h.w * scale);
+        const hd = Math.max(18, h.d * scale);
+        const rx = hx - hw * 0.5;
+        const ry = hy - hd * 0.5;
+        const r = Math.min(6, hw * 0.22, hd * 0.22);
+
+        ctx.beginPath();
+        ctx.roundRect(rx, ry, hw, hd, r);
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.34)';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = 'rgba(226, 232, 240, 0.85)';
+        ctx.stroke();
+
+        // Subtle metallic roof ribs
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        if (hw >= hd) {
+          ctx.moveTo(rx + 4, hy);
+          ctx.lineTo(rx + hw - 4, hy);
+        } else {
+          ctx.moveTo(hx, ry + 4);
+          ctx.lineTo(hx, ry + hd - 4);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        if (hw >= 32 && hd >= 18) {
+          ctx.font = '900 8px "Trebuchet MS", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = 'rgba(241, 245, 249, 0.82)';
+          ctx.fillText('HANGAR', hx, hy);
+        }
+      }
+      ctx.restore();
+    }
+
     // 3. Bins: Collected (dimmed) vs Uncollected (bright glowing lime with crisp white border)
     for (const bin of minimap.bins) {
       const bx = toMapX(bin.x);
@@ -7559,6 +7761,28 @@ export class HudOverlay {
       'rgba(250, 204, 21, 0.4)',
     );
 
+    // 4c. Area 51 Secret Base Landmark Pins (UFO Launch Pad + Bio-Lab Containment Bunker)
+    drawPin(
+      minimap.launchPadX,
+      minimap.launchPadZ,
+      '🛸',
+      'LAUNCH PAD',
+      '#0891b2',
+      '#4ade80',
+      '#ffffff',
+      'rgba(34, 211, 238, 0.44)',
+    );
+    drawPin(
+      minimap.containmentX,
+      minimap.containmentZ,
+      '☢️',
+      'CONTAINMENT',
+      '#d97706',
+      '#fde047',
+      '#1b1f2a',
+      'rgba(245, 158, 11, 0.42)',
+    );
+
     // 5. Active Side Job Markers (👧 / 🏥 / 🛟 / 🚕 / ⛷️ / ☕)
     if (minimap.passengers && minimap.passengers.length > 0) {
       const paxPulse = 0.5 + 0.5 * Math.sin(nowMs * 0.01);
@@ -7613,6 +7837,54 @@ export class HudOverlay {
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText('☕', 0, 0.5);
+          ctx.restore();
+          continue;
+        }
+
+        if (pax.kind === 'roswell_alien') {
+          ctx.save();
+          ctx.translate(px, py);
+          ctx.beginPath();
+          ctx.arc(0, 0, 10.8 + paxPulse * 3.4, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(74, 222, 128, ${(0.34 + paxPulse * 0.32).toFixed(2)})`;
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(0, 0, 7.4 + paxPulse * 0.85, 0, Math.PI * 2);
+          ctx.fillStyle = paxPulse > 0.5 ? '#4ade80' : '#22c55e';
+          ctx.fill();
+          ctx.lineWidth = 2.2;
+          ctx.strokeStyle = '#052e16';
+          ctx.stroke();
+
+          ctx.font = '900 9.5px "Segoe UI Emoji", "Trebuchet MS", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('👽', 0, 0.5);
+          ctx.restore();
+          continue;
+        }
+
+        if (pax.kind === 'hazmat_scientist') {
+          ctx.save();
+          ctx.translate(px, py);
+          ctx.beginPath();
+          ctx.arc(0, 0, 10.6 + paxPulse * 3.2, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(251, 191, 36, ${(0.34 + paxPulse * 0.3).toFixed(2)})`;
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(0, 0, 7.4 + paxPulse * 0.8, 0, Math.PI * 2);
+          ctx.fillStyle = paxPulse > 0.5 ? '#fde047' : '#f59e0b';
+          ctx.fill();
+          ctx.lineWidth = 2.2;
+          ctx.strokeStyle = '#1b1f2a';
+          ctx.stroke();
+
+          ctx.font = '900 9.5px "Segoe UI Emoji", "Trebuchet MS", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('☢️', 0, 0.5);
           ctx.restore();
           continue;
         }
@@ -7895,16 +8167,27 @@ export class HudOverlay {
     const strandedSkiers = manifest ? Math.max(0, Math.floor(manifest.strandedSkiers ?? 0)) : 0;
     const vipSkiers = manifest ? Math.max(0, Math.floor(manifest.vipSkiers ?? 0)) : 0;
     const vipDestinations = manifest?.vipDestinations ?? [];
+    const roswellAliens = manifest ? Math.max(0, Math.floor(manifest.roswellAliens ?? 0)) : 0;
+    const hazmatScientists = manifest ? Math.max(0, Math.floor(manifest.hazmatScientists ?? 0)) : 0;
     const locals = manifest ? Math.max(0, Math.floor(manifest.locals)) : 0;
     const cops = manifest ? Math.max(0, Math.floor(manifest.cops)) : 0;
     const injured = manifest ? Math.max(0, Math.floor(manifest.injuredCount)) : 0;
     const squished = manifest ? Math.max(0, Math.floor(manifest.incapacitatedCount)) : 0;
 
     const totalRiders =
-      kids + patients + swimmers + taxiPassengers + strandedSkiers + vipSkiers + locals + cops;
+      kids +
+      patients +
+      swimmers +
+      taxiPassengers +
+      strandedSkiers +
+      vipSkiers +
+      roswellAliens +
+      hazmatScientists +
+      locals +
+      cops;
     const sig =
       totalRiders > 0
-        ? `${kids}|${patients}|${swimmers}|${taxiPassengers}:${taxiDestinations.join(',')}|${strandedSkiers}|${vipSkiers}:${vipDestinations.join(',')}|${locals}|${cops}|${injured}|${squished}`
+        ? `${kids}|${patients}|${swimmers}|${taxiPassengers}:${taxiDestinations.join(',')}|${strandedSkiers}|${vipSkiers}:${vipDestinations.join(',')}|${roswellAliens}|${hazmatScientists}|${locals}|${cops}|${injured}|${squished}`
         : '';
 
     if (sig === this.lastManifestSig) {
@@ -7949,6 +8232,12 @@ export class HudOverlay {
         vipDestinations.length > 0 ? ` → ${vipDestinations.join('/')}` : '';
       addItem('kind-vip-skiers', `☕ ${vipSkiers} VIP${vipDestText}`);
     }
+    if (roswellAliens > 0) {
+      addItem('kind-roswell-aliens', `👽 ${roswellAliens}`);
+    }
+    if (hazmatScientists > 0) {
+      addItem('kind-hazmat-scientists', `☢️ ${hazmatScientists}`);
+    }
     if (locals > 0) {
       addItem('kind-locals', `😠 ${locals} ${locals === 1 ? 'Local' : 'Locals'}`);
     }
@@ -7985,6 +8274,8 @@ export class HudOverlay {
     const taxiInHopper = state.hopperManifest?.taxiPassengers ?? 0;
     const strandedInHopper = state.hopperManifest?.strandedSkiers ?? 0;
     const vipInHopper = state.hopperManifest?.vipSkiers ?? 0;
+    const aliensInHopper = state.hopperManifest?.roswellAliens ?? 0;
+    const scientistsInHopper = state.hopperManifest?.hazmatScientists ?? 0;
 
     const isDrivingBorrowedCar = Boolean(state.drivingVehicleLabel);
     const leftHeld = state.leftHeldLabel ?? null;
@@ -8061,6 +8352,20 @@ export class HudOverlay {
     ) {
       text = '☕ VILLAGE HOT CHOC CHALET — Stop & Honk [H] for VIP Shuttle Drop-Off!';
       modeClass = 'mode-chalet-shuttle';
+    } else if (
+      !state.isOnFoot &&
+      state.inLaunchPadZone &&
+      (aliensInHopper > 0 || !state.hopperManifest)
+    ) {
+      text = '🛸 [H] HONK TO BEAM UP ALIENS!';
+      modeClass = 'mode-launch-pad';
+    } else if (
+      !state.isOnFoot &&
+      state.inContainmentZone &&
+      (scientistsInHopper > 0 || !state.hopperManifest)
+    ) {
+      text = '☢️ [H] HONK TO DELIVER HAZMAT SCIENTISTS!';
+      modeClass = 'mode-containment';
     } else if (!state.isOnFoot && (state.heldLabel || leftHeld)) {
       if (state.heldLabel && leftHeld) {
         text = `🦾 L: ${state.heldLabel} | R: ${leftHeld} — [${yeetKey}] YEET!`;
@@ -8108,6 +8413,12 @@ export class HudOverlay {
     } else if (!state.isOnFoot && state.inChaletShuttleZone) {
       text = '☕ VILLAGE HOT CHOC CHALET — Stop & Honk [H] for VIP Shuttle Drop-Off!';
       modeClass = 'mode-chalet-shuttle';
+    } else if (!state.isOnFoot && state.inLaunchPadZone) {
+      text = '🛸 [H] HONK TO BEAM UP ALIENS!';
+      modeClass = 'mode-launch-pad';
+    } else if (!state.isOnFoot && state.inContainmentZone) {
+      text = '☢️ [H] HONK TO DELIVER HAZMAT SCIENTISTS!';
+      modeClass = 'mode-containment';
     }
 
     const sig = `${text}|${modeClass}`;
@@ -8547,7 +8858,11 @@ export class HudOverlay {
     }
 
     this.shopArrestedBannerEl.classList.toggle('visible', Boolean(modal.wasArrested));
-    if (modal.newlyUnlockedNeighborhood === 'alpine') {
+    if (modal.newlyUnlockedNeighborhood === 'area51') {
+      this.shopUnlockBannerEl.textContent =
+        '🛸 NEW NEIGHBOURHOOD UNLOCKED: SECTOR 51 SECRET BASE!';
+      this.shopUnlockBannerEl.classList.add('visible');
+    } else if (modal.newlyUnlockedNeighborhood === 'alpine') {
       this.shopUnlockBannerEl.textContent =
         '🏔️ NEW NEIGHBOURHOOD UNLOCKED: MT. SNOWY ALPINE RESORT!';
       this.shopUnlockBannerEl.classList.add('visible');

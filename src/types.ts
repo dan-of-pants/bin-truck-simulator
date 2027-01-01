@@ -47,6 +47,10 @@ export type GrabbableKind =
   | 'stranded_skier'
   | 'vip_skier'
   | 'ski_lift_chair'
+  | 'roswell_alien'
+  | 'hazmat_scientist'
+  | 'radioactive_barrel'
+  | 'mini_ufo'
   | 'tip_worker'
   | 'cyclist'
   | 'ibis'
@@ -257,8 +261,8 @@ export interface DestructibleSpawn {
   height?: number;
   color?: number;
   roofColor?: number;
-  treeVariant?: 'deciduous' | 'pine' | 'jacaranda' | 'palm';
-  towerStyle?: 'lifeguard' | 'pergola' | 'ski_hut';
+  treeVariant?: 'deciduous' | 'pine' | 'jacaranda' | 'palm' | 'cactus';
+  towerStyle?: 'lifeguard' | 'pergola' | 'ski_hut' | 'radar_tower';
 }
 
 export interface ParkedCarSpawn {
@@ -275,7 +279,7 @@ export interface PondZoneInfo {
   waterLevel: number;
 }
 
-export type NeighborhoodId = 'sunnyvale' | 'bayside' | 'alpine';
+export type NeighborhoodId = 'sunnyvale' | 'bayside' | 'alpine' | 'area51';
 
 export interface PoliceStationInfo {
   center: THREE.Vector3;
@@ -321,6 +325,38 @@ export interface AlpineInfo {
   snowbankZones: SandTrapZone[];
 }
 
+export interface Area51HangarInfo {
+  id: string;
+  label: string;
+  centerX: number;
+  centerZ: number;
+  width: number;
+  length: number;
+  /** 'x' means road runs East-West through hangar; 'z' means road runs North-South */
+  roadAxis: 'x' | 'z';
+  ufoX: number;
+  ufoZ: number;
+}
+
+export interface Area51LaserGateSpawn {
+  id: string;
+  x: number;
+  z: number;
+  /** 'x' spans along X (blocks N-S road); 'z' spans along Z (blocks E-W road) */
+  spanAxis: 'x' | 'z';
+  spanWidth: number;
+  phaseOffset: number;
+  cyclePeriod: number;
+}
+
+export interface Area51Info {
+  enabled: boolean;
+  hangars: Area51HangarInfo[];
+  laserGates: Area51LaserGateSpawn[];
+  barrelSpawns: Array<{ x: number; z: number }>;
+  miniUfoSpawns: Array<{ x: number; z: number }>;
+}
+
 export type InteriorKind =
   | 'servo'
   | 'house'
@@ -331,7 +367,8 @@ export type InteriorKind =
   | 'police_lobby'
   | 'chalet'
   | 'summit_lodge'
-  | 'depot';
+  | 'depot'
+  | 'alien_lab';
 
 export interface InteriorCollider {
   minX: number;
@@ -382,6 +419,12 @@ export interface SuburbLayout {
   summitLodgeZone?: TipZoneInfo;
   /** Alpine Village Hot Choc Chalet drop-off zone */
   chaletShuttleZone?: TipZoneInfo;
+  /** Area 51 Secret Military Base hangars, laser gates, UFOs & barrels info */
+  area51?: Area51Info;
+  /** Area 51 Secret UFO Launch Pad drop-off zone (Roswell Alien smuggling!) */
+  launchPadZone?: TipZoneInfo;
+  /** Area 51 Bio-Lab Containment Bunker drop-off zone (Hazmat Scientist courier!) */
+  containmentZone?: TipZoneInfo;
   truckSpawnPos: THREE.Vector3;
   truckSpawnYaw: number;
   /** Total playable half-extent (world runs approx -worldHalfExtent..+worldHalfExtent) */
@@ -465,6 +508,11 @@ export interface MinimapState {
   chaletShuttleZ?: number;
   skiLiftBaseX?: number;
   skiLiftBaseZ?: number;
+  launchPadX?: number;
+  launchPadZ?: number;
+  containmentX?: number;
+  containmentZ?: number;
+  hangars?: Array<{ x: number; z: number; w: number; d: number }>;
   taxiZones?: Array<{ x: number; z: number; badge: string; highlighted: boolean }>;
   servoX?: number;
   servoZ?: number;
@@ -478,7 +526,15 @@ export interface MinimapState {
   passengers?: Array<{
     x: number;
     z: number;
-    kind: 'school_child' | 'patient' | 'swimmer' | 'taxi_passenger' | 'stranded_skier' | 'vip_skier';
+    kind:
+      | 'school_child'
+      | 'patient'
+      | 'swimmer'
+      | 'taxi_passenger'
+      | 'stranded_skier'
+      | 'vip_skier'
+      | 'roswell_alien'
+      | 'hazmat_scientist';
   }>;
 }
 
@@ -596,6 +652,8 @@ export interface HopperManifest {
   strandedSkiers?: number;
   vipSkiers?: number;
   vipDestinations?: string[];
+  roswellAliens?: number;
+  hazmatScientists?: number;
   locals: number;
   cops: number;
   injuredCount: number;
@@ -652,6 +710,8 @@ export interface GameHudState {
   inSkiPatrolZone?: boolean;
   inSummitLodgeZone?: boolean;
   inChaletShuttleZone?: boolean;
+  inLaunchPadZone?: boolean;
+  inContainmentZone?: boolean;
   ridingSkiLift?: boolean;
   onIce?: boolean;
   inServoZone: boolean;
@@ -777,6 +837,9 @@ export interface AudioSynth {
   playPhoneRing(): void;
   playSkiLiftClank(): void;
   playSnowCrunch(): void;
+  playLaserZap(): void;
+  playAlienChatter(): void;
+  playBarrelSplash(): void;
   setWoodChipperWhir(active: boolean, load?: number): void;
   playWoodChipperShred(kind: 'wood' | 'gore' | 'clean' | 'metal' | 'rubbish'): void;
   setMenuMusic(active: boolean): void;

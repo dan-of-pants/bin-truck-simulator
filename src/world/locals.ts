@@ -36,7 +36,15 @@ type LocalAIState = 'idle' | 'annoyed' | 'grabbed' | 'tumbled' | 'hoppered' | 'd
 type LocalRole = 'home' | 'sidewalk' | 'park' | 'shop';
 type YardRoutine = 'stand' | 'water_garden' | 'check_mail' | 'grill_bbq' | 'stroll';
 type DisturbanceReason = 'bin_tipped' | 'lawn_driven' | 'prop_stolen' | 'horn';
-type HeadwearStyle = 'sunhat' | 'beanie' | 'curlers' | 'bald' | 'cap' | 'police_cap';
+type HeadwearStyle =
+  | 'sunhat'
+  | 'beanie'
+  | 'curlers'
+  | 'bald'
+  | 'cap'
+  | 'police_cap'
+  | 'tinfoil'
+  | 'mib_shades';
 type ProjectileKind = 'rock' | 'brick' | 'bag' | 'slipper';
 
 interface LocalPersona {
@@ -50,6 +58,8 @@ interface LocalPersona {
   isBathrobe: boolean;
   isHiVis: boolean;
   isPolice?: boolean;
+  isMIB?: boolean;
+  isLabCoat?: boolean;
 }
 
 interface AmbientTownLocalSpec {
@@ -611,6 +621,155 @@ const QUOTES_SHORE_LOCAL = [
   'COME BACK TO THE BEACH!',
 ];
 
+const QUOTES_MIB_DEPLOY = [
+  'LOOK RIGHT AT THE RED LIGHT, CITIZEN!',
+  'NOTHING TO SEE HERE!',
+  'CLASSIFIED MEMORY WIPE IN PROGRESS!',
+];
+
+const QUOTES_MIB_THROW = [
+  'LOOK RIGHT AT THE RED LIGHT, CITIZEN!',
+  'NOTHING TO SEE HERE!',
+  'CLASSIFIED MEMORY WIPE IN PROGRESS!',
+];
+
+const QUOTES_MIB_MELEE = [
+  'LOOK RIGHT AT THE RED LIGHT, CITIZEN!',
+  'CLASSIFIED MEMORY WIPE IN PROGRESS!',
+  'NOTHING TO SEE HERE!',
+];
+
+const QUOTES_MIB_ANNOYED = [
+  'NOTHING TO SEE HERE!',
+  'LOOK RIGHT AT THE RED LIGHT, CITIZEN!',
+  'CLASSIFIED MEMORY WIPE IN PROGRESS!',
+  'THAT WAS JUST SWAMP GAS, CITIZEN!',
+];
+
+const QUOTES_AREA51_LOCAL = [
+  'I HAVE LEVEL-9 CLEARANCE!',
+  'KEEP YOUR CLAW OFF MY TINFOIL HAT!',
+  'CALLING THE PENTAGON!',
+  'THIS SECTOR IS TOP SECRET!',
+  'MY ALIEN SIGNALS ARE SCRAMBLED!',
+];
+
+const AREA51_PERSONAS: LocalPersona[] = [
+  {
+    name: 'Sergeant Gripe',
+    houseIndex: 0,
+    shirtColor: 0x4b5b38,
+    pantsColor: 0x3b482c,
+    skinColor: 0xf4c29f,
+    hatColor: 0x3f4e2e,
+    headwear: 'cap',
+    isBathrobe: false,
+    isHiVis: false,
+  },
+  {
+    name: 'Dr. Redacted',
+    houseIndex: 2,
+    shirtColor: 0xf1f5f9,
+    pantsColor: 0x334155,
+    skinColor: 0xffd5b8,
+    hatColor: 0xd0d4d8,
+    headwear: 'bald',
+    isBathrobe: false,
+    isHiVis: false,
+    isLabCoat: true,
+  },
+  {
+    name: 'Tinfoil Trev',
+    houseIndex: 4,
+    shirtColor: 0x8b6f47,
+    pantsColor: 0x2b303a,
+    skinColor: 0xe8b490,
+    hatColor: 0xdce4ee,
+    headwear: 'tinfoil',
+    isBathrobe: false,
+    isHiVis: false,
+  },
+  {
+    name: 'Corporal Grump',
+    houseIndex: 6,
+    shirtColor: 0x556340,
+    pantsColor: 0x3b482c,
+    skinColor: 0xf5cba7,
+    hatColor: 0x465434,
+    headwear: 'cap',
+    isBathrobe: false,
+    isHiVis: false,
+  },
+  {
+    name: 'Prof. Probe',
+    houseIndex: 8,
+    shirtColor: 0xf8fafc,
+    pantsColor: 0x1e293b,
+    skinColor: 0xfad3b8,
+    hatColor: 0x475569,
+    headwear: 'beanie',
+    isBathrobe: false,
+    isHiVis: false,
+    isLabCoat: true,
+  },
+  {
+    name: 'Truth-Seeker Terry',
+    houseIndex: 10,
+    shirtColor: 0x2a9d8f,
+    pantsColor: 0x264653,
+    skinColor: 0xe5b18c,
+    hatColor: 0xdce4ee,
+    headwear: 'tinfoil',
+    isBathrobe: false,
+    isHiVis: false,
+  },
+  {
+    name: 'Major Nitpick',
+    houseIndex: 11,
+    shirtColor: 0x465434,
+    pantsColor: 0x364227,
+    skinColor: 0xf7caa8,
+    hatColor: 0x3a472a,
+    headwear: 'cap',
+    isBathrobe: false,
+    isHiVis: false,
+  },
+  {
+    name: 'Lab Tech Lenny',
+    houseIndex: 13,
+    shirtColor: 0xf1f5f9,
+    pantsColor: 0x243447,
+    skinColor: 0xe9b893,
+    hatColor: 0x64748b,
+    headwear: 'bald',
+    isBathrobe: false,
+    isHiVis: false,
+    isLabCoat: true,
+  },
+  {
+    name: 'Roswell Ron',
+    houseIndex: 15,
+    shirtColor: 0x6b7280,
+    pantsColor: 0x1e293b,
+    skinColor: 0xf6c7a4,
+    hatColor: 0xdce4ee,
+    headwear: 'tinfoil',
+    isBathrobe: false,
+    isHiVis: false,
+  },
+  {
+    name: 'Private Moan',
+    houseIndex: 17,
+    shirtColor: 0x526040,
+    pantsColor: 0x3d492e,
+    skinColor: 0xf2c19d,
+    hatColor: 0x435133,
+    headwear: 'cap',
+    isBathrobe: false,
+    isHiVis: false,
+  },
+];
+
 const DYNAMIC_SHIRT_COLORS = [0x3b82f6, 0xef4444, 0x10b981, 0xf59e0b, 0x8b5cf6, 0xec4899];
 const DYNAMIC_PANTS_COLORS = [0x1f2937, 0x334155, 0x3f3f46, 0x1e3a5f];
 const DYNAMIC_SKIN_COLORS = [0xf4c29f, 0xffd5b8, 0xe8b490, 0xc68642, 0xf7caa8];
@@ -650,18 +809,46 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
 
   // Physics body center is at y = 0.85 (height = 1.70), so local feet sit at y = -0.85
   // Torso
-  const torsoH = persona.isBathrobe ? 0.72 : 0.56;
+  const torsoH = persona.isBathrobe || persona.isLabCoat ? 0.72 : 0.56;
   const torso = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.24, persona.isBathrobe ? 0.3 : 0.23, torsoH, 8),
+    new THREE.CylinderGeometry(
+      0.24,
+      persona.isBathrobe || persona.isLabCoat ? 0.29 : 0.23,
+      torsoH,
+      8
+    ),
     shirtMat
   );
-  torso.position.y = persona.isBathrobe ? -0.02 : 0.06;
+  torso.position.y = persona.isBathrobe || persona.isLabCoat ? -0.02 : 0.06;
   torso.castShadow = true;
   torso.receiveShadow = true;
   root.add(torso);
 
-  // Bathrobe sash, Hi-Vis reflective stripes, or Police uniform details
-  if (persona.isPolice) {
+  // Men in Black jet-black suit, Lab Coat, Bathrobe sash, Hi-Vis reflective stripes, or Police uniform details
+  if (persona.isMIB) {
+    // Crisp white shirt V front + sleek black tie + subtle silver lapel pocket square
+    const whiteShirtMat = flatMat(0xf8fafc, 0.72);
+    const blackTieMat = flatMat(0x050608, 0.55);
+    const silverTrimMat = new THREE.MeshStandardMaterial({
+      color: 0xdce4ee,
+      roughness: 0.22,
+      metalness: 0.82,
+      flatShading: true,
+    });
+    const shirtV = new THREE.Mesh(new THREE.ConeGeometry(0.115, 0.26, 4), whiteShirtMat);
+    shirtV.rotation.x = Math.PI;
+    shirtV.rotation.y = Math.PI * 0.25;
+    shirtV.position.set(0, 0.21, 0.22);
+    const tie = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.3, 0.03), blackTieMat);
+    tie.position.set(0, 0.13, 0.242);
+    const pocketSquare = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.028, 0.025), silverTrimMat);
+    pocketSquare.position.set(0.11, 0.16, 0.235);
+    const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.242, 0.242, 0.06, 8), blackTieMat);
+    belt.position.y = -0.17;
+    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.055, 0.035), silverTrimMat);
+    buckle.position.set(0, -0.17, 0.242);
+    root.add(shirtV, tie, pocketSquare, belt, buckle);
+  } else if (persona.isPolice) {
     const badgeMat = new THREE.MeshStandardMaterial({
       color: 0xfacc15,
       roughness: 0.28,
@@ -677,6 +864,15 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
     const tie = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.28, 0.03), darkMat);
     tie.position.set(0, 0.11, 0.235);
     root.add(badge, belt, buckle, tie);
+  } else if (persona.isLabCoat) {
+    // Inner teal/blue shirt seam + Level-9 clearance ID lanyard badge + pocket pens
+    const innerShirt = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.42, 0.03), flatMat(0x2563eb, 0.78));
+    innerShirt.position.set(0, 0.12, 0.245);
+    const idBadge = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.11, 0.03), flatMat(0x22c55e, 0.45));
+    idBadge.position.set(0.11, 0.12, 0.252);
+    const pocket = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.09, 0.03), flatMat(0xe2e8f0, 0.8));
+    pocket.position.set(-0.11, 0.13, 0.248);
+    root.add(innerShirt, idBadge, pocket);
   } else if (persona.isBathrobe) {
     const sash = new THREE.Mesh(
       new THREE.CylinderGeometry(0.275, 0.285, 0.09, 8),
@@ -777,6 +973,42 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
     );
     capBadge.position.set(0, 0.22, 0.245);
     headGroup.add(band, crown, peak, capBadge);
+  } else if (persona.headwear === 'mib_shades') {
+    // Slicked-back dark MIB hair + sleek dark wrap-around sunglasses!
+    const hair = new THREE.Mesh(
+      new THREE.SphereGeometry(0.225, 9, 6, 0, Math.PI * 2, 0, Math.PI * 0.54),
+      flatMat(0x111318, 0.6)
+    );
+    hair.position.y = 0.05;
+    const shadesMat = new THREE.MeshStandardMaterial({
+      color: 0x05070c,
+      roughness: 0.1,
+      metalness: 0.72,
+      flatShading: true,
+    });
+    const shadesBar = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.095, 0.09), shadesMat);
+    shadesBar.position.set(0, 0.045, 0.19);
+    const leftTemple = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.04, 0.24), shadesMat);
+    leftTemple.position.set(-0.21, 0.055, 0.08);
+    const rightTemple = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.04, 0.24), shadesMat);
+    rightTemple.position.set(0.21, 0.055, 0.08);
+    headGroup.add(hair, shadesBar, leftTemple, rightTemple);
+  } else if (persona.headwear === 'tinfoil') {
+    // Shiny crinkled metallic silver Tinfoil Conspiracy Hat!
+    const foilMat = new THREE.MeshStandardMaterial({
+      color: 0xdce4ee,
+      roughness: 0.22,
+      metalness: 0.86,
+      flatShading: true,
+    });
+    const foilCone = new THREE.Mesh(new THREE.ConeGeometry(0.25, 0.34, 7), foilMat);
+    foilCone.position.set(0, 0.29, -0.01);
+    foilCone.rotation.z = 0.08;
+    const foilBrim = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.3, 0.06, 7), foilMat);
+    foilBrim.position.y = 0.14;
+    const foilTip = new THREE.Mesh(new THREE.DodecahedronGeometry(0.05, 0), foilMat);
+    foilTip.position.set(-0.02, 0.46, -0.01);
+    headGroup.add(foilCone, foilBrim, foilTip);
   } else {
     // Bald shiny dome with grey side tufts
     const tuftMat = flatMat(0xd0d4d8, 0.85);
@@ -828,6 +1060,32 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
   };
   const leftArmPivot = makeArm(-1);
   const rightArmPivot = makeArm(1);
+
+  // Tiny silver Neuralyzer pen with glowing red tip held by Men in Black Agents!
+  if (persona.isMIB) {
+    const neuralyzer = new THREE.Group();
+    const silverMat = new THREE.MeshStandardMaterial({
+      color: 0xdce4ee,
+      roughness: 0.18,
+      metalness: 0.9,
+      flatShading: true,
+    });
+    const redTipMat = new THREE.MeshStandardMaterial({
+      color: 0xff2233,
+      emissive: 0xff1122,
+      emissiveIntensity: 2.5,
+      roughness: 0.15,
+      metalness: 0.1,
+      flatShading: true,
+    });
+    const penBody = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.22, 7), silverMat);
+    const penTip = new THREE.Mesh(new THREE.SphereGeometry(0.032, 6, 5), redTipMat);
+    penTip.position.y = 0.12;
+    neuralyzer.add(penBody, penTip);
+    neuralyzer.position.set(0, -0.47, 0.11);
+    neuralyzer.rotation.x = Math.PI * 0.45;
+    rightArmPivot.add(neuralyzer);
+  }
 
   // Sleek low-poly smartphone prop held in right hand when calling council (initially hidden)
   const phoneMesh = new THREE.Group();
@@ -969,6 +1227,7 @@ export class LocalsManager {
   private readonly scene: THREE.Scene;
   private readonly world: CANNON.World;
   private readonly layout: SuburbLayout;
+  private readonly isArea51: boolean;
   private readonly propMaterial: CANNON.Material;
   private readonly localWalkMaterial: CANNON.Material;
   private readonly callbacks: LocalsCallbacks;
@@ -993,6 +1252,7 @@ export class LocalsManager {
     this.scene = scene;
     this.world = world;
     this.layout = layout;
+    this.isArea51 = layout.neighborhoodId === 'area51';
     this.propMaterial = propMaterial;
     this.callbacks = callbacks ?? {};
     this.lastTruckPos.copy(layout.truckSpawnPos);
@@ -1045,25 +1305,137 @@ export class LocalsManager {
   }
 
   private spawnLocals(): void {
-    // 1. Spawn 10 home-yard suburban locals with varied yard routines
-    for (let i = 0; i < PERSONAS.length; i++) {
-      const persona = PERSONAS[i];
-      const house = this.layout.houses[persona.houseIndex % this.layout.houses.length];
-      const spawnPos = house.lawnCenter
-        .clone()
-        .addScaledVector(house.lotNormal, -0.8)
-        .addScaledVector(house.streetTangent, 0.8);
-      spawnPos.y = 0.86;
+    const homePersonas = this.isArea51 ? AREA51_PERSONAS : PERSONAS;
 
-      // Face toward street initially
-      const initialYaw = Math.atan2(-house.lotNormal.x, -house.lotNormal.z);
-      this.createAgent(persona, house, spawnPos, initialYaw, false, {
-        role: 'home',
-        initialRoutine: YARD_ROUTINES[i % YARD_ROUTINES.length],
-      });
+    // 1. Spawn home-yard suburban locals (or Area 51 barracks personnel / lab techs / tinfoil conspiracy buffs)
+    if (this.layout.houses.length > 0) {
+      for (let i = 0; i < homePersonas.length; i++) {
+        const persona = homePersonas[i];
+        const house = this.layout.houses[persona.houseIndex % this.layout.houses.length];
+        const spawnPos = house.lawnCenter
+          .clone()
+          .addScaledVector(house.lotNormal, -0.8)
+          .addScaledVector(house.streetTangent, 0.8);
+        spawnPos.y = 0.86;
+
+        // Face toward street initially
+        const initialYaw = Math.atan2(-house.lotNormal.x, -house.lotNormal.z);
+        this.createAgent(persona, house, spawnPos, initialYaw, false, {
+          role: 'home',
+          initialRoutine: YARD_ROUTINES[i % YARD_ROUTINES.length],
+        });
+      }
     }
 
-    // 2. Spawn 8 ambient town locals (3 Sidewalk Walkers, 3 Park Strollers, 2 Shop Patrons)
+    // 2. Spawn ambient town/base locals
+    if (this.isArea51) {
+      const baseSpecs: Array<{
+        persona: LocalPersona;
+        walkSpeed: number;
+        waypoints: Array<[number, number]>;
+      }> = [
+        {
+          persona: {
+            name: 'Patrol Corporal Mac',
+            houseIndex: -1,
+            shirtColor: 0x4b5b38,
+            pantsColor: 0x3b482c,
+            skinColor: 0xf4c29f,
+            hatColor: 0x3d4c2d,
+            headwear: 'cap',
+            isBathrobe: false,
+            isHiVis: false,
+          },
+          walkSpeed: 1.65,
+          waypoints: [
+            [-7.2, -56],
+            [-7.2, -7.2],
+            [-58, -7.2],
+            [-7.2, -7.2],
+          ],
+        },
+        {
+          persona: {
+            name: 'Dr. Geiger',
+            houseIndex: -1,
+            shirtColor: 0xf1f5f9,
+            pantsColor: 0x334155,
+            skinColor: 0xffd5b8,
+            hatColor: 0xd0d4d8,
+            headwear: 'bald',
+            isBathrobe: false,
+            isHiVis: false,
+            isLabCoat: true,
+          },
+          walkSpeed: 1.4,
+          waypoints: [
+            [7.2, 54],
+            [7.2, 7.2],
+            [62, 7.2],
+            [7.2, 7.2],
+          ],
+        },
+        {
+          persona: {
+            name: 'Conspiracy Carl',
+            houseIndex: -1,
+            shirtColor: 0x7c5e3b,
+            pantsColor: 0x263238,
+            skinColor: 0xe8b490,
+            hatColor: 0xdce4ee,
+            headwear: 'tinfoil',
+            isBathrobe: false,
+            isHiVis: false,
+          },
+          walkSpeed: 1.5,
+          waypoints: [
+            [82.7, 46],
+            [82.7, 4],
+            [82.7, -46],
+            [82.7, 4],
+          ],
+        },
+        {
+          persona: {
+            name: 'Scientist Sylvia',
+            houseIndex: -1,
+            shirtColor: 0xf8fafc,
+            pantsColor: 0x1e293b,
+            skinColor: 0xf7caa8,
+            hatColor: 0x475569,
+            headwear: 'beanie',
+            isBathrobe: false,
+            isHiVis: false,
+            isLabCoat: true,
+          },
+          walkSpeed: 1.38,
+          waypoints: [
+            [-68.8, -42],
+            [-68.8, 12],
+            [-68.8, 48],
+            [-68.8, 12],
+          ],
+        },
+      ];
+
+      for (let i = 0; i < baseSpecs.length; i++) {
+        const spec = baseSpecs[i];
+        const waypoints = spec.waypoints.map(([wx, wz]) => new THREE.Vector3(wx, 0.86, wz));
+        const startWp = waypoints[0];
+        const nextWp = waypoints[1 % waypoints.length];
+        const spawnPos = startWp.clone();
+        const initialYaw = Math.atan2(nextWp.x - startWp.x, nextWp.z - startWp.z);
+        const nearestHouse = this.findNearestHouse(spawnPos);
+        this.createAgent(spec.persona, nearestHouse, spawnPos, initialYaw, false, {
+          role: 'sidewalk',
+          customWaypoints: waypoints,
+          walkSpeed: spec.walkSpeed,
+          pauseAtIndices: new Set<number>([0, 2]),
+        });
+      }
+      return;
+    }
+
     for (let i = 0; i < AMBIENT_TOWN_SPECS.length; i++) {
       const spec = AMBIENT_TOWN_SPECS[i];
       const waypoints = spec.waypoints.map(([wx, wz]) => new THREE.Vector3(wx, 0.86, wz));
@@ -1276,7 +1648,13 @@ export class LocalsManager {
         agent.annoyedElapsed = 0;
         this.speak(
           agent,
-          isPolice ? 'HEY! WATCH THE UNIFORM!' : 'OI! WATCH WHERE YOU ARE GOING!',
+          persona.isMIB
+            ? pickRandom(QUOTES_MIB_ANNOYED)
+            : isPolice
+              ? 'HEY! WATCH THE UNIFORM!'
+              : this.isArea51
+                ? pickRandom(QUOTES_AREA51_LOCAL)
+                : 'OI! WATCH WHERE YOU ARE GOING!',
           isPolice ? 'police' : 'annoyed',
           false,
           3.0,
@@ -1304,7 +1682,13 @@ export class LocalsManager {
         if (!agent.knockedOut) {
           this.speak(
             agent,
-            isPolice ? 'UNHAND AN OFFICER OF THE LAW!' : pickRandom(QUOTES_PANIC),
+            persona.isMIB
+              ? 'UNHAND A CLASSIFIED AGENT!'
+              : isPolice
+                ? 'UNHAND AN OFFICER OF THE LAW!'
+                : this.isArea51
+                  ? 'KEEP YOUR CLAW OFF MY TINFOIL HAT!'
+                  : pickRandom(QUOTES_PANIC),
             'panic',
             true,
             2.6,
@@ -1354,7 +1738,13 @@ export class LocalsManager {
       } else if (!agent.knockedOut) {
         this.speak(
           agent,
-          isPolice ? 'CALLING FOR BACKUP FROM THE HOPPER!' : pickRandom(QUOTES_HOPPERED),
+          persona.isMIB
+            ? 'AGENT K! REQUESTING NEURALYZER EXTRACTION FROM HOPPER!'
+            : isPolice
+              ? 'CALLING FOR BACKUP FROM THE HOPPER!'
+              : this.isArea51
+                ? 'CALLING THE PENTAGON FROM THIS HOPPER!'
+                : pickRandom(QUOTES_HOPPERED),
           isPolice ? 'police' : 'furious',
           true,
           4.2,
@@ -1428,6 +1818,8 @@ export class LocalsManager {
     this.evictOldestLocalIfAtCap();
 
     const isPolice = Boolean(options.isPoliceOfficer);
+    const isMIB = isPolice && this.isArea51;
+    const resolvedLabel = isMIB ? 'Agent M.I.B.' : options.label;
     const house =
       options.houseIndex !== undefined &&
       options.houseIndex >= 0 &&
@@ -1435,31 +1827,88 @@ export class LocalsManager {
         ? this.layout.houses[options.houseIndex]
         : this.findNearestHouse(pos);
 
-    const persona: LocalPersona = isPolice
-      ? {
-          name: options.label,
+    let persona: LocalPersona;
+    if (isMIB) {
+      persona = {
+        name: resolvedLabel,
+        houseIndex: house.index,
+        shirtColor: 0x0d0f14,
+        pantsColor: 0x090b0f,
+        skinColor: pickRandom(DYNAMIC_SKIN_COLORS),
+        hatColor: 0x0a0c10,
+        headwear: 'mib_shades',
+        isBathrobe: false,
+        isHiVis: false,
+        isPolice: true,
+        isMIB: true,
+      };
+    } else if (isPolice) {
+      persona = {
+        name: resolvedLabel,
+        houseIndex: house.index,
+        shirtColor: 0x1a3052,
+        pantsColor: 0x101d34,
+        skinColor: pickRandom(DYNAMIC_SKIN_COLORS),
+        hatColor: 0x142442,
+        headwear: 'police_cap',
+        isBathrobe: false,
+        isHiVis: false,
+        isPolice: true,
+      };
+    } else if (this.isArea51) {
+      const styleRoll = this.localCounter % 3;
+      if (styleRoll === 0) {
+        persona = {
+          name: resolvedLabel,
           houseIndex: house.index,
-          shirtColor: 0x1a3052,
-          pantsColor: 0x101d34,
+          shirtColor: 0x4b5b38,
+          pantsColor: 0x3b482c,
           skinColor: pickRandom(DYNAMIC_SKIN_COLORS),
-          hatColor: 0x142442,
-          headwear: 'police_cap',
+          hatColor: 0x3d4c2d,
+          headwear: 'cap',
           isBathrobe: false,
           isHiVis: false,
-          isPolice: true,
-        }
-      : {
-          name: options.label,
-          houseIndex: house.index,
-          shirtColor: pickRandom(DYNAMIC_SHIRT_COLORS),
-          pantsColor: pickRandom(DYNAMIC_PANTS_COLORS),
-          skinColor: pickRandom(DYNAMIC_SKIN_COLORS),
-          hatColor: pickRandom(DYNAMIC_SHIRT_COLORS),
-          headwear: pickRandom(DYNAMIC_HEADWEAR),
-          isBathrobe: false,
-          isHiVis: false,
-          isPolice: false,
         };
+      } else if (styleRoll === 1) {
+        persona = {
+          name: resolvedLabel,
+          houseIndex: house.index,
+          shirtColor: 0xf1f5f9,
+          pantsColor: 0x334155,
+          skinColor: pickRandom(DYNAMIC_SKIN_COLORS),
+          hatColor: 0xd0d4d8,
+          headwear: 'bald',
+          isBathrobe: false,
+          isHiVis: false,
+          isLabCoat: true,
+        };
+      } else {
+        persona = {
+          name: resolvedLabel,
+          houseIndex: house.index,
+          shirtColor: 0x7c6346,
+          pantsColor: 0x2b303a,
+          skinColor: pickRandom(DYNAMIC_SKIN_COLORS),
+          hatColor: 0xdce4ee,
+          headwear: 'tinfoil',
+          isBathrobe: false,
+          isHiVis: false,
+        };
+      }
+    } else {
+      persona = {
+        name: resolvedLabel,
+        houseIndex: house.index,
+        shirtColor: pickRandom(DYNAMIC_SHIRT_COLORS),
+        pantsColor: pickRandom(DYNAMIC_PANTS_COLORS),
+        skinColor: pickRandom(DYNAMIC_SKIN_COLORS),
+        hatColor: pickRandom(DYNAMIC_SHIRT_COLORS),
+        headwear: pickRandom(DYNAMIC_HEADWEAR),
+        isBathrobe: false,
+        isHiVis: false,
+        isPolice: false,
+      };
+    }
 
     const spawnPos = new THREE.Vector3(pos.x, Math.max(pos.y, 0.86), pos.z);
     const initialYaw = Math.atan2(
@@ -1474,9 +1923,13 @@ export class LocalsManager {
     agent.annoyedElapsed = 1.6;
     agent.throwCooldown = 1.3 + Math.random() * 1.1;
 
+    const resolvedQuote = isMIB
+      ? pickRandom(QUOTES_MIB_DEPLOY)
+      : options.quote;
+
     this.speak(
       agent,
-      options.quote,
+      resolvedQuote,
       isPolice ? 'police' : 'furious',
       false,
       3.6,
@@ -1604,7 +2057,12 @@ export class LocalsManager {
         : reason === 'prop_stolen' || reason === 'bin_tipped'
           ? 'furious'
           : 'annoyed';
-      this.speak(agent, pickRandom(quotes), mood, false, 3.3, wasIdle);
+      const disturbanceQuote = agent.persona.isMIB
+        ? pickRandom(QUOTES_MIB_ANNOYED)
+        : this.isArea51
+          ? pickRandom(QUOTES_AREA51_LOCAL)
+          : pickRandom(quotes);
+      this.speak(agent, disturbanceQuote, mood, false, 3.3, wasIdle);
     }
   }
 
@@ -1792,7 +2250,13 @@ export class LocalsManager {
         agent.angerTimer = Math.max(agent.angerTimer, 16.0);
         this.speak(
           agent,
-          agent.persona.isPolice ? 'ASSAULTING AN OFFICER!' : 'OW! WATCH IT, MATE!',
+          agent.persona.isMIB
+            ? pickRandom(QUOTES_MIB_DEPLOY)
+            : agent.persona.isPolice
+              ? 'ASSAULTING AN OFFICER!'
+              : this.isArea51
+                ? pickRandom(QUOTES_AREA51_LOCAL)
+                : 'OW! WATCH IT, MATE!',
           agent.persona.isPolice ? 'police' : 'furious',
           false,
           3.0,
@@ -1867,7 +2331,9 @@ export class LocalsManager {
       const pos = new THREE.Vector3(body.position.x, body.position.y, body.position.z);
       this.speak(
         agent,
-        "ILLEGAL DUMPING!! I'M CALLING THE COUNCIL! 📞",
+        this.isArea51
+          ? 'ILLEGAL DUMPING IN SECTOR 51! CALLING THE PENTAGON! 📞'
+          : "ILLEGAL DUMPING!! I'M CALLING THE COUNCIL! 📞",
         'furious',
         false,
         2.2,
@@ -2600,7 +3066,9 @@ export class LocalsManager {
       const pos = new THREE.Vector3(body.position.x, body.position.y, body.position.z);
       this.speak(
         agent,
-        "COUNCIL'S ON IT! ENJOY YOUR FINE!",
+        this.isArea51
+          ? 'PENTAGON IS ON IT! ENJOY YOUR CLASSIFIED FINE!'
+          : "COUNCIL'S ON IT! ENJOY YOUR FINE!",
         'furious',
         false,
         3.8,
@@ -2615,7 +3083,9 @@ export class LocalsManager {
       const wholeSec = Math.max(1, Math.ceil(agent.reportTimer));
       if (wholeSec !== agent.reportLastWholeSec || !agent.activeBubble) {
         agent.reportLastWholeSec = wholeSec;
-        const text = `📞 CALLING COUNCIL... (${wholeSec}s)`;
+        const text = this.isArea51
+          ? `📞 CALLING PENTAGON... (${wholeSec}s)`
+          : `📞 CALLING COUNCIL... (${wholeSec}s)`;
         if (agent.activeBubble && agent.activeBubble.ttl > 0.1) {
           agent.activeBubble.text = text;
           agent.activeBubble.ttl = Math.max(agent.activeBubble.ttl, 1.3);
@@ -3036,7 +3506,13 @@ export class LocalsManager {
       if (agent.speechCooldown <= 0) {
         this.speak(
           agent,
-          agent.persona.isPolice ? pickRandom(QUOTES_MELEE_POLICE) : pickRandom(QUOTES_MELEE_LOCAL),
+          agent.persona.isMIB
+            ? pickRandom(QUOTES_MIB_MELEE)
+            : agent.persona.isPolice
+              ? pickRandom(QUOTES_MELEE_POLICE)
+              : this.isArea51
+                ? pickRandom(QUOTES_AREA51_LOCAL)
+                : pickRandom(QUOTES_MELEE_LOCAL),
           agent.persona.isPolice ? 'police' : 'furious',
           false,
           2.4,
@@ -3059,9 +3535,13 @@ export class LocalsManager {
 
     if (readyToThrow) {
       agent.throwWindup = 0.36;
-      const line = agent.persona.isPolice
-        ? pickRandom(QUOTES_POLICE_THROW)
-        : pickRandom(QUOTES_THROW);
+      const line = agent.persona.isMIB
+        ? pickRandom(QUOTES_MIB_THROW)
+        : agent.persona.isPolice
+          ? pickRandom(QUOTES_POLICE_THROW)
+          : this.isArea51
+            ? pickRandom(QUOTES_AREA51_LOCAL)
+            : pickRandom(QUOTES_THROW);
       this.speak(
         agent,
         line,
@@ -3086,11 +3566,15 @@ export class LocalsManager {
       if (agent.speechCooldown <= 0 && agent.throwWindup <= 0 && agent.meleeSwingTimer <= 0) {
         this.speak(
           agent,
-          agent.persona.isPolice
-            ? isTargetingOnFoot
-              ? 'FREEZE RIGHT THERE!'
-              : 'STEP OUT OF THE CAB!'
-            : pickRandom(QUOTES_ANNOYED_GENERIC),
+          agent.persona.isMIB
+            ? pickRandom(QUOTES_MIB_ANNOYED)
+            : agent.persona.isPolice
+              ? isTargetingOnFoot
+                ? 'FREEZE RIGHT THERE!'
+                : 'STEP OUT OF THE CAB!'
+              : this.isArea51
+                ? pickRandom(QUOTES_AREA51_LOCAL)
+                : pickRandom(QUOTES_ANNOYED_GENERIC),
           agent.persona.isPolice ? 'police' : 'annoyed',
           false,
           3.0,
@@ -3289,7 +3773,13 @@ export class LocalsManager {
       if (!inDeepWater) {
         this.speak(
           agent,
-          agent.persona.isPolice ? 'THAT IS ASSAULTING AN OFFICER!' : 'RIGHT! THAT DOES IT!',
+          agent.persona.isMIB
+            ? 'CLASSIFIED MEMORY WIPE IN PROGRESS!'
+            : agent.persona.isPolice
+              ? 'THAT IS ASSAULTING AN OFFICER!'
+              : this.isArea51
+                ? pickRandom(QUOTES_AREA51_LOCAL)
+                : 'RIGHT! THAT DOES IT!',
           agent.persona.isPolice ? 'police' : 'furious',
           false,
           3.2,

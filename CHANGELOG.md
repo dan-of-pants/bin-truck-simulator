@@ -3,6 +3,19 @@
 All notable changes to **Bin Truck Simulator** are documented here.
 Each version bumped in `package.json` is automatically packaged with the standalone `bin-truck-simulator-offline.html` file and published to GitHub Releases on push to `main`.
 
+## [0.5.0] - 2027-01-01
+
+### New Neighbourhood — Sector 51 Secret Base (Area 51)
+- **Nevada Desert Military Base**: Baked red-sand hardpan terrain, concrete military tarmac with yellow hazard chevrons & runway stencils, 32 flat-topped red Nevada mesas, chainlink/barbed-wire `TOP SECRET` perimeter fencing, Test Site Alpha crater, saguaro cacti, 7 destructible military radar watchtowers, and Mojave Desert day/sunset/alien-glow night sky palette.
+- **4 Drive-Through Aircraft Hangars with Parked UFOs**: Roads run directly in and out of **Hangar 18**, **Hangar 51**, **Hangar 23**, and **Hangar 09**, each featuring `14m`-wide open drive-through portals, vaulted corrugated-steel roofs, overhead hangar lights, and a glowing metallic Flying Saucer parked in the side bay — plus 4 grabbable/yeetable **Mini Scout UFOs**.
+- **Timed Security Laser Gates & Glowing Green Waste Barrels**: Dodge 7 cycling laser security gates across base roads and hangar approaches (or ram a pylon at speed to short-circuit the gate!) and scoop or smash 26 glowing neon-green **Radioactive Waste Barrels** that rupture into neon ooze bursts.
+- **Military Barracks, Roswell Greys, Men in Black & Hazmat Tip Crew**: 22 alternating Quonset Hut & Concrete Bunker military barracks with classic kerb wheelie bins, wandering **Roswell Grey Aliens**, sleek **Men in Black** black interceptors and sunglasses/Neuralyzer agents (10-unit response force), and yellow-suited **Hazmat Disposal Tech** tip workers (`Dr. Glow`, `Hazmat Kev`, `Geiger Dave`).
+- **2 New Area 51 Side Jobs**:
+  - **👽 Roswell Alien Smuggling**: Scoop up hiding Roswell Grey Aliens and deliver them to the **Secret UFO Launch Pad** (`🛸`) & honk `[H]` for `$185` each!
+  - **☢️ Hazmat Containment Courier**: Haul nervous Hazmat Scientists with glowing specimen crates to **Containment Bunker Alpha** (`☢️`) & honk `[H]` for `$175` each!
+- **Area 51 Pocket Interiors**: 3 military barracks interior variations, Area 51 PX & Fuel Depot, Area 51 Motor Pool, Military Brig, Nevada desert 3D parallax windows with a hovering UFO, and the brand-new **Hangar 18 Alien Containment Lab** (interactive glowing Roswell Grey stasis tank, Big Red Classified Button, glowing alien energy fridge, and MIB/scientist NPCs).
+- **Unlock & Sandbox Option**: Clearing all bins in Mt. Snowy Alpine Resort unlocks Sector 51 Secret Base — plus a new **"🔓 Unlock All Neighbourhoods"** button in Main Menu Settings lets you jump straight into any neighbourhood anytime!
+
 ## [0.4.2] - 2027-01-01
 
 ### Visual & UI Polish

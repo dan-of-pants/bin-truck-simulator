@@ -17,6 +17,9 @@ import {
 } from './textures';
 import {
   AlpineInfo,
+  Area51HangarInfo,
+  Area51Info,
+  Area51LaserGateSpawn,
   BuildingDoorway,
   COLLISION_GROUPS,
   DestructibleSpawn,
@@ -585,6 +588,45 @@ const ALPINE_HOUSE_SPECS: HouseSpec[] = [
   { kerbX: -15, kerbZ: 82, lotNormal: [0, 0, 1], wallColor: 0x7c5130, roofColor: 0x9b2226, width: 10.0, depth: 8.4, height: 4.8 },
 ];
 
+// 22 Military Barracks / Officer Quarters Plots for Sector 51 Secret Base:
+// - Military olive-drab / desert-tan / gunmetal-slate barracks colors
+// - Carefully positioned completely clear of all 4 open drive-through aircraft hangars!
+const AREA51_HOUSE_SPECS: HouseSpec[] = [
+  // --- East Outer Ring (kerb x = +82, driving -Z; clear of Hangar 23 at z in [-124, -100]!) ---
+  { kerbX: 82, kerbZ: 56, lotNormal: [1, 0, 0], wallColor: 0x6b705c, roofColor: 0x3b4248, width: 10.2, depth: 8.6, height: 4.6 },
+  { kerbX: 82, kerbZ: 36, lotNormal: [1, 0, 0], wallColor: 0x8c8266, roofColor: 0x464e44, width: 10.4, depth: 8.6, height: 4.7 },
+  { kerbX: 82, kerbZ: 16, lotNormal: [1, 0, 0], wallColor: 0x5e686d, roofColor: 0x343a40, width: 10.0, depth: 8.4, height: 4.6 },
+  { kerbX: 82, kerbZ: -20, lotNormal: [1, 0, 0], wallColor: 0x9c8f73, roofColor: 0x545952, width: 10.2, depth: 8.4, height: 4.5 },
+  { kerbX: 82, kerbZ: -40, lotNormal: [1, 0, 0], wallColor: 0x556052, roofColor: 0x3b4248, width: 10.0, depth: 8.6, height: 4.7 },
+  { kerbX: 82, kerbZ: -60, lotNormal: [1, 0, 0], wallColor: 0x6b705c, roofColor: 0x464e44, width: 10.2, depth: 8.4, height: 4.6 },
+
+  // --- West Ave North Civic Outer Flank (kerb x = -82; clear of Hangar 51 at z in [-50, -26]!) ---
+  { kerbX: -82, kerbZ: -131, lotNormal: [-1, 0, 0], wallColor: 0x8c8266, roofColor: 0x343a40, width: 10.0, depth: 8.4, height: 4.6 },
+  { kerbX: -82, kerbZ: -112, lotNormal: [-1, 0, 0], wallColor: 0x5e686d, roofColor: 0x464e44, width: 10.2, depth: 8.4, height: 4.7 },
+  { kerbX: -82, kerbZ: -93, lotNormal: [-1, 0, 0], wallColor: 0x556052, roofColor: 0x545952, width: 10.0, depth: 8.4, height: 4.5 },
+
+  // --- West Ave South Outer Flank (kerb x = -82) ---
+  { kerbX: -82, kerbZ: 18, lotNormal: [-1, 0, 0], wallColor: 0x9c8f73, roofColor: 0x3b4248, width: 10.0, depth: 8.4, height: 4.6 },
+  { kerbX: -82, kerbZ: 38, lotNormal: [-1, 0, 0], wallColor: 0x6b705c, roofColor: 0x343a40, width: 10.2, depth: 8.5, height: 4.7 },
+  { kerbX: -82, kerbZ: 58, lotNormal: [-1, 0, 0], wallColor: 0x8c8266, roofColor: 0x464e44, width: 10.0, depth: 8.4, height: 4.6 },
+
+  // --- South-Central Outer Ring (kerb z = +82; clear of Military Brig & Classified Disposal Pit!) ---
+  { kerbX: -15, kerbZ: 82, lotNormal: [0, 0, 1], wallColor: 0x5e686d, roofColor: 0x3b4248, width: 10.0, depth: 8.5, height: 4.8 },
+  { kerbX: 14, kerbZ: 82, lotNormal: [0, 0, 1], wallColor: 0x556052, roofColor: 0x464e44, width: 9.8, depth: 8.4, height: 4.6 },
+
+  // --- NE Inner Military Quarters Block (x in 6..70, z in -70..-6; clear of Hangar 09 at z in [-12, 12]!) ---
+  { kerbX: 70, kerbZ: -24, lotNormal: [-1, 0, 0], wallColor: 0x9c8f73, roofColor: 0x545952, width: 9.8, depth: 8.2, height: 4.5 },
+  { kerbX: 70, kerbZ: -52, lotNormal: [-1, 0, 0], wallColor: 0x6b705c, roofColor: 0x343a40, width: 10.0, depth: 8.4, height: 4.7 },
+  { kerbX: 6, kerbZ: -52, lotNormal: [1, 0, 0], wallColor: 0x8c8266, roofColor: 0x3b4248, width: 9.8, depth: 8.2, height: 4.6 },
+  { kerbX: 6, kerbZ: -24, lotNormal: [1, 0, 0], wallColor: 0x5e686d, roofColor: 0x464e44, width: 10.0, depth: 8.4, height: 4.5 },
+
+  // --- SE Inner Military Quarters Block (x in 6..70, z in +6..+70) ---
+  { kerbX: 70, kerbZ: 24, lotNormal: [-1, 0, 0], wallColor: 0x556052, roofColor: 0x3b4248, width: 9.8, depth: 8.2, height: 4.6 },
+  { kerbX: 70, kerbZ: 52, lotNormal: [-1, 0, 0], wallColor: 0x9c8f73, roofColor: 0x464e44, width: 10.2, depth: 8.4, height: 4.7 },
+  { kerbX: 6, kerbZ: 52, lotNormal: [1, 0, 0], wallColor: 0x6b705c, roofColor: 0x545952, width: 9.8, depth: 8.2, height: 4.5 },
+  { kerbX: 6, kerbZ: 24, lotNormal: [1, 0, 0], wallColor: 0x8c8266, roofColor: 0x343a40, width: 10.0, depth: 8.4, height: 4.8 },
+];
+
 function flatMat(
   color: number,
   roughness = 0.85,
@@ -760,13 +802,223 @@ function drawFittedText(
   ctx.fillText(text, x, y, maxWidth);
 }
 
-function createTipZoneSignTexture(): THREE.CanvasTexture {
+let cachedDesertHardpanCanvas: HTMLCanvasElement | null | undefined;
+const cachedDesertHardpanTextures = new Map<string, THREE.CanvasTexture>();
+
+function getDesertHardpanTexture(repeatX = 1, repeatY = 1): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  if (cachedDesertHardpanCanvas === undefined) {
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      // Deterministic Mulberry32 PRNG for crisp cracked Nevada red-sand / ochre hardpan
+      let s = 51510051;
+      const rand = () => {
+        s = (s + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(s ^ (s >>> 15), 1 | s);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+
+      ctx.fillStyle = '#c88754';
+      ctx.fillRect(0, 0, size, size);
+
+      // Sun-baked ochre / terracotta dust patches
+      for (let i = 0; i < 65; i++) {
+        const x = rand() * size;
+        const y = rand() * size;
+        const r = 14 + rand() * 30;
+        ctx.fillStyle =
+          rand() > 0.5 ? 'rgba(222, 165, 112, 0.28)' : 'rgba(158, 92, 52, 0.24)';
+        for (const ox of [0, -size, size]) {
+          for (const oy of [0, -size, size]) {
+            if (x + ox + r < 0 || x + ox - r > size || y + oy + r < 0 || y + oy - r > size) continue;
+            ctx.beginPath();
+            ctx.arc(x + ox, y + oy, r, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      }
+
+      // Wind-blown horizontal sand ripples & alkali dust streaks
+      for (let i = 0; i < 90; i++) {
+        const x = rand() * size;
+        const y = rand() * size;
+        const len = 24 + rand() * 52;
+        ctx.fillStyle =
+          rand() > 0.45 ? 'rgba(235, 192, 140, 0.2)' : 'rgba(135, 76, 44, 0.16)';
+        ctx.fillRect(x, y, len, 1.5);
+        if (x + len > size) ctx.fillRect(x - size, y, len, 1.5);
+      }
+
+      // Polygonal baked-clay desert hardpan cracks
+      ctx.strokeStyle = 'rgba(104, 58, 34, 0.42)';
+      ctx.lineWidth = 1.4;
+      const cellCols = 4;
+      const cellStep = size / cellCols;
+      const pts: Array<[number, number]> = [];
+      for (let cy = 0; cy < cellCols; cy++) {
+        for (let cx = 0; cx < cellCols; cx++) {
+          pts.push([
+            cx * cellStep + (0.2 + rand() * 0.6) * cellStep,
+            cy * cellStep + (0.2 + rand() * 0.6) * cellStep,
+          ]);
+        }
+      }
+      for (let cy = 0; cy < cellCols; cy++) {
+        for (let cx = 0; cx < cellCols; cx++) {
+          const [x0, y0] = pts[cy * cellCols + cx];
+          const [xr, yr] = pts[cy * cellCols + ((cx + 1) % cellCols)];
+          const [xd, yd] = pts[((cy + 1) % cellCols) * cellCols + cx];
+          const txr = cx === cellCols - 1 ? xr + size : xr;
+          const tyd = cy === cellCols - 1 ? yd + size : yd;
+
+          const drawCrack = (ax: number, ay: number, bx: number, by: number) => {
+            const mx = (ax + bx) * 0.5 + (rand() - 0.5) * 9;
+            const my = (ay + by) * 0.5 + (rand() - 0.5) * 9;
+            for (const ox of [0, -size]) {
+              for (const oy of [0, -size]) {
+                ctx.beginPath();
+                ctx.moveTo(ax + ox, ay + oy);
+                ctx.lineTo(mx + ox, my + oy);
+                ctx.lineTo(bx + ox, by + oy);
+                ctx.stroke();
+              }
+            }
+          };
+          drawCrack(x0, y0, txr, yr);
+          drawCrack(x0, y0, xd, tyd);
+        }
+      }
+
+      // Fine red grit & quartz desert sand pebbles
+      for (let i = 0; i < 1400; i++) {
+        const bright = rand() > 0.5;
+        ctx.fillStyle = bright ? 'rgba(244, 210, 168, 0.25)' : 'rgba(116, 64, 38, 0.24)';
+        const sPx = 1 + rand() * 1.6;
+        ctx.fillRect(rand() * size, rand() * size, sPx, sPx);
+      }
+      cachedDesertHardpanCanvas = canvas;
+    } else {
+      cachedDesertHardpanCanvas = null;
+    }
+  }
+
+  if (!cachedDesertHardpanCanvas) return null;
+  const key = `${repeatX.toFixed(2)}_${repeatY.toFixed(2)}`;
+  const existing = cachedDesertHardpanTextures.get(key);
+  if (existing) return existing;
+
+  const tex = new THREE.CanvasTexture(cachedDesertHardpanCanvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  cachedDesertHardpanTextures.set(key, tex);
+  return tex;
+}
+
+function createArea51SignTexture(
+  line1: string,
+  line2: string | null,
+  bg = '#1b1f22',
+  accent = '#facc15',
+  fg = '#facc15',
+  width = 1024,
+  height = 176
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, width, height);
+
+    // Bold black-and-accent diagonal hazard stripes along top & bottom borders
+    ctx.fillStyle = accent;
+    ctx.fillRect(0, 0, width, 20);
+    ctx.fillRect(0, height - 20, width, 20);
+    ctx.fillStyle = '#141618';
+    for (let x = -40; x < width + 60; x += 44) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x + 22, 0);
+      ctx.lineTo(x + 8, 20);
+      ctx.lineTo(x - 14, 20);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(x, height - 20);
+      ctx.lineTo(x + 22, height - 20);
+      ctx.lineTo(x + 8, height);
+      ctx.lineTo(x - 14, height);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 4;
+    ctx.strokeRect(10, 24, width - 20, height - 48);
+
+    ctx.fillStyle = fg;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const maxW = Math.max(120, width - 84);
+    if (line2) {
+      drawFittedText(ctx, line1, width / 2, height * 0.4, maxW, 46, 18, '900');
+      ctx.fillStyle = '#e5e7eb';
+      drawFittedText(ctx, line2, width / 2, height * 0.72, maxW, 26, 14, '800');
+    } else {
+      drawFittedText(ctx, line1, width / 2, height / 2 + 2, maxW, 52, 20, '900');
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createRunwayStencilTexture(
+  text: string,
+  color = '#facc15',
+  width = 512,
+  height = 160
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = 'rgba(20, 24, 28, 0.25)';
+    ctx.fillRect(10, 14, width - 20, height - 28);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 6;
+    ctx.strokeRect(12, 16, width - 24, height - 32);
+
+    ctx.fillStyle = color;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    drawFittedText(ctx, text, width / 2, height / 2 + 2, width - 64, 58, 20, '900');
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createTipZoneSignTexture(isArea51 = false): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 768;
   canvas.height = 144;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.fillStyle = '#f9c74f';
+    ctx.fillStyle = isArea51 ? '#eab308' : '#f9c74f';
     ctx.fillRect(0, 0, 768, 144);
 
     // Black diagonal hazard border stripes top & bottom
@@ -792,30 +1044,39 @@ function createTipZoneSignTexture(): THREE.CanvasTexture {
     ctx.fillStyle = '#14161a';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    drawFittedText(ctx, 'SUBURBAN TIP & RECYCLING', 384, 74, 672, 44, 18, '900');
+    drawFittedText(
+      ctx,
+      isArea51 ? 'CLASSIFIED DISPOSAL PIT' : 'SUBURBAN TIP & RECYCLING',
+      384,
+      74,
+      672,
+      44,
+      18,
+      '900'
+    );
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
-function createCouncilDepotSignTexture(isAlpine = false): THREE.CanvasTexture {
+function createCouncilDepotSignTexture(isAlpine = false, isArea51 = false): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 1024;
   canvas.height = 160;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    // Deep council navy-blue header panel
-    ctx.fillStyle = isAlpine ? '#1e293b' : '#123b6d';
+    // Deep council navy-blue / Alpine slate / Area 51 olive-charcoal header panel
+    ctx.fillStyle = isArea51 ? '#262d26' : isAlpine ? '#1e293b' : '#123b6d';
     ctx.fillRect(0, 0, 1024, 160);
 
-    // Council emerald-green (or frosted snow-blue in Alpine) top & bottom stripes
-    ctx.fillStyle = isAlpine ? '#38bdf8' : '#1b7a52';
+    // Top & bottom stripes
+    ctx.fillStyle = isArea51 ? '#eab308' : isAlpine ? '#38bdf8' : '#1b7a52';
     ctx.fillRect(0, 0, 1024, 18);
     ctx.fillRect(0, 142, 1024, 18);
 
     // Crisp gold-amber inner accent border
-    ctx.strokeStyle = isAlpine ? '#f8fafc' : '#facc15';
+    ctx.strokeStyle = isArea51 ? '#38ff8c' : isAlpine ? '#f8fafc' : '#facc15';
     ctx.lineWidth = 5;
     ctx.strokeRect(10, 22, 1004, 116);
 
@@ -825,12 +1086,12 @@ function createCouncilDepotSignTexture(isAlpine = false): THREE.CanvasTexture {
       ctx.beginPath();
       ctx.arc(cx, cy, 34, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = '#123b6d';
+      ctx.fillStyle = isArea51 ? '#262d26' : '#123b6d';
       ctx.beginPath();
       ctx.arc(cx, cy, 24, 0, Math.PI * 2);
       ctx.fill();
       // Stylized wrench bar inside badge
-      ctx.fillStyle = '#38bdf8';
+      ctx.fillStyle = isArea51 ? '#38ff8c' : '#38bdf8';
       ctx.save();
       ctx.translate(cx, cy);
       ctx.rotate(-Math.PI / 4);
@@ -844,12 +1105,16 @@ function createCouncilDepotSignTexture(isAlpine = false): THREE.CanvasTexture {
     drawBadge(68, 80);
     drawBadge(956, 80);
 
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = isArea51 ? '#fef08a' : '#ffffff';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     drawFittedText(
       ctx,
-      isAlpine ? 'ALPINE COUNCIL DEPOT — UPGRADES' : 'COUNCIL DEPOT — UPGRADES & REPAIRS',
+      isArea51
+        ? 'AREA 51 MOTOR POOL — UPGRADES'
+        : isAlpine
+          ? 'ALPINE COUNCIL DEPOT — UPGRADES'
+          : 'COUNCIL DEPOT — UPGRADES & REPAIRS',
       512,
       82,
       760,
@@ -938,33 +1203,57 @@ function createShopSignTexture(text: string, bg: string, fg: string): THREE.Canv
   return tex;
 }
 
-function createServoCounterBoardTexture(isBayside = false, isAlpine = false): THREE.CanvasTexture {
+function createServoCounterBoardTexture(
+  isBayside = false,
+  isAlpine = false,
+  isArea51 = false
+): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 256;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.fillStyle = isAlpine ? '#2b1b12' : isBayside ? '#0c4a6e' : '#0f172a';
+    ctx.fillStyle = isArea51
+      ? '#1d241e'
+      : isAlpine
+        ? '#2b1b12'
+        : isBayside
+          ? '#0c4a6e'
+          : '#0f172a';
     ctx.fillRect(0, 0, 512, 256);
 
-    ctx.strokeStyle = isAlpine ? '#f8fafc' : '#22d3ee';
+    ctx.strokeStyle = isArea51 ? '#eab308' : isAlpine ? '#f8fafc' : '#22d3ee';
     ctx.lineWidth = 10;
     ctx.strokeRect(8, 8, 496, 240);
 
-    ctx.strokeStyle = isAlpine ? '#f59e0b' : isBayside ? '#ff7b6b' : '#facc15';
+    ctx.strokeStyle = isArea51
+      ? '#38ff8c'
+      : isAlpine
+        ? '#f59e0b'
+        : isBayside
+          ? '#ff7b6b'
+          : '#facc15';
     ctx.lineWidth = 4;
     ctx.strokeRect(20, 20, 472, 216);
 
-    ctx.fillStyle = isAlpine ? '#bae6fd' : isBayside ? '#67e8f9' : '#22d3ee';
+    ctx.fillStyle = isArea51
+      ? '#38ff8c'
+      : isAlpine
+        ? '#bae6fd'
+        : isBayside
+          ? '#67e8f9'
+          : '#22d3ee';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     drawFittedText(
       ctx,
-      isAlpine
-        ? 'SNOWY PEAK FUEL & HOT CHOC'
-        : isBayside
-          ? 'BAYSIDE SURF & FUEL'
-          : 'SUBURB SERVO SPECIAL',
+      isArea51
+        ? 'AREA 51 PX & FUEL DEPOT'
+        : isAlpine
+          ? 'SNOWY PEAK FUEL & HOT CHOC'
+          : isBayside
+            ? 'BAYSIDE SURF & FUEL'
+            : 'SUBURB SERVO SPECIAL',
       256,
       58,
       420,
@@ -973,10 +1262,20 @@ function createServoCounterBoardTexture(isBayside = false, isAlpine = false): TH
       '900'
     );
 
-    ctx.fillStyle = isAlpine ? '#fde68a' : isBayside ? '#ffd6c2' : '#fde047';
+    ctx.fillStyle = isArea51
+      ? '#fde047'
+      : isAlpine
+        ? '#fde68a'
+        : isBayside
+          ? '#ffd6c2'
+          : '#fde047';
     drawFittedText(
       ctx,
-      isAlpine ? 'HOT CHOC & MEAT PIE' : 'PIE & ICED COFFEE',
+      isArea51
+        ? 'MRE PIE & REACTOR BREW'
+        : isAlpine
+          ? 'HOT CHOC & MEAT PIE'
+          : 'PIE & ICED COFFEE',
       256,
       126,
       420,
@@ -1174,30 +1473,52 @@ function createRedWhiteChevronTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createPoliceSignTexture(isBayside = false, isAlpine = false): THREE.CanvasTexture {
+function createPoliceSignTexture(
+  isBayside = false,
+  isAlpine = false,
+  isArea51 = false
+): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 1024;
   canvas.height = 176;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.fillStyle = isAlpine ? '#7f1d1d' : isBayside ? '#075985' : '#172554';
+    ctx.fillStyle = isArea51
+      ? '#232824'
+      : isAlpine
+        ? '#7f1d1d'
+        : isBayside
+          ? '#075985'
+          : '#172554';
     ctx.fillRect(0, 0, 1024, 176);
 
-    // Crisp white & ocean/royal/alpine top/bottom trim bars
-    ctx.fillStyle = isAlpine ? '#dc2626' : isBayside ? '#0ea5e9' : '#2563eb';
+    // Crisp white & ocean/royal/alpine/military top/bottom trim bars
+    ctx.fillStyle = isArea51
+      ? '#eab308'
+      : isAlpine
+        ? '#dc2626'
+        : isBayside
+          ? '#0ea5e9'
+          : '#2563eb';
     ctx.fillRect(0, 0, 1024, 18);
     ctx.fillRect(0, 158, 1024, 18);
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = isArea51 ? '#181a1c' : '#ffffff';
     ctx.fillRect(0, 18, 1024, 6);
     ctx.fillRect(0, 152, 1024, 6);
 
     // Flanking police shield/star badges
     const drawBadge = (cx: number, cy: number) => {
-      ctx.fillStyle = isAlpine ? '#ef4444' : isBayside ? '#22d3ee' : '#3b82f6';
+      ctx.fillStyle = isArea51
+        ? '#4d5d47'
+        : isAlpine
+          ? '#ef4444'
+          : isBayside
+            ? '#22d3ee'
+            : '#3b82f6';
       ctx.beginPath();
       ctx.arc(cx, cy, 40, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#ffffff';
+      ctx.strokeStyle = isArea51 ? '#eab308' : '#ffffff';
       ctx.lineWidth = 4;
       ctx.stroke();
 
@@ -1224,16 +1545,18 @@ function createPoliceSignTexture(isBayside = false, isAlpine = false): THREE.Can
     drawBadge(76, 88);
     drawBadge(948, 88);
 
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = isArea51 ? '#fef08a' : '#ffffff';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     drawFittedText(
       ctx,
-      isAlpine
-        ? 'ALPINE SKI PATROL HQ'
-        : isBayside
-          ? 'BAYSIDE BEACH PATROL'
-          : 'SUBURB POLICE STATION',
+      isArea51
+        ? 'AREA 51 MILITARY BRIG'
+        : isAlpine
+          ? 'ALPINE SKI PATROL HQ'
+          : isBayside
+            ? 'BAYSIDE BEACH PATROL'
+            : 'SUBURB POLICE STATION',
       512,
       90,
       736,
@@ -1320,36 +1643,48 @@ function createRoadGrid(
   staticGroundGroup: THREE.Group,
   _staticCastersGroup: THREE.Group,
   isBayside: boolean,
-  isAlpine = false
+  isAlpine = false,
+  isArea51 = false
 ): {
   roadNodes: RoadNode[];
   roadSegments: RoadSegment[];
 } {
   const roadGroup = new THREE.Group();
-  const kerbMat = flatMat(isAlpine ? 0xf1f5f9 : isBayside ? 0xf7f5ef : 0xd5d9df, 0.88);
+  const kerbMat = flatMat(
+    isArea51 ? 0x5c6166 : isAlpine ? 0xf1f5f9 : isBayside ? 0xf7f5ef : 0xd5d9df,
+    0.88
+  );
   const coastalTurqTrimMat = flatMat(0x22d3ee, 0.58);
   const coastalSandstoneMat = flatMat(0xe9d8b4, 0.92);
   const coastalSandstoneTrimMat = flatMat(0xdcc59b, 0.92);
-  const dashMat = flatMat(isAlpine ? 0xe2e8f0 : isBayside ? 0xfff8dc : 0xfff4c4, 0.8);
-  const crossMat = flatMat(isAlpine ? 0xf8fafc : isBayside ? 0xfafcff : 0xf4f6f8, 0.82);
+  const dashMat = flatMat(
+    isArea51 ? 0xfacc15 : isAlpine ? 0xe2e8f0 : isBayside ? 0xfff8dc : 0xfff4c4,
+    0.78
+  );
+  const crossMat = flatMat(
+    isArea51 ? 0xfacc15 : isAlpine ? 0xf8fafc : isBayside ? 0xfafcff : 0xf4f6f8,
+    0.82
+  );
 
   const nsLen = ROAD_SOUTH_EDGE - ROAD_NORTH_EDGE;
   const nsCenterZ = (ROAD_NORTH_EDGE + ROAD_SOUTH_EDGE) / 2;
   const asphaltTexNS = getAsphaltTexture(1, nsLen / ROAD_WIDTH);
   const asphaltMatNS = new THREE.MeshStandardMaterial({
-    color: isAlpine
-      ? 0x9fb0c2
-      : asphaltTexNS
-        ? isBayside
-          ? 0xeef5fc
-          : 0xffffff
-        : isBayside
-          ? 0x4e5863
-          : 0x454a52,
+    color: isArea51
+      ? 0xaeb4ba
+      : isAlpine
+        ? 0x9fb0c2
+        : asphaltTexNS
+          ? isBayside
+            ? 0xeef5fc
+            : 0xffffff
+          : isBayside
+            ? 0x4e5863
+            : 0x454a52,
     map: isAlpine ? null : asphaltTexNS,
-    emissive: isAlpine ? 0x0f172a : isBayside ? 0x16202a : 0x000000,
-    emissiveIntensity: isAlpine ? 0.16 : isBayside ? 0.42 : 0,
-    roughness: isAlpine ? 0.78 : isBayside ? 0.88 : 0.9,
+    emissive: isArea51 ? 0x1e2226 : isAlpine ? 0x0f172a : isBayside ? 0x16202a : 0x000000,
+    emissiveIntensity: isArea51 ? 0.24 : isAlpine ? 0.16 : isBayside ? 0.42 : 0,
+    roughness: isArea51 ? 0.92 : isAlpine ? 0.78 : isBayside ? 0.88 : 0.9,
     metalness: isAlpine ? 0.08 : 0.04,
   });
   if (isAlpine) {
@@ -1374,19 +1709,21 @@ function createRoadGrid(
   const ewLen = 64;
   const asphaltTexEW = getAsphaltTexture(1, ewLen / ROAD_WIDTH);
   const asphaltMatEW = new THREE.MeshStandardMaterial({
-    color: isAlpine
-      ? 0x3e4b59
-      : asphaltTexEW
-        ? isBayside
-          ? 0xeef5fc
-          : 0xffffff
-        : isBayside
-          ? 0x4e5863
-          : 0x454a52,
+    color: isArea51
+      ? 0xaeb4ba
+      : isAlpine
+        ? 0x3e4b59
+        : asphaltTexEW
+          ? isBayside
+            ? 0xeef5fc
+            : 0xffffff
+          : isBayside
+            ? 0x4e5863
+            : 0x454a52,
     map: isAlpine ? null : asphaltTexEW,
-    emissive: isAlpine ? 0x0f172a : isBayside ? 0x16202a : 0x000000,
-    emissiveIntensity: isAlpine ? 0.16 : isBayside ? 0.42 : 0,
-    roughness: isAlpine ? 0.78 : isBayside ? 0.88 : 0.9,
+    emissive: isArea51 ? 0x1e2226 : isAlpine ? 0x0f172a : isBayside ? 0x16202a : 0x000000,
+    emissiveIntensity: isArea51 ? 0.24 : isAlpine ? 0.16 : isBayside ? 0.42 : 0,
+    roughness: isArea51 ? 0.92 : isAlpine ? 0.78 : isBayside ? 0.88 : 0.9,
     metalness: isAlpine ? 0.08 : 0.04,
   });
   for (const rz of ROAD_Z_COORDS) {
@@ -1879,6 +2216,65 @@ function createRoadGrid(
     }
   }
 
+  // Area 51 Military Runway Hazard Striping & Stenciled Concrete Roadway Markings!
+  if (isArea51) {
+    const hazardTex = createHazardStripeTexture();
+    const hazardStripMat = new THREE.MeshStandardMaterial({
+      map: hazardTex,
+      roughness: 0.78,
+      flatShading: true,
+    });
+    const hazardBars: Array<{ x: number; z: number; rotY: number }> = [
+      { x: 0, z: -85, rotY: 0 },
+      { x: 0, z: -139, rotY: 0 },
+      { x: -16, z: -148, rotY: Math.PI / 2 },
+      { x: 16, z: 0, rotY: Math.PI / 2 },
+      { x: 76, z: -88, rotY: 0 },
+      { x: -76, z: -16, rotY: 0 },
+    ];
+    for (const hb of hazardBars) {
+      const bar = new THREE.Mesh(new THREE.PlaneGeometry(11.4, 1.15), hazardStripMat);
+      bar.rotation.order = 'YXZ';
+      bar.rotation.x = -Math.PI / 2;
+      bar.rotation.y = hb.rotY;
+      bar.position.set(hb.x, 0.014, hb.z);
+      bar.receiveShadow = true;
+      bar.userData.noMerge = true;
+      roadGroup.add(bar);
+    }
+
+    const stencilSpecs: Array<{ x: number; z: number; rotY: number; text: string; color: string }> = [
+      { x: 0, z: 38, rotY: 0, text: 'SECTOR 51', color: '#facc15' },
+      { x: 0, z: -38, rotY: 0, text: 'RESTRICTED', color: '#facc15' },
+      { x: 38, z: -148, rotY: 0, text: 'HANGAR 18', color: '#fde047' },
+      { x: -38, z: -76, rotY: 0, text: 'RESTRICTED', color: '#facc15' },
+      { x: 38, z: 76, rotY: 0, text: 'SECTOR 51', color: '#facc15' },
+      { x: 76, z: 38, rotY: Math.PI / 2, text: 'RESTRICTED', color: '#facc15' },
+    ];
+    const stencilMats = new Map<string, THREE.MeshStandardMaterial>();
+    for (const st of stencilSpecs) {
+      const key = `${st.text}_${st.color}`;
+      let mat = stencilMats.get(key);
+      if (!mat) {
+        mat = new THREE.MeshStandardMaterial({
+          map: createRunwayStencilTexture(st.text, st.color),
+          transparent: true,
+          roughness: 0.85,
+          depthWrite: false,
+        });
+        stencilMats.set(key, mat);
+      }
+      const plate = new THREE.Mesh(new THREE.PlaneGeometry(10.4, 3.2), mat);
+      plate.rotation.order = 'YXZ';
+      plate.rotation.x = -Math.PI / 2;
+      plate.rotation.y = st.rotY;
+      plate.position.set(st.x, 0.018, st.z);
+      plate.receiveShadow = true;
+      plate.userData.noMerge = true;
+      roadGroup.add(plate);
+    }
+  }
+
   staticGroundGroup.add(roadGroup);
 
   // Build clean 12-node bidirectional intersection road graph (4 rows x 3 cols: z outer, x inner)
@@ -1961,13 +2357,187 @@ function createSunnyParkBlock(
   world: CANNON.World,
   destructibleSpawns: DestructibleSpawn[],
   isBayside: boolean,
-  isAlpine = false
+  isAlpine = false,
+  isArea51 = false
 ): void {
   // NW Block: x in [-70, -6], z in [-70, -6], center (-38, -38)
   const parkGroundGroup = new THREE.Group();
   const parkCastersGroup = new THREE.Group();
   const cx = -38;
   const cz = -38;
+
+  if (isArea51) {
+    // =========================================================================
+    // SECTOR 51 RADIOACTIVE TESTING CRATER & DRY DESERT CONCRETE APRON (-22,-21)
+    // =========================================================================
+    const desertTex = getDesertHardpanTexture(5, 5);
+    const desertSlabMat = desertTex
+      ? new THREE.MeshStandardMaterial({
+          color: 0xf7dfbe,
+          map: desertTex,
+          roughness: 0.94,
+          metalness: 0.02,
+        })
+      : flatMat(0xc88754, 0.94);
+    const baseSlab = new THREE.Mesh(new THREE.BoxGeometry(61.2, 0.04, 61.2), desertSlabMat);
+    baseSlab.position.set(cx, 0.015, cz);
+    baseSlab.receiveShadow = true;
+    baseSlab.userData.noMerge = true;
+    parkGroundGroup.add(baseSlab);
+
+    const concreteMat = flatMat(0x7c8286, 0.9);
+    const darkConcreteMat = flatMat(0x4b5156, 0.92);
+    const scorchedMat = flatMat(0x2a2724, 0.95);
+    const hazardMat = flatMat(0xeab308, 0.62);
+    const oliveMat = flatMat(0x556052, 0.85);
+    const steelMat = flatMat(0x3a4046, 0.65, 0.35);
+    const radGlowMat = new THREE.MeshStandardMaterial({
+      color: 0x4ade80,
+      emissive: 0x22c55e,
+      emissiveIntensity: 1.5,
+      roughness: 0.32,
+      flatShading: true,
+    });
+
+    // Dry concrete test apron roads & perimeter testing pad (stay clear of West Ave Hangar 51!)
+    const apronMain = new THREE.Mesh(new THREE.BoxGeometry(34, 0.055, 34), concreteMat);
+    apronMain.position.set(-25, 0.025, -24);
+    apronMain.receiveShadow = true;
+    parkGroundGroup.add(apronMain);
+
+    const accessStripN = new THREE.Mesh(new THREE.BoxGeometry(10.5, 0.055, 30), concreteMat);
+    accessStripN.position.set(-25, 0.025, -55);
+    accessStripN.receiveShadow = true;
+    parkGroundGroup.add(accessStripN);
+
+    // --- Radioactive Testing Crater at exact (-22, 0, -21) replacing the green duck pond! ---
+    const craterX = -22;
+    const craterZ = -21;
+
+    // Raised scorched rubble blast rim (low drivable lip, no water!)
+    const outerRim = new THREE.Mesh(new THREE.CylinderGeometry(8.8, 9.6, 0.32, 16), darkConcreteMat);
+    outerRim.scale.set(1.08, 1, 0.92);
+    outerRim.position.set(craterX, 0.14, craterZ);
+    outerRim.receiveShadow = true;
+    parkGroundGroup.add(outerRim);
+
+    const scorchRing = new THREE.Mesh(new THREE.CylinderGeometry(7.2, 7.6, 0.24, 16), scorchedMat);
+    scorchRing.scale.set(1.06, 1, 0.9);
+    scorchRing.position.set(craterX, 0.19, craterZ);
+    scorchRing.receiveShadow = true;
+    parkGroundGroup.add(scorchRing);
+
+    // Glowing radioactive green fissure core in the dry concrete crater floor
+    const radPool = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 4.1, 0.12, 14), radGlowMat);
+    radPool.scale.set(1.08, 1, 0.9);
+    radPool.position.set(craterX, 0.27, craterZ);
+    parkGroundGroup.add(radPool);
+
+    for (let f = 0; f < 6; f++) {
+      const a = (f / 6) * Math.PI * 2 + 0.3;
+      const fissure = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.08, 0.32), radGlowMat);
+      fissure.position.set(
+        craterX + Math.cos(a) * 4.4,
+        0.29,
+        craterZ + Math.sin(a) * 3.8
+      );
+      fissure.rotation.y = -a;
+      parkGroundGroup.add(fissure);
+    }
+
+    // Yellow-black hazard bollards ringing the crater
+    for (let b = 0; b < 8; b++) {
+      const a = (b / 8) * Math.PI * 2;
+      const bx = craterX + Math.cos(a) * 9.8;
+      const bz = craterZ + Math.sin(a) * 8.4;
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 1.05, 6), hazardMat);
+      post.position.set(bx, 0.55, bz);
+      post.castShadow = true;
+      parkCastersGroup.add(post);
+
+      const band = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.26, 6), steelMat);
+      band.position.set(bx, 0.72, bz);
+      parkCastersGroup.add(band);
+    }
+
+    // Concrete Radiation Monitoring Observation Bunker at (-48, -54) (well clear of Hangar 51!)
+    const obsX = -48;
+    const obsZ = -54;
+    const obsBody = new THREE.Mesh(new THREE.BoxGeometry(9.2, 3.6, 6.4), oliveMat);
+    obsBody.position.set(obsX, 1.8, obsZ);
+    obsBody.castShadow = true;
+    obsBody.receiveShadow = true;
+    parkCastersGroup.add(obsBody);
+    addStaticBox(world, obsX, 1.8, obsZ, 4.6, 1.8, 3.2);
+
+    const obsRoof = new THREE.Mesh(new THREE.BoxGeometry(9.8, 0.45, 7.0), darkConcreteMat);
+    obsRoof.position.set(obsX, 3.8, obsZ);
+    obsRoof.castShadow = true;
+    parkCastersGroup.add(obsRoof);
+
+    const obsSlit = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.55, 0.24), radGlowMat);
+    obsSlit.position.set(obsX, 2.55, obsZ + 3.22);
+    parkCastersGroup.add(obsSlit);
+
+    const craterSignTex = createArea51SignTexture(
+      'TEST SITE ALPHA — RADIATION ZONE',
+      'AUTHORIZED HAZMAT PERSONNEL ONLY',
+      '#1a1d20',
+      '#eab308',
+      '#38ff8c',
+      768,
+      144
+    );
+    const craterSignMat = new THREE.MeshStandardMaterial({
+      map: craterSignTex,
+      roughness: 0.48,
+      flatShading: true,
+    });
+    const signBoard = new THREE.Mesh(new THREE.BoxGeometry(6.2, 1.25, 0.22), [
+      steelMat,
+      steelMat,
+      steelMat,
+      steelMat,
+      craterSignMat,
+      craterSignMat,
+    ]);
+    signBoard.position.set(obsX, 4.75, obsZ + 2.8);
+    parkCastersGroup.add(signBoard);
+
+    // 1 Radar Watchtower overlooking the Radioactive Testing Crater + Desert Saguaro Cacti!
+    destructibleSpawns.push({
+      kind: 'tower',
+      towerStyle: 'radar_tower',
+      x: -54,
+      z: -16,
+      yaw: Math.PI * 0.25,
+      color: 0xeab308,
+    });
+
+    const desertCacti: Array<[number, number]> = [
+      [-60, -62],
+      [-38, -62],
+      [-14, -61],
+      [-13, -44],
+      [-40, -34],
+      [-46, -15],
+      [-58, -58],
+      [-36, -12],
+    ];
+    for (let i = 0; i < desertCacti.length; i++) {
+      destructibleSpawns.push({
+        kind: 'tree',
+        x: desertCacti[i][0],
+        z: desertCacti[i][1],
+        yaw: i * 1.15,
+        treeVariant: 'cactus',
+      });
+    }
+
+    staticGroundGroup.add(parkGroundGroup);
+    staticCastersGroup.add(parkCastersGroup);
+    return;
+  }
 
   if (isBayside) {
     // =========================================================================
@@ -2825,7 +3395,8 @@ function createCornerShopPlazaBlock(
   world: CANNON.World,
   destructibleSpawns: DestructibleSpawn[],
   isBayside = false,
-  isAlpine = false
+  isAlpine = false,
+  isArea51 = false
 ): TipZoneInfo {
   // SW Block: x in [-70, -6], z in [+6, +70], center (-38, +38)
   const plazaGroundGroup = new THREE.Group();
@@ -2833,8 +3404,11 @@ function createCornerShopPlazaBlock(
   const cx = -38;
   const cz = 38;
 
-  // Paved plaza base slab (sunlit sandstone resort plaza in Bayside, frosted alpine slate in Alpine!)
-  const pavingMat = flatMat(isAlpine ? 0xdbe6f0 : isBayside ? 0xe9d8b4 : 0xc4c9d1, 0.92);
+  // Paved plaza base slab (sunlit sandstone resort plaza in Bayside, frosted alpine slate in Alpine, military concrete in Area 51!)
+  const pavingMat = flatMat(
+    isArea51 ? 0x8a8579 : isAlpine ? 0xdbe6f0 : isBayside ? 0xe9d8b4 : 0xc4c9d1,
+    0.92
+  );
   const plazaSlab = new THREE.Mesh(new THREE.BoxGeometry(61.2, 0.04, 61.2), pavingMat);
   plazaSlab.position.set(cx, 0.015, cz);
   plazaSlab.receiveShadow = true;
@@ -2896,7 +3470,41 @@ function createCornerShopPlazaBlock(
     name: string;
     signBg: string;
     signFg: string;
-  }[] = isAlpine
+  }[] = isArea51
+    ? [
+        {
+          x: -50,
+          w: 11.2,
+          h: 5.2,
+          wall: 0x6b705c,
+          awning: 0x3b4248,
+          name: 'BASE COMMISSARY',
+          signBg: '#1b1f22',
+          signFg: '#facc15',
+        },
+        {
+          x: -38,
+          w: 12.2,
+          h: 5.8,
+          wall: 0x8c8266,
+          awning: 0x464e44,
+          name: 'MOTOR SUPPLY',
+          signBg: '#1b1f22',
+          signFg: '#fde047',
+        },
+        {
+          x: -26,
+          w: 11.2,
+          h: 5.0,
+          wall: 0x5e686d,
+          awning: 0xeab308,
+          awningAccent: 0x262b30,
+          name: 'AREA 51 PX & FUEL DEPOT',
+          signBg: '#181e19',
+          signFg: '#38ff8c',
+        },
+      ]
+    : isAlpine
     ? [
         {
           x: -50,
@@ -3211,7 +3819,7 @@ function createCornerShopPlazaBlock(
     counterGroup.add(post);
   }
 
-  const servoBoardTex = createServoCounterBoardTexture(isBayside, isAlpine);
+  const servoBoardTex = createServoCounterBoardTexture(isBayside, isAlpine, isArea51);
   const servoBoardFace = new THREE.MeshStandardMaterial({
     map: servoBoardTex,
     roughness: 0.42,
@@ -3237,9 +3845,21 @@ function createCornerShopPlazaBlock(
   // on both North (between servoZone at z = 29.2 and island at z = 40.2) and South (before basketball court z = 47.1)!
   const fcX = -23.5;
   const fcZ = 40.2;
-  const fcAccentPrimary = isAlpine ? 0xd97706 : isBayside ? 0x22d3ee : 0xf4a261;
-  const fcAccentSecondary = isAlpine ? 0xf8fafc : isBayside ? 0xff7b6b : 0xe63946;
-  const fcCanopyBodyMat = flatMat(isAlpine ? 0x2b2f36 : 0xf8fafc, 0.82, 0.04, {
+  const fcAccentPrimary = isArea51
+    ? 0xeab308
+    : isAlpine
+      ? 0xd97706
+      : isBayside
+        ? 0x22d3ee
+        : 0xf4a261;
+  const fcAccentSecondary = isArea51
+    ? 0x262b30
+    : isAlpine
+      ? 0xf8fafc
+      : isBayside
+        ? 0xff7b6b
+        : 0xe63946;
+  const fcCanopyBodyMat = flatMat(isArea51 ? 0x556052 : isAlpine ? 0x2b2f36 : 0xf8fafc, 0.82, 0.04, {
     map: getCommercialWallTexture(3, 1.2) ?? undefined,
   });
   const fcAccentPrimaryMat = flatMat(fcAccentPrimary, 0.55);
@@ -3341,11 +3961,13 @@ function createCornerShopPlazaBlock(
   plazaCastersGroup.add(canopyGroup);
 
   // Emit 3 Destructible & Explosive Fuel Pump Bowsers along the Servo Forecourt Island!
-  const pumpPalette = isAlpine
-    ? [0xdc2626, 0xd97706, 0x2563eb]
-    : isBayside
-      ? [0x22d3ee, 0xff7b6b, 0xfacc15]
-      : [0xe63946, 0xf4a261, 0x2a9d8f];
+  const pumpPalette = isArea51
+    ? [0x556052, 0xeab308, 0xb91c1c]
+    : isAlpine
+      ? [0xdc2626, 0xd97706, 0x2563eb]
+      : isBayside
+        ? [0x22d3ee, 0xff7b6b, 0xfacc15]
+        : [0xe63946, 0xf4a261, 0x2a9d8f];
   const pumpOffsetsX = [-2.3, 0, 2.3];
   for (let p = 0; p < pumpOffsetsX.length; p++) {
     destructibleSpawns.push({
@@ -3542,7 +4164,10 @@ function createCornerShopPlazaBlock(
   }
 
   // Planter strip & ornamental destructible trees around shop corners
-  const planterGrass = flatMat(isAlpine ? 0xf1f5f9 : isBayside ? 0xdcc59b : 0x69c752, 0.92);
+  const planterGrass = flatMat(
+    isArea51 ? 0xb87643 : isAlpine ? 0xf1f5f9 : isBayside ? 0xdcc59b : 0x69c752,
+    0.92
+  );
   const planterMulch = flatMat(0xf4d58d, 0.94);
   const planterSpots: [number, number][] = [
     [-63, 14],
@@ -3568,7 +4193,15 @@ function createCornerShopPlazaBlock(
       x: px,
       z: pz,
       yaw: i * 1.1,
-      treeVariant: isAlpine ? 'pine' : isBayside ? 'palm' : i % 2 === 0 ? 'jacaranda' : 'deciduous',
+      treeVariant: isArea51
+        ? 'cactus'
+        : isAlpine
+          ? 'pine'
+          : isBayside
+            ? 'palm'
+            : i % 2 === 0
+              ? 'jacaranda'
+              : 'deciduous',
     });
   }
 
@@ -4478,7 +5111,8 @@ function createTipZone(
   staticGroundGroup: THREE.Group,
   staticCastersGroup: THREE.Group,
   world: CANNON.World,
-  isAlpine = false
+  isAlpine = false,
+  isArea51 = false
 ): TipZoneInfo {
   // Big Industrial Tip / Recycling Depot off South-East Avenue
   const center = new THREE.Vector3(38, 0, 92);
@@ -4557,7 +5191,7 @@ function createTipZone(
     addStaticBox(world, px, 3.6, 85.2, 0.5, 3.6, 0.5);
   }
 
-  const signTex = createTipZoneSignTexture();
+  const signTex = createTipZoneSignTexture(isArea51);
   const signFaceMat = new THREE.MeshStandardMaterial({
     map: signTex,
     roughness: 0.52,
@@ -4604,7 +5238,9 @@ function createTipZone(
   pitBase.position.set(38, 0.08, 105.6);
   tipGroundGroup.add(pitBase);
 
-  const junkColors = [0x9e7b56, 0x6b705c, 0xd4a373, 0xe76f51, 0x457b9d, 0xf4d35e, 0x43aa8b];
+  const junkColors = isArea51
+    ? [0x38ff8c, 0x556052, 0x475058, 0xeab308, 0x2f6b3c, 0x6b705c, 0x22c55e]
+    : [0x9e7b56, 0x6b705c, 0xd4a373, 0xe76f51, 0x457b9d, 0xf4d35e, 0x43aa8b];
   for (let i = 0; i < 22; i++) {
     const jx = 29.5 + (i % 11) * 1.7 + Math.sin(i * 2.1) * 0.35;
     const jz = 103.6 + Math.floor(i / 11) * 2.8 + Math.cos(i * 1.7) * 0.45;
@@ -4662,7 +5298,8 @@ function createCouncilDepot(
   staticGroundGroup: THREE.Group,
   staticCastersGroup: THREE.Group,
   world: CANNON.World,
-  isAlpine = false
+  isAlpine = false,
+  isArea51 = false
 ): TipZoneInfo {
   const depotX = 60;
   const depotZ = 92;
@@ -4672,15 +5309,15 @@ function createCouncilDepot(
   const depotGroundGroup = new THREE.Group();
   const depotCastersGroup = new THREE.Group();
 
-  const concreteMat = flatMat(0x636b75, 0.9);
+  const concreteMat = flatMat(isArea51 ? 0x6e7377 : 0x636b75, 0.9);
   const apronBorderMat = flatMat(0x47505a, 0.9);
-  const creamWallMat = flatMat(0xf2eee3, 0.86, 0.02, {
+  const creamWallMat = flatMat(isArea51 ? 0x7b7f6b : 0xf2eee3, 0.86, 0.02, {
     map: getCommercialWallTexture(4, 1.5) ?? undefined,
   });
-  const creamRibMat = flatMat(0xe2dccd, 0.86);
-  const councilGreenMat = flatMat(0x1b6b4c, 0.82);
-  const councilBlueMat = flatMat(0x1d4e89, 0.78);
-  const roofBlueMat = flatMat(0x285a84, 0.82, 0.1, {
+  const creamRibMat = flatMat(isArea51 ? 0x5d6452 : 0xe2dccd, 0.86);
+  const councilGreenMat = flatMat(isArea51 ? 0x4a5542 : 0x1b6b4c, 0.82);
+  const councilBlueMat = flatMat(isArea51 ? 0x363d42 : 0x1d4e89, 0.78);
+  const roofBlueMat = flatMat(isArea51 ? 0x3b4248 : 0x285a84, 0.82, 0.1, {
     map: getRoofTexture('corrugated', 0.5, 0.5) ?? undefined,
   });
   const darkMetalMat = flatMat(0x262b33, 0.65, 0.35);
@@ -4947,7 +5584,7 @@ function createCouncilDepot(
   }
 
   // Overhead "COUNCIL DEPOT — UPGRADES & REPAIRS" / "ALPINE COUNCIL DEPOT" Canvas Sign
-  const depotSignTex = createCouncilDepotSignTexture(isAlpine);
+  const depotSignTex = createCouncilDepotSignTexture(isAlpine, isArea51);
   const depotSignFaceMat = new THREE.MeshStandardMaterial({
     map: depotSignTex,
     roughness: 0.42,
@@ -5126,7 +5763,8 @@ function createPoliceStation(
   staticCastersGroup: THREE.Group,
   world: CANNON.World,
   isBayside = false,
-  isAlpine = false
+  isAlpine = false,
+  isArea51 = false
 ): PoliceStationInfo {
   const center = new THREE.Vector3(-38, 0, 96);
   const cellBounds = { minX: -52, maxX: -44, minZ: 92, maxZ: 100 };
@@ -5137,13 +5775,13 @@ function createPoliceStation(
   const polGroundGroup = new THREE.Group();
   const polCastersGroup = new THREE.Group();
 
-  const navyMat = flatMat(isBayside ? 0x0284c7 : 0x1e3a8a, 0.76);
-  const royalBlueMat = flatMat(isBayside ? 0x38bdf8 : 0x2563eb, 0.65);
-  const whiteMat = flatMat(isBayside ? 0xfaf8f2 : 0xf4f7fa, 0.82);
-  const hqWallMat = flatMat(isBayside ? 0xfaf8f2 : 0xf4f7fa, 0.86, 0.02, {
+  const navyMat = flatMat(isArea51 ? 0x3a423a : isBayside ? 0x0284c7 : 0x1e3a8a, 0.76);
+  const royalBlueMat = flatMat(isArea51 ? 0xeab308 : isBayside ? 0x38bdf8 : 0x2563eb, 0.65);
+  const whiteMat = flatMat(isArea51 ? 0x8c856f : isBayside ? 0xfaf8f2 : 0xf4f7fa, 0.82);
+  const hqWallMat = flatMat(isArea51 ? 0x7b7868 : isBayside ? 0xfaf8f2 : 0xf4f7fa, 0.86, 0.02, {
     map: getCommercialWallTexture(4, 2) ?? undefined,
   });
-  const slateRoofMat = flatMat(isBayside ? 0x1e6091 : 0x334155, 0.84, 0.08, {
+  const slateRoofMat = flatMat(isArea51 ? 0x343a40 : isBayside ? 0x1e6091 : 0x334155, 0.84, 0.08, {
     map: getRoofTexture('corrugated', 3, 2) ?? undefined,
   });
   const concreteMat = flatMat(isBayside ? 0xdcc59b : 0x94a3b8, 0.9);
@@ -5298,7 +5936,7 @@ function createPoliceStation(
   }
 
   // Prominent "SUBURB POLICE STATION" / "BAYSIDE BEACH PATROL" / "ALPINE SKI PATROL HQ" Canvas Sign on North Facade (facing South St!)
-  const policeSignTex = createPoliceSignTexture(isBayside, isAlpine);
+  const policeSignTex = createPoliceSignTexture(isBayside, isAlpine, isArea51);
   const policeSignFace = new THREE.MeshStandardMaterial({
     map: policeSignTex,
     roughness: 0.42,
@@ -8687,6 +9325,755 @@ function createAlpineSkiMountainAndHazards(
   };
 }
 
+/**
+ * Area 51 NW Civic Block: Secret UFO Launch Pad (former School lot)
+ * Stays cleanly south of z = -134 so HANGAR 18 on Civic Blvd has full clearance!
+ */
+function createArea51LaunchPadBlock(
+  staticGroundGroup: THREE.Group,
+  staticCastersGroup: THREE.Group,
+  world: CANNON.World,
+  destructibleSpawns: DestructibleSpawn[]
+): TipZoneInfo {
+  const launchGround = new THREE.Group();
+  const launchCasters = new THREE.Group();
+
+  const padCenter = new THREE.Vector3(-38, 0, -106);
+  const padRadius = 10.5;
+
+  const concreteMat = flatMat(0x70767c, 0.9);
+  const darkConcreteMat = flatMat(0x3f454b, 0.92);
+  const steelMat = flatMat(0x343a40, 0.62, 0.38);
+  const oliveMat = flatMat(0x556052, 0.85);
+  const hazardMat = flatMat(0xeab308, 0.58);
+  const cyanGlowMat = new THREE.MeshStandardMaterial({
+    color: 0x22d3ee,
+    emissive: 0x06b6d4,
+    emissiveIntensity: 1.5,
+    roughness: 0.25,
+    flatShading: true,
+  });
+  const greenGlowMat = new THREE.MeshStandardMaterial({
+    color: 0x4ade80,
+    emissive: 0x22c55e,
+    emissiveIntensity: 1.45,
+    roughness: 0.25,
+    flatShading: true,
+  });
+  const floodLampMat = new THREE.MeshStandardMaterial({
+    color: 0xfff8dc,
+    emissive: 0xe0f2fe,
+    emissiveIntensity: 1.8,
+    roughness: 0.2,
+    flatShading: true,
+  });
+
+  // Main reinforced launch tarmac slab (x in [-68, -8], z in [-134, -83])
+  const tarmac = new THREE.Mesh(new THREE.BoxGeometry(60.0, 0.05, 51.0), concreteMat);
+  tarmac.position.set(-38, 0.015, -108.5);
+  tarmac.receiveShadow = true;
+  launchGround.add(tarmac);
+
+  // Raised octagonal blast-deflector concrete launch deck
+  const blastBase = new THREE.Mesh(
+    new THREE.CylinderGeometry(12.2, 13.0, 0.14, 16),
+    darkConcreteMat
+  );
+  blastBase.position.set(padCenter.x, 0.06, padCenter.z);
+  blastBase.receiveShadow = true;
+  launchGround.add(blastBase);
+
+  const innerDeck = new THREE.Mesh(
+    new THREE.CylinderGeometry(9.6, 9.8, 0.16, 24),
+    flatMat(0x4c535a, 0.88)
+  );
+  innerDeck.position.set(padCenter.x, 0.075, padCenter.z);
+  innerDeck.receiveShadow = true;
+  launchGround.add(innerDeck);
+
+  // Pulsing glowing cyan/emerald saucer landing ring!
+  const pulseRingMat = new THREE.MeshBasicMaterial({
+    color: 0x22d3ee,
+    transparent: true,
+    opacity: 0.82,
+    side: THREE.DoubleSide,
+  });
+  const pulseRing = new THREE.Mesh(new THREE.RingGeometry(7.2, 8.5, 36), pulseRingMat);
+  pulseRing.rotation.x = -Math.PI / 2;
+  pulseRing.position.set(padCenter.x, 0.165, padCenter.z);
+  pulseRing.userData.noMerge = true;
+  pulseRing.onBeforeRender = () => {
+    const t = performance.now() * 0.0042;
+    const s = 0.94 + Math.sin(t) * 0.06;
+    pulseRing.scale.set(s, s, 1);
+    pulseRingMat.opacity = 0.55 + (Math.sin(t) * 0.5 + 0.5) * 0.4;
+  };
+  launchGround.add(pulseRing);
+
+  const innerGlowRing = new THREE.Mesh(new THREE.RingGeometry(3.8, 4.35, 32), greenGlowMat);
+  innerGlowRing.rotation.x = -Math.PI / 2;
+  innerGlowRing.position.set(padCenter.x, 0.164, padCenter.z);
+  launchGround.add(innerGlowRing);
+
+  // Stenciled "UFO LAUNCH PAD" markings north & south of the landing circle
+  const stencilMat = new THREE.MeshStandardMaterial({
+    map: createRunwayStencilTexture('UFO LAUNCH PAD', '#38ff8c', 512, 144),
+    transparent: true,
+    roughness: 0.82,
+    depthWrite: false,
+  });
+  for (const sz of [padCenter.z + 15.2, padCenter.z - 15.2]) {
+    const st = new THREE.Mesh(new THREE.PlaneGeometry(13.5, 3.6), stencilMat);
+    st.rotation.x = -Math.PI / 2;
+    st.position.set(padCenter.x, 0.055, sz);
+    st.receiveShadow = true;
+    st.userData.noMerge = true;
+    launchGround.add(st);
+  }
+
+  // Hazard entry stripe along North St pull-in mouth (z = -83.4)
+  const hazardTex = createHazardStripeTexture();
+  const hazardStripMat = new THREE.MeshStandardMaterial({
+    map: hazardTex,
+    roughness: 0.78,
+    flatShading: true,
+  });
+  const entryStripe = new THREE.Mesh(new THREE.PlaneGeometry(24.0, 1.4), hazardStripMat);
+  entryStripe.rotation.x = -Math.PI / 2;
+  entryStripe.position.set(-38, 0.055, -83.4);
+  entryStripe.receiveShadow = true;
+  launchGround.add(entryStripe);
+
+  // 4 Tall Launch Floodlight Towers flanking the pad corners (well outside driving lanes!)
+  const towerOffsets: Array<[number, number, number]> = [
+    [-16.5, -14.5, Math.PI * 0.25],
+    [16.5, -14.5, -Math.PI * 0.25],
+    [-16.5, 14.5, Math.PI * 0.75],
+    [16.5, 14.5, -Math.PI * 0.75],
+  ];
+  for (const [ox, oz, aimYaw] of towerOffsets) {
+    const tx = padCenter.x + ox;
+    const tz = padCenter.z + oz;
+    const tGrp = new THREE.Group();
+    tGrp.position.set(tx, 0, tz);
+    tGrp.rotation.y = aimYaw;
+
+    const base = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.9, 1.4), darkConcreteMat);
+    base.position.y = 0.45;
+    tGrp.add(base);
+
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, 9.6, 6), steelMat);
+    mast.position.y = 5.1;
+    mast.castShadow = true;
+    tGrp.add(mast);
+
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.28, 0.55, 6), hazardMat);
+    band.position.y = 2.0;
+    tGrp.add(band);
+
+    const lightBar = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.65, 0.5), steelMat);
+    lightBar.position.set(0, 9.75, 0.25);
+    lightBar.rotation.x = 0.42;
+    tGrp.add(lightBar);
+
+    const lampFace = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.42, 0.14), floodLampMat);
+    lampFace.position.set(0, 9.62, 0.52);
+    lampFace.rotation.x = 0.42;
+    tGrp.add(lampFace);
+
+    const beacon = new THREE.Mesh(new THREE.OctahedronGeometry(0.26, 0), cyanGlowMat);
+    beacon.position.set(0, 10.35, 0);
+    tGrp.add(beacon);
+
+    launchCasters.add(tGrp);
+    addStaticBox(world, tx, 2.5, tz, 0.75, 2.5, 0.75);
+  }
+
+  // Telemetry / Launch Control Bunker Hut on West flank (x = -61.5, z = -112)
+  const hutX = -61.5;
+  const hutZ = -112;
+  const hutBody = new THREE.Mesh(new THREE.BoxGeometry(7.2, 4.0, 11.4), oliveMat);
+  hutBody.position.set(hutX, 2.0, hutZ);
+  hutBody.castShadow = true;
+  hutBody.receiveShadow = true;
+  launchCasters.add(hutBody);
+  addStaticBox(world, hutX, 2.0, hutZ, 3.65, 2.0, 5.75);
+
+  const hutRoof = new THREE.Mesh(new THREE.BoxGeometry(7.8, 0.45, 12.0), darkConcreteMat);
+  hutRoof.position.set(hutX, 4.2, hutZ);
+  launchCasters.add(hutRoof);
+
+  const hutWindow = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.05, 7.6), cyanGlowMat);
+  hutWindow.position.set(hutX + 3.62, 2.65, hutZ);
+  launchCasters.add(hutWindow);
+
+  // Prominent overhead "UFO LAUNCH PAD — SECTOR 51" signboard atop Launch Control
+  const padSignTex = createArea51SignTexture(
+    'UFO LAUNCH PAD',
+    'SAUCER EXTRACTION & TELEMETRY ZONE',
+    '#141c1f',
+    '#22d3ee',
+    '#38ff8c',
+    1024,
+    176
+  );
+  const padSignFace = new THREE.MeshStandardMaterial({
+    map: padSignTex,
+    roughness: 0.45,
+    flatShading: true,
+  });
+  const padSign = new THREE.Mesh(new THREE.BoxGeometry(0.42, 1.85, 10.6), [
+    padSignFace,
+    padSignFace,
+    steelMat,
+    steelMat,
+    steelMat,
+    steelMat,
+  ]);
+  padSign.position.set(hutX + 3.4, 5.35, hutZ);
+  launchCasters.add(padSign);
+
+  // 1 Radar Watchtower on the East corner of the Launch Pad compound
+  destructibleSpawns.push({
+    kind: 'tower',
+    towerStyle: 'radar_tower',
+    x: -14.5,
+    z: -124.5,
+    yaw: -Math.PI * 0.35,
+    color: 0xeab308,
+  });
+
+  staticGroundGroup.add(launchGround);
+  staticCastersGroup.add(launchCasters);
+  return { center: padCenter, radius: padRadius };
+}
+
+/**
+ * Area 51 NE Civic Block: Bio-Lab Containment Bunker & Drop-Off Pad (former Hospital lot)
+ * Stays cleanly west of x = 62 so HANGAR 23 on East Ave has full clearance!
+ * Airlock front face aligns with doorway `area51_lab` at (36, 0, -109.8)!
+ */
+function createArea51ContainmentBlock(
+  staticGroundGroup: THREE.Group,
+  staticCastersGroup: THREE.Group,
+  world: CANNON.World,
+  destructibleSpawns: DestructibleSpawn[]
+): TipZoneInfo {
+  const labGround = new THREE.Group();
+  const labCasters = new THREE.Group();
+
+  const bunkerX = 36;
+  const bunkerZ = -121;
+  const dropCenter = new THREE.Vector3(36, 0, -96);
+  const dropRadius = 9.5;
+
+  const concreteMat = flatMat(0x747a7f, 0.9);
+  const darkConcreteMat = flatMat(0x454b52, 0.92);
+  const bunkerWallMat = flatMat(0x7e8378, 0.88, 0.04, {
+    map: getCommercialWallTexture(4, 1.5) ?? undefined,
+  });
+  const roofSteelMat = flatMat(0x3a4146, 0.78, 0.25, {
+    map: getRoofTexture('corrugated', 4, 2.5) ?? undefined,
+  });
+  const steelMat = flatMat(0x2f353b, 0.65, 0.35);
+  const hazardMat = flatMat(0xeab308, 0.58);
+  const bioGreenGlow = new THREE.MeshStandardMaterial({
+    color: 0x4ade80,
+    emissive: 0x22c55e,
+    emissiveIntensity: 1.5,
+    roughness: 0.25,
+    flatShading: true,
+  });
+  const amberGlow = new THREE.MeshStandardMaterial({
+    color: 0xfbbf24,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 1.4,
+    roughness: 0.28,
+    flatShading: true,
+  });
+
+  // Reinforced concrete compound apron (x in [8, 62], z in [-140, -83])
+  const apron = new THREE.Mesh(new THREE.BoxGeometry(54.0, 0.05, 57.0), concreteMat);
+  apron.position.set(35, 0.015, -111.5);
+  apron.receiveShadow = true;
+  labGround.add(apron);
+
+  // Hazard entry stripe along North St pull-in mouth (z = -83.4)
+  const hazardTex = createHazardStripeTexture();
+  const hazardStripMat = new THREE.MeshStandardMaterial({
+    map: hazardTex,
+    roughness: 0.78,
+    flatShading: true,
+  });
+  const entryStripe = new THREE.Mesh(new THREE.PlaneGeometry(24.0, 1.4), hazardStripMat);
+  entryStripe.rotation.x = -Math.PI / 2;
+  entryStripe.position.set(36, 0.055, -83.4);
+  entryStripe.receiveShadow = true;
+  labGround.add(entryStripe);
+
+  // Glowing pulsing amber/emerald Biohazard Drop-Off Pad at (36, 0, -96)
+  const padSlab = new THREE.Mesh(new THREE.BoxGeometry(19.0, 0.08, 16.5), darkConcreteMat);
+  padSlab.position.set(dropCenter.x, 0.04, dropCenter.z);
+  padSlab.receiveShadow = true;
+  labGround.add(padSlab);
+
+  const bioRingMat = new THREE.MeshBasicMaterial({
+    color: 0x38ff8c,
+    transparent: true,
+    opacity: 0.8,
+    side: THREE.DoubleSide,
+  });
+  const bioRing = new THREE.Mesh(new THREE.RingGeometry(5.6, 6.8, 36), bioRingMat);
+  bioRing.rotation.x = -Math.PI / 2;
+  bioRing.position.set(dropCenter.x, 0.095, dropCenter.z);
+  bioRing.userData.noMerge = true;
+  bioRing.onBeforeRender = () => {
+    const t = performance.now() * 0.004;
+    const s = 0.95 + Math.sin(t) * 0.06;
+    bioRing.scale.set(s, s, 1);
+    bioRingMat.opacity = 0.5 + (Math.sin(t) * 0.5 + 0.5) * 0.42;
+  };
+  labGround.add(bioRing);
+
+  const innerBioRing = new THREE.Mesh(new THREE.RingGeometry(3.5, 3.9, 28), amberGlow);
+  innerBioRing.rotation.x = -Math.PI / 2;
+  innerBioRing.position.set(dropCenter.x, 0.094, dropCenter.z);
+  labGround.add(innerBioRing);
+
+  const padStencilMat = new THREE.MeshStandardMaterial({
+    map: createRunwayStencilTexture('CONTAINMENT LAB', '#facc15', 512, 144),
+    transparent: true,
+    roughness: 0.82,
+    depthWrite: false,
+  });
+  const padStencil = new THREE.Mesh(new THREE.PlaneGeometry(13.0, 3.4), padStencilMat);
+  padStencil.rotation.x = -Math.PI / 2;
+  padStencil.position.set(dropCenter.x, 0.092, dropCenter.z + 9.2);
+  padStencil.userData.noMerge = true;
+  labGround.add(padStencil);
+
+  // --- Armored Concrete Bio-Lab Containment Bunker Building (24m W x 14m D x 6.4m H) ---
+  const bldg = new THREE.Group();
+  bldg.position.set(bunkerX, 0, bunkerZ);
+
+  const mainHull = new THREE.Mesh(new THREE.BoxGeometry(24.0, 6.4, 14.0), bunkerWallMat);
+  mainHull.position.y = 3.2;
+  mainHull.castShadow = true;
+  mainHull.receiveShadow = true;
+  bldg.add(mainHull);
+  addStaticBox(world, bunkerX, 3.2, bunkerZ, 12.1, 3.2, 7.1);
+
+  // Sloped armored corner buttresses & thick roof parapet
+  for (const sx of [-11.8, -4.5, 4.5, 11.8]) {
+    for (const sz of [-7.1, 7.1]) {
+      const buttress = new THREE.Mesh(new THREE.BoxGeometry(1.1, 6.6, 0.9), darkConcreteMat);
+      buttress.position.set(sx, 3.3, sz);
+      buttress.castShadow = true;
+      bldg.add(buttress);
+    }
+  }
+
+  const parapet = new THREE.Mesh(new THREE.BoxGeometry(24.8, 0.72, 14.8), darkConcreteMat);
+  parapet.position.y = 6.55;
+  bldg.add(parapet);
+
+  const hazardBand = new THREE.Mesh(new THREE.BoxGeometry(24.4, 0.34, 14.4), hazardMat);
+  hazardBand.position.y = 5.9;
+  bldg.add(hazardBand);
+
+  const roofCap = new THREE.Mesh(new THREE.BoxGeometry(23.2, 0.5, 13.2), roofSteelMat);
+  roofCap.position.y = 6.85;
+  bldg.add(roofCap);
+
+  // Rooftop Glowing Green Bio-Containment Specimen Dome & twin filtration towers
+  const domeBase = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 4.2, 1.1, 14), steelMat);
+  domeBase.position.set(0, 7.55, -0.5);
+  bldg.add(domeBase);
+
+  const bioDome = new THREE.Mesh(
+    new THREE.SphereGeometry(3.4, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55),
+    bioGreenGlow
+  );
+  bioDome.position.set(0, 8.0, -0.5);
+  bldg.add(bioDome);
+
+  for (const fx of [-7.8, 7.8]) {
+    const stack = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.15, 2.8, 10), steelMat);
+    stack.position.set(fx, 8.3, -1.5);
+    stack.castShadow = true;
+    bldg.add(stack);
+
+    const beacon = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 0), amberGlow);
+    beacon.position.set(fx, 9.95, -1.5);
+    bldg.add(beacon);
+  }
+
+  // Front Steel Airlock Entrance Vestibule facing South (+Z at z = +7.0..+9.0 => world z = -114..-112)
+  // Leaves world z = -109.8 completely clear for doorway `area51_lab`!
+  const airlock = new THREE.Mesh(new THREE.BoxGeometry(5.8, 4.2, 2.4), steelMat);
+  airlock.position.set(0, 2.1, 8.1);
+  airlock.castShadow = true;
+  bldg.add(airlock);
+  addStaticBox(world, bunkerX, 2.1, bunkerZ + 8.1, 2.95, 2.1, 1.25);
+
+  const airlockDoor = new THREE.Mesh(new THREE.BoxGeometry(2.6, 2.9, 0.25), darkConcreteMat);
+  airlockDoor.position.set(0, 1.48, 9.28);
+  bldg.add(airlockDoor);
+
+  const airlockGlowFrame = new THREE.Mesh(new THREE.BoxGeometry(3.0, 3.25, 0.16), bioGreenGlow);
+  airlockGlowFrame.position.set(0, 1.64, 9.22);
+  bldg.add(airlockGlowFrame);
+
+  // Armored lab observation slits on front facade
+  for (const wx of [-8.0, 8.0]) {
+    const slit = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.85, 0.22), bioGreenGlow);
+    slit.position.set(wx, 3.4, 7.05);
+    bldg.add(slit);
+  }
+
+  // Prominent "CONTAINMENT LAB — HANGAR 18 ALIEN LAB" signboard above airlock
+  const labSignTex = createArea51SignTexture(
+    'CONTAINMENT LAB',
+    'HANGAR 18 BIO-RESEARCH & ALIEN LAB',
+    '#151c17',
+    '#eab308',
+    '#38ff8c',
+    1024,
+    176
+  );
+  const labSignFace = new THREE.MeshStandardMaterial({
+    map: labSignTex,
+    roughness: 0.42,
+    flatShading: true,
+  });
+  const labSign = new THREE.Mesh(new THREE.BoxGeometry(16.4, 2.35, 0.46), [
+    steelMat,
+    steelMat,
+    steelMat,
+    steelMat,
+    labSignFace,
+    labSignFace,
+  ]);
+  labSign.position.set(0, 5.15, 7.55);
+  bldg.add(labSign);
+
+  labCasters.add(bldg);
+
+  // 1 Radar Watchtower guarding the NW corner of the Containment compound
+  destructibleSpawns.push({
+    kind: 'tower',
+    towerStyle: 'radar_tower',
+    x: 14.5,
+    z: -124.5,
+    yaw: Math.PI * 0.35,
+    color: 0xeab308,
+  });
+
+  staticGroundGroup.add(labGround);
+  staticCastersGroup.add(labCasters);
+  return { center: dropCenter, radius: dropRadius };
+}
+
+/**
+ * Builds the 4 HUGE Open Drive-Through Aircraft Hangars straddling straight road sections!
+ * - Each hangar is 24m wide x 24m long, 9.2m tall vaulted corrugated-steel shell.
+ * - 14m+ wide clear drive-through corridor & 8.4m+ headroom — ZERO colliders across the road!
+ * - Solid static physics walls ONLY on the two side flanks (±11.8m) and around the parked UFO bay (±9.5m).
+ * - Inside each hangar's side bay: a classic metallic Flying Saucer (UFO) with glass dome, landing struts & glowing plasma ring!
+ * - Stenciled portal signs (HANGAR 18, HANGAR 51, HANGAR 23, HANGAR 09) + overhead interior strip lights!
+ */
+function createArea51Hangars(
+  staticGroundGroup: THREE.Group,
+  staticCastersGroup: THREE.Group,
+  world: CANNON.World
+): Area51HangarInfo[] {
+  const hangarSpecs: Array<{
+    id: string;
+    label: string;
+    centerX: number;
+    centerZ: number;
+    roadAxis: 'x' | 'z';
+    /** +1 or -1 side bay (in local +X lateral axis) where the parked UFO sits */
+    ufoSide: 1 | -1;
+  }> = [
+    // North Civic Blvd West (road runs E-W at z = -148) -> local +X maps to -Z when rotY = PI/2
+    { id: 'hangar_18', label: 'HANGAR 18', centerX: -38, centerZ: -148, roadAxis: 'x', ufoSide: 1 },
+    // West Ave (road runs N-S at x = -76) -> local +X maps to +X when rotY = 0; ufoSide = -1 puts UFO in West side bay (-85.5)
+    { id: 'hangar_51', label: 'HANGAR 51', centerX: -76, centerZ: -38, roadAxis: 'z', ufoSide: -1 },
+    // East Ave North (road runs N-S at x = +76) -> ufoSide = +1 puts UFO in East side bay (+85.5)
+    { id: 'hangar_23', label: 'HANGAR 23', centerX: 76, centerZ: -112, roadAxis: 'z', ufoSide: 1 },
+    // Mid St East (road runs E-W at z = 0) -> local +X maps to -Z when rotY = PI/2; ufoSide = +1 puts UFO in North side bay (-9.5)
+    { id: 'hangar_09', label: 'HANGAR 09', centerX: 38, centerZ: 0, roadAxis: 'x', ufoSide: 1 },
+  ];
+
+  const hangarW = 24.0; // lateral width across road (±12m; center ±7m = 14m open road corridor!)
+  const hangarL = 24.0; // length along road direction
+  const wallH = 5.2;
+  const archRise = 4.0; // crown reaches y = 9.2m!
+  const shellThick = 0.72;
+  const halfW = hangarW / 2; // 12.0
+  const halfL = hangarL / 2; // 12.0
+
+  // Shared materials for lean draw-call batching across all 4 hangars
+  const corrugatedTex = getRoofTexture('corrugated', 0.35, 0.35);
+  const shellMat = flatMat(0x889094, 0.76, 0.28, {
+    map: corrugatedTex ?? undefined,
+  });
+  const ribSteelMat = flatMat(0x3a4046, 0.65, 0.38);
+  const bayFloorMat = flatMat(0x5b6168, 0.9);
+  const hazardMat = flatMat(0xeab308, 0.55);
+  const darkHazardMat = flatMat(0x1f2328, 0.75);
+  const stripLightMat = new THREE.MeshStandardMaterial({
+    color: 0xeafff5,
+    emissive: 0xb8ffe0,
+    emissiveIntensity: 1.7,
+    roughness: 0.2,
+    flatShading: true,
+  });
+  const ufoSilverMat = flatMat(0xd4dce2, 0.26, 0.72);
+  const ufoRimMat = flatMat(0x9aa6b0, 0.32, 0.68);
+  const ufoDomeMat = new THREE.MeshStandardMaterial({
+    color: 0x67e8f9,
+    emissive: 0x0ea5e9,
+    emissiveIntensity: 0.48,
+    roughness: 0.14,
+    metalness: 0.25,
+    flatShading: true,
+  });
+  const ufoPlasmaMat = new THREE.MeshStandardMaterial({
+    color: 0x38ff8c,
+    emissive: 0x22c55e,
+    emissiveIntensity: 1.85,
+    roughness: 0.2,
+    flatShading: true,
+  });
+
+  // Prebuild reusable hollow vaulted hangar arch geometry (open front & back portals!)
+  const archShape = new THREE.Shape();
+  const segs = 16;
+  const outerR = halfW + 0.2;
+  const innerR = halfW - shellThick;
+  archShape.moveTo(-outerR, 0);
+  archShape.lineTo(-outerR, wallH);
+  for (let s = 1; s <= segs; s++) {
+    const theta = Math.PI - (s / segs) * Math.PI;
+    archShape.lineTo(Math.cos(theta) * outerR, wallH + Math.sin(theta) * archRise);
+  }
+  archShape.lineTo(outerR, 0);
+  archShape.lineTo(innerR, 0);
+  archShape.lineTo(innerR, wallH);
+  for (let s = segs - 1; s >= 0; s--) {
+    const theta = Math.PI - (s / segs) * Math.PI;
+    archShape.lineTo(Math.cos(theta) * innerR, wallH + Math.sin(theta) * (archRise - shellThick));
+  }
+  archShape.lineTo(-innerR, 0);
+  archShape.closePath();
+
+  const archShellGeo = new THREE.ExtrudeGeometry(archShape, {
+    depth: hangarL,
+    bevelEnabled: false,
+  });
+  archShellGeo.translate(0, 0, -halfL);
+
+  const hangarInfos: Area51HangarInfo[] = [];
+
+  for (const spec of hangarSpecs) {
+    // Local convention: road drives along local Z (±halfL); side bays sit at local X = ±7..±12!
+    // When roadAxis === 'z', rotY = 0 (local +X = world +X, local +Z = world +Z).
+    // When roadAxis === 'x', rotY = Math.PI / 2 (local +X = world -Z, local +Z = world +X).
+    const rotY = spec.roadAxis === 'x' ? Math.PI / 2 : 0;
+
+    const hGround = new THREE.Group();
+    hGround.position.set(spec.centerX, 0, spec.centerZ);
+    hGround.rotation.y = rotY;
+
+    const hCasters = new THREE.Group();
+    hCasters.position.set(spec.centerX, 0, spec.centerZ);
+    hCasters.rotation.y = rotY;
+
+    // 1. Concrete side-bay floor aprons flanking the 12m road (local X in [-12.4..-6.1] and [+6.1..+12.4])
+    for (const side of [-1, 1] as const) {
+      const baySlab = new THREE.Mesh(new THREE.BoxGeometry(6.2, 0.06, hangarL + 1.4), bayFloorMat);
+      baySlab.position.set(side * 9.2, 0.02, 0);
+      baySlab.receiveShadow = true;
+      hGround.add(baySlab);
+
+      // Yellow safety lane divider line separating the 14m driving corridor from the side bay
+      const dividerLine = new THREE.Mesh(
+        new THREE.BoxGeometry(0.28, 0.02, hangarL + 0.6),
+        hazardMat
+      );
+      dividerLine.position.set(side * 7.05, 0.055, 0);
+      hGround.add(dividerLine);
+    }
+
+    // 2. Vaulted Corrugated-Steel Hangar Arch Shell (100% open front & back portals!)
+    const shellMesh = new THREE.Mesh(archShellGeo, shellMat);
+    shellMesh.castShadow = true;
+    shellMesh.receiveShadow = true;
+    hCasters.add(shellMesh);
+
+    // Structural dark steel portal frames & exterior arch ribs at front, middle & rear
+    for (const rz of [-halfL + 0.25, 0, halfL - 0.25]) {
+      for (const side of [-1, 1] as const) {
+        const col = new THREE.Mesh(new THREE.BoxGeometry(0.95, wallH + 0.6, 0.65), ribSteelMat);
+        col.position.set(side * (halfW - 0.22), (wallH + 0.6) / 2, rz);
+        col.castShadow = true;
+        hCasters.add(col);
+      }
+    }
+
+    // Yellow-and-black hazard bumper pillars on the outer side-bay flanks of both portals (clear of ±7m corridor!)
+    for (const pz of [-halfL, halfL]) {
+      for (const side of [-1, 1] as const) {
+        const bumper = new THREE.Mesh(new THREE.BoxGeometry(0.62, 2.4, 0.62), hazardMat);
+        bumper.position.set(side * 11.4, 1.2, pz);
+        hCasters.add(bumper);
+
+        const darkStripe = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.55, 0.66), darkHazardMat);
+        darkStripe.position.set(side * 11.4, 1.25, pz);
+        hCasters.add(darkStripe);
+      }
+    }
+
+    // 3. Stenciled Portal Signs (`HANGAR 18`, `HANGAR 51`, `HANGAR 23`, `HANGAR 09`) on BOTH portals (y = 8.15m, clear headroom!)
+    const signTex = createArea51SignTexture(
+      spec.label,
+      'SECTOR 51 — RESTRICTED AIRCRAFT BAY',
+      '#1a1e22',
+      '#facc15',
+      '#fde047',
+      1024,
+      176
+    );
+    const signFaceMat = new THREE.MeshStandardMaterial({
+      map: signTex,
+      roughness: 0.45,
+      flatShading: true,
+    });
+    for (const pz of [-halfL - 0.16, halfL + 0.16]) {
+      const signBoard = new THREE.Mesh(new THREE.BoxGeometry(11.8, 1.75, 0.34), [
+        ribSteelMat,
+        ribSteelMat,
+        ribSteelMat,
+        ribSteelMat,
+        signFaceMat,
+        signFaceMat,
+      ]);
+      signBoard.position.set(0, 8.22, pz);
+      signBoard.userData.noMerge = true;
+      hCasters.add(signBoard);
+    }
+
+    // 4. Overhead Interior Hangar Strip Lights running down the vaulted ceiling (y = 8.35m)
+    for (const lz of [-7.5, 0, 7.5]) {
+      for (const lx of [-3.4, 3.4]) {
+        const lightTube = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.18, 4.6), stripLightMat);
+        lightTube.position.set(lx, 8.28, lz);
+        hCasters.add(lightTube);
+      }
+    }
+
+    // 5. Classic Metallic Parked Flying Saucer (UFO) inside the spacious side bay (local X = ufoSide * 9.5, clear of ±7m lanes!)
+    const ufoLocalX = spec.ufoSide * 9.5;
+    const ufoGroup = new THREE.Group();
+    ufoGroup.position.set(ufoLocalX, 0, 0);
+
+    // 3 angled landing struts + circular landing feet resting cleanly on concrete bay floor
+    for (let s = 0; s < 3; s++) {
+      const a = (s / 3) * Math.PI * 2 + 0.35;
+      const sx = Math.cos(a) * 1.35;
+      const sz = Math.sin(a) * 1.35;
+      const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 1.35, 6), ribSteelMat);
+      strut.position.set(sx * 0.78, 0.68, sz * 0.78);
+      strut.rotation.z = -Math.cos(a) * 0.28;
+      strut.rotation.x = Math.sin(a) * 0.28;
+      strut.castShadow = true;
+      ufoGroup.add(strut);
+
+      const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.32, 0.12, 8), ribSteelMat);
+      foot.position.set(sx, 0.08, sz);
+      ufoGroup.add(foot);
+    }
+
+    // Metallic lower saucer hull & wide beveled silver disc (diameter 4.3m => extends ±2.15m -> local X in [7.35..11.65]!)
+    const lowerHull = new THREE.Mesh(new THREE.CylinderGeometry(2.12, 1.18, 0.56, 16), ufoRimMat);
+    lowerHull.position.y = 1.32;
+    lowerHull.castShadow = true;
+    ufoGroup.add(lowerHull);
+
+    const upperHull = new THREE.Mesh(new THREE.CylinderGeometry(1.18, 2.16, 0.58, 16), ufoSilverMat);
+    upperHull.position.y = 1.88;
+    upperHull.castShadow = true;
+    ufoGroup.add(upperHull);
+
+    const eqRing = new THREE.Mesh(new THREE.TorusGeometry(2.14, 0.1, 6, 16), ufoRimMat);
+    eqRing.rotation.x = Math.PI / 2;
+    eqRing.position.y = 1.6;
+    ufoGroup.add(eqRing);
+
+    // Glossy cyan glass cockpit dome
+    const cockpitDome = new THREE.Mesh(
+      new THREE.SphereGeometry(1.14, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.54),
+      ufoDomeMat
+    );
+    cockpitDome.position.y = 2.14;
+    ufoGroup.add(cockpitDome);
+
+    // Glowing neon-green/cyan plasma propulsion ring underneath + rim beacon nodes
+    const plasmaRing = new THREE.Mesh(new THREE.TorusGeometry(1.22, 0.14, 6, 16), ufoPlasmaMat);
+    plasmaRing.rotation.x = Math.PI / 2;
+    plasmaRing.position.y = 1.02;
+    ufoGroup.add(plasmaRing);
+
+    const plasmaCore = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.75, 0.14, 12), ufoPlasmaMat);
+    plasmaCore.position.y = 0.98;
+    ufoGroup.add(plasmaCore);
+
+    for (let p = 0; p < 8; p++) {
+      const a = (p / 8) * Math.PI * 2;
+      const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.14, 0), ufoPlasmaMat);
+      orb.position.set(Math.cos(a) * 2.14, 1.62, Math.sin(a) * 2.14);
+      ufoGroup.add(orb);
+    }
+
+    hCasters.add(ufoGroup);
+
+    // 6. Physics Colliders — ONLY on the two outer side walls (±11.8m) & parked UFO bay (strictly clear of ±7m road corridor!)
+    const localToWorld = (lx: number, lz: number): [number, number] => {
+      const c = Math.cos(rotY);
+      const s = Math.sin(rotY);
+      return [spec.centerX + lx * c + lz * s, spec.centerZ - lx * s + lz * c];
+    };
+
+    for (const side of [-1, 1] as const) {
+      const [wx, wz] = localToWorld(side * 11.75, 0);
+      addStaticBox(world, wx, wallH / 2, wz, 0.45, wallH / 2, halfL, rotY);
+    }
+
+    // Compact static collider around the parked UFO inside its side bay (radius 2.05m -> stays outside ±7.45m!)
+    const [ufoX, ufoZ] = localToWorld(ufoLocalX, 0);
+    addStaticBox(world, ufoX, 1.45, ufoZ, 2.0, 1.45, 2.0, rotY);
+
+    staticGroundGroup.add(hGround);
+    staticCastersGroup.add(hCasters);
+
+    hangarInfos.push({
+      id: spec.id,
+      label: spec.label,
+      centerX: spec.centerX,
+      centerZ: spec.centerZ,
+      width: hangarW,
+      length: hangarL,
+      roadAxis: spec.roadAxis,
+      ufoX,
+      ufoZ,
+    });
+  }
+
+  return hangarInfos;
+}
+
 function createClouds(scene: THREE.Scene): void {
   const cloudMat = flatMat(0xffffff, 0.95, 0.0);
   const cloudSpecs: [number, number, number, number][] = [
@@ -8764,25 +10151,67 @@ function createPerimeterWorld(
   world: CANNON.World,
   destructibleSpawns: DestructibleSpawn[],
   isBayside: boolean,
-  isAlpine = false
+  isAlpine = false,
+  isArea51 = false
 ): void {
-  // Rolling low-poly hills around the far horizon (outside worldHalfExtent = 172)
-  // In Bayside Heights, keep the East ocean horizon open; in Alpine, build towering snow-capped peaks!
-  const hillColors = isAlpine
-    ? [0x64748b, 0x475569, 0x526071]
-    : isBayside
-      ? [0x9ad177, 0x8fc96e, 0xb2df8a]
-      : [0x82c96e, 0x70ba5f, 0x93d47b];
+  // Rolling low-poly hills / towering alpine peaks / flat-topped red Nevada desert mesas around the far horizon!
+  const hillColors = isArea51
+    ? [0xb5533c, 0xc86d46, 0x9e4733, 0xd48454]
+    : isAlpine
+      ? [0x64748b, 0x475569, 0x526071]
+      : isBayside
+        ? [0x9ad177, 0x8fc96e, 0xb2df8a]
+        : [0x82c96e, 0x70ba5f, 0x93d47b];
   const alpineSnowCapMat = isAlpine ? flatMat(0xf8fafc, 0.8) : null;
-  const hillCount = 38;
+  const mesaCapMat = isArea51 ? flatMat(0xd99462, 0.94) : null;
+  const mesaBandMat = isArea51 ? flatMat(0x8e3b2a, 0.95) : null;
+  const hillCount = isArea51 ? 32 : 38;
   for (let i = 0; i < hillCount; i++) {
     const angle = (i / hillCount) * Math.PI * 2;
     if ((isBayside || isAlpine) && Math.cos(angle) > 0.22) continue;
-    const dist = 212 + (i % 3) * 22;
-    const hRadius = (isAlpine ? 30 : 24) + (i % 4) * 7;
-    const hHeight = (isAlpine ? 28 : 14) + (i % 5) * (isAlpine ? 7.5 : 4.5);
+    const dist = 212 + (i % 3) * 24;
+    const hRadius = (isArea51 ? 32 : isAlpine ? 30 : 24) + (i % 4) * 7;
+    const hHeight = (isArea51 ? 22 : isAlpine ? 28 : 14) + (i % 5) * (isArea51 ? 5.5 : isAlpine ? 7.5 : 4.5);
     const hx = Math.cos(angle) * dist;
     const hz = -18 + Math.sin(angle) * dist;
+
+    if (isArea51) {
+      // Dramatic flat-topped red Nevada mesa / desert butte with stratified rock bands!
+      const topR = hRadius * (0.58 + (i % 3) * 0.08);
+      const mesa = new THREE.Mesh(
+        new THREE.CylinderGeometry(topR, hRadius, hHeight, 7),
+        flatMat(hillColors[i % hillColors.length], 0.95)
+      );
+      mesa.position.set(hx, hHeight * 0.48, hz);
+      mesa.rotation.y = angle;
+      mesa.scale.set(1.25, 1, 0.88);
+      mesa.receiveShadow = true;
+      staticGroundGroup.add(mesa);
+
+      if (mesaBandMat) {
+        const strata = new THREE.Mesh(
+          new THREE.CylinderGeometry(topR * 1.12, hRadius * 0.9, hHeight * 0.22, 7),
+          mesaBandMat
+        );
+        strata.position.set(hx, hHeight * 0.56, hz);
+        strata.rotation.y = angle;
+        strata.scale.set(1.26, 1, 0.89);
+        staticGroundGroup.add(strata);
+      }
+
+      if (mesaCapMat) {
+        const cap = new THREE.Mesh(
+          new THREE.CylinderGeometry(topR * 0.94, topR * 1.02, hHeight * 0.14, 7),
+          mesaCapMat
+        );
+        cap.position.set(hx, hHeight * 0.92, hz);
+        cap.rotation.y = angle;
+        cap.scale.set(1.24, 1, 0.87);
+        staticGroundGroup.add(cap);
+      }
+      continue;
+    }
+
     const hill = new THREE.Mesh(
       new THREE.ConeGeometry(hRadius, hHeight, isAlpine ? 6 : 7),
       flatMat(hillColors[i % hillColors.length], 0.95)
@@ -8803,7 +10232,7 @@ function createPerimeterWorld(
     }
   }
 
-  // Outer perimeter hedge & wooden rail boundary walls enclosing all houses, Tip Depot, Police Station & Civic District
+  // Outer perimeter hedge & wooden rail boundary walls (or Area 51 military chainlink/barbed-wire security fence!)
   // In Bayside, visual hedges stop cleanly at the shoreline (x = 111) while invisible physics walls continue over the sea to x = 200!
   // In Alpine, visual snowy fences stop at the mountain base (x = 96), and tall 45m invisible perimeter walls enclose the Slope & Summit Plateau!
   const minX = -130;
@@ -8819,7 +10248,142 @@ function createPerimeterWorld(
   const postMat = flatMat(isAlpine ? 0x5c3d2e : 0x8d6748, 0.9);
   const snowTrimMat = isAlpine ? flatMat(0xf8fafc, 0.8) : null;
 
+  const fenceSteelMat = isArea51 ? flatMat(0x4b535a, 0.65, 0.35) : null;
+  const fenceBaseMat = isArea51 ? flatMat(0x7c8082, 0.9) : null;
+  const barbWireMat = isArea51 ? flatMat(0x9ca3af, 0.45, 0.55) : null;
+  const chainlinkPanelMat = isArea51
+    ? new THREE.MeshStandardMaterial({
+        color: 0x6b747c,
+        roughness: 0.72,
+        metalness: 0.35,
+        transparent: true,
+        opacity: 0.48,
+        side: THREE.DoubleSide,
+      })
+    : null;
+  const topSecretSignMat = isArea51
+    ? new THREE.MeshStandardMaterial({
+        map: createArea51SignTexture(
+          'TOP SECRET • AREA 51',
+          'RESTRICTED MILITARY ZONE — KEEP OUT',
+          '#181a1c',
+          '#facc15',
+          '#fde047',
+          512,
+          144
+        ),
+        roughness: 0.52,
+        flatShading: true,
+      })
+    : null;
+
   const addPerimeterEdge = (x: number, z: number, lenX: number, lenZ: number) => {
+    if (isArea51 && fenceSteelMat && fenceBaseMat && barbWireMat && chainlinkPanelMat) {
+      const isAlongX = lenX > lenZ;
+      const runLen = isAlongX ? lenX : lenZ;
+
+      // Continuous low concrete perimeter kerb footing
+      const footing = new THREE.Mesh(
+        new THREE.BoxGeometry(isAlongX ? runLen : 0.7, 0.48, isAlongX ? 0.7 : runLen),
+        fenceBaseMat
+      );
+      footing.position.set(x, 0.24, z);
+      footing.receiveShadow = true;
+      staticGroundGroup.add(footing);
+
+      // Semi-transparent chainlink steel fence curtain (1 draw call per side, noMerge so alpha renders cleanly)
+      const curtain = new THREE.Mesh(
+        new THREE.BoxGeometry(isAlongX ? runLen : 0.08, 3.0, isAlongX ? 0.08 : runLen),
+        chainlinkPanelMat
+      );
+      curtain.position.set(x, 1.98, z);
+      curtain.userData.noMerge = true;
+      staticGroundGroup.add(curtain);
+
+      // Horizontal top/mid steel rails & 2 parallel barbed-wire strands angled inward
+      for (const ry of [1.65, 3.45]) {
+        const rail = new THREE.Mesh(
+          new THREE.BoxGeometry(isAlongX ? runLen : 0.14, 0.14, isAlongX ? 0.14 : runLen),
+          fenceSteelMat
+        );
+        rail.position.set(x, ry, z);
+        staticCastersGroup.add(rail);
+      }
+      for (const [ry, off] of [
+        [3.88, 0.26],
+        [4.12, 0.48],
+      ] as Array<[number, number]>) {
+        const wire = new THREE.Mesh(
+          new THREE.BoxGeometry(isAlongX ? runLen : 0.06, 0.06, isAlongX ? 0.06 : runLen),
+          barbWireMat
+        );
+        const inwardSign = isAlongX ? (z < 0 ? 1 : -1) : x < 0 ? 1 : -1;
+        wire.position.set(
+          x + (isAlongX ? 0 : inwardSign * off),
+          ry,
+          z + (isAlongX ? inwardSign * off : 0)
+        );
+        staticCastersGroup.add(wire);
+      }
+
+      // Steel fence posts & angled barbed-wire outriggers spaced every 14m + TOP SECRET warning signs!
+      const step = 14;
+      const count = Math.floor(runLen / step);
+      const inwardSign = isAlongX ? (z < 0 ? 1 : -1) : x < 0 ? 1 : -1;
+      for (let k = 0; k <= count; k++) {
+        const offset = -runLen / 2 + k * step;
+        const px = isAlongX ? x + offset : x;
+        const pz = isAlongX ? z : z + offset;
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.22, 3.7, 0.22), fenceSteelMat);
+        post.position.set(px, 1.85, pz);
+        staticCastersGroup.add(post);
+
+        const outrigger = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.85, 0.12), fenceSteelMat);
+        outrigger.position.set(
+          px + (isAlongX ? 0 : inwardSign * 0.26),
+          3.82,
+          pz + (isAlongX ? inwardSign * 0.26 : 0)
+        );
+        if (isAlongX) outrigger.rotation.x = inwardSign * 0.58;
+        else outrigger.rotation.z = -inwardSign * 0.58;
+        staticCastersGroup.add(outrigger);
+
+        // Place yellow-and-black "TOP SECRET • AREA 51" warning sign every 3rd post!
+        if (topSecretSignMat && k > 0 && k < count && k % 3 === 0) {
+          const signMesh = new THREE.Mesh(
+            new THREE.BoxGeometry(isAlongX ? 3.8 : 0.16, 1.1, isAlongX ? 0.16 : 3.8),
+            isAlongX
+              ? [
+                  fenceSteelMat,
+                  fenceSteelMat,
+                  fenceSteelMat,
+                  fenceSteelMat,
+                  topSecretSignMat,
+                  topSecretSignMat,
+                ]
+              : [
+                  topSecretSignMat,
+                  topSecretSignMat,
+                  fenceSteelMat,
+                  fenceSteelMat,
+                  fenceSteelMat,
+                  fenceSteelMat,
+                ]
+          );
+          signMesh.position.set(
+            px + (isAlongX ? 0 : inwardSign * 0.22),
+            2.35,
+            pz + (isAlongX ? inwardSign * 0.22 : 0)
+          );
+          signMesh.userData.noMerge = true;
+          staticCastersGroup.add(signMesh);
+        }
+      }
+
+      addStaticBox(world, x, 3.2, z, lenX / 2, 3.2, lenZ / 2);
+      return;
+    }
+
     const hedge = new THREE.Mesh(new THREE.BoxGeometry(lenX, 2.4, lenZ), hedgeMat);
     hedge.position.set(x, 1.2, z);
     hedge.castShadow = true;
@@ -8858,7 +10422,27 @@ function createPerimeterWorld(
     addPerimeterEdge(maxX, centerZ, 2.4, spanZ + 2.4);
   }
 
-  // Outer corner & Civic Blvd verge destructible trees (spawned via DestructiblesManager!)
+  // Area 51 Perimeter Military Radar Watchtowers guarding the 4 base corners!
+  if (isArea51) {
+    const outerRadarTowers: Array<[number, number, number]> = [
+      [-118, -156, Math.PI * 0.25],
+      [118, -156, -Math.PI * 0.25],
+      [-118, 114, Math.PI * 0.75],
+      [118, 114, -Math.PI * 0.75],
+    ];
+    for (const [rx, rz, ryaw] of outerRadarTowers) {
+      destructibleSpawns.push({
+        kind: 'tower',
+        towerStyle: 'radar_tower',
+        x: rx,
+        z: rz,
+        yaw: ryaw,
+        color: 0xeab308,
+      });
+    }
+  }
+
+  // Outer corner & Civic Blvd verge destructible trees / desert saguaro cacti!
   const outerTrees: [number, number, 'deciduous' | 'pine' | 'jacaranda'][] = [
     [98, 94, 'jacaranda'],
     [108, 82, 'deciduous'],
@@ -8871,8 +10455,7 @@ function createPerimeterWorld(
     [75, 98, 'pine'],
     [14, 96, 'deciduous'],
     [-96, -161, 'deciduous'],
-    [-46, -161, 'jacaranda'],
-    [0, -161, 'pine'],
+    [-10, -161, 'pine'],
     [46, -161, 'deciduous'],
     [96, -161, 'jacaranda'],
   ];
@@ -8880,28 +10463,39 @@ function createPerimeterWorld(
     const [tx, tz, variant] = outerTrees[i];
     // Keep Bayside's golden sandy beach & Alpine's ski mountain base clear of inland forest trees
     if ((isBayside || isAlpine) && tx > 84) continue;
+    // Keep clear of Area 51 South-Central Barracks at (14, 97.4) & Hangar 18 north flank (-50..-26, -160)
+    if (isArea51 && tx === 14 && tz === 96) continue;
     destructibleSpawns.push({
       kind: 'tree',
       x: tx,
       z: tz,
       yaw: i * 0.9,
-      treeVariant: isAlpine ? 'pine' : isBayside ? (i === 5 ? 'jacaranda' : 'palm') : variant,
+      treeVariant: isArea51
+        ? 'cactus'
+        : isAlpine
+          ? 'pine'
+          : isBayside
+            ? i === 5
+              ? 'jacaranda'
+              : 'palm'
+            : variant,
     });
   }
 }
 
 /**
- * Scatters ~425 stylized grass tufts, wildflowers, and garden shrubs across the park,
- * residential lawns, and civic verges in just 3 InstancedMesh draw calls total.
+ * Scatters ~425 stylized grass tufts, wildflowers, and garden shrubs (or Nevada desert scrub & rocks)
+ * across the park, residential lawns, and civic verges in just 3 InstancedMesh draw calls total.
  */
 function createInstancedFoliage(
   scene: THREE.Scene,
   houses: HousePlot[],
   isBayside: boolean,
-  isAlpine = false
+  isAlpine = false,
+  isArea51 = false
 ): void {
   // Deterministic PRNG for tidy, repeatable landscaping
-  let seed = isAlpine ? 20261226 : isBayside ? 20261225 : 20261224;
+  let seed = isArea51 ? 20261251 : isAlpine ? 20261226 : isBayside ? 20261225 : 20261224;
   const rand = (): number => {
     seed = (seed + 0x6d2b79f5) >>> 0;
     let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
@@ -8928,9 +10522,24 @@ function createInstancedFoliage(
     if (x > -56 && x < -24 && z > 80 && z < 114) return false;
     if (x > -54 && x < -22 && z > -100 && z < -78) return false;
     if (x > 22 && x < 54 && z > -100 && z < -78) return false;
-    // Clear of Bayside & Alpine NW/NE Civic plaza slabs
-    if ((isBayside || isAlpine) && z > -142 && z < -82 && ((x > -70 && x < -6) || (x > 6 && x < 70))) {
+    // Clear of Bayside, Alpine & Area 51 NW/NE Civic plaza slabs & Area 51 hangars/crater apron
+    if (
+      (isBayside || isAlpine || isArea51) &&
+      z > -142 &&
+      z < -82 &&
+      ((x > -70 && x < -6) || (x > 6 && x < 70))
+    ) {
       return false;
+    }
+    if (isArea51) {
+      // Clear of NW Testing Crater concrete apron & observation bunker
+      if (x > -44 && x < -6 && z > -44 && z < -6) return false;
+      if (x > -55 && x < -41 && z > -60 && z < -48) return false;
+      // Clear of all 4 Drive-Through Aircraft Hangars
+      if (x > -52 && x < -24 && z > -162 && z < -134) return false; // Hangar 18
+      if (x > -90 && x < -62 && z > -52 && z < -24) return false; // Hangar 51
+      if (x > 62 && x < 90 && z > -126 && z < -98) return false; // Hangar 23
+      if (x > 24 && x < 52 && z > -14 && z < 14) return false; // Hangar 09
     }
     // Clear of NW Park duck pond / Bayside lagoon boardwalk, picnic decks & central plaza
     if (Math.hypot(x + 22, z + 21) < 9.5) return false;
@@ -9002,11 +10611,13 @@ function createInstancedFoliage(
   const grassInst = new THREE.InstancedMesh(tuftGeo, tuftMat, grassPositions.length);
   grassInst.castShadow = false;
   grassInst.receiveShadow = true;
-  const grassPalette = isAlpine
-    ? [0xf8fafc, 0xeef6ff, 0xe0f2fe, 0xdbeafe, 0xf1f5f9]
-    : isBayside
-      ? [0x74bf56, 0x8fc96e, 0x9ad177, 0x80c462, 0xa8db82]
-      : [0x4ea83b, 0x5ec248, 0x76d156, 0x459436, 0x86d964];
+  const grassPalette = isArea51
+    ? [0x8b8352, 0x9e8c5c, 0x767549, 0xa88656, 0x6b6f47]
+    : isAlpine
+      ? [0xf8fafc, 0xeef6ff, 0xe0f2fe, 0xdbeafe, 0xf1f5f9]
+      : isBayside
+        ? [0x74bf56, 0x8fc96e, 0x9ad177, 0x80c462, 0xa8db82]
+        : [0x4ea83b, 0x5ec248, 0x76d156, 0x459436, 0x86d964];
   for (let i = 0; i < grassPositions.length; i++) {
     const [x, z, sc] = grassPositions[i];
     dummy.position.set(x, 0.01, z);
@@ -9056,11 +10667,13 @@ function createInstancedFoliage(
   const flowerInst = new THREE.InstancedMesh(flowerGeo, flowerMat, flowerPositions.length);
   flowerInst.castShadow = false;
   flowerInst.receiveShadow = true;
-  const flowerPalette = isAlpine
-    ? [0xe0f2fe, 0xbae6fd, 0xffffff, 0xf8fafc, 0xcffafe]
-    : isBayside
-      ? [0xfff8dc, 0xffd166, 0xff8570, 0x72efdd, 0xffb703, 0xffffff]
-      : [0xfff8dc, 0xffd93d, 0xff8fab, 0xc77dff, 0xffb703, 0xffffff];
+  const flowerPalette = isArea51
+    ? [0xb55a3c, 0xc97b4b, 0x9e5438, 0xd49a6a, 0x8c684a]
+    : isAlpine
+      ? [0xe0f2fe, 0xbae6fd, 0xffffff, 0xf8fafc, 0xcffafe]
+      : isBayside
+        ? [0xfff8dc, 0xffd166, 0xff8570, 0x72efdd, 0xffb703, 0xffffff]
+        : [0xfff8dc, 0xffd93d, 0xff8fab, 0xc77dff, 0xffb703, 0xffffff];
   for (let i = 0; i < flowerPositions.length; i++) {
     const [x, z, sc] = flowerPositions[i];
     dummy.position.set(x, 0.02, z);
@@ -9109,9 +10722,11 @@ function createInstancedFoliage(
   const shrubInst = new THREE.InstancedMesh(shrubGeo, shrubMat, shrubPositions.length);
   shrubInst.castShadow = false;
   shrubInst.receiveShadow = true;
-  const shrubPalette = isAlpine
-    ? [0x1e5e3b, 0x246b42, 0x2d6a4f, 0x3b7a57, 0xdbeafe]
-    : [0x3c8f40, 0x4ca64c, 0x2f7a38, 0x5eb852, 0x439649];
+  const shrubPalette = isArea51
+    ? [0x6e754a, 0x837b4f, 0x5c6642, 0x997c52, 0x756c4b]
+    : isAlpine
+      ? [0x1e5e3b, 0x246b42, 0x2d6a4f, 0x3b7a57, 0xdbeafe]
+      : [0x3c8f40, 0x4ca64c, 0x2f7a38, 0x5eb852, 0x439649];
   for (let i = 0; i < shrubPositions.length; i++) {
     const [x, z, sc] = shrubPositions[i];
     dummy.position.set(x, 0.02, z);
@@ -9136,11 +10751,14 @@ export function createSuburb(
 ): SuburbLayout {
   const isBayside = neighborhoodId === 'bayside';
   const isAlpine = neighborhoodId === 'alpine';
-  const neighborhoodName = isBayside
-    ? 'Bayside Heights'
-    : isAlpine
-      ? 'Mt. Snowy Alpine Resort'
-      : 'Sunnyvale Suburbs';
+  const isArea51 = neighborhoodId === 'area51';
+  const neighborhoodName = isArea51
+    ? 'Sector 51 Secret Base'
+    : isBayside
+      ? 'Bayside Heights'
+      : isAlpine
+        ? 'Mt. Snowy Alpine Resort'
+        : 'Sunnyvale Suburbs';
   const staticGroundGroup = new THREE.Group();
   const staticCastersGroup = new THREE.Group();
 
@@ -9308,25 +10926,37 @@ export function createSuburb(
   // - Sunnyvale: mowed grass lawn
   // - Bayside: coastal resort turf terminating cleanly at x = 94 (sandy beach)
   // - Alpine: crisp snow-blanketed village ground (0xeef6ff) terminating cleanly at x = 96 (ski mountain slope!)
-  const worldGrassTex = isAlpine ? null : getLawnGrassTexture(isBayside ? 28 : 44, 44);
+  // - Area 51: warm red-sand/ochre baked-clay cracked Nevada desert hardpan!
+  const worldDesertTex = isArea51 ? getDesertHardpanTexture(36, 36) : null;
+  const worldGrassTex =
+    isAlpine || isArea51 ? null : getLawnGrassTexture(isBayside ? 28 : 44, 44);
   const grassMesh = new THREE.Mesh(
     isAlpine
       ? new THREE.PlaneGeometry(456, 720)
       : isBayside
         ? new THREE.PlaneGeometry(454, 720)
         : new THREE.PlaneGeometry(720, 720),
-    isAlpine
-      ? flatMat(0xeef6ff, 0.88)
-      : worldGrassTex
+    isArea51
+      ? worldDesertTex
         ? new THREE.MeshStandardMaterial({
-            color: isBayside ? 0xfff2c6 : 0xffffff,
-            map: worldGrassTex,
-            emissive: isBayside ? 0x2d4116 : 0x000000,
-            emissiveIntensity: isBayside ? 0.34 : 0,
-            roughness: 0.93,
+            color: 0xffffff,
+            map: worldDesertTex,
+            roughness: 0.95,
             metalness: 0.02,
           })
-        : flatMat(isBayside ? 0x8fc96e : 0x7ed363, 0.94)
+        : flatMat(0xc88754, 0.95)
+      : isAlpine
+        ? flatMat(0xeef6ff, 0.88)
+        : worldGrassTex
+          ? new THREE.MeshStandardMaterial({
+              color: isBayside ? 0xfff2c6 : 0xffffff,
+              map: worldGrassTex,
+              emissive: isBayside ? 0x2d4116 : 0x000000,
+              emissiveIntensity: isBayside ? 0.34 : 0,
+              roughness: 0.93,
+              metalness: 0.02,
+            })
+          : flatMat(isBayside ? 0x8fc96e : 0x7ed363, 0.94)
   );
   grassMesh.rotation.x = -Math.PI / 2;
   grassMesh.position.set(isAlpine ? -132 : isBayside ? -133 : 0, -0.02, 0);
@@ -9334,37 +10964,40 @@ export function createSuburb(
   grassMesh.userData.noMerge = true;
   staticGroundGroup.add(grassMesh);
 
-  // 3. 2x3 Road Grid + Civic Blvd (+ Bayside narrow single-lane laneways / Alpine frosted winter roads)
+  // 3. 2x3 Road Grid + Civic Blvd (+ Bayside narrow single-lane laneways / Alpine frosted winter roads / Area 51 military concrete & runway markings)
   const { roadNodes, roadSegments } = createRoadGrid(
     staticGroundGroup,
     staticCastersGroup,
     isBayside,
-    isAlpine
+    isAlpine,
+    isArea51
   );
 
   const destructibleSpawns: DestructibleSpawn[] = [];
   const parkedCarSpawns: ParkedCarSpawn[] = [];
 
   // 4. Distinct Inner Neighborhood Blocks & North Civic Facilities
-  // NW Block: Sunny Suburban Park / Bayside Palm Lagoon / Alpine Winter Park & Frozen Skating Rink
+  // NW Block: Sunny Suburban Park / Bayside Palm Lagoon / Alpine Winter Park / Area 51 Radioactive Testing Crater
   createSunnyParkBlock(
     staticGroundGroup,
     staticCastersGroup,
     world,
     destructibleSpawns,
     isBayside,
-    isAlpine
+    isAlpine,
+    isArea51
   );
-  // SW Block: Corner Shops / Servo (Bayside Surf & Fuel / Snowy Peak Fuel & Hot Choc) / Plaza
+  // SW Block: Corner Shops / Servo (Bayside Surf & Fuel / Snowy Peak Fuel / Area 51 PX & Fuel Depot) / Plaza
   const servoZone = createCornerShopPlazaBlock(
     staticGroundGroup,
     staticCastersGroup,
     world,
     destructibleSpawns,
     isBayside,
-    isAlpine
+    isAlpine,
+    isArea51
   );
-  // NW Park Duck Pond water ellipse zone (frozen solid ice rink in Alpine!)
+  // NW Park Duck Pond water ellipse zone (frozen solid in Alpine, dry Radioactive Crater in Area 51!)
   const pondZone: PondZoneInfo = {
     center: new THREE.Vector3(-22, 0, -21),
     radiusX: 7.8,
@@ -9375,14 +11008,32 @@ export function createSuburb(
   // - Sunnyvale: Primary School (NW) + General Hospital (NE)
   // - Bayside:   Bayside Muscle Gym + Apartments (NW) + Bayside Grand Hotel + Apartment (NE)
   // - Alpine:    Village Hot Choc Chalet (NW) + Mt. Snowy Winter Village Square (NE) (NO School/Hospital!)
-  const hasSchool = !isBayside && !isAlpine;
-  const hasHospital = !isBayside && !isAlpine;
+  // - Area 51:   Secret UFO Launch Pad (NW) + Bio-Lab Containment Bunker (NE) (NO School/Hospital!)
+  const hasSchool = !isBayside && !isAlpine && !isArea51;
+  const hasHospital = !isBayside && !isAlpine && !isArea51;
   let schoolZone: TipZoneInfo;
   let hospitalZone: TipZoneInfo;
   const baysideTaxiZones: TaxiZoneInfo[] = [];
   let chaletShuttleZone: TipZoneInfo | undefined;
+  let launchPadZone: TipZoneInfo | undefined;
+  let containmentZone: TipZoneInfo | undefined;
 
-  if (isBayside) {
+  if (isArea51) {
+    schoolZone = { center: new THREE.Vector3(0, 0, -999), radius: 0 };
+    hospitalZone = { center: new THREE.Vector3(0, 0, -999), radius: 0 };
+    launchPadZone = createArea51LaunchPadBlock(
+      staticGroundGroup,
+      staticCastersGroup,
+      world,
+      destructibleSpawns
+    );
+    containmentZone = createArea51ContainmentBlock(
+      staticGroundGroup,
+      staticCastersGroup,
+      world,
+      destructibleSpawns
+    );
+  } else if (isBayside) {
     schoolZone = { center: new THREE.Vector3(0, 0, -999), radius: 0 };
     hospitalZone = { center: new THREE.Vector3(0, 0, -999), radius: 0 };
     const gymZone = createBaysideGymBlock(staticGroundGroup, staticCastersGroup, world);
@@ -9420,20 +11071,30 @@ export function createSuburb(
     );
   }
 
-  // Lush shared backyard greenbelts (or crisp snowfields in Alpine!) for NE & SE Residential Blocks
-  const blockGrassTex = isAlpine ? null : getLawnGrassTexture(4.5, 4.5);
-  const residentialGrassMat = isAlpine
-    ? flatMat(0xf1f5f9, 0.88)
-    : blockGrassTex
+  // Lush shared backyard greenbelts (crisp snowfields in Alpine, desert hardpan in Area 51!) for NE & SE Residential Blocks
+  const blockDesertTex = isArea51 ? getDesertHardpanTexture(4.5, 4.5) : null;
+  const blockGrassTex = isAlpine || isArea51 ? null : getLawnGrassTexture(4.5, 4.5);
+  const residentialGrassMat = isArea51
+    ? blockDesertTex
       ? new THREE.MeshStandardMaterial({
-          color: isBayside ? 0xfff5cc : 0xf4fff0,
-          map: blockGrassTex,
-          emissive: isBayside ? 0x2b3f15 : 0x000000,
-          emissiveIntensity: isBayside ? 0.3 : 0,
-          roughness: 0.92,
+          color: 0xf7dfbe,
+          map: blockDesertTex,
+          roughness: 0.94,
           metalness: 0.02,
         })
-      : flatMat(isBayside ? 0x9ad177 : 0x72cc58, 0.93);
+      : flatMat(0xc58654, 0.94)
+    : isAlpine
+      ? flatMat(0xf1f5f9, 0.88)
+      : blockGrassTex
+        ? new THREE.MeshStandardMaterial({
+            color: isBayside ? 0xfff5cc : 0xf4fff0,
+            map: blockGrassTex,
+            emissive: isBayside ? 0x2b3f15 : 0x000000,
+            emissiveIntensity: isBayside ? 0.3 : 0,
+            roughness: 0.92,
+            metalness: 0.02,
+          })
+        : flatMat(isBayside ? 0x9ad177 : 0x72cc58, 0.93);
   for (const [bx, bz] of [
     [38, -38],
     [38, 38],
@@ -9473,45 +11134,61 @@ export function createSuburb(
           x: bx + offsets[k][0],
           z: bz + offsets[k][1],
           yaw: k * 1.4,
-          treeVariant: isAlpine
-            ? 'pine'
-            : variants[(k + (bz > 0 ? 1 : 0)) % variants.length],
+          treeVariant: isArea51
+            ? 'cactus'
+            : isAlpine
+              ? 'pine'
+              : variants[(k + (bz > 0 ? 1 : 0)) % variants.length],
         });
       }
     }
   }
 
-  // 5. Build the 22 House Plots (Sunnyvale vs Bayside Coastal Villas vs Alpine Timber Chalets)
-  const activeHouseSpecs = isAlpine
-    ? ALPINE_HOUSE_SPECS
-    : isBayside
-      ? BAYSIDE_HOUSE_SPECS
-      : HOUSE_SPECS;
+  // 5. Build the 22 House Plots (Sunnyvale vs Bayside Coastal Villas vs Alpine Timber Chalets vs Area 51 Military Barracks)
+  const activeHouseSpecs = isArea51
+    ? AREA51_HOUSE_SPECS
+    : isAlpine
+      ? ALPINE_HOUSE_SPECS
+      : isBayside
+        ? BAYSIDE_HOUSE_SPECS
+        : HOUSE_SPECS;
   const houses: HousePlot[] = [];
   const footpathTex = isAlpine ? null : getFootpathTexture(1.0, 3.0);
-  const drivewayMat = isAlpine
-    ? flatMat(0x94a3b8, 0.88)
-    : footpathTex
+  const drivewayMat = isArea51
+    ? flatMat(0x7c8286, 0.9)
+    : isAlpine
+      ? flatMat(0x94a3b8, 0.88)
+      : footpathTex
+        ? new THREE.MeshStandardMaterial({
+            color: isBayside ? 0xf8ebd0 : 0xffffff,
+            map: footpathTex,
+            roughness: 0.9,
+            metalness: 0.02,
+          })
+        : flatMat(isBayside ? 0xe9d8b4 : 0xbac0c8, 0.9);
+  const frontDesertTex = isArea51 ? getDesertHardpanTexture(1.6, 1.1) : null;
+  const frontLawnTex = isAlpine || isArea51 ? null : getLawnGrassTexture(1.6, 1.1);
+  const lawnPatchMat = isArea51
+    ? frontDesertTex
       ? new THREE.MeshStandardMaterial({
-          color: isBayside ? 0xf8ebd0 : 0xffffff,
-          map: footpathTex,
-          roughness: 0.9,
+          color: 0xe6c8a0,
+          map: frontDesertTex,
+          roughness: 0.94,
           metalness: 0.02,
         })
-      : flatMat(isBayside ? 0xe9d8b4 : 0xbac0c8, 0.9);
-  const frontLawnTex = isAlpine ? null : getLawnGrassTexture(1.6, 1.1);
-  const lawnPatchMat = isAlpine
-    ? flatMat(0xf8fafc, 0.86)
-    : frontLawnTex
-      ? new THREE.MeshStandardMaterial({
-          color: isBayside ? 0xfff5cc : 0xf6fff2,
-          map: frontLawnTex,
-          emissive: isBayside ? 0x2b3f15 : 0x000000,
-          emissiveIntensity: isBayside ? 0.28 : 0,
-          roughness: 0.92,
-          metalness: 0.02,
-        })
-      : flatMat(isBayside ? 0x9ad177 : 0x69c552, 0.93);
+      : flatMat(0xbd8352, 0.94)
+    : isAlpine
+      ? flatMat(0xf8fafc, 0.86)
+      : frontLawnTex
+        ? new THREE.MeshStandardMaterial({
+            color: isBayside ? 0xfff5cc : 0xf6fff2,
+            map: frontLawnTex,
+            emissive: isBayside ? 0x2b3f15 : 0x000000,
+            emissiveIntensity: isBayside ? 0.28 : 0,
+            roughness: 0.92,
+            metalness: 0.02,
+          })
+        : flatMat(isBayside ? 0x9ad177 : 0x69c552, 0.93);
 
   // Batch all 22 textured house front lawns & 22 textured driveways into 2 InstancedMeshes (44 -> 2 draw calls!)
   const useInstancedLotGround = !isAlpine;
@@ -9666,15 +11343,17 @@ export function createSuburb(
         z: treePos.z,
         yaw: i * 0.7,
         houseIndex: i,
-        treeVariant: isAlpine
-          ? 'pine'
-          : isBayside
-            ? i === 6 || i === 16
-              ? 'jacaranda'
-              : 'palm'
-            : i % 4 === 0
-              ? 'jacaranda'
-              : 'deciduous',
+        treeVariant: isArea51
+          ? 'cactus'
+          : isAlpine
+            ? 'pine'
+            : isBayside
+              ? i === 6 || i === 16
+                ? 'jacaranda'
+                : 'palm'
+              : i % 4 === 0
+                ? 'jacaranda'
+                : 'deciduous',
       });
     }
 
@@ -9696,30 +11375,105 @@ export function createSuburb(
     });
   }
 
-  // 6. Tip / Recycling Depot on South-East Avenue (center = (38, 0, 92), radius = 9.5)
-  const tipZone = createTipZone(staticGroundGroup, staticCastersGroup, world, isAlpine);
+  // 6. Tip / Recycling Depot (or Area 51 Classified Disposal Pit) on South-East Avenue (center = (38, 0, 92), radius = 9.5)
+  const tipZone = createTipZone(staticGroundGroup, staticCastersGroup, world, isAlpine, isArea51);
 
-  // 6a. Council Depot — Upgrades & Repairs immediately East of the Tip (center = (60, 0, 92), radius = 8.5)
-  const depotZone = createCouncilDepot(staticGroundGroup, staticCastersGroup, world, isAlpine);
+  // 6a. Council Depot / Area 51 Motor Pool immediately East of the Tip (center = (60, 0, 92), radius = 8.5)
+  const depotZone = createCouncilDepot(
+    staticGroundGroup,
+    staticCastersGroup,
+    world,
+    isAlpine,
+    isArea51
+  );
 
-  // 6b. Suburb Police Station / Bayside Beach Patrol / Alpine Ski Patrol HQ & Open-Top Jail Cell Wing on South-West Avenue (center = (-38, 0, 96))
+  // 6b. Suburb Police Station / Bayside Beach Patrol / Alpine Ski Patrol HQ / Area 51 Military Brig on South-West Avenue (center = (-38, 0, 96))
   const policeStation = createPoliceStation(
     staticGroundGroup,
     staticCastersGroup,
     world,
     isBayside,
-    isAlpine
+    isAlpine,
+    isArea51
   );
 
-  // 6c. Bayside Heights Signature Coastal Oceanfront OR Alpine Ski Resort Mountain & Hazards!
+  // 6c. Bayside Coastal Oceanfront OR Alpine Ski Mountain OR Area 51 Drive-Through Hangars, Laser Gates & Spawns!
   let lifeguardZone: TipZoneInfo | undefined;
   let ocean: OceanInfo | undefined;
   let sandTraps: SandTrapZone[] | undefined;
   let alpine: AlpineInfo | undefined;
   let skiPatrolZone: TipZoneInfo | undefined;
   let summitLodgeZone: TipZoneInfo | undefined;
+  let area51: Area51Info | undefined;
 
-  if (isBayside) {
+  if (isArea51) {
+    const hangars = createArea51Hangars(staticGroundGroup, staticCastersGroup, world);
+
+    // 7 Timed Laser Security Gates positioned across roads & hangar portals (clear of Depot spawn & intersections!)
+    const laserGates: Area51LaserGateSpawn[] = [
+      { id: 'laser_hangar18', x: -26, z: -148, spanAxis: 'z', spanWidth: 11.5, phaseOffset: 0.0, cyclePeriod: 6.0 },
+      { id: 'laser_hangar51', x: -76, z: -26, spanAxis: 'x', spanWidth: 11.5, phaseOffset: 1.4, cyclePeriod: 6.4 },
+      { id: 'laser_hangar23', x: 76, z: -100, spanAxis: 'x', spanWidth: 11.5, phaseOffset: 2.7, cyclePeriod: 5.8 },
+      { id: 'laser_hangar09', x: 26, z: 0, spanAxis: 'z', spanWidth: 11.5, phaseOffset: 0.8, cyclePeriod: 6.8 },
+      { id: 'laser_central_north', x: 0, z: -112, spanAxis: 'x', spanWidth: 11.5, phaseOffset: 3.5, cyclePeriod: 6.2 },
+      { id: 'laser_north_st_east', x: 38, z: -76, spanAxis: 'z', spanWidth: 11.5, phaseOffset: 4.3, cyclePeriod: 7.2 },
+      { id: 'laser_mid_st_west', x: -38, z: 0, spanAxis: 'z', spanWidth: 11.5, phaseOffset: 2.1, cyclePeriod: 5.6 },
+    ];
+
+    // 26 Glowing Green Radioactive Waste Barrel Spawn Coordinates (hangar aprons, loading docks, crater, barracks kerbs)
+    const barrelSpawns: Array<{ x: number; z: number }> = [
+      // Hangar 18 aprons (4)
+      { x: -54, z: -140 },
+      { x: -22, z: -140 },
+      { x: -54, z: -156 },
+      { x: -22, z: -156 },
+      // Hangar 51 aprons (4)
+      { x: -62, z: -52 },
+      { x: -62, z: -24 },
+      { x: -90, z: -52 },
+      { x: -90, z: -24 },
+      // Hangar 23 aprons (3)
+      { x: 62, z: -126 },
+      { x: 62, z: -98 },
+      { x: 90, z: -98 },
+      // Hangar 09 aprons (3)
+      { x: 22, z: -10 },
+      { x: 54, z: -10 },
+      { x: 54, z: 10 },
+      // NW Radioactive Testing Crater rim (4)
+      { x: -32, z: -26 },
+      { x: -14, z: -28 },
+      { x: -30, z: -13 },
+      { x: -13, z: -15 },
+      // Bio-Lab Containment Bunker loading dock (3)
+      { x: 21, z: -112 },
+      { x: 52, z: -112 },
+      { x: 49, z: -102 },
+      // UFO Launch Pad perimeter (2)
+      { x: -54, z: -98 },
+      { x: -22, z: -98 },
+      // Classified Disposal Pit & Barracks kerbs (3)
+      { x: 26, z: 86 },
+      { x: 68, z: 36 },
+      { x: -68, z: 48 },
+    ];
+
+    // 4 Mini Scout UFO Spawn Coordinates parked cleanly beside each hangar apron!
+    const miniUfoSpawns: Array<{ x: number; z: number }> = [
+      { x: -54, z: -136 },
+      { x: -62, z: -38 },
+      { x: 60, z: -112 },
+      { x: 20, z: 8 },
+    ];
+
+    area51 = {
+      enabled: true,
+      hangars,
+      laserGates,
+      barrelSpawns,
+      miniUfoSpawns,
+    };
+  } else if (isBayside) {
     const coastal = createBaysideOceanfront(
       staticGroundGroup,
       staticCastersGroup,
@@ -9824,7 +11578,21 @@ export function createSuburb(
         ] as [number, number, number][])
       : ([] as [number, number, number][])),
   ];
+  const isInsideArea51Hangar = (x: number, z: number, margin = 2.0): boolean => {
+    if (!area51) return false;
+    for (let i = 0; i < area51.hangars.length; i++) {
+      const h = area51.hangars[i];
+      const halfX = (h.roadAxis === 'x' ? h.length : h.width) / 2 + margin;
+      const halfZ = (h.roadAxis === 'x' ? h.width : h.length) / 2 + margin;
+      if (Math.abs(x - h.centerX) <= halfX && Math.abs(z - h.centerZ) <= halfZ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   for (const [lx, lz, yaw] of lampSpecs) {
+    if (isInsideArea51Hangar(lx, lz, 2.2)) continue;
     destructibleSpawns.push({
       kind: 'lamp',
       x: lx,
@@ -9863,6 +11631,7 @@ export function createSuburb(
     [-30, 32.5, 0, 0x52b788],
   ];
   for (const [cx, cz, yaw, color] of parkedCarList) {
+    if (isInsideArea51Hangar(cx, cz, 3.0)) continue;
     parkedCarSpawns.push({ x: cx, z: cz, yaw, color });
   }
 
@@ -9888,16 +11657,17 @@ export function createSuburb(
     }
   }
 
-  // 9. Floating clouds, instanced lawn dressing (3 draw calls total) & outer perimeter hills/hedges
+  // 9. Floating clouds, instanced lawn/desert dressing (3 draw calls total) & outer perimeter hills/mesas/fences
   createClouds(scene);
-  createInstancedFoliage(scene, houses, isBayside, isAlpine);
+  createInstancedFoliage(scene, houses, isBayside, isAlpine, isArea51);
   createPerimeterWorld(
     staticGroundGroup,
     staticCastersGroup,
     world,
     destructibleSpawns,
     isBayside,
-    isAlpine
+    isAlpine,
+    isArea51
   );
 
   if (lawnPatchInst) {
@@ -9910,14 +11680,14 @@ export function createSuburb(
   // 9b. Enterable Building Front Doorways & Batched Low-Poly Welcome Mats (0 extra draw calls!)
   const doorways: BuildingDoorway[] = [];
   const matSurfaceOffsets = new Map<string, number>();
-  const neighborhoodSeedBase = isAlpine ? 3000 : isBayside ? 2000 : 1000;
+  const neighborhoodSeedBase = isArea51 ? 4000 : isAlpine ? 3000 : isBayside ? 2000 : 1000;
 
   const registerDoorway = (doorway: BuildingDoorway, surfaceOffsetY: number): void => {
     doorways.push(doorway);
     matSurfaceOffsets.set(doorway.id, surfaceOffsetY);
   };
 
-  // Every residential HousePlot across all 3 neighbourhoods (aligned with front porch / front steps)
+  // Every residential HousePlot across all 4 neighbourhoods (aligned with front porch / front steps)
   for (let i = 0; i < houses.length; i++) {
     const h = houses[i];
     const houseW = h.width ?? 10.0;
@@ -9933,11 +11703,13 @@ export function createSuburb(
     const entryX = h.housePos.x + h.streetTangent.x * doorLocalX + dirToRoadX * frontOffset;
     const entryZ = h.housePos.z + h.streetTangent.z * doorLocalX + dirToRoadZ * frontOffset;
     const entryY = getTerrainHeightAt(entryX, entryZ);
-    const houseLabel = isBayside
-      ? `Coastal Villa #${i + 1}`
-      : isAlpine
-        ? `Alpine Chalet #${i + 1}`
-        : `House #${i + 1}`;
+    const houseLabel = isArea51
+      ? `Barracks #${i + 1}`
+      : isBayside
+        ? `Coastal Villa #${i + 1}`
+        : isAlpine
+          ? `Alpine Chalet #${i + 1}`
+          : `House #${i + 1}`;
 
     registerDoorway(
       {
@@ -9953,14 +11725,20 @@ export function createSuburb(
     );
   }
 
-  // Servo storefront doorway across all 3 neighbourhoods (aligned dead-center with Servo door at x = -22.42, 100% unobstructed!)
+  // Servo storefront doorway across all 4 neighbourhoods (aligned dead-center with Servo door at x = -22.42, 100% unobstructed!)
   const servoEntryX = -22.42;
   const servoEntryZ = 23.15;
   registerDoorway(
     {
       id: 'servo',
       kind: 'servo',
-      label: isAlpine ? 'Alpine Servo' : isBayside ? 'Bayside Servo' : 'Sunnyvale Servo',
+      label: isArea51
+        ? 'Area 51 PX & Fuel Depot'
+        : isAlpine
+          ? 'Alpine Servo'
+          : isBayside
+            ? 'Bayside Servo'
+            : 'Sunnyvale Servo',
       entryPos: new THREE.Vector3(
         servoEntryX,
         getTerrainHeightAt(servoEntryX, servoEntryZ),
@@ -9972,14 +11750,14 @@ export function createSuburb(
     0.042 // Corner shop plaza slab top
   );
 
-  // Council Depot Workshop front doorway across all 3 neighbourhoods (aligned cleanly with Workshop Personnel Door on front-right facade)
+  // Council Depot Workshop front doorway across all 4 neighbourhoods (aligned cleanly with Workshop Personnel Door on front-right facade)
   const depotEntryX = depotZone.center.x + 5.15;
   const depotEntryZ = 100.25;
   registerDoorway(
     {
       id: 'council_depot',
       kind: 'depot',
-      label: 'Council Depot Workshop',
+      label: isArea51 ? 'Area 51 Motor Pool' : 'Council Depot Workshop',
       entryPos: new THREE.Vector3(
         depotEntryX,
         getTerrainHeightAt(depotEntryX, depotEntryZ),
@@ -9991,14 +11769,14 @@ export function createSuburb(
     0.046 // Depot concrete forecourt top
   );
 
-  // Police Station front entrance doorway across all 3 neighbourhoods (centered with Police Station HQ front steps at x = -38.0)
+  // Police Station front entrance doorway across all 4 neighbourhoods (centered with Police Station HQ front steps at x = -38.0)
   const policeEntryX = -38.0;
   const policeEntryZ = 95.2;
   registerDoorway(
     {
       id: 'police_lobby',
       kind: 'police_lobby',
-      label: 'Police Station Lobby',
+      label: isArea51 ? 'Area 51 Military Brig' : 'Police Station Lobby',
       entryPos: new THREE.Vector3(
         policeEntryX,
         getTerrainHeightAt(policeEntryX, policeEntryZ),
@@ -10009,6 +11787,21 @@ export function createSuburb(
     },
     0.045 // Police bay driveway top
   );
+
+  // Sector 51 Secret Base Alien Lab Containment Bunker Doorway
+  if (isArea51) {
+    registerDoorway(
+      {
+        id: 'area51_lab',
+        kind: 'alien_lab',
+        label: 'Hangar 18 Alien Lab',
+        entryPos: new THREE.Vector3(36.0, 0, -109.8),
+        exitYaw: Math.atan2(0, 1), // Facing South (+Z) toward Biohazard Drop-Off Pad & North St
+        seed: 4911,
+      },
+      0.042 // Containment concrete compound apron top
+    );
+  }
 
   // Bayside Heights 4 Esplanade & Civic Landmark Doorways
   if (isBayside) {
@@ -10223,7 +12016,7 @@ export function createSuburb(
   };
 
   const isInPond = (x: number, z: number): boolean => {
-    if (isAlpine) return false; // Pond is frozen solid into the NW Skating Rink in Alpine!
+    if (isAlpine || isArea51) return false; // Frozen solid in Alpine, dry Radioactive Crater in Area 51!
     const nx = (x - pondZone.center.x) / pondZone.radiusX;
     const nz = (z - pondZone.center.z) / pondZone.radiusZ;
     return nx * nx + nz * nz <= 1;
@@ -10233,7 +12026,7 @@ export function createSuburb(
     x: number,
     z: number
   ): { inWater: boolean; depth: number; surfaceY: number; floorY: number; isOcean: boolean } => {
-    if (isAlpine) {
+    if (isAlpine || isArea51) {
       return {
         inWater: false,
         depth: 0,
@@ -10337,6 +12130,13 @@ export function createSuburb(
           skiPatrolZone,
           summitLodgeZone,
           chaletShuttleZone,
+        }
+      : {}),
+    ...(isArea51
+      ? {
+          area51,
+          launchPadZone,
+          containmentZone,
         }
       : {}),
     truckSpawnPos,

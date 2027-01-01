@@ -3188,6 +3188,278 @@ export class ProceduralAudioSynth implements AudioSynth {
     poof.stop(now + 0.13);
   }
 
+  public playLaserZap(): void {
+    if (!this.canPlay() || !this.ctx || !this.compressor) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const dest = this.compressor;
+    const now = ctx.currentTime;
+    const beamDur = 0.28;
+
+    // 1. High-voltage descending laser beam sweep (sawtooth + FM buzz + resonant filter)
+    const beamOsc = ctx.createOscillator();
+    beamOsc.type = 'sawtooth';
+    beamOsc.frequency.setValueAtTime(2850, now);
+    beamOsc.frequency.exponentialRampToValueAtTime(640, now + 0.09);
+    beamOsc.frequency.exponentialRampToValueAtTime(175, now + beamDur);
+
+    const beamHarm = ctx.createOscillator();
+    beamHarm.type = 'square';
+    beamHarm.frequency.setValueAtTime(4120, now);
+    beamHarm.frequency.exponentialRampToValueAtTime(320, now + beamDur * 0.85);
+
+    const fmLfo = ctx.createOscillator();
+    fmLfo.type = 'sine';
+    fmLfo.frequency.setValueAtTime(115, now);
+    fmLfo.frequency.exponentialRampToValueAtTime(48, now + beamDur);
+
+    const fmDepth = ctx.createGain();
+    fmDepth.gain.setValueAtTime(260, now);
+    fmDepth.gain.exponentialRampToValueAtTime(35, now + beamDur);
+
+    fmLfo.connect(fmDepth);
+    fmDepth.connect(beamOsc.frequency);
+
+    const harmMix = ctx.createGain();
+    harmMix.gain.setValueAtTime(0.32, now);
+
+    const beamFilter = ctx.createBiquadFilter();
+    beamFilter.type = 'bandpass';
+    beamFilter.Q.setValueAtTime(2.6, now);
+    beamFilter.frequency.setValueAtTime(3600, now);
+    beamFilter.frequency.exponentialRampToValueAtTime(480, now + beamDur);
+
+    const beamEnv = ctx.createGain();
+    beamEnv.gain.setValueAtTime(0.0001, now);
+    beamEnv.gain.linearRampToValueAtTime(0.28, now + 0.006);
+    beamEnv.gain.exponentialRampToValueAtTime(0.11, now + 0.11);
+    beamEnv.gain.exponentialRampToValueAtTime(0.0001, now + beamDur);
+
+    beamOsc.connect(beamFilter);
+    beamHarm.connect(harmMix);
+    harmMix.connect(beamFilter);
+    beamFilter.connect(beamEnv);
+    beamEnv.connect(dest);
+
+    fmLfo.start(now);
+    beamOsc.start(now);
+    beamHarm.start(now);
+    fmLfo.stop(now + beamDur + 0.02);
+    beamOsc.stop(now + beamDur + 0.02);
+    beamHarm.stop(now + beamDur + 0.02);
+
+    // 2. Plasma discharge low-end zap thump
+    const thump = ctx.createOscillator();
+    thump.type = 'sine';
+    thump.frequency.setValueAtTime(290, now);
+    thump.frequency.exponentialRampToValueAtTime(62, now + 0.13);
+
+    const thumpEnv = ctx.createGain();
+    thumpEnv.gain.setValueAtTime(0.0001, now);
+    thumpEnv.gain.linearRampToValueAtTime(0.22, now + 0.005);
+    thumpEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+
+    thump.connect(thumpEnv);
+    thumpEnv.connect(dest);
+    thump.start(now);
+    thump.stop(now + 0.15);
+
+    // 3. Crackling high-voltage electric arc bursts
+    if (this.whiteNoiseBuffer) {
+      const sparkOffsets = [0.0, 0.055, 0.12, 0.19];
+      for (let i = 0; i < sparkOffsets.length; i++) {
+        const t = now + sparkOffsets[i] + (i === 0 ? 0 : Math.random() * 0.014);
+        const burstDur = i === 0 ? 0.075 : 0.048;
+
+        const spark = ctx.createBufferSource();
+        spark.buffer = this.whiteNoiseBuffer;
+
+        const hp = ctx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.setValueAtTime(2400 + Math.random() * 1800, t);
+
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(3400 + Math.random() * 2000, t);
+        bp.Q.setValueAtTime(2.4, t);
+
+        const sGain = ctx.createGain();
+        sGain.gain.setValueAtTime(0.0001, t);
+        sGain.gain.linearRampToValueAtTime(i === 0 ? 0.25 : 0.17 * (1 - i * 0.16), t + 0.003);
+        sGain.gain.exponentialRampToValueAtTime(0.0001, t + burstDur);
+
+        spark.connect(hp);
+        hp.connect(bp);
+        bp.connect(sGain);
+        sGain.connect(dest);
+        spark.start(t, Math.random() * 1.1, burstDur + 0.01);
+      }
+    }
+  }
+
+  public playAlienChatter(): void {
+    if (!this.canPlay() || !this.ctx || !this.compressor) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const dest = this.compressor;
+    const now = ctx.currentTime;
+
+    // Retro sci-fi warbly theremin / FM alien chirp sequence (4-5 quick quirky syllables)
+    const syllableCount = 4 + Math.floor(Math.random() * 2);
+    let cursor = now;
+
+    for (let i = 0; i < syllableCount; i++) {
+      const dur = 0.075 + Math.random() * 0.055;
+      const startFreq = 520 + Math.random() * 640;
+      const midFreq = startFreq * (Math.random() > 0.45 ? 1.38 + Math.random() * 0.35 : 0.68 + Math.random() * 0.18);
+      const endFreq = midFreq * (Math.random() > 0.5 ? 1.18 : 0.78);
+
+      const carrier = ctx.createOscillator();
+      carrier.type = i % 2 === 0 ? 'sine' : 'triangle';
+      carrier.frequency.setValueAtTime(startFreq, cursor);
+      carrier.frequency.exponentialRampToValueAtTime(clamp(midFreq, 280, 2200), cursor + dur * 0.55);
+      carrier.frequency.exponentialRampToValueAtTime(clamp(endFreq, 260, 2400), cursor + dur);
+
+      // Warbly theremin vibrato / FM modulator
+      const mod = ctx.createOscillator();
+      mod.type = 'sine';
+      mod.frequency.setValueAtTime(24 + Math.random() * 28, cursor);
+
+      const modGain = ctx.createGain();
+      modGain.gain.setValueAtTime(85 + Math.random() * 145, cursor);
+
+      mod.connect(modGain);
+      modGain.connect(carrier.frequency);
+
+      // Vocal formant bandpass filter for cheeky extraterrestrial tone
+      const formant = ctx.createBiquadFilter();
+      formant.type = 'bandpass';
+      formant.Q.setValueAtTime(2.8, cursor);
+      formant.frequency.setValueAtTime(clamp(startFreq * 1.35, 650, 2800), cursor);
+      formant.frequency.exponentialRampToValueAtTime(clamp(endFreq * 1.5, 650, 3200), cursor + dur);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, cursor);
+      env.gain.linearRampToValueAtTime(0.17, cursor + 0.012);
+      env.gain.setValueAtTime(0.15, cursor + dur * 0.72);
+      env.gain.exponentialRampToValueAtTime(0.0001, cursor + dur);
+
+      carrier.connect(formant);
+      formant.connect(env);
+      env.connect(dest);
+
+      mod.start(cursor);
+      carrier.start(cursor);
+      mod.stop(cursor + dur + 0.015);
+      carrier.stop(cursor + dur + 0.015);
+
+      cursor += dur + 0.018 + Math.random() * 0.022;
+    }
+  }
+
+  public playBarrelSplash(): void {
+    if (!this.canPlay() || !this.ctx || !this.compressor) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const dest = this.compressor;
+    const now = ctx.currentTime;
+
+    // 1. Viscous radioactive ooze splash impact (low plop + wet noise burst)
+    const plop = ctx.createOscillator();
+    plop.type = 'sine';
+    plop.frequency.setValueAtTime(195, now);
+    plop.frequency.exponentialRampToValueAtTime(58, now + 0.14);
+
+    const plopGain = ctx.createGain();
+    plopGain.gain.setValueAtTime(0.0001, now);
+    plopGain.gain.linearRampToValueAtTime(0.24, now + 0.008);
+    plopGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+
+    plop.connect(plopGain);
+    plopGain.connect(dest);
+    plop.start(now);
+    plop.stop(now + 0.17);
+
+    if (this.pinkNoiseBuffer) {
+      const splash = ctx.createBufferSource();
+      splash.buffer = this.pinkNoiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(1.4, now);
+      bp.frequency.setValueAtTime(1150, now);
+      bp.frequency.exponentialRampToValueAtTime(290, now + 0.24);
+
+      const sGain = ctx.createGain();
+      sGain.gain.setValueAtTime(0.0001, now);
+      sGain.gain.linearRampToValueAtTime(0.28, now + 0.015);
+      sGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.26);
+
+      splash.connect(bp);
+      bp.connect(sGain);
+      sGain.connect(dest);
+      splash.start(now, Math.random() * 1.0, 0.28);
+    }
+
+    // 2. Bubbling radioactive ooze glugs (staggered upward-popping sine bubbles)
+    const bubbleCount = 6;
+    for (let i = 0; i < bubbleCount; i++) {
+      const t = now + 0.03 + i * 0.058 + Math.random() * 0.025;
+      const bDur = 0.05 + Math.random() * 0.032;
+      const baseFreq = 185 + Math.random() * 240;
+
+      const bubble = ctx.createOscillator();
+      bubble.type = 'sine';
+      bubble.frequency.setValueAtTime(baseFreq, t);
+      bubble.frequency.exponentialRampToValueAtTime(baseFreq * (2.0 + Math.random() * 0.55), t + bDur);
+
+      const bGain = ctx.createGain();
+      bGain.gain.setValueAtTime(0.0001, t);
+      bGain.gain.linearRampToValueAtTime(0.14 * (1 - i * 0.1), t + 0.008);
+      bGain.gain.exponentialRampToValueAtTime(0.0001, t + bDur);
+
+      bubble.connect(bGain);
+      bGain.connect(dest);
+      bubble.start(t);
+      bubble.stop(t + bDur + 0.012);
+    }
+
+    // 3. Sizzling acid fizz tail (high-passed resonant white noise)
+    if (this.whiteNoiseBuffer) {
+      const fizzDur = 0.46;
+      const fizz = ctx.createBufferSource();
+      fizz.buffer = this.whiteNoiseBuffer;
+
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(2900, now + 0.02);
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(1.8, now + 0.02);
+      bp.frequency.setValueAtTime(4200, now + 0.02);
+      bp.frequency.exponentialRampToValueAtTime(5900, now + 0.02 + fizzDur);
+
+      const fGain = ctx.createGain();
+      fGain.gain.setValueAtTime(0.0001, now + 0.02);
+      fGain.gain.linearRampToValueAtTime(0.17, now + 0.07);
+      fGain.gain.exponentialRampToValueAtTime(0.08, now + 0.24);
+      fGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.02 + fizzDur);
+
+      fizz.connect(hp);
+      hp.connect(bp);
+      bp.connect(fGain);
+      fGain.connect(dest);
+      fizz.start(now + 0.02, Math.random() * 1.1, fizzDur + 0.02);
+    }
+  }
+
   public setWoodChipperWhir(active: boolean, load = 0): void {
     const clampedLoad = clamp(Number.isFinite(load) ? load : 0, 0, 1);
     this.chipperActive = active;
