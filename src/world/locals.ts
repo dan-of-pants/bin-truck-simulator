@@ -22,6 +22,11 @@ export interface LocalsCallbacks {
   onOfficerKnockedOut?: (entityId: string, pos: THREE.Vector3) => void;
   onLocalPunched?: (entity: GrabbableEntity, damage: number, knockedOut: boolean, pos: THREE.Vector3) => void;
   onLocalRunOver?: (pos: THREE.Vector3, entity: GrabbableEntity, byTruck: boolean, impactSpeed: number) => void;
+  onSecurityFireWeapon?: (
+    origin: THREE.Vector3,
+    targetPos: THREE.Vector3,
+    weapon: 'rifle' | 'plasma' | 'rocket'
+  ) => void;
 }
 
 export interface SpawnAngryLocalOptions {
@@ -43,6 +48,7 @@ type HeadwearStyle =
   | 'bald'
   | 'cap'
   | 'police_cap'
+  | 'tactical_helmet'
   | 'tinfoil'
   | 'mib_shades';
 type ProjectileKind = 'rock' | 'brick' | 'bag' | 'slipper';
@@ -59,6 +65,10 @@ interface LocalPersona {
   isHiVis: boolean;
   isPolice?: boolean;
   isMIB?: boolean;
+  isBaseSecurity?: boolean;
+  weaponKind?: 'rifle' | 'plasma';
+  hasBinoculars?: boolean;
+  isFenceConspiracy?: boolean;
   isLabCoat?: boolean;
 }
 
@@ -109,6 +119,8 @@ interface LocalAgent {
   throwCooldown: number;
   throwWindup: number;
   throwFollowThrough: number;
+  fireCooldown: number;
+  fireAnimTimer: number;
   meleeCooldown: number;
   meleeSwingTimer: number;
   isDynamicSpawn: boolean;
@@ -156,7 +168,7 @@ interface CollideEventLike {
   contact: CANNON.ContactEquation;
 }
 
-const MAX_ACTIVE_LOCALS = 26;
+const MAX_ACTIVE_LOCALS = 30;
 const MAX_PROJECTILES = 24;
 const PROJECTILE_GRAVITY = 14.5;
 const YARD_ROUTINES: readonly YardRoutine[] = [
@@ -654,6 +666,19 @@ const QUOTES_AREA51_LOCAL = [
   'MY ALIEN SIGNALS ARE SCRAMBLED!',
 ];
 
+const QUOTES_AREA51_SECURITY_FIRE = [
+  'OPEN FIRE! CONTAIN THE BIN TRUCK!',
+  'DEPLOYING PLASMA RIFLES!',
+  'AUTHORIZED LETHAL FORCE!',
+];
+
+const QUOTES_FENCE_CONSPIRACY = [
+  'I SAW A SAUCER!',
+  "THEY'RE HIDING BLACK HOLES IN THERE!",
+  'LOOK AT HANGAR 18 THROUGH THESE BINOCULARS!',
+  'THE TRUTH IS BEHIND THAT FENCE!',
+];
+
 const AREA51_PERSONAS: LocalPersona[] = [
   {
     name: 'Sergeant Gripe',
@@ -848,6 +873,21 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
     const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.055, 0.035), silverTrimMat);
     buckle.position.set(0, -0.17, 0.242);
     root.add(shirtV, tie, pocketSquare, belt, buckle);
+  } else if (persona.isBaseSecurity) {
+    // Olive-black tactical Base Security armor vest, pouches & shoulder radio!
+    const vestMat = flatMat(0x181c20, 0.72);
+    const pouchMat = flatMat(0x3a4630, 0.78);
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.38, 0.46), vestMat);
+    plate.position.set(0, 0.08, 0.01);
+    const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.258, 0.258, 0.08, 8), vestMat);
+    belt.position.y = -0.16;
+    const pouchL = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.12, 0.07), pouchMat);
+    pouchL.position.set(-0.11, -0.04, 0.245);
+    const pouchR = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.12, 0.07), pouchMat);
+    pouchR.position.set(0.11, -0.04, 0.245);
+    const patch = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.06, 0.03), flatMat(0xfacc15, 0.5));
+    patch.position.set(0.1, 0.18, 0.245);
+    root.add(plate, belt, pouchL, pouchR, patch);
   } else if (persona.isPolice) {
     const badgeMat = new THREE.MeshStandardMaterial({
       color: 0xfacc15,
@@ -993,6 +1033,27 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
     const rightTemple = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.04, 0.24), shadesMat);
     rightTemple.position.set(0.21, 0.055, 0.08);
     headGroup.add(hair, shadesBar, leftTemple, rightTemple);
+  } else if (persona.headwear === 'tactical_helmet') {
+    // Olive-black tactical combat helmet with dark visor goggles & comms boom!
+    const helmetMat = flatMat(0x283222, 0.62);
+    const visorMat = new THREE.MeshStandardMaterial({
+      color: 0x0b1017,
+      roughness: 0.14,
+      metalness: 0.68,
+      flatShading: true,
+    });
+    const dome = new THREE.Mesh(
+      new THREE.SphereGeometry(0.245, 9, 6, 0, Math.PI * 2, 0, Math.PI * 0.58),
+      helmetMat
+    );
+    dome.position.y = 0.05;
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.252, 0.26, 0.055, 9), darkMat);
+    rim.position.y = 0.11;
+    const goggles = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.1, 0.09), visorMat);
+    goggles.position.set(0, 0.05, 0.195);
+    const commsMic = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.035, 0.18), darkMat);
+    commsMic.position.set(-0.21, -0.02, 0.14);
+    headGroup.add(dome, rim, goggles, commsMic);
   } else if (persona.headwear === 'tinfoil') {
     // Shiny crinkled metallic silver Tinfoil Conspiracy Hat!
     const foilMat = new THREE.MeshStandardMaterial({
@@ -1061,8 +1122,93 @@ function createLocalMesh(persona: LocalPersona): LocalVisualRig {
   const leftArmPivot = makeArm(-1);
   const rightArmPivot = makeArm(1);
 
-  // Tiny silver Neuralyzer pen with glowing red tip held by Men in Black Agents!
-  if (persona.isMIB) {
+  // Dark binoculars for ambient Area 51 fence conspiracy nutters!
+  if (persona.hasBinoculars) {
+    const binos = new THREE.Group();
+    const binoMat = flatMat(0x181c24, 0.55);
+    const lensMat = flatMat(0x38bdf8, 0.25);
+    binos.position.set(0.16, -0.44, 0.06);
+    binos.rotation.set(Math.PI * 0.45, 0, 0);
+    for (const bx of [-0.065, 0.065]) {
+      const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.05, 0.18, 8), binoMat);
+      tube.position.set(bx, 0, 0);
+      const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.02, 8), lensMat);
+      lens.position.set(bx, 0.092, 0);
+      binos.add(tube, lens);
+    }
+    const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.065, 0.042), binoMat);
+    binos.add(bridge);
+    leftArmPivot.add(binos);
+  }
+
+  // Visible Assault Rifle or glowing cyan Plasma Energy Rifle for armed Area 51 security!
+  if (persona.weaponKind === 'plasma') {
+    const plasmaRifle = new THREE.Group();
+    // Oriented along -Y so when rightArmPivot aims forward (rotation.x ≈ -PI/2), muzzle points straight +Z!
+    plasmaRifle.position.set(-0.02, -0.46, 0.05);
+    const chassisMat = new THREE.MeshStandardMaterial({
+      color: 0x151d28,
+      roughness: 0.35,
+      metalness: 0.62,
+      flatShading: true,
+    });
+    const cyanGlowMat = new THREE.MeshStandardMaterial({
+      color: 0x00f5ff,
+      emissive: 0x00e5ff,
+      emissiveIntensity: 1.9,
+      roughness: 0.15,
+      metalness: 0.2,
+      flatShading: true,
+    });
+    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.24, 0.1), chassisMat);
+    stock.position.set(0, 0.14, 0.01);
+    const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.34, 0.13), chassisMat);
+    receiver.position.set(0, -0.1, 0.02);
+    const coreCell = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.18, 0.07), cyanGlowMat);
+    coreCell.position.set(0, -0.12, 0.04);
+    const barrelUpper = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.36, 0.045), chassisMat);
+    barrelUpper.position.set(0, -0.38, 0.05);
+    const plasmaCoil = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.032, 0.032, 0.32, 8),
+      cyanGlowMat
+    );
+    plasmaCoil.position.set(0, -0.38, 0.0);
+    const muzzleEmitter = new THREE.Mesh(new THREE.OctahedronGeometry(0.052, 0), cyanGlowMat);
+    muzzleEmitter.position.set(0, -0.57, 0.02);
+    plasmaRifle.add(stock, receiver, coreCell, barrelUpper, plasmaCoil, muzzleEmitter);
+    rightArmPivot.add(plasmaRifle);
+  } else if (persona.weaponKind === 'rifle') {
+    const assaultRifle = new THREE.Group();
+    // Oriented along -Y so when rightArmPivot aims forward (rotation.x ≈ -PI/2), muzzle points straight +Z!
+    assaultRifle.position.set(-0.02, -0.46, 0.05);
+    const gunmetalMat = new THREE.MeshStandardMaterial({
+      color: 0x20252d,
+      roughness: 0.45,
+      metalness: 0.55,
+      flatShading: true,
+    });
+    const gripMat = flatMat(0x14171c, 0.8);
+    const oliveGuardMat = flatMat(0x3a4630, 0.72);
+    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.24, 0.11), gripMat);
+    stock.position.set(0, 0.15, 0.01);
+    const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.32, 0.1), gunmetalMat);
+    receiver.position.set(0, -0.08, 0.02);
+    const handguard = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.22, 0.095), oliveGuardMat);
+    handguard.position.set(0, -0.32, 0.02);
+    const barrel = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.022, 0.024, 0.32, 7),
+      gunmetalMat
+    );
+    barrel.position.set(0, -0.52, 0.025);
+    const magazine = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.1, 0.17), gripMat);
+    magazine.position.set(0, -0.14, -0.09);
+    magazine.rotation.x = 0.22;
+    const optic = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.11, 0.055), gripMat);
+    optic.position.set(0, -0.06, 0.09);
+    assaultRifle.add(stock, receiver, handguard, barrel, magazine, optic);
+    rightArmPivot.add(assaultRifle);
+  } else if (persona.isMIB) {
+    // Tiny silver Neuralyzer pen with glowing red tip held by unarmed MIB Agents
     const neuralyzer = new THREE.Group();
     const silverMat = new THREE.MeshStandardMaterial({
       color: 0xdce4ee,
@@ -1241,6 +1387,7 @@ export class LocalsManager {
   private elapsedTime = 0;
   private bubbleCounter = 0;
   private localCounter = 0;
+  private area51SecurityCounter = 0;
 
   constructor(
     scene: THREE.Scene,
@@ -1329,10 +1476,14 @@ export class LocalsManager {
 
     // 2. Spawn ambient town/base locals
     if (this.isArea51) {
+      const fenceZ = this.layout.area51?.securityFenceZ ?? -40;
+      const checkpointX = this.layout.area51?.checkpointPos?.x ?? 0;
+
       const baseSpecs: Array<{
         persona: LocalPersona;
         walkSpeed: number;
         waypoints: Array<[number, number]>;
+        lookAtPoints?: Record<number, [number, number]>;
       }> = [
         {
           persona: {
@@ -1348,10 +1499,10 @@ export class LocalsManager {
           },
           walkSpeed: 1.65,
           waypoints: [
-            [-7.2, -56],
-            [-7.2, -7.2],
-            [-58, -7.2],
-            [-7.2, -7.2],
+            [-7.2, fenceZ - 36],
+            [-7.2, fenceZ - 12],
+            [-54, fenceZ - 12],
+            [-7.2, fenceZ - 12],
           ],
         },
         {
@@ -1377,26 +1528,6 @@ export class LocalsManager {
         },
         {
           persona: {
-            name: 'Conspiracy Carl',
-            houseIndex: -1,
-            shirtColor: 0x7c5e3b,
-            pantsColor: 0x263238,
-            skinColor: 0xe8b490,
-            hatColor: 0xdce4ee,
-            headwear: 'tinfoil',
-            isBathrobe: false,
-            isHiVis: false,
-          },
-          walkSpeed: 1.5,
-          waypoints: [
-            [82.7, 46],
-            [82.7, 4],
-            [82.7, -46],
-            [82.7, 4],
-          ],
-        },
-        {
-          persona: {
             name: 'Scientist Sylvia',
             houseIndex: -1,
             shirtColor: 0xf8fafc,
@@ -1410,11 +1541,116 @@ export class LocalsManager {
           },
           walkSpeed: 1.38,
           waypoints: [
-            [-68.8, -42],
-            [-68.8, 12],
-            [-68.8, 48],
-            [-68.8, 12],
+            [-68.8, fenceZ - 32],
+            [-68.8, fenceZ - 10],
+            [-40, fenceZ - 10],
+            [-68.8, fenceZ - 10],
           ],
+        },
+        // 4 Ambient Conspiracy Nutters hanging out along the South side of securityFenceZ with tinfoil hats & binoculars!
+        {
+          persona: {
+            name: 'Conspiracy Carl',
+            houseIndex: -1,
+            shirtColor: 0x8d7b54,
+            pantsColor: 0x263238,
+            skinColor: 0xe8b490,
+            hatColor: 0xdce4ee,
+            headwear: 'tinfoil',
+            isBathrobe: false,
+            isHiVis: false,
+            hasBinoculars: true,
+            isFenceConspiracy: true,
+          },
+          walkSpeed: 1.25,
+          waypoints: [
+            [checkpointX - 18, fenceZ + 6.4],
+            [checkpointX - 11.5, fenceZ + 6.4],
+            [checkpointX - 15, fenceZ + 8.6],
+          ],
+          lookAtPoints: {
+            0: [checkpointX - 16, fenceZ - 18],
+            1: [checkpointX - 8, fenceZ - 18],
+            2: [checkpointX - 15, fenceZ - 18],
+          },
+        },
+        {
+          persona: {
+            name: 'Tinfoil Tina',
+            houseIndex: -1,
+            shirtColor: 0x9c8b63,
+            pantsColor: 0x334155,
+            skinColor: 0xffd5b8,
+            hatColor: 0xdce4ee,
+            headwear: 'tinfoil',
+            isBathrobe: false,
+            isHiVis: false,
+            hasBinoculars: true,
+            isFenceConspiracy: true,
+          },
+          walkSpeed: 1.22,
+          waypoints: [
+            [checkpointX + 12, fenceZ + 6.6],
+            [checkpointX + 19.5, fenceZ + 6.6],
+            [checkpointX + 16, fenceZ + 8.8],
+          ],
+          lookAtPoints: {
+            0: [checkpointX + 12, fenceZ - 18],
+            1: [checkpointX + 20, fenceZ - 18],
+            2: [checkpointX + 16, fenceZ - 18],
+          },
+        },
+        {
+          persona: {
+            name: 'Saucer Sam',
+            houseIndex: -1,
+            shirtColor: 0x7c6a46,
+            pantsColor: 0x2b303a,
+            skinColor: 0xf4c29f,
+            hatColor: 0xdce4ee,
+            headwear: 'tinfoil',
+            isBathrobe: false,
+            isHiVis: false,
+            hasBinoculars: true,
+            isFenceConspiracy: true,
+          },
+          walkSpeed: 1.18,
+          waypoints: [
+            [-42, fenceZ + 7.2],
+            [-34, fenceZ + 7.2],
+            [-38, fenceZ + 9.4],
+          ],
+          lookAtPoints: {
+            0: [-42, fenceZ - 20],
+            1: [-34, fenceZ - 20],
+            2: [-38, fenceZ - 20],
+          },
+        },
+        {
+          persona: {
+            name: 'UFO Ursula',
+            houseIndex: -1,
+            shirtColor: 0x847451,
+            pantsColor: 0x1e293b,
+            skinColor: 0xf7caa8,
+            hatColor: 0xdce4ee,
+            headwear: 'tinfoil',
+            isBathrobe: false,
+            isHiVis: false,
+            hasBinoculars: true,
+            isFenceConspiracy: true,
+          },
+          walkSpeed: 1.2,
+          waypoints: [
+            [36, fenceZ + 7.5],
+            [45, fenceZ + 7.5],
+            [40.5, fenceZ + 9.8],
+          ],
+          lookAtPoints: {
+            0: [36, fenceZ - 20],
+            1: [45, fenceZ - 20],
+            2: [40.5, fenceZ - 20],
+          },
         },
       ];
 
@@ -1426,11 +1662,21 @@ export class LocalsManager {
         const spawnPos = startWp.clone();
         const initialYaw = Math.atan2(nextWp.x - startWp.x, nextWp.z - startWp.z);
         const nearestHouse = this.findNearestHouse(spawnPos);
+        let lookAtPoints: Map<number, THREE.Vector3> | undefined;
+        if (spec.lookAtPoints) {
+          lookAtPoints = new Map<number, THREE.Vector3>();
+          for (const [key, coords] of Object.entries(spec.lookAtPoints)) {
+            lookAtPoints.set(Number(key), new THREE.Vector3(coords[0], 0.86, coords[1]));
+          }
+        }
         this.createAgent(spec.persona, nearestHouse, spawnPos, initialYaw, false, {
           role: 'sidewalk',
           customWaypoints: waypoints,
           walkSpeed: spec.walkSpeed,
-          pauseAtIndices: new Set<number>([0, 2]),
+          pauseAtIndices: spec.persona.isFenceConspiracy
+            ? new Set<number>([0, 1, 2])
+            : new Set<number>([0, 2]),
+          lookAtPoints,
         });
       }
       return;
@@ -1568,6 +1814,8 @@ export class LocalsManager {
       throwCooldown: 1.8 + Math.random() * 1.5,
       throwWindup: 0,
       throwFollowThrough: 0,
+      fireCooldown: 1.0 + Math.random() * 0.8,
+      fireAnimTimer: 0,
       meleeCooldown: 0,
       meleeSwingTimer: 0,
       isDynamicSpawn,
@@ -1818,8 +2066,14 @@ export class LocalsManager {
     this.evictOldestLocalIfAtCap();
 
     const isPolice = Boolean(options.isPoliceOfficer);
-    const isMIB = isPolice && this.isArea51;
-    const resolvedLabel = isMIB ? 'Agent M.I.B.' : options.label;
+    const isArea51Security = isPolice && this.isArea51;
+    const isBaseTrooper = isArea51Security && this.area51SecurityCounter++ % 2 === 1;
+    const isMIB = isArea51Security && !isBaseTrooper;
+    const resolvedLabel = isBaseTrooper
+      ? 'Base Security Trooper'
+      : isMIB
+        ? 'Agent M.I.B.'
+        : options.label;
     const house =
       options.houseIndex !== undefined &&
       options.houseIndex >= 0 &&
@@ -1841,6 +2095,22 @@ export class LocalsManager {
         isHiVis: false,
         isPolice: true,
         isMIB: true,
+        weaponKind: 'plasma',
+      };
+    } else if (isBaseTrooper) {
+      persona = {
+        name: resolvedLabel,
+        houseIndex: house.index,
+        shirtColor: 0x2f3b28,
+        pantsColor: 0x1b2024,
+        skinColor: pickRandom(DYNAMIC_SKIN_COLORS),
+        hatColor: 0x252e20,
+        headwear: 'tactical_helmet',
+        isBathrobe: false,
+        isHiVis: false,
+        isPolice: true,
+        isBaseSecurity: true,
+        weaponKind: 'rifle',
       };
     } else if (isPolice) {
       persona = {
@@ -1918,14 +2188,17 @@ export class LocalsManager {
 
     const agent = this.createAgent(persona, house, spawnPos, initialYaw, true);
     agent.state = 'annoyed';
-    agent.angerTimer = 18.0;
+    agent.angerTimer = isArea51Security ? 24.0 : 18.0;
     agent.angerLevel = 75;
     agent.annoyedElapsed = 1.6;
     agent.throwCooldown = 1.3 + Math.random() * 1.1;
+    agent.fireCooldown = 0.8 + Math.random() * 0.6;
 
-    const resolvedQuote = isMIB
-      ? pickRandom(QUOTES_MIB_DEPLOY)
-      : options.quote;
+    const resolvedQuote = isBaseTrooper
+      ? 'AUTHORIZED LETHAL FORCE! CONTAIN THE BIN TRUCK!'
+      : isMIB
+        ? pickRandom(QUOTES_MIB_DEPLOY)
+        : options.quote;
 
     this.speak(
       agent,
@@ -2603,6 +2876,12 @@ export class LocalsManager {
       if (agent.throwCooldown > 0) {
         agent.throwCooldown = Math.max(0, agent.throwCooldown - clampedDt);
       }
+      if (agent.fireCooldown > 0) {
+        agent.fireCooldown = Math.max(0, agent.fireCooldown - clampedDt);
+      }
+      if (agent.fireAnimTimer > 0) {
+        agent.fireAnimTimer = Math.max(0, agent.fireAnimTimer - clampedDt);
+      }
       if (agent.meleeCooldown > 0) {
         agent.meleeCooldown = Math.max(0, agent.meleeCooldown - clampedDt);
       }
@@ -2664,7 +2943,7 @@ export class LocalsManager {
         this.updateReportingDump(agent, clampedDt, movedSpeed);
       } else if (agent.state === 'idle') {
         agent.angerLevel = Math.max(0, agent.angerLevel - 6 * clampedDt);
-        this.updateIdle(agent, clampedDt, movedSpeed);
+        this.updateIdle(agent, clampedDt, movedSpeed, activeTargetPos);
       } else if (agent.state === 'annoyed') {
         this.updateAnnoyed(
           agent,
@@ -3096,7 +3375,12 @@ export class LocalsManager {
     }
   }
 
-  private updateIdle(agent: LocalAgent, dt: number, movedSpeed: number): void {
+  private updateIdle(
+    agent: LocalAgent,
+    dt: number,
+    movedSpeed: number,
+    focusPos: THREE.Vector3
+  ): void {
     const { body } = agent.entity;
     const water = this.layout.getWaterDepthAt?.(body.position.x, body.position.z);
     if (this.updateSwimToShore(agent, dt, water)) return;
@@ -3107,7 +3391,7 @@ export class LocalsManager {
     if (agent.role === 'home') {
       this.updateHomeIdle(agent, dt, movedSpeed);
     } else {
-      this.updateAmbientIdle(agent, dt, movedSpeed);
+      this.updateAmbientIdle(agent, dt, movedSpeed, focusPos);
     }
   }
 
@@ -3265,7 +3549,12 @@ export class LocalsManager {
     }
   }
 
-  private updateAmbientIdle(agent: LocalAgent, dt: number, movedSpeed: number): void {
+  private updateAmbientIdle(
+    agent: LocalAgent,
+    dt: number,
+    movedSpeed: number,
+    focusPos: THREE.Vector3
+  ): void {
     const { body } = agent.entity;
     const { rig } = agent;
     const armDamp = Math.exp(-10 * dt);
@@ -3345,16 +3634,31 @@ export class LocalsManager {
     this.animateLegsFromSpeed(agent, movedSpeed, dt, walkFreq, 0.55);
 
     if (movedSpeed < 0.25) {
-      rig.leftArmPivot.rotation.x *= armDamp;
-      rig.leftArmPivot.rotation.z *= armDamp;
-      if (isChatting) {
-        rig.rightArmPivot.rotation.x = -0.52 + Math.sin(agent.animTime * 3.6) * 0.18;
-        rig.rightArmPivot.rotation.z = 0.14 + Math.sin(agent.animTime * 2.2) * 0.08;
-        rig.headGroup.rotation.y = Math.sin(agent.animTime * 2.1) * 0.22;
+      if (agent.persona.isFenceConspiracy) {
+        // Peer over the Area 51 fence through binoculars & mutter conspiracy theories!
+        rig.leftArmPivot.rotation.x = -2.18 + Math.sin(agent.animTime * 2.1) * 0.05;
+        rig.leftArmPivot.rotation.z = 0.34;
+        rig.rightArmPivot.rotation.x = -0.35 + Math.sin(agent.animTime * 1.9) * 0.08;
+        rig.rightArmPivot.rotation.z = 0.12;
+        rig.headGroup.rotation.y = Math.sin(agent.animTime * 1.8) * 0.28;
+
+        const fdx = focusPos.x - body.position.x;
+        const fdz = focusPos.z - body.position.z;
+        if (fdx * fdx + fdz * fdz < 24 * 24 && agent.speechCooldown <= 0) {
+          this.speak(agent, pickRandom(QUOTES_FENCE_CONSPIRACY), 'cheer', false, 3.4, false);
+        }
       } else {
-        rig.rightArmPivot.rotation.x *= armDamp;
-        rig.rightArmPivot.rotation.z *= armDamp;
-        rig.headGroup.rotation.y = Math.sin(agent.animTime * 1.1) * 0.36;
+        rig.leftArmPivot.rotation.x *= armDamp;
+        rig.leftArmPivot.rotation.z *= armDamp;
+        if (isChatting) {
+          rig.rightArmPivot.rotation.x = -0.52 + Math.sin(agent.animTime * 3.6) * 0.18;
+          rig.rightArmPivot.rotation.z = 0.14 + Math.sin(agent.animTime * 2.2) * 0.08;
+          rig.headGroup.rotation.y = Math.sin(agent.animTime * 2.1) * 0.22;
+        } else {
+          rig.rightArmPivot.rotation.x *= armDamp;
+          rig.rightArmPivot.rotation.z *= armDamp;
+          rig.headGroup.rotation.y = Math.sin(agent.animTime * 1.1) * 0.36;
+        }
       }
     } else {
       const swing = Math.sin(agent.animTime * walkFreq) * 0.55;
@@ -3393,11 +3697,14 @@ export class LocalsManager {
     const dz = targetPos.z - body.position.z;
     const dist = Math.hypot(dx, dz);
 
-    // Calm down if timer expires or target gets far away
-    if (agent.angerTimer <= 0 || (!isPlayerHidden && dist > 28)) {
+    // Calm down if timer expires or target gets far away (armed Area 51 security holds aggro up to 44m)
+    const isArmedSecurity = Boolean(this.isArea51 && agent.persona.weaponKind);
+    const maxChaseDist = isArmedSecurity ? 44 : 28;
+    if (agent.angerTimer <= 0 || (!isPlayerHidden && dist > maxChaseDist)) {
       agent.state = 'idle';
       agent.throwWindup = 0;
       agent.throwFollowThrough = 0;
+      agent.fireAnimTimer = 0;
       agent.meleeSwingTimer = 0;
       return;
     }
@@ -3521,10 +3828,49 @@ export class LocalsManager {
       }
     }
 
-    // Trigger projectile throw windup when angry enough and within range
+    // Armed Area 51 Security: fire Assault Rifle or Plasma Energy Rifle at 9m..36m (cooldown 1.6..2.4s)!
+    if (
+      isArmedSecurity &&
+      !isPlayerHidden &&
+      agent.persona.weaponKind &&
+      dist >= 9.0 &&
+      dist <= 36.0 &&
+      agent.fireCooldown <= 0 &&
+      agent.meleeSwingTimer <= 0
+    ) {
+      const fwdX = Math.sin(agent.yaw);
+      const fwdZ = Math.cos(agent.yaw);
+      const rightX = Math.cos(agent.yaw);
+      const rightZ = -Math.sin(agent.yaw);
+      const muzzlePos = new THREE.Vector3(
+        body.position.x + fwdX * 0.85 + rightX * 0.24,
+        body.position.y + 0.32,
+        body.position.z + fwdZ * 0.85 + rightZ * 0.24
+      );
+      const aimTarget = new THREE.Vector3(
+        targetPos.x,
+        targetPos.y + (isTargetingOnFoot ? 0.95 : 1.35),
+        targetPos.z
+      );
+      const isPlasma = agent.persona.weaponKind === 'plasma';
+      this.callbacks.onSecurityFireWeapon?.(muzzlePos, aimTarget, isPlasma ? 'plasma' : 'rifle');
+      agent.fireCooldown = 1.6 + Math.random() * 0.8;
+      agent.fireAnimTimer = 0.45;
+      if (agent.speechCooldown <= 0) {
+        const fireLine = isPlasma
+          ? Math.random() < 0.55
+            ? 'DEPLOYING PLASMA RIFLES!'
+            : pickRandom(QUOTES_AREA51_SECURITY_FIRE)
+          : pickRandom(QUOTES_AREA51_SECURITY_FIRE);
+        this.speak(agent, fireLine, 'police', false, 2.8, false);
+      }
+    }
+
+    // Trigger projectile throw windup when angry enough and within range (unarmed locals/cops)
     const minThrowDist = isTargetingOnFoot ? 3.5 : 2.8;
     const maxThrowDist = isPlayerHidden ? 8.0 : 24.0;
     const readyToThrow =
+      !isArmedSecurity &&
       agent.throwWindup <= 0 &&
       agent.throwFollowThrough <= 0 &&
       agent.throwCooldown <= 0 &&
@@ -3552,8 +3898,8 @@ export class LocalsManager {
       );
     }
 
-    // Chase target (close to 1.55m when on-foot so melee lands; 4.6m for the truck)
-    const stopDist = isTargetingOnFoot ? 1.55 : 4.6;
+    // Chase target (armed Area 51 security holds firing range ~12m against the truck!)
+    const stopDist = isTargetingOnFoot ? 1.55 : isArmedSecurity ? 12.0 : 4.6;
     const wantsToStomp = dist > stopDist && agent.throwWindup <= 0;
     if (wantsToStomp) {
       body.wakeUp();
@@ -3562,19 +3908,26 @@ export class LocalsManager {
       body.velocity.z = (dz / dist) * speed;
     } else {
       this.dampStandingVelocity(body, dt);
-      // Occasional follow-up grumble while shaking fist
-      if (agent.speechCooldown <= 0 && agent.throwWindup <= 0 && agent.meleeSwingTimer <= 0) {
+      // Occasional follow-up grumble while shaking fist / holding weapon aim
+      if (
+        agent.speechCooldown <= 0 &&
+        agent.throwWindup <= 0 &&
+        agent.fireAnimTimer <= 0 &&
+        agent.meleeSwingTimer <= 0
+      ) {
         this.speak(
           agent,
-          agent.persona.isMIB
-            ? pickRandom(QUOTES_MIB_ANNOYED)
-            : agent.persona.isPolice
-              ? isTargetingOnFoot
-                ? 'FREEZE RIGHT THERE!'
-                : 'STEP OUT OF THE CAB!'
-              : this.isArea51
-                ? pickRandom(QUOTES_AREA51_LOCAL)
-                : pickRandom(QUOTES_ANNOYED_GENERIC),
+          isArmedSecurity
+            ? pickRandom(QUOTES_AREA51_SECURITY_FIRE)
+            : agent.persona.isMIB
+              ? pickRandom(QUOTES_MIB_ANNOYED)
+              : agent.persona.isPolice
+                ? isTargetingOnFoot
+                  ? 'FREEZE RIGHT THERE!'
+                  : 'STEP OUT OF THE CAB!'
+                : this.isArea51
+                  ? pickRandom(QUOTES_AREA51_LOCAL)
+                  : pickRandom(QUOTES_ANNOYED_GENERIC),
           agent.persona.isPolice ? 'police' : 'annoyed',
           false,
           3.0,
@@ -3596,6 +3949,16 @@ export class LocalsManager {
       const punchCurve = Math.sin(swingProgress * Math.PI);
       rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(-2.35, -1.35, punchCurve);
       rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(0.28, -0.18, punchCurve);
+    } else if (isArmedSecurity) {
+      // Tactical weapon aiming pose with sharp recoil kick on fire!
+      const recoil =
+        agent.fireAnimTimer > 0.22
+          ? Math.sin(((agent.fireAnimTimer - 0.22) / 0.23) * Math.PI) * 0.24
+          : 0;
+      rig.rightArmPivot.rotation.x = -Math.PI * 0.49 - recoil;
+      rig.rightArmPivot.rotation.z = -0.08;
+      rig.leftArmPivot.rotation.x = -Math.PI * 0.38 - recoil * 0.5;
+      rig.leftArmPivot.rotation.z = 0.32;
     } else if (agent.throwWindup > 0) {
       agent.throwWindup -= dt;
       const windProgress = 1 - Math.max(0, agent.throwWindup / 0.36);

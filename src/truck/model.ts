@@ -898,12 +898,34 @@ function getDamageTextureSet(tier: TruckDamageTier): TruckDamageTextureSet | nul
   return built;
 }
 
+export interface TruckDamageMaterialsInfo {
+  tier: TruckDamageTier;
+  limeMap: THREE.CanvasTexture | null;
+  whiteMap: THREE.CanvasTexture | null;
+  orangeMap: THREE.CanvasTexture | null;
+  windshieldMap: THREE.CanvasTexture | null;
+  paintRoughness: number;
+}
+
 export function getTruckDamageTier(hpRatio: number): TruckDamageTier {
   const ratio = Number.isFinite(hpRatio) ? THREE.MathUtils.clamp(hpRatio, 0, 1) : 1;
   if (ratio >= 0.8) return 0;
   if (ratio >= 0.55) return 1;
   if (ratio >= 0.25) return 2;
   return 3;
+}
+
+export function getTruckDamageMaterialsInfo(hpRatio: number): TruckDamageMaterialsInfo {
+  const tier = getTruckDamageTier(hpRatio);
+  const texSet = getDamageTextureSet(tier);
+  return {
+    tier,
+    limeMap: texSet ? texSet.lime : null,
+    whiteMap: texSet ? texSet.white : null,
+    orangeMap: texSet ? texSet.orange : null,
+    windshieldMap: texSet ? texSet.windshield : null,
+    paintRoughness: THREE.MathUtils.clamp(0.45 + tier * 0.11, 0.08, 0.96),
+  };
 }
 
 function applyMaterialTextureTier(

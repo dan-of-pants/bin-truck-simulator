@@ -49,6 +49,7 @@ export type GrabbableKind =
   | 'ski_lift_chair'
   | 'roswell_alien'
   | 'hazmat_scientist'
+  | 'conspiracy_nutter'
   | 'radioactive_barrel'
   | 'mini_ufo'
   | 'tip_worker'
@@ -355,6 +356,27 @@ export interface Area51Info {
   laserGates: Area51LaserGateSpawn[];
   barrelSpawns: Array<{ x: number; z: number }>;
   miniUfoSpawns: Array<{ x: number; z: number }>;
+  /** Z coordinate of the fortified perimeter fence dividing Outer Town (+Z) from Classified Base (-Z) */
+  securityFenceZ: number;
+  /** Main security checkpoint gate center (raises automatically for the Bin Truck!) */
+  checkpointPos: THREE.Vector3;
+  /** Paired drive-through Stargate teleportation portals */
+  stargateA: THREE.Vector3;
+  stargateB: THREE.Vector3;
+  stargateAYaw: number;
+  stargateBYaw: number;
+  /** Destructive orbital/turret energy beam test rig */
+  energyBeamPos: THREE.Vector3;
+  /** Anti-gravity levitation test pad */
+  antiGravPadPos: THREE.Vector3;
+  /** Experimental Black Hole Generator & stealable Singularity Blueprints */
+  blackHoleGenPos: THREE.Vector3;
+  /** Parked Flyable UFO spawn location */
+  flyableUfoSpawn: THREE.Vector3;
+  /** Discreet drop-off zone inside base for smuggled Conspiracy Nutters ($220) */
+  smuggleDropZone: TipZoneInfo;
+  /** Security turn-in zone for snitching on Conspiracy Nutters ($120, -25 Menace) */
+  securityDropZone: TipZoneInfo;
 }
 
 export type InteriorKind =
@@ -512,6 +534,19 @@ export interface MinimapState {
   launchPadZ?: number;
   containmentX?: number;
   containmentZ?: number;
+  smuggleDropX?: number;
+  smuggleDropZ?: number;
+  securityDropX?: number;
+  securityDropZ?: number;
+  stargateAX?: number;
+  stargateAZ?: number;
+  stargateBX?: number;
+  stargateBZ?: number;
+  blackHoleGenX?: number;
+  blackHoleGenZ?: number;
+  ufoX?: number;
+  ufoZ?: number;
+  securityFenceZ?: number;
   hangars?: Array<{ x: number; z: number; w: number; d: number }>;
   taxiZones?: Array<{ x: number; z: number; badge: string; highlighted: boolean }>;
   servoX?: number;
@@ -534,7 +569,8 @@ export interface MinimapState {
       | 'stranded_skier'
       | 'vip_skier'
       | 'roswell_alien'
-      | 'hazmat_scientist';
+      | 'hazmat_scientist'
+      | 'conspiracy_nutter';
   }>;
 }
 
@@ -590,6 +626,8 @@ export interface SaveProgressData {
   unlockedNeighborhoods: NeighborhoodId[];
   selectedNeighborhood: NeighborhoodId;
   startInJailNextShift: boolean;
+  /** Prerequisite blueprints stolen from Area 51's Black Hole Generator (unlocks Compactor Tier 3) */
+  singularityBlueprintsStolen?: boolean;
 }
 
 export interface TipDumpModalData {
@@ -630,6 +668,7 @@ export interface DepotModalData {
   bankCash: number;
   debt?: number;
   upgrades: UpgradeLevels;
+  singularityBlueprintsStolen?: boolean;
   truckHp: number;
   truckMaxHp: number;
   repairCost: number;
@@ -654,6 +693,7 @@ export interface HopperManifest {
   vipDestinations?: string[];
   roswellAliens?: number;
   hazmatScientists?: number;
+  conspiracyNutters?: number;
   locals: number;
   cops: number;
   injuredCount: number;
@@ -712,6 +752,13 @@ export interface GameHudState {
   inChaletShuttleZone?: boolean;
   inLaunchPadZone?: boolean;
   inContainmentZone?: boolean;
+  inSmuggleDropZone?: boolean;
+  inSecurityDropZone?: boolean;
+  isFlyingUfo?: boolean;
+  canBoardUfo?: boolean;
+  ufoAltitude?: number;
+  area51Prompt?: string | null;
+  singularityBlueprintsStolen?: boolean;
   ridingSkiLift?: boolean;
   onIce?: boolean;
   inServoZone: boolean;
@@ -840,6 +887,10 @@ export interface AudioSynth {
   playLaserZap(): void;
   playAlienChatter(): void;
   playBarrelSplash(): void;
+  playPlasmaShot(): void;
+  playPortalWhoosh(): void;
+  playBeamUp(): void;
+  setUfoHum(intensity: number): void;
   setWoodChipperWhir(active: boolean, load?: number): void;
   playWoodChipperShred(kind: 'wood' | 'gore' | 'clean' | 'metal' | 'rubbish'): void;
   setMenuMusic(active: boolean): void;

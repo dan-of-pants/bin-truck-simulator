@@ -172,7 +172,7 @@ export class HydraulicArmSystem {
   private readonly leftReticleGroup: THREE.Group;
   private readonly leftReticleOuterMat: THREE.MeshBasicMaterial;
   private readonly leftReticleInnerMat: THREE.MeshBasicMaterial;
-  private readonly leftReticleTicksGroup: THREE.Group;
+  private readonly leftReticleAccentMat: THREE.MeshBasicMaterial;
   private readonly leftLockRingGroup: THREE.Group;
   private readonly leftLockRingMat: THREE.MeshBasicMaterial;
   private readonly leftReticleWorldPos = new THREE.Vector3();
@@ -209,8 +209,11 @@ export class HydraulicArmSystem {
 
   // Kerbside ground reach reticle (added to scene)
   private readonly reticleGroup: THREE.Group;
+  private readonly reticleFullGroup: THREE.Group;
+  private readonly reticleDualArcGroup: THREE.Group;
   private readonly reticleOuterMat: THREE.MeshBasicMaterial;
   private readonly reticleInnerMat: THREE.MeshBasicMaterial;
+  private readonly reticleAccentMat: THREE.MeshBasicMaterial;
   private readonly reticleTicksGroup: THREE.Group;
   private readonly lockRingGroup: THREE.Group;
   private readonly lockRingMat: THREE.MeshBasicMaterial;
@@ -589,7 +592,93 @@ export class HydraulicArmSystem {
     this.leftEyeMat = leftBuilt.eyeMat;
     this.leftBaseGroup.add(leftBuilt.group);
 
-    // Build kerbside ground reach reticle
+    // Build kerbside ground reach reticle (single-arm full ring OR dual-arm sleek outward 195° arc bracket!)
+    const DUAL_ARC_SPAN = THREE.MathUtils.degToRad(195);
+    const LEFT_ARC_START = Math.PI - DUAL_ARC_SPAN * 0.5; // Centered at -X (outward left of truck)
+    const RIGHT_ARC_START = -DUAL_ARC_SPAN * 0.5; // Centered at +X (outward right of truck)
+
+    const buildOutwardArcBracket = (
+      arcStart: number,
+      outerMat: THREE.MeshBasicMaterial,
+      accentMat: THREE.MeshBasicMaterial,
+      innerMat: THREE.MeshBasicMaterial,
+    ): THREE.Group => {
+      const grp = new THREE.Group();
+
+      // Sleek crisp outer curved arc edge
+      const outerArc = new THREE.Mesh(
+        new THREE.RingGeometry(
+          RETICLE_VISUAL_RADIUS - 0.095,
+          RETICLE_VISUAL_RADIUS,
+          36,
+          1,
+          arcStart,
+          DUAL_ARC_SPAN,
+        ),
+        outerMat,
+      );
+      outerArc.rotation.x = -Math.PI / 2;
+      grp.add(outerArc);
+
+      // Subtle glowing secondary inner edge rail
+      const accentArc = new THREE.Mesh(
+        new THREE.RingGeometry(
+          RETICLE_VISUAL_RADIUS - 0.21,
+          RETICLE_VISUAL_RADIUS - 0.175,
+          32,
+          1,
+          arcStart + 0.08,
+          DUAL_ARC_SPAN - 0.16,
+        ),
+        accentMat,
+      );
+      accentArc.rotation.x = -Math.PI / 2;
+      accentArc.position.y = 0.002;
+      grp.add(accentArc);
+
+      // Whisper-faint arc sector fill (practically invisible ~0.025 opacity, zero center overlap!)
+      const faintFill = new THREE.Mesh(
+        new THREE.RingGeometry(
+          RETICLE_VISUAL_RADIUS * 0.42,
+          RETICLE_VISUAL_RADIUS - 0.1,
+          32,
+          1,
+          arcStart,
+          DUAL_ARC_SPAN,
+        ),
+        innerMat,
+      );
+      faintFill.rotation.x = -Math.PI / 2;
+      grp.add(faintFill);
+
+      // Crisp radial bracket end-caps at both tips of the 195° arc
+      const endCapGeo = new THREE.PlaneGeometry(0.32, 0.065);
+      for (const endPhi of [arcStart, arcStart + DUAL_ARC_SPAN]) {
+        const cap = new THREE.Mesh(endCapGeo, outerMat);
+        cap.rotation.x = -Math.PI / 2;
+        cap.rotation.z = endPhi;
+        const rMid = RETICLE_VISUAL_RADIUS - 0.12;
+        cap.position.set(Math.cos(endPhi) * rMid, 0.005, -Math.sin(endPhi) * rMid);
+        grp.add(cap);
+      }
+
+      // Clean outer radar ticks spaced along the outward arc only (never crossing center!)
+      const arcTickGeo = new THREE.PlaneGeometry(0.18, 0.05);
+      const tickCount = 5;
+      for (let i = 0; i < tickCount; i++) {
+        const frac = (i + 0.5) / tickCount;
+        const phi = arcStart + frac * DUAL_ARC_SPAN;
+        const tick = new THREE.Mesh(arcTickGeo, accentMat);
+        tick.rotation.x = -Math.PI / 2;
+        tick.rotation.z = phi;
+        const rTick = RETICLE_VISUAL_RADIUS + 0.13;
+        tick.position.set(Math.cos(phi) * rTick, 0.004, -Math.sin(phi) * rTick);
+        grp.add(tick);
+      }
+
+      return grp;
+    };
+
     this.reticleGroup = new THREE.Group();
     this.reticleGroup.name = 'kerbsideReachReticle';
     this.scene.add(this.reticleGroup);
@@ -601,31 +690,43 @@ export class HydraulicArmSystem {
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    const outerRing = new THREE.Mesh(
-      new THREE.RingGeometry(RETICLE_VISUAL_RADIUS - 0.13, RETICLE_VISUAL_RADIUS, 40),
-      this.reticleOuterMat,
-    );
-    outerRing.rotation.x = -Math.PI / 2;
-    this.reticleGroup.add(outerRing);
-
-    this.reticleInnerMat = new THREE.MeshBasicMaterial({
+    this.reticleAccentMat = new THREE.MeshBasicMaterial({
       color: COLOR_CYAN.clone(),
       transparent: true,
-      opacity: 0.14,
+      opacity: 0.4,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
+    this.reticleInnerMat = new THREE.MeshBasicMaterial({
+      color: COLOR_CYAN.clone(),
+      transparent: true,
+      opacity: 0.04,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+
+    // Single-arm (armTier < 4) full 360° ring + subtle 0.04 fill disc
+    this.reticleFullGroup = new THREE.Group();
+    this.reticleGroup.add(this.reticleFullGroup);
+
+    const outerRing = new THREE.Mesh(
+      new THREE.RingGeometry(RETICLE_VISUAL_RADIUS - 0.12, RETICLE_VISUAL_RADIUS, 40),
+      this.reticleOuterMat,
+    );
+    outerRing.rotation.x = -Math.PI / 2;
+    this.reticleFullGroup.add(outerRing);
+
     const innerDisc = new THREE.Mesh(
-      new THREE.CircleGeometry(RETICLE_VISUAL_RADIUS - 0.13, 36),
+      new THREE.CircleGeometry(RETICLE_VISUAL_RADIUS - 0.12, 36),
       this.reticleInnerMat,
     );
     innerDisc.rotation.x = -Math.PI / 2;
-    this.reticleGroup.add(innerDisc);
+    this.reticleFullGroup.add(innerDisc);
 
-    // Rotating dashed ticks around outer perimeter
+    // Rotating dashed ticks around outer perimeter (single-arm mode)
     this.reticleTicksGroup = new THREE.Group();
-    this.reticleGroup.add(this.reticleTicksGroup);
-    const tickGeo = new THREE.PlaneGeometry(0.28, 0.08);
+    this.reticleFullGroup.add(this.reticleTicksGroup);
+    const tickGeo = new THREE.PlaneGeometry(0.28, 0.075);
     for (let i = 0; i < 8; i++) {
       const angle = (i / 8) * Math.PI * 2;
       const tick = new THREE.Mesh(tickGeo, this.reticleOuterMat);
@@ -638,6 +739,16 @@ export class HydraulicArmSystem {
       );
       this.reticleTicksGroup.add(tick);
     }
+
+    // Dual-arm (armTier >= 4) sleek outward-facing left (-X) 195° curved arc bracket
+    this.reticleDualArcGroup = buildOutwardArcBracket(
+      LEFT_ARC_START,
+      this.reticleOuterMat,
+      this.reticleAccentMat,
+      this.reticleInnerMat,
+    );
+    this.reticleDualArcGroup.visible = false;
+    this.reticleGroup.add(this.reticleDualArcGroup);
 
     // Target lock-on ring that snaps beneath the nearest grabbable entity
     this.lockRingGroup = new THREE.Group();
@@ -663,7 +774,7 @@ export class HydraulicArmSystem {
     lockInner.position.y = 0.005;
     this.lockRingGroup.add(lockInner);
 
-    // Build Left-Side (-X) Kerb Reach Reticle & Lock-On Ring (visible when armTier >= 4)
+    // Build Right-Side (+X) Sleek Outward 195° Arc Bracket & Lock-On Ring (visible when armTier >= 4)
     this.leftReticleGroup = new THREE.Group();
     this.leftReticleGroup.name = 'leftKerbsideReachReticle';
     this.leftReticleGroup.visible = false;
@@ -676,41 +787,28 @@ export class HydraulicArmSystem {
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    const leftOuterRing = new THREE.Mesh(
-      new THREE.RingGeometry(RETICLE_VISUAL_RADIUS - 0.13, RETICLE_VISUAL_RADIUS, 40),
-      this.leftReticleOuterMat,
-    );
-    leftOuterRing.rotation.x = -Math.PI / 2;
-    this.leftReticleGroup.add(leftOuterRing);
-
-    this.leftReticleInnerMat = new THREE.MeshBasicMaterial({
+    this.leftReticleAccentMat = new THREE.MeshBasicMaterial({
       color: COLOR_CYAN.clone(),
       transparent: true,
-      opacity: 0.14,
+      opacity: 0.4,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    const leftInnerDisc = new THREE.Mesh(
-      new THREE.CircleGeometry(RETICLE_VISUAL_RADIUS - 0.13, 36),
+    this.leftReticleInnerMat = new THREE.MeshBasicMaterial({
+      color: COLOR_CYAN.clone(),
+      transparent: true,
+      opacity: 0.025,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+
+    const rightDualArcBracket = buildOutwardArcBracket(
+      RIGHT_ARC_START,
+      this.leftReticleOuterMat,
+      this.leftReticleAccentMat,
       this.leftReticleInnerMat,
     );
-    leftInnerDisc.rotation.x = -Math.PI / 2;
-    this.leftReticleGroup.add(leftInnerDisc);
-
-    this.leftReticleTicksGroup = new THREE.Group();
-    this.leftReticleGroup.add(this.leftReticleTicksGroup);
-    for (let i = 0; i < 8; i++) {
-      const angle = (i / 8) * Math.PI * 2;
-      const tick = new THREE.Mesh(tickGeo, this.leftReticleOuterMat);
-      tick.rotation.x = -Math.PI / 2;
-      tick.rotation.z = -angle;
-      tick.position.set(
-        Math.cos(angle) * (RETICLE_VISUAL_RADIUS + 0.18),
-        0.005,
-        Math.sin(angle) * (RETICLE_VISUAL_RADIUS + 0.18),
-      );
-      this.leftReticleTicksGroup.add(tick);
-    }
+    this.leftReticleGroup.add(rightDualArcBracket);
 
     this.leftLockRingGroup = new THREE.Group();
     this.leftLockRingGroup.visible = false;
@@ -1194,6 +1292,8 @@ export class HydraulicArmSystem {
       this.standardArmMeshes[i].visible = !isDocOck;
     }
     this.docOckGroup.visible = isDocOck;
+    this.reticleFullGroup.visible = !isDualDocOck;
+    this.reticleDualArcGroup.visible = isDualDocOck;
     this.leftBaseGroup.visible = this.isVisible && isDualDocOck;
     this.leftReticleGroup.visible = this.isVisible && isDualDocOck && this.showRangeCircles;
     if (!isDualDocOck) {
@@ -1610,6 +1710,13 @@ export class HydraulicArmSystem {
       this.truckBody.quaternion.z,
       this.truckBody.quaternion.w,
     );
+    // Align dual-arm outward curved arc brackets cleanly with the truck's horizontal yaw!
+    this.tmpVecC.set(0, 0, -1).applyQuaternion(this.tmpQuatA);
+    const truckYaw =
+      this.tmpVecC.x * this.tmpVecC.x + this.tmpVecC.z * this.tmpVecC.z > 1e-4
+        ? Math.atan2(-this.tmpVecC.x, -this.tmpVecC.z)
+        : 0;
+
     this.tmpVecA.copy(this.reticleLocalOffset).applyQuaternion(this.tmpQuatA);
     const groundReticleY =
       this.truckBody.position.y >= 1.8
@@ -1621,6 +1728,7 @@ export class HydraulicArmSystem {
       this.truckBody.position.z + this.tmpVecA.z,
     );
     this.reticleGroup.position.copy(this.reticleWorldPos);
+    this.reticleGroup.rotation.y = truckYaw;
 
     // Tier 4 secondary kerb reticle sits on the RIGHT (+X) side of the truck
     this.tmpVecB
@@ -1632,6 +1740,7 @@ export class HydraulicArmSystem {
       this.truckBody.position.z + this.tmpVecB.z,
     );
     this.leftReticleGroup.position.copy(this.leftReticleWorldPos);
+    this.leftReticleGroup.rotation.y = truckYaw;
   }
 
   private findBestTarget(
@@ -2054,7 +2163,9 @@ export class HydraulicArmSystem {
     );
     entity.isEmptied = true;
 
-    this.hopperContents?.addRubbishVisuals(14);
+    const isRadioactiveBin =
+      Boolean(entity.mesh.userData?.isRadioactive) || /radioactive/i.test(entity.label);
+    this.hopperContents?.addRubbishVisuals(14, isRadioactiveBin);
     this.callbacks.onBinEmptied?.(entity, added);
     this.callbacks.onTruckBounce?.(0.6);
 
@@ -2270,6 +2381,9 @@ export class HydraulicArmSystem {
         entity.kind === 'skier' ||
         entity.kind === 'stranded_skier' ||
         entity.kind === 'vip_skier' ||
+        entity.kind === 'roswell_alien' ||
+        entity.kind === 'hazmat_scientist' ||
+        entity.kind === 'conspiracy_nutter' ||
         entity.kind === 'tip_worker'
           ? COLLISION_GROUPS.LOCAL
           : COLLISION_GROUPS.PROP;
@@ -2707,6 +2821,9 @@ export class HydraulicArmSystem {
         manifest.taxiPassengers +
         (manifest.strandedSkiers ?? 0) +
         (manifest.vipSkiers ?? 0) +
+        (manifest.roswellAliens ?? 0) +
+        (manifest.hazmatScientists ?? 0) +
+        (manifest.conspiracyNutters ?? 0) +
         manifest.locals +
         manifest.cops >
         0;
@@ -2900,6 +3017,10 @@ export class HydraulicArmSystem {
       return;
     }
 
+    const isDualMode = this.armTier >= 4;
+    this.reticleFullGroup.visible = !isDualMode;
+    this.reticleDualArcGroup.visible = isDualMode;
+
     const scaleBlend = Math.min(1, dt * 8);
     this.currentReticleScale = lerp(this.currentReticleScale, this.targetReticleScale, scaleBlend);
 
@@ -2913,26 +3034,32 @@ export class HydraulicArmSystem {
 
     if (isFull) {
       this.tmpColor.copy(COLOR_ORANGE).lerp(COLOR_RED, pulse);
-      this.reticleOuterMat.opacity = 0.72 + 0.22 * pulse;
-      this.reticleInnerMat.opacity = 0.16 + 0.08 * pulse;
+      this.reticleOuterMat.opacity = 0.74 + 0.2 * pulse;
+      this.reticleAccentMat.opacity = 0.36 + 0.14 * pulse;
+      this.reticleInnerMat.opacity = isDualMode ? 0.025 : 0.04;
     } else if (hasTarget) {
       this.tmpColor.copy(COLOR_LIME).lerp(COLOR_GOLD, pulse);
-      this.reticleOuterMat.opacity = 0.8 + 0.18 * pulse;
-      this.reticleInnerMat.opacity = 0.18 + 0.08 * pulse;
+      this.reticleOuterMat.opacity = 0.8 + 0.16 * pulse;
+      this.reticleAccentMat.opacity = 0.4 + 0.16 * pulse;
+      this.reticleInnerMat.opacity = isDualMode ? 0.025 : 0.04;
     } else {
       this.tmpColor.copy(COLOR_CYAN);
-      this.reticleOuterMat.opacity = 0.55 + 0.15 * pulse;
-      this.reticleInnerMat.opacity = 0.1 + 0.04 * pulse;
+      this.reticleOuterMat.opacity = 0.58 + 0.16 * pulse;
+      this.reticleAccentMat.opacity = 0.28 + 0.1 * pulse;
+      this.reticleInnerMat.opacity = isDualMode ? 0.02 : 0.035;
     }
 
     this.reticleOuterMat.color.copy(this.tmpColor);
+    this.reticleAccentMat.color.copy(this.tmpColor);
     this.reticleInnerMat.color.copy(this.tmpColor);
 
     // Smooth upgraded reach ring scale + subtle breathing pulse
     const scalePulse = hasTarget ? 1 + 0.03 * Math.sin(this.elapsed * 7) : 1 + 0.015 * Math.sin(this.elapsed * 3);
     const finalScale = this.currentReticleScale * scalePulse;
     this.reticleGroup.scale.set(finalScale, 1, finalScale);
-    this.reticleTicksGroup.rotation.y = this.elapsed * (hasTarget ? 1.15 : 0.45);
+    if (!isDualMode) {
+      this.reticleTicksGroup.rotation.y = this.elapsed * (hasTarget ? 1.15 : 0.45);
+    }
 
     // Snap target lock-on ring beneath nearest grabbable entity inside reach
     if (this.targetedEntity !== null && this.heldEntity === null) {
@@ -3695,19 +3822,23 @@ export class HydraulicArmSystem {
 
     if (isFull) {
       this.tmpColor.copy(COLOR_ORANGE).lerp(COLOR_RED, pulse);
-      this.leftReticleOuterMat.opacity = 0.72 + 0.22 * pulse;
-      this.leftReticleInnerMat.opacity = 0.16 + 0.08 * pulse;
+      this.leftReticleOuterMat.opacity = 0.74 + 0.2 * pulse;
+      this.leftReticleAccentMat.opacity = 0.36 + 0.14 * pulse;
+      this.leftReticleInnerMat.opacity = 0.025;
     } else if (hasTarget) {
       this.tmpColor.copy(COLOR_LIME).lerp(COLOR_GOLD, pulse);
-      this.leftReticleOuterMat.opacity = 0.8 + 0.18 * pulse;
-      this.leftReticleInnerMat.opacity = 0.18 + 0.08 * pulse;
+      this.leftReticleOuterMat.opacity = 0.8 + 0.16 * pulse;
+      this.leftReticleAccentMat.opacity = 0.4 + 0.16 * pulse;
+      this.leftReticleInnerMat.opacity = 0.025;
     } else {
       this.tmpColor.copy(COLOR_CYAN);
-      this.leftReticleOuterMat.opacity = 0.55 + 0.15 * pulse;
-      this.leftReticleInnerMat.opacity = 0.1 + 0.04 * pulse;
+      this.leftReticleOuterMat.opacity = 0.58 + 0.16 * pulse;
+      this.leftReticleAccentMat.opacity = 0.28 + 0.1 * pulse;
+      this.leftReticleInnerMat.opacity = 0.02;
     }
 
     this.leftReticleOuterMat.color.copy(this.tmpColor);
+    this.leftReticleAccentMat.color.copy(this.tmpColor);
     this.leftReticleInnerMat.color.copy(this.tmpColor);
 
     const scalePulse = hasTarget
@@ -3715,7 +3846,6 @@ export class HydraulicArmSystem {
       : 1 + 0.015 * Math.sin(this.elapsed * 3 + 0.6);
     const finalScale = this.currentReticleScale * scalePulse;
     this.leftReticleGroup.scale.set(finalScale, 1, finalScale);
-    this.leftReticleTicksGroup.rotation.y = -this.elapsed * (hasTarget ? 1.15 : 0.45);
 
     if (this.leftTargetedEntity !== null && this.leftHeldEntity === null) {
       this.leftLockRingGroup.visible = true;

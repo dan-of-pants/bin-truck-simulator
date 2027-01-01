@@ -396,6 +396,44 @@ export class BlackHoleManager {
     return true;
   }
 
+  /**
+   * Spawns a loose world-devouring Black Hole directly at `worldPos`
+   * (used by Sector 51's Experimental Black Hole Generator!).
+   */
+  public spawnLooseAt(worldPos: THREE.Vector3): void {
+    const visual = this.createSingularityVisual();
+    const spawnPos = new THREE.Vector3(worldPos.x, Math.max(LOOSE_HOVER_Y, worldPos.y + 1.4), worldPos.z);
+    visual.root.position.copy(spawnPos);
+    visual.root.scale.setScalar(1.25);
+    this.scene.add(visual.root);
+
+    const reachRing = new THREE.Mesh(this.reachRingGeo, this.reachRingMat);
+    reachRing.rotation.x = -Math.PI / 2;
+    reachRing.position.set(spawnPos.x, 0.14, spawnPos.z);
+    reachRing.scale.setScalar(INITIAL_PULL_RADIUS * 1.2);
+    reachRing.castShadow = false;
+    reachRing.receiveShadow = false;
+    this.scene.add(reachRing);
+
+    this.looseHoles.push({
+      visual,
+      reachRing,
+      pos: spawnPos.clone(),
+      vel: new THREE.Vector3(0, 0, 0),
+      launchAge: 2.0,
+      settled: true,
+      hoverBaseY: Math.max(LOOSE_HOVER_Y, worldPos.y + 1.6),
+      hoverPhase: Math.random() * Math.PI * 2,
+      currentScale: 1.25,
+      targetScale: 1.35,
+      pullRadius: INITIAL_PULL_RADIUS * 1.25,
+      absorbRadius: INITIAL_ABSORB_RADIUS * 1.15,
+      age: 0,
+    });
+
+    this.callbacks.onEjected?.(spawnPos.clone());
+  }
+
   public hasActiveLooseHole(): boolean {
     return this.looseHoles.length > 0;
   }

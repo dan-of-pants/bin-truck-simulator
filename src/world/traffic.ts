@@ -54,6 +54,11 @@ export interface TrafficCallbacks {
   onPoliceSirenBroken?: (pos: THREE.Vector3) => void;
   onPolicePursuitEnded?: (reason: 'evaded' | 'disabled' | 'officers_binned') => void;
   onPoliceForceExhausted?: () => void;
+  onSecurityFireWeapon?: (
+    origin: THREE.Vector3,
+    targetPos: THREE.Vector3,
+    weapon: 'rifle' | 'plasma' | 'rocket'
+  ) => void;
 }
 
 type CivilianCarStyle = 'sedan' | 'hatchback' | 'wagon' | 'ute' | 'van';
@@ -87,6 +92,8 @@ interface VehicleVisualRig {
   blueBeaconMat?: THREE.MeshStandardMaterial;
   redHaloMesh?: THREE.Mesh;
   blueHaloMesh?: THREE.Mesh;
+  turretPivot?: THREE.Group;
+  isHumvee?: boolean;
   hoodLocalZ: number;
   shadowWidth: number;
   shadowLength: number;
@@ -144,6 +151,7 @@ interface TrafficCarEntity {
 
 interface PoliceCruiserEntity {
   id: string;
+  isHumvee: boolean;
   body: CANNON.Body;
   rig: VehicleVisualRig;
   grabbable: GrabbableEntity;
@@ -152,6 +160,7 @@ interface PoliceCruiserEntity {
   spawnGraceTimer: number;
   crashCooldown: number;
   damageCooldown: number;
+  weaponCooldown: number;
   hp: number;
   driveHp: number;
   driveMaxHp: number;
@@ -370,6 +379,16 @@ const SHARED_POLICE_GLASS_MAT = flatMat(0x26384d, 0.4, 0.24);
 const SHARED_MIB_BLACK_MAT = flatMat(0x0b0d12, 0.22, 0.48);
 const SHARED_MIB_GLASS_MAT = flatMat(0x06080d, 0.14, 0.62);
 const SHARED_MIB_CHROME_MAT = flatMat(0xcfd8e3, 0.18, 0.88);
+const SHARED_HUMVEE_OLIVE_MAT = flatMat(0x323f2a, 0.62, 0.18);
+const SHARED_HUMVEE_ARMOR_MAT = flatMat(0x161a20, 0.52, 0.32);
+const SHARED_TURRET_PLASMA_MAT = flatMat(0x00f5ff, 0.16, 0.2, {
+  emissive: 0x00e5ff,
+  emissiveIntensity: 1.85,
+});
+const SHARED_ROCKET_TIP_MAT = flatMat(0xef4444, 0.35, 0.2, {
+  emissive: 0xdc2626,
+  emissiveIntensity: 0.45,
+});
 const SHARED_AREA51_STRIPE_MAT = flatMat(0x364128, 0.62, 0.14);
 const SHARED_POLICE_WHITE_MAT = flatMat(0xf4f7fb, 0.42, 0.18);
 const SHARED_CHECK_BLUE_MAT = flatMat(0x1d4ed8, 0.42, 0.18);
@@ -600,29 +619,46 @@ function createVehicleVisual(
   style: CivilianCarStyle | 'police',
   color: number,
   dynamicHeadlights = false,
-  isArea51 = false
+  isArea51 = false,
+  isArmoredHumvee = false
 ): VehicleVisualRig {
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
   bodyGroup.position.y = -CAR_CENTER_Y;
   root.add(bodyGroup);
 
-  const dims = getVehicleDimensions(style);
-  const halfW = dims.width * 0.5;
-  const halfL = dims.length * 0.5;
+  const baseDims = getVehicleDimensions(style);
   const isPolice = style === 'police';
-  const isMibInterceptor = isPolice && isArea51;
+  const isHumvee = isPolice && isArea51 && isArmoredHumvee;
+  const isMibInterceptor = isPolice && isArea51 && !isHumvee;
   const isDarkGovSedan = isArea51 && !isPolice && style === 'sedan';
 
-  const bodyMat = isMibInterceptor
-    ? SHARED_MIB_BLACK_MAT
-    : flatMat(isPolice ? 0x13203d : color, 0.42, 0.18);
-  const policeWhiteMat = isMibInterceptor
-    ? SHARED_MIB_BLACK_MAT
-    : isPolice
-      ? SHARED_POLICE_WHITE_MAT
-      : bodyMat;
-  const glassMat = isMibInterceptor || isDarkGovSedan
+  const dims = isHumvee
+    ? {
+        width: 2.16,
+        length: 4.55,
+        cabinLength: 2.7,
+        cabinHeight: 0.78,
+        cabinOffsetZ: 0.28,
+        wheelBaseHalf: 1.42,
+      }
+    : baseDims;
+  const halfW = dims.width * 0.5;
+  const halfL = dims.length * 0.5;
+
+  const bodyMat = isHumvee
+    ? SHARED_HUMVEE_OLIVE_MAT
+    : isMibInterceptor
+      ? SHARED_MIB_BLACK_MAT
+      : flatMat(isPolice ? 0x13203d : color, 0.42, 0.18);
+  const policeWhiteMat = isHumvee
+    ? SHARED_HUMVEE_ARMOR_MAT
+    : isMibInterceptor
+      ? SHARED_MIB_BLACK_MAT
+      : isPolice
+        ? SHARED_POLICE_WHITE_MAT
+        : bodyMat;
+  const glassMat = isMibInterceptor || isDarkGovSedan || isHumvee
     ? SHARED_MIB_GLASS_MAT
     : isPolice
       ? SHARED_POLICE_GLASS_MAT
@@ -657,8 +693,8 @@ function createVehicleVisual(
   lower.receiveShadow = true;
   bodyGroup.add(lower);
 
-  // Police white side doors + battenburg checker stripe (skipped for stealth MIB black interceptors!)
-  if (isPolice && !isMibInterceptor) {
+  // Police white side doors + battenburg checker stripe (skipped for stealth MIB black interceptors & armored Humvees!)
+  if (isPolice && !isMibInterceptor && !isHumvee) {
     const whiteMid = new THREE.Mesh(
       new THREE.BoxGeometry(dims.width + 0.03, lowerH * 0.92, dims.cabinLength * 0.96),
       policeWhiteMat
@@ -682,6 +718,29 @@ function createVehicleVisual(
         bodyGroup.add(tile);
       }
     }
+  } else if (isHumvee) {
+    // Matte-black tactical side armor plates, heavy hood louver & rear equipment rack!
+    for (const sx of [-1, 1]) {
+      const sideArmor = new THREE.Mesh(
+        new THREE.BoxGeometry(0.08, 0.36, dims.length - 0.65),
+        SHARED_HUMVEE_ARMOR_MAT
+      );
+      sideArmor.position.set(sx * (halfW + 0.02), 0.66, 0.06);
+      bodyGroup.add(sideArmor);
+    }
+    const hoodArmor = new THREE.Mesh(
+      new THREE.BoxGeometry(dims.width - 0.36, 0.12, 1.15),
+      SHARED_HUMVEE_ARMOR_MAT
+    );
+    hoodArmor.position.set(0, 0.99, -halfL + 0.72);
+    bodyGroup.add(hoodArmor);
+    const rearSpare = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.36, 0.36, 0.24, 10),
+      SHARED_HUMVEE_ARMOR_MAT
+    );
+    rearSpare.rotation.x = Math.PI * 0.5;
+    rearSpare.position.set(0, 0.88, halfL + 0.1);
+    bodyGroup.add(rearSpare);
   } else if (isMibInterceptor) {
     // Sleek subtle chrome side beltline trim for MIB Black Interceptor SUV/Sedan
     for (const sx of [-1, 1]) {
@@ -849,31 +908,43 @@ function createVehicleVisual(
   let blueBeaconMat: THREE.MeshStandardMaterial | undefined;
   let redHaloMesh: THREE.Mesh | undefined;
   let blueHaloMesh: THREE.Mesh | undefined;
+  let turretPivot: THREE.Group | undefined;
 
   if (isPolice) {
     // Upright push bars
-    for (const sx of [-0.46, 0.46]) {
+    for (const sx of isHumvee ? [-0.62, 0.62] : [-0.46, 0.46]) {
       const upright = new THREE.Mesh(
-        new THREE.BoxGeometry(0.11, 0.62, 0.14),
+        new THREE.BoxGeometry(isHumvee ? 0.14 : 0.11, isHumvee ? 0.72 : 0.62, 0.16),
         SHARED_BULLBAR_MAT
       );
-      upright.position.set(sx, 0.6, -halfL - 0.18);
+      upright.position.set(sx, 0.64, -halfL - 0.18);
       upright.castShadow = true;
       bodyGroup.add(upright);
     }
     // Crossbars
     for (const cy of [0.46, 0.78]) {
-      const bar = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.09, 0.1), SHARED_BULLBAR_MAT);
+      const bar = new THREE.Mesh(
+        new THREE.BoxGeometry(isHumvee ? 1.54 : 1.18, 0.1, 0.11),
+        SHARED_BULLBAR_MAT
+      );
       bar.position.set(0, cy, -halfL - 0.22);
       bodyGroup.add(bar);
     }
 
-    // Roof lightbar (hidden low-profile slim strobe bar + roof comms aerial on MIB Interceptors!)
+    // Roof lightbar (slim strobe bar on MIB Interceptors & Armored Humvees!)
     const roofTopY = cabinY + dims.cabinHeight * 0.5;
-    const barZ = isMibInterceptor ? dims.cabinOffsetZ - 0.42 : dims.cabinOffsetZ - 0.1;
-    const barH = isMibInterceptor ? 0.05 : 0.08;
+    const barZ = isHumvee
+      ? dims.cabinOffsetZ - 0.95
+      : isMibInterceptor
+        ? dims.cabinOffsetZ - 0.42
+        : dims.cabinOffsetZ - 0.1;
+    const barH = isMibInterceptor || isHumvee ? 0.05 : 0.08;
     const barBase = new THREE.Mesh(
-      new THREE.BoxGeometry(isMibInterceptor ? 1.04 : 1.22, barH, isMibInterceptor ? 0.16 : 0.28),
+      new THREE.BoxGeometry(
+        isHumvee ? 1.32 : isMibInterceptor ? 1.04 : 1.22,
+        barH,
+        isMibInterceptor || isHumvee ? 0.16 : 0.28
+      ),
       darkTrimMat
     );
     barBase.position.set(0, roofTopY + barH * 0.5, barZ);
@@ -896,18 +967,18 @@ function createVehicleVisual(
       flatShading: true,
     });
 
-    const beaconH = isMibInterceptor ? 0.09 : 0.18;
-    const beaconD = isMibInterceptor ? 0.14 : 0.24;
-    const beaconW = isMibInterceptor ? 0.36 : 0.44;
+    const beaconH = isMibInterceptor || isHumvee ? 0.09 : 0.18;
+    const beaconD = isMibInterceptor || isHumvee ? 0.14 : 0.24;
+    const beaconW = isMibInterceptor || isHumvee ? 0.36 : 0.44;
     const beaconY = roofTopY + barH + beaconH * 0.5;
 
     const redBeacon = new THREE.Mesh(new THREE.BoxGeometry(beaconW, beaconH, beaconD), redBeaconMat);
-    redBeacon.position.set(isMibInterceptor ? -0.28 : -0.36, beaconY, barZ);
+    redBeacon.position.set(isMibInterceptor || isHumvee ? -0.32 : -0.36, beaconY, barZ);
     redBeacon.castShadow = false;
     bodyGroup.add(redBeacon);
     dynamicSet.add(redBeacon);
 
-    if (!isMibInterceptor) {
+    if (!isMibInterceptor && !isHumvee) {
       const centerBeacon = new THREE.Mesh(
         new THREE.BoxGeometry(0.24, 0.16, 0.22),
         SHARED_CENTER_BEACON_MAT
@@ -919,14 +990,14 @@ function createVehicleVisual(
     }
 
     const blueBeacon = new THREE.Mesh(new THREE.BoxGeometry(beaconW, beaconH, beaconD), blueBeaconMat);
-    blueBeacon.position.set(isMibInterceptor ? 0.28 : 0.36, beaconY, barZ);
+    blueBeacon.position.set(isMibInterceptor || isHumvee ? 0.32 : 0.36, beaconY, barZ);
     blueBeacon.castShadow = false;
     bodyGroup.add(blueBeacon);
     dynamicSet.add(blueBeacon);
 
     // Lightweight additive glowing lightbar halo spheres (vivid glow with zero extra scene lights!)
     redHaloMesh = new THREE.Mesh(SHARED_SIREN_HALO_GEO, SHARED_RED_HALO_MAT);
-    redHaloMesh.position.set(isMibInterceptor ? -0.28 : -0.36, beaconY + 0.02, barZ);
+    redHaloMesh.position.set(isMibInterceptor || isHumvee ? -0.32 : -0.36, beaconY + 0.02, barZ);
     redHaloMesh.castShadow = false;
     redHaloMesh.receiveShadow = false;
     redHaloMesh.visible = false;
@@ -934,31 +1005,97 @@ function createVehicleVisual(
     dynamicSet.add(redHaloMesh);
 
     blueHaloMesh = new THREE.Mesh(SHARED_SIREN_HALO_GEO, SHARED_BLUE_HALO_MAT);
-    blueHaloMesh.position.set(isMibInterceptor ? 0.28 : 0.36, beaconY + 0.02, barZ);
+    blueHaloMesh.position.set(isMibInterceptor || isHumvee ? 0.32 : 0.36, beaconY + 0.02, barZ);
     blueHaloMesh.castShadow = false;
     blueHaloMesh.receiveShadow = false;
     blueHaloMesh.visible = false;
     bodyGroup.add(blueHaloMesh);
     dynamicSet.add(blueHaloMesh);
 
-    // Roof comms aerial (MIB gets a central roof comms puck + sleek twin whip aerials!)
-    if (isMibInterceptor) {
-      const commsPuck = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.14, 0.18, 0.07, 8),
+    // Roof-mounted Plasma/Ordnance Turret on Armored Humvees & sleek plasma pod on Area 51 MIB Interceptors!
+    if (isHumvee) {
+      turretPivot = new THREE.Group();
+      turretPivot.position.set(0, roofTopY + 0.06, dims.cabinOffsetZ + 0.25);
+
+      const turretRing = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.46, 0.52, 0.14, 10),
+        SHARED_HUMVEE_ARMOR_MAT
+      );
+      turretRing.position.y = 0.07;
+      const turretHousing = new THREE.Mesh(
+        new THREE.BoxGeometry(0.56, 0.32, 0.64),
+        SHARED_HUMVEE_OLIVE_MAT
+      );
+      turretHousing.position.y = 0.28;
+      // Twin glowing cyan plasma barrels facing -Z (forward)!
+      for (const bx of [-0.12, 0.12]) {
+        const barrel = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.045, 0.055, 0.88, 7),
+          SHARED_HUMVEE_ARMOR_MAT
+        );
+        barrel.rotation.x = Math.PI * 0.5;
+        barrel.position.set(bx, 0.3, -0.58);
+        const plasmaTip = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.055, 0.055, 0.22, 7),
+          SHARED_TURRET_PLASMA_MAT
+        );
+        plasmaTip.rotation.x = Math.PI * 0.5;
+        plasmaTip.position.set(bx, 0.3, -0.96);
+        turretPivot.add(barrel, plasmaTip);
+      }
+      // Side mini-rocket ordnance launcher pod (right side +X) with glowing red rocket tips!
+      const rocketPod = new THREE.Mesh(
+        new THREE.BoxGeometry(0.24, 0.26, 0.48),
+        SHARED_HUMVEE_ARMOR_MAT
+      );
+      rocketPod.position.set(0.4, 0.32, -0.05);
+      turretPivot.add(turretRing, turretHousing, rocketPod);
+      for (const [rx, ry] of [
+        [0.34, 0.37],
+        [0.46, 0.37],
+        [0.4, 0.26],
+      ]) {
+        const warhead = new THREE.Mesh(
+          new THREE.ConeGeometry(0.045, 0.14, 6),
+          SHARED_ROCKET_TIP_MAT
+        );
+        warhead.rotation.x = -Math.PI * 0.5;
+        warhead.position.set(rx, ry, -0.34);
+        turretPivot.add(warhead);
+      }
+
+      bodyGroup.add(turretPivot);
+      dynamicSet.add(turretPivot);
+    } else if (isMibInterceptor) {
+      // Sleek retractable roof plasma emitter pod + roof comms aerial for MIB Interceptors!
+      turretPivot = new THREE.Group();
+      turretPivot.position.set(0, roofTopY + 0.04, dims.cabinOffsetZ + 0.32);
+      const podBase = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.24, 0.28, 0.1, 8),
         darkTrimMat
       );
-      commsPuck.position.set(0, roofTopY + 0.035, dims.cabinOffsetZ + 0.55);
+      podBase.position.y = 0.05;
+      const podGun = new THREE.Mesh(
+        new THREE.BoxGeometry(0.24, 0.16, 0.44),
+        SHARED_MIB_BLACK_MAT
+      );
+      podGun.position.set(0, 0.16, -0.08);
+      const plasmaCore = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.042, 0.042, 0.42, 7),
+        SHARED_TURRET_PLASMA_MAT
+      );
+      plasmaCore.rotation.x = Math.PI * 0.5;
+      plasmaCore.position.set(0, 0.16, -0.38);
+      turretPivot.add(podBase, podGun, plasmaCore);
+      bodyGroup.add(turretPivot);
+      dynamicSet.add(turretPivot);
+
       const roofAerial = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.014, 0.022, 1.05, 5),
+        new THREE.CylinderGeometry(0.014, 0.022, 0.95, 5),
         SHARED_MIB_CHROME_MAT
       );
-      roofAerial.position.set(0, roofTopY + 0.56, dims.cabinOffsetZ + 0.55);
-      const aerialTip = new THREE.Mesh(
-        new THREE.SphereGeometry(0.032, 6, 5),
-        SHARED_MIB_CHROME_MAT
-      );
-      aerialTip.position.set(0, roofTopY + 1.08, dims.cabinOffsetZ + 0.55);
-      bodyGroup.add(commsPuck, roofAerial, aerialTip);
+      roofAerial.position.set(halfW - 0.22, roofTopY + 0.48, dims.cabinOffsetZ + 0.72);
+      bodyGroup.add(roofAerial);
     } else {
       const antenna = new THREE.Mesh(
         new THREE.CylinderGeometry(0.015, 0.025, 0.85, 5),
@@ -994,6 +1131,8 @@ function createVehicleVisual(
     blueBeaconMat,
     redHaloMesh,
     blueHaloMesh,
+    turretPivot,
+    isHumvee,
     hoodLocalZ: -halfL + 0.55,
     shadowWidth: dims.width * 1.28,
     shadowLength: dims.length * 1.15,
@@ -1129,7 +1268,7 @@ export class TrafficAndPoliceManager {
     this.callbacks = callbacks;
     this.totalCruiserBudget =
       this.isArea51
-        ? 10
+        ? 12
         : layout.neighborhoodId === 'alpine'
           ? 9
           : layout.neighborhoodId === 'bayside'
@@ -1169,12 +1308,27 @@ export class TrafficAndPoliceManager {
   }
 
   /**
-   * Pre-builds 2 ready-to-use Police Cruiser visual rigs ONCE at startup so mergeStaticChildren,
-   * geometries, and materials never stall mid-frame when police dispatch!
+   * Pre-builds ready-to-use Police / Security Cruiser visual rigs ONCE at startup so
+   * mergeStaticChildren, geometries, and materials never stall mid-frame when police dispatch!
    */
   private initPoliceRigPool(): void {
-    for (let i = 0; i < 2; i++) {
-      const rig = createVehicleVisual('police', this.isArea51 ? 0x0b0d12 : 0x13203d, false, this.isArea51);
+    const specs: Array<{ isHumvee: boolean }> = this.isArea51
+      ? [
+          { isHumvee: false },
+          { isHumvee: true },
+          { isHumvee: false },
+          { isHumvee: true },
+        ]
+      : [{ isHumvee: false }, { isHumvee: false }];
+
+    for (let i = 0; i < specs.length; i++) {
+      const rig = createVehicleVisual(
+        'police',
+        this.isArea51 ? 0x0b0d12 : 0x13203d,
+        false,
+        this.isArea51,
+        specs[i].isHumvee
+      );
       rig.root.visible = false;
       rig.root.position.set(0, -100, 0);
       if (rig.redBeaconMat) rig.redBeaconMat.emissiveIntensity = 0.05;
@@ -1183,6 +1337,44 @@ export class TrafficAndPoliceManager {
       if (rig.blueHaloMesh) rig.blueHaloMesh.visible = false;
       this.policeRigPool.push(rig);
     }
+  }
+
+  private acquirePoliceRig(isHumvee: boolean): VehicleVisualRig {
+    const idx = this.policeRigPool.findIndex((r) => Boolean(r.isHumvee) === isHumvee);
+    if (idx !== -1) {
+      return this.policeRigPool.splice(idx, 1)[0];
+    }
+    return createVehicleVisual(
+      'police',
+      this.isArea51 ? 0x0b0d12 : 0x13203d,
+      false,
+      this.isArea51,
+      isHumvee
+    );
+  }
+
+  private isPointNearArea51Fence(x: number, z: number): boolean {
+    if (!this.isArea51 || !this.layout.area51) return false;
+    const fenceZ = this.layout.area51.securityFenceZ;
+    if (Math.abs(z - fenceZ) >= 7.5) return false;
+    // Avoid spawning right inside the fence line or directly inside the checkpoint boom gate
+    const checkpointX = this.layout.area51.checkpointPos?.x ?? 0;
+    return Math.abs(x - checkpointX) < 12 ? Math.abs(z - fenceZ) < 6.0 : true;
+  }
+
+  private isEdgeBlockedByArea51Fence(from: RoadNode, to: RoadNode): boolean {
+    if (!this.isArea51 || !this.layout.area51) return false;
+    const fenceZ = this.layout.area51.securityFenceZ;
+    const checkpointX = this.layout.area51.checkpointPos?.x ?? 0;
+    const minZ = Math.min(from.z, to.z);
+    const maxZ = Math.max(from.z, to.z);
+    if (minZ <= fenceZ + 3.0 && maxZ >= fenceZ - 3.0) {
+      const midX = (from.x + to.x) * 0.5;
+      // Only the checkpoint avenue crosses the perimeter fence cleanly!
+      if (Math.abs(midX - checkpointX) > 10.0) return true;
+      if (Math.abs(from.z - fenceZ) < 6.0 && Math.abs(to.z - fenceZ) < 6.0) return true;
+    }
+    return false;
   }
 
   private resetPooledPoliceRig(rig: VehicleVisualRig): void {
@@ -1201,6 +1393,9 @@ export class TrafficAndPoliceManager {
     if (rig.blueHaloMesh) {
       rig.blueHaloMesh.visible = false;
       rig.blueHaloMesh.scale.setScalar(1);
+    }
+    if (rig.turretPivot) {
+      rig.turretPivot.rotation.set(0, 0, 0);
     }
     for (const m of rig.hazardMats) {
       m.emissiveIntensity = 0;
@@ -1775,7 +1970,14 @@ export class TrafficAndPoliceManager {
       this.scene.add(rig.root);
 
       const body = createVehicleBody(style, 1150, this.vehicleMaterial, 0.32, 0.55, true);
-      body.position.set(spawn.x, CAR_CENTER_Y, spawn.z);
+      let spawnZ = spawn.z;
+      if (this.isArea51 && this.layout.area51) {
+        const fenceZ = this.layout.area51.securityFenceZ;
+        if (Math.abs(spawnZ - fenceZ) < 5.0) {
+          spawnZ = spawnZ >= fenceZ ? fenceZ + 6.0 : fenceZ - 6.0;
+        }
+      }
+      body.position.set(spawn.x, CAR_CENTER_Y, spawnZ);
       body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), spawn.yaw);
       this.world.addBody(body);
       body.sleep();
@@ -2018,7 +2220,8 @@ export class TrafficAndPoliceManager {
         if (
           neighbor &&
           neighbor.id !== node.id &&
-          (alpineSlopeMaxX === null || neighbor.x <= alpineSlopeMaxX)
+          (alpineSlopeMaxX === null || neighbor.x <= alpineSlopeMaxX) &&
+          !this.isEdgeBlockedByArea51Fence(node, neighbor)
         ) {
           edges.push({ from: node, to: neighbor });
         }
@@ -2062,7 +2265,16 @@ export class TrafficAndPoliceManager {
       this.scene.add(rig.root);
 
       const body = createVehicleBody(spec.style, 1200, this.vehicleMaterial, 0.28, 0.65, false);
-      this.placeCarOnEdge(body, chosen.from, chosen.to, 0.45);
+      let spawnT = 0.45;
+      for (const candidateT of [0.45, 0.22, 0.78]) {
+        const cx = chosen.from.x + (chosen.to.x - chosen.from.x) * candidateT;
+        const cz = chosen.from.z + (chosen.to.z - chosen.from.z) * candidateT;
+        if (!this.isPointNearArea51Fence(cx, cz)) {
+          spawnT = candidateT;
+          break;
+        }
+      }
+      this.placeCarOnEdge(body, chosen.from, chosen.to, spawnT);
       this.world.addBody(body);
 
       spawnedPositions.push(new THREE.Vector3(body.position.x, 0, body.position.z));
@@ -2183,7 +2395,9 @@ export class TrafficAndPoliceManager {
     const validNeighbors: RoadNode[] = [];
     for (const id of currentNode.neighbors) {
       const n = this.nodeMap.get(id);
-      if (n && n.id !== currentNode.id) validNeighbors.push(n);
+      if (n && n.id !== currentNode.id && !this.isEdgeBlockedByArea51Fence(currentNode, n)) {
+        validNeighbors.push(n);
+      }
     }
     if (validNeighbors.length === 0) return currentNode.id;
 
@@ -2480,10 +2694,12 @@ export class TrafficAndPoliceManager {
       const neighbor = this.nodeMap.get(pickRandom(node.neighbors));
       if (!neighbor) continue;
       if (alpineSlopeMaxX !== null && neighbor.x > alpineSlopeMaxX) continue;
+      if (this.isEdgeBlockedByArea51Fence(node, neighbor)) continue;
 
-      // Avoid spawning right on top of another vehicle
+      // Avoid spawning right on top of another vehicle or inside the Area 51 fence
       const midX = (node.x + neighbor.x) * 0.5;
       const midZ = (node.z + neighbor.z) * 0.5;
+      if (this.isPointNearArea51Fence(midX, midZ)) continue;
       if (this.isPointOccupiedByVehicle(midX, midZ, 8.0, car.body)) continue;
 
       const score = -Math.abs(distTruck - 65) + Math.random() * 12;
@@ -2921,13 +3137,26 @@ export class TrafficAndPoliceManager {
     }
 
     const activeCount = this.getPoliceCount();
-    const desiredCount = menace >= 85 ? 2 : menace >= 65 ? 1 : activeCount;
+    const desiredCount = this.isArea51
+      ? menace >= 85
+        ? 3
+        : menace >= 65
+          ? 2
+          : menace >= 55
+            ? 1
+            : activeCount
+      : menace >= 85
+        ? 2
+        : menace >= 65
+          ? 1
+          : activeCount;
+    const maxCruiserBodies = this.isArea51 ? 6 : 4;
     while (
       this.getPoliceCount() < desiredCount &&
       this.cruisersDispatchedTotal < this.totalCruiserBudget
     ) {
       // Keep total cruiser/wreck bodies bounded
-      if (this.policeCars.length >= 4) {
+      if (this.policeCars.length >= maxCruiserBodies) {
         const wreckIdx = this.policeCars.findIndex(
           (c) => (c.disabled || c.driverless) && !c.grabbable.isInHopper
         );
@@ -2943,9 +3172,11 @@ export class TrafficAndPoliceManager {
       const count = this.getPoliceCount();
       this.callbacks.onPoliceDispatched?.(count);
       const introQuote = this.isArea51
-        ? count === 1
-          ? 'AGENT K TO BASE: ROGUE BIN TRUCK IN SECTOR 51!'
-          : 'MIB BACKUP ON INTERCEPT! NOTHING TO SEE HERE!'
+        ? cruiser.isHumvee
+          ? 'ARMORED SECURITY HUMVEE DEPLOYED! TURRETS HOT!'
+          : count === 1
+            ? 'AGENT K TO BASE: ROGUE BIN TRUCK IN SECTOR 51!'
+            : 'MIB BACKUP ON INTERCEPT! NOTHING TO SEE HERE!'
         : count === 1
           ? 'STOP THE BIN TRUCK!'
           : 'BACKUP HAS ARRIVED! PULL OVER!';
@@ -2991,6 +3222,14 @@ export class TrafficAndPoliceManager {
 
         if (this.isPointOccupiedByVehicle(n.x, n.z, 6.0, null)) {
           score -= 60;
+        }
+        if (this.isPointNearArea51Fence(n.x, n.z)) {
+          score -= 140;
+        }
+        if (this.isArea51 && this.layout.area51) {
+          const fenceZ = this.layout.area51.securityFenceZ;
+          const sameSide = (n.z < fenceZ) === (truckPos.z < fenceZ);
+          if (sameSide) score += 25;
         }
 
         if (score > bestScore) {
@@ -3040,24 +3279,36 @@ export class TrafficAndPoliceManager {
       spawnZ += -unitDirX * LANE_OFFSET;
     }
 
-    const rig =
-      this.policeRigPool.pop() ??
-      createVehicleVisual('police', this.isArea51 ? 0x0b0d12 : 0x13203d, false, this.isArea51);
+    const nextCounter = ++this.policeIdCounter;
+    const isHumvee = this.isArea51 && nextCounter % 2 === 0;
+    const rig = this.acquirePoliceRig(isHumvee);
     this.resetPooledPoliceRig(rig);
     rig.root.visible = true;
     this.scene.add(rig.root);
 
-    const body = createVehicleBody('police', 1450, this.vehicleMaterial, 0.24, 0.65, false);
+    const body = createVehicleBody(
+      'police',
+      isHumvee ? 1850 : 1450,
+      this.vehicleMaterial,
+      0.24,
+      0.65,
+      false
+    );
     body.position.set(spawnX, CAR_CENTER_Y, spawnZ);
     body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), yaw);
     body.velocity.set(unitDirX * 8.0, 0, unitDirZ * 8.0);
     this.world.addBody(body);
 
-    const policeId = `police_cruiser_${++this.policeIdCounter}`;
+    const policeId = `police_cruiser_${nextCounter}`;
+    const cruiserLabel = isHumvee
+      ? 'Armored Security Humvee'
+      : this.isArea51
+        ? 'MIB Interceptor'
+        : 'Police Cruiser';
     const grabbable: GrabbableEntity = {
       id: policeId,
       kind: 'vehicle',
-      label: this.isArea51 ? 'MIB Interceptor' : 'Police Cruiser',
+      label: cruiserLabel,
       body,
       mesh: rig.root,
       mass: body.mass,
@@ -3075,6 +3326,7 @@ export class TrafficAndPoliceManager {
 
     const cruiser: PoliceCruiserEntity = {
       id: policeId,
+      isHumvee,
       body,
       rig,
       grabbable,
@@ -3083,16 +3335,17 @@ export class TrafficAndPoliceManager {
       spawnGraceTimer: 1.5,
       crashCooldown: 0,
       damageCooldown: 0,
-      hp: 3,
-      driveHp: getVehicleMaxHp('police'),
-      driveMaxHp: getVehicleMaxHp('police'),
+      weaponCooldown: 2.0 + Math.random() * 1.2,
+      hp: isHumvee ? 4 : 3,
+      driveHp: isHumvee ? 105 : getVehicleMaxHp('police'),
+      driveMaxHp: isHumvee ? 105 : getVehicleMaxHp('police'),
       sirenBroken: false,
       disabled: false,
       driverless: false,
       neutralizedCounted: false,
       deployedOfficerIds: [],
       wreckCleanupTimer: 0,
-      topSpeed: 15.6 + (this.policeIdCounter % 2) * 1.1, // ~15.6-16.7 m/s (slower than truck's 18 m/s)
+      topSpeed: isHumvee ? 15.2 : 15.6 + (nextCounter % 2) * 1.1, // ~15.2-16.7 m/s (slower than truck's 18 m/s)
       currentSteer: 0,
       wheelSpin: 0,
       stunTimer: 0,
@@ -3246,6 +3499,7 @@ export class TrafficAndPoliceManager {
     truckPos: THREE.Vector3,
     truckVel: THREE.Vector3,
     truckSpeedKmh: number,
+    menace: number,
     isMechOrArrested: boolean,
     isPlayerOnFoot: boolean
   ): void {
@@ -3302,6 +3556,9 @@ export class TrafficAndPoliceManager {
       }
       if (cruiser.damageCooldown > 0) {
         cruiser.damageCooldown = Math.max(0, cruiser.damageCooldown - dt);
+      }
+      if (cruiser.weaponCooldown > 0) {
+        cruiser.weaponCooldown = Math.max(0, cruiser.weaponCooldown - dt);
       }
       if (cruiser.speakCooldown > 0) {
         cruiser.speakCooldown = Math.max(0, cruiser.speakCooldown - dt);
@@ -3863,6 +4120,60 @@ export class TrafficAndPoliceManager {
         (targetVisualSteer - cruiser.currentSteer) * (1 - Math.exp(-12 * dt));
       cruiser.wheelSpin += (forwardSpeed / WHEEL_RADIUS) * dt;
 
+      // Area 51 roof turret tracking & high-menace plasma / mini-rocket ordnance fire!
+      if (this.isArea51 && !cruiser.disengaging) {
+        if (rig.turretPivot) {
+          const aimDx = truckPos.x - body.position.x;
+          const aimDz = truckPos.z - body.position.z;
+          const aimLen = Math.hypot(aimDx, aimDz) || 1;
+          const relFwd = (aimDx * this.tmpForwardXZ.x + aimDz * this.tmpForwardXZ.z) / aimLen;
+          const relRight = (aimDx * this.tmpRightXZ.x + aimDz * this.tmpRightXZ.z) / aimLen;
+          const desiredTurretYaw = Math.atan2(-relRight, relFwd);
+          let diff = desiredTurretYaw - rig.turretPivot.rotation.y;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          rig.turretPivot.rotation.y += diff * Math.min(1, dt * 8);
+        }
+
+        if (
+          menace >= 55 &&
+          distToTruck >= 14.0 &&
+          distToTruck <= 48.0 &&
+          cruiser.weaponCooldown <= 0
+        ) {
+          this.tmpQuat.set(
+            body.quaternion.x,
+            body.quaternion.y,
+            body.quaternion.z,
+            body.quaternion.w
+          );
+          this.tmpPos.set(0, 1.38, 0.1).applyQuaternion(this.tmpQuat);
+          const turretPos = new THREE.Vector3(
+            body.position.x + this.tmpPos.x,
+            body.position.y + this.tmpPos.y,
+            body.position.z + this.tmpPos.z
+          );
+          const aimTargetPos = new THREE.Vector3(
+            truckPos.x,
+            truckPos.y + (isPlayerOnFoot ? 0.9 : 1.35),
+            truckPos.z
+          );
+          const weapon: 'plasma' | 'rocket' = menace >= 80 ? 'rocket' : 'plasma';
+          this.callbacks.onSecurityFireWeapon?.(turretPos, aimTargetPos, weapon);
+          cruiser.weaponCooldown = 3.8;
+          if (cruiser.speakCooldown <= 0) {
+            this.policeSpeak(
+              cruiser,
+              weapon === 'rocket'
+                ? 'FIRING MINI-ROCKET ORDNANCE! STAND DOWN!'
+                : 'ROOF TURRET LOCKED — FIRING PLASMA BURST!',
+              3.2,
+              false
+            );
+          }
+        }
+      }
+
       // Periodic funny megaphone shout while chasing nearby (or taunting from the shoreline / mountain base!)
       if (!cruiser.disengaging && cruiser.speakCooldown <= 0) {
         if (waitingAtMountainBase && distToTruck < 95) {
@@ -4274,6 +4585,7 @@ export class TrafficAndPoliceManager {
       truckPos,
       truckVel,
       truckSpeedKmh,
+      menace,
       isMechOrArrested,
       isPlayerOnFoot
     );
@@ -4672,7 +4984,11 @@ export class TrafficAndPoliceManager {
   private makePoliceHandle(cruiser: PoliceCruiserEntity): HijackableVehicleHandle {
     return {
       id: cruiser.id,
-      label: this.isArea51 ? 'MIB Interceptor' : 'Police Cruiser',
+      label: cruiser.isHumvee
+        ? 'Armored Security Humvee'
+        : this.isArea51
+          ? 'MIB Interceptor'
+          : 'Police Cruiser',
       isPolice: true,
       hornStyle: 'police',
       hasTurbo: true,

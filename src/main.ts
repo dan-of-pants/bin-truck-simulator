@@ -22,6 +22,7 @@ import { HopperContentsManager } from './truck/hopper';
 import { BipedalMechController } from './truck/mech';
 import { OnFootPlayerController } from './player/onfoot';
 import { BorrowedVehicleController } from './player/hijack';
+import { FlyableUfoController } from './player/ufo';
 import { MenuBackdropDiorama } from './player/menuBackdrop';
 import {
   GRAPHICS_PRESETS,
@@ -361,6 +362,7 @@ function bootstrap(): void {
       bankCash: saveData.bankCash,
       debt: saveData.debt,
       upgrades: { ...saveData.upgrades },
+      singularityBlueprintsStolen: Boolean(saveData.singularityBlueprintsStolen),
       truckHp: truckController.getTruckHp(),
       truckMaxHp: truckController.getTruckMaxHp(),
       repairCost: truckController.getRepairCost(),
@@ -552,6 +554,7 @@ function bootstrap(): void {
       }
       saveData.bankCash -= cost;
       truckController.repairToFull();
+      mechController.setDamageRatio(1.0);
       saveProgress(saveData);
       audio.playRepairWrench();
       hud.showToast(`🔧 Bin Truck repaired to 100% (-$${cost})!`, 'cash');
@@ -577,6 +580,13 @@ function bootstrap(): void {
       if (!def) return;
       const curLvl = saveData.upgrades[upgradeId];
       if (curLvl >= def.maxLevel) return;
+      if (upgradeId === 'compactorTier' && curLvl === 2 && !saveData.singularityBlueprintsStolen) {
+        hud.showToast(
+          '🔒 Steal the Singularity Blueprints from Sector 51\'s Black Hole Generator to unlock Tier 3!',
+          'info'
+        );
+        return;
+      }
       const cost = def.costs[curLvl];
       if (saveData.bankCash < cost) {
         hud.showToast(`Need $${cost} for ${def.name}!`, 'info');
@@ -994,6 +1004,29 @@ function bootstrap(): void {
     },
   });
 
+  const flyableUfo = new FlyableUfoController(scene, layout, {
+    onBeamBlast: (groundPos, _radius) => {
+      audio.playLaserZap();
+      truckController.triggerCameraShake(0.38, 0.24);
+      bumpChaosCombo();
+      adjustMenace(7);
+      spawnWorldPopup('🛸 PLASMA BEAM!', groundPos, 'cyan');
+    },
+    onBoarded: () => {
+      audio.playAlienChatter();
+      hud.showToast(
+        '🛸 FLYABLE UFO BOARDED! [WASD] Fly • [Space] Up • [C] Down • [F] Plasma Beam • [G] Land!',
+        'cash'
+      );
+    },
+    onExited: () => {
+      hud.showToast('🦺 Landed UFO! Walk up & press [G] anytime to fly again!', 'info');
+    },
+    onHonk: () => {
+      audio.playAlienChatter();
+    },
+  });
+
   const borrowedVehicle = new BorrowedVehicleController(scene, {
     onBloodyTireMark: (pos, yaw) => {
       goreFx.spawnBloodTireTrack(pos, yaw, 0.28, 0.88, 0.85);
@@ -1060,7 +1093,57 @@ function bootstrap(): void {
       truckController.triggerCameraShake(0.28, 0.18);
       spawnWorldPopup('🛸 UFO BUMP!', pos, 'cyan');
     },
+    onCheckpointOpened: () => {
+      audio.playTaxiBell();
+      hud.showToast('🚧 CHECKPOINT GATE RAISED! Omega Bin Truck Clearance Verified!', 'cash');
+    },
+    onPortalTeleport: (destPos) => {
+      audio.playPortalWhoosh();
+      truckController.triggerCameraShake(0.55, 0.35);
+      spawnWorldPopup('🌀 STARGATE WARP!', destPos, 'cyan');
+      hud.showToast('🌀 TELEPORTED THROUGH STARGATE!', 'info');
+    },
+    onEnergyBeamHit: (pos, isOnFoot) => {
+      audio.playLaserZap();
+      truckController.triggerCameraShake(0.6, 0.35);
+      adjustMenace(8);
+      spawnWorldPopup('⚡ ENERGY BEAM!', pos, 'red');
+      if (isOnFoot && onFootPlayer.isActive() && !interiorManager.isInside()) {
+        onFootPlayer.takeDamage(25, 'Experimental Energy Beam');
+      } else if (!onFootPlayer.isActive() && !mechController.isActive() && !borrowedVehicle.isActive() && !flyableUfo.isActive()) {
+        truckController.takeDamage(18, 'Experimental Energy Beam');
+      }
+    },
+    onActivateBlackHoleGenerator: (pos) => {
+      blackHole.spawnLooseAt(pos);
+      audio.playBlackHoleSpawn();
+      truckController.triggerCameraShake(0.95, 0.55);
+      adjustMenace(35);
+      spawnWorldPopup('🕳️ BLACK HOLE UNLEASHED!!', pos, 'red');
+      hud.showToast('🕳️ EXPERIMENTAL BLACK HOLE GENERATOR ACTIVATED! RUN FOR YOUR LIFE!!', 'menace');
+    },
+    onStealBlueprints: (pos) => {
+      saveData.singularityBlueprintsStolen = true;
+      saveProgress(saveData);
+      audio.playCashRegister();
+      adjustMenace(18);
+      spawnWorldPopup('📄 BLUEPRINTS STOLEN!', pos, 'gold');
+      hud.showToast(
+        '📄 STOLE SINGULARITY COMPACTOR BLUEPRINTS! Tier 3 Compactor unlocked at the Depot!',
+        'cash'
+      );
+    },
+    onSecurityProjectileHit: (_pos, damage, isOnFoot, weaponLabel) => {
+      audio.playProjectileHit();
+      truckController.triggerCameraShake(0.28, 0.18);
+      if (isOnFoot && onFootPlayer.isActive() && !interiorManager.isInside()) {
+        onFootPlayer.takeDamage(damage, weaponLabel);
+      } else if (!onFootPlayer.isActive() && !mechController.isActive() && !borrowedVehicle.isActive() && !flyableUfo.isActive()) {
+        truckController.takeDamage(Math.max(4, Math.round(damage * 0.6)), weaponLabel);
+      }
+    },
   });
+  area51Manager.setBlueprintsStolen(Boolean(saveData.singularityBlueprintsStolen));
 
   const tipWorkers = new TipWorkersManager(scene, world, layout, propMaterial, {
     onWorkerSpeak: () => {
@@ -1121,6 +1204,10 @@ function bootstrap(): void {
       if (onFootPlayer.isActive() && !interiorManager.isInside()) {
         onFootPlayer.takeDamage(damage, attackerLabel);
       }
+    },
+    onSecurityFireWeapon: (origin, targetPos, weapon) => {
+      area51Manager.spawnSecurityProjectile(origin, targetPos, weapon);
+      audio.playPlasmaShot();
     },
     onCouncilReportStarted: (witnessLabel) => {
       audio.playPhoneRing();
@@ -1193,6 +1280,11 @@ function bootstrap(): void {
       } else if (entity.kind === 'hazmat_scientist') {
         hud.showToast(
           '☢️ HAZMAT SCIENTIST LOADED! Rush to the Bio-Lab Containment Bunker (☢️) & Honk [H]!',
+          'info'
+        );
+      } else if (entity.kind === 'conspiracy_nutter') {
+        hud.showToast(
+          '🕵️ CONSPIRACY NUTTER LOADED! Secret Drop behind Hangar 18 (+$220) OR Snitch at Base Security (+$120, -25 Menace) & Honk [H]!',
           'info'
         );
       }
@@ -1652,11 +1744,19 @@ function bootstrap(): void {
         comboTimer = 0;
         chargeFine(amount, reason);
       },
+      onSecurityFireWeapon: (origin, targetPos, weapon) => {
+        area51Manager.spawnSecurityProjectile(origin, targetPos, weapon);
+        audio.playPlasmaShot();
+      },
     }
   );
 
   // --- Physical Visible Hopper Contents Manager ---
   const hopperContents = new HopperContentsManager(scene, truckRig, {
+    onAlienBeamedUp: (worldPos) => {
+      area51Manager.triggerAlienBeamUp(worldPos);
+      audio.playBeamUp();
+    },
     onPassengerSpeak: (_bubble, isPanic) => {
       audio.playAngryGibberish(isPanic);
     },
@@ -2414,6 +2514,18 @@ function bootstrap(): void {
     const insideBuilding = interiorManager.isInside();
     const interiorTransitioning = interiorManager.isTransitioning();
     const interiorBounds = interiorManager.getInteriorBounds();
+    const canBoardUfoNow =
+      onFootPlayer.isActive() &&
+      !insideBuilding &&
+      !jailedInside &&
+      flyableUfo.canBoard(onFootPlayer.getWorldPosition());
+    const area51InteractPrompt =
+      onFootPlayer.isActive() && !insideBuilding && !jailedInside
+        ? area51Manager.getInteractPrompt(
+            onFootPlayer.getWorldPosition(),
+            Boolean(saveData.singularityBlueprintsStolen)
+          )
+        : null;
     const nearbyDoorway =
       onFootPlayer.isActive() &&
       !insideBuilding &&
@@ -2427,9 +2539,14 @@ function bootstrap(): void {
           )
         : null;
 
-    // --- Toggle On-Foot / Enter-Exit Bin Truck or Neighbourhood Car [G] ---
+    // --- Toggle On-Foot / Enter-Exit Bin Truck, Flyable UFO, or Neighbourhood Car [G] ---
     if (!modalOpen && !insideBuilding && !interiorTransitioning && !skiLiftJustReleased && !alpineManager.isTruckRidingLift() && input.toggleOnFootPressed) {
-      if (mechController.isActive()) {
+      if (flyableUfo.isActive()) {
+        const landPos = flyableUfo.exitUfo();
+        onFootPlayer.enterOnFoot(landPos, new THREE.Vector3(1, 0, 0));
+        onFootPlayer.teleportTo(new THREE.Vector3(landPos.x, Math.max(0.2, landPos.y), landPos.z));
+        audio.setUfoHum(0);
+      } else if (mechController.isActive()) {
         hud.showToast('Transform back to Truck [M] before hopping out!', 'info');
       } else if (borrowedVehicle.isActive()) {
         const exitPos = borrowedVehicle.exitVehicle() ?? new THREE.Vector3(truckPosPre.x, 1, truckPosPre.z);
@@ -2454,12 +2571,16 @@ function bootstrap(): void {
           );
           onFootPlayer.enterOnFoot(new THREE.Vector3(bodyP.x, bodyP.y, bodyP.z), right);
           hud.showToast(
-            '🦺 On Foot! [G] Enter Truck or Steal Cars • [F] Punch • [C] Crouch/Hide',
+            '🦺 On Foot! [G] Enter Truck, UFO or Cars • [F] Punch • [C] Crouch/Hide',
             'info'
           );
         }
       } else {
-        if (canEnterTruckNow && !preferHijackCar) {
+        if (canBoardUfoNow) {
+          onFootPlayer.exitOnFoot();
+          flyableUfo.enterUfo();
+          trafficManager.resetArrestTimers();
+        } else if (canEnterTruckNow && !preferHijackCar) {
           onFootPlayer.exitOnFoot();
           trafficManager.resetArrestTimers();
           hud.showToast('🚚 Back in the driver seat!', 'info');
@@ -2500,7 +2621,7 @@ function bootstrap(): void {
     if (!modalOpen && input.toggleMechPressed && !mechController.isTransforming()) {
       if (saveData.upgrades.mechUnlocked < 1) {
         hud.showToast('🤖 Unlock Bipedal Bin-Mech ($550) in the Garage between shifts!', 'info');
-      } else if (onFootPlayer.isActive() || borrowedVehicle.isActive()) {
+      } else if (onFootPlayer.isActive() || borrowedVehicle.isActive() || flyableUfo.isActive()) {
         hud.showToast('Get back inside your Bin Truck [G] to transform!', 'info');
       } else if (!mechController.isActive()) {
         if (woodChipperActive) {
@@ -2512,18 +2633,34 @@ function bootstrap(): void {
         armSystem.setVisible(false);
         const bp = truckController.getBody().position;
         const bq = truckController.getBody().quaternion;
-        const spilled = hopperContents.spillAllToRoad(
-          new THREE.Vector3(bp.x, bp.y, bp.z),
-          new THREE.Quaternion(bq.x, bq.y, bq.z, bq.w)
+        const wPos = new THREE.Vector3(bp.x, bp.y, bp.z);
+        const wQuat = new THREE.Quaternion(bq.x, bq.y, bq.z, bq.w);
+
+        // Changing to Mech form triggers a full Dump / Eject action!
+        if (blackHole.isInHopper()) {
+          blackHole.ejectFromHopper(wPos, wQuat);
+          audio.playBlackHoleEject();
+        }
+        const { dumpedFill } = armSystem.dumpHopperAnywhere();
+        const spilled = hopperContents.spillForMechTransform(wPos, wQuat);
+        if (dumpedFill > 2) {
+          const rearDir = new THREE.Vector3(0, 0, 1).applyQuaternion(wQuat).normalize();
+          const dumpOrigin = wPos.clone().addScaledVector(rearDir, 3.8);
+          propsManager.spawnIllegalDumpPile(dumpOrigin, dumpedFill);
+          propsManager.spawnRubbishBurst(dumpOrigin, 16, 4.5);
+          audio.playRubbishSpill();
+        }
+        mechController.setDamageRatio(
+          truckController.getTruckHp() / Math.max(1, truckController.getTruckMaxHp())
         );
-        armSystem.clearHopperFill();
         mechController.enterMech(truckController.getBody(), truckRig, layout);
         audio.playMechTransform(true);
         truckController.triggerCameraShake(0.5, 0.35);
-        const spilledSomething = spilled.spilledRubbishCount > 0 || spilled.spilledPeopleCount > 0;
+        const spilledSomething =
+          dumpedFill > 2 || spilled.spilledRubbishCount > 0 || spilled.spilledPeopleCount > 0;
         hud.showToast(
           spilledSomething
-            ? '🤖 BIN-MECH ACTIVATED! Hopper contents sloshed onto the road!'
+            ? '🤖 BIN-MECH ACTIVATED! Hopper contents dumped & ejected onto the road!'
             : '🤖 BIN-MECH ACTIVATED! [SPACE] Smash • [F] Jetpack • [M] Return to Truck',
           'menace'
         );
@@ -2574,7 +2711,11 @@ function bootstrap(): void {
 
     // Check Zones & Jail Interaction
     const bodyPos = truckController.getBody().position;
-    const isDrivingBinTruck = !onFootPlayer.isActive() && !mechController.isActive() && !borrowedVehicle.isActive();
+    const isDrivingBinTruck =
+      !onFootPlayer.isActive() &&
+      !mechController.isActive() &&
+      !borrowedVehicle.isActive() &&
+      !flyableUfo.isActive();
     const inTipZone = isDrivingBinTruck && layout.isInTipZone(bodyPos.x, bodyPos.z);
     const inDepotZone =
       isDrivingBinTruck &&
@@ -2618,6 +2759,20 @@ function bootstrap(): void {
       !!layout.containmentZone &&
       Math.hypot(bodyPos.x - layout.containmentZone.center.x, bodyPos.z - layout.containmentZone.center.z) <=
         layout.containmentZone.radius;
+    const inSmuggleDropZone =
+      isDrivingBinTruck &&
+      !!layout.area51?.smuggleDropZone &&
+      Math.hypot(
+        bodyPos.x - layout.area51.smuggleDropZone.center.x,
+        bodyPos.z - layout.area51.smuggleDropZone.center.z
+      ) <= layout.area51.smuggleDropZone.radius;
+    const inSecurityDropZone =
+      isDrivingBinTruck &&
+      !!layout.area51?.securityDropZone &&
+      Math.hypot(
+        bodyPos.x - layout.area51.securityDropZone.center.x,
+        bodyPos.z - layout.area51.securityDropZone.center.z
+      ) <= layout.area51.securityDropZone.radius;
     let activeTaxiZone: TaxiZoneInfo | null = null;
     if (isDrivingBinTruck && layout.taxiZones) {
       for (let i = 0; i < layout.taxiZones.length; i++) {
@@ -2895,6 +3050,37 @@ function bootstrap(): void {
             spawnWorldPopup(`HAZMAT DELIVERED! +$${earned}`, wPos, 'gold');
             hud.showToast(`☢️ DUMP-DELIVERED ${dRes.deliveredCount} HAZMAT TECH(S) FOR +$${earned}!`, 'cash');
           }
+        } else if (inSmuggleDropZone && hopperContents.hasRelevantPassengers('smuggle_drop')) {
+          const dRes = hopperContents.dumpDeliverMatchingPassengers('smuggle_drop');
+          if (dRes.deliveredCount > 0) {
+            dumpDelivered = true;
+            const earned = dRes.deliveredCount * 220;
+            saveData.bankCash += earned;
+            sideJobPayThisShift += earned;
+            saveProgress(saveData);
+            adjustMenace(6);
+            incrementObjective('side_jobs', 1);
+            sideJobsManager.scheduleRespawn('smuggle');
+            audio.playCashRegister();
+            spawnWorldPopup(`🕵️ SMUGGLED IN! +$${earned}`, wPos, 'gold');
+            hud.showToast(`🕵️ DUMP-SMUGGLED ${dRes.deliveredCount} NUTTER(S) INSIDE AREA 51 FOR +$${earned}!`, 'cash');
+          }
+        } else if (inSecurityDropZone && hopperContents.hasRelevantPassengers('security_drop')) {
+          const dRes = hopperContents.dumpDeliverMatchingPassengers('security_drop');
+          if (dRes.deliveredCount > 0) {
+            dumpDelivered = true;
+            const earned = dRes.deliveredCount * 120;
+            saveData.bankCash += earned;
+            sideJobPayThisShift += earned;
+            saveProgress(saveData);
+            adjustMenace(-25);
+            incrementObjective('side_jobs', 1);
+            sideJobsManager.scheduleRespawn('smuggle');
+            audio.playTaxiBell();
+            audio.playCashRegister();
+            spawnWorldPopup(`🕶️ SNITCHED! +$${earned}`, wPos, 'cyan');
+            hud.showToast(`🕶️ TURNED IN ${dRes.deliveredCount} NUTTER(S) TO SECURITY FOR +$${earned} (-25 Menace)!`, 'cash');
+          }
         }
 
         const curManifest = hopperContents.getManifest();
@@ -2907,6 +3093,7 @@ function bootstrap(): void {
           (curManifest.vipSkiers ?? 0) +
           (curManifest.roswellAliens ?? 0) +
           (curManifest.hazmatScientists ?? 0) +
+          (curManifest.conspiracyNutters ?? 0) +
           curManifest.locals +
           curManifest.cops;
         const hasOccupants = hopperContents.hasAnyOccupants();
@@ -2958,6 +3145,14 @@ function bootstrap(): void {
         interiorManager.beginEnter(nearbyDoorway);
         suppressOnFootJump = true;
         armInput = { ...armInput, armActionPressed: false };
+      } else if (
+        area51Manager.tryInteract(
+          onFootPlayer.getWorldPosition(),
+          Boolean(saveData.singularityBlueprintsStolen)
+        )
+      ) {
+        suppressOnFootJump = true;
+        armInput = { ...armInput, armActionPressed: false };
       }
     }
 
@@ -2994,7 +3189,17 @@ function bootstrap(): void {
     }
 
     let activeTelemetry: TruckTelemetry;
-    if (mechController.isActive()) {
+    if (flyableUfo.isActive()) {
+      truckController.updateIdle(dt, truckFloorY);
+      const ufoInput = modalOpen
+        ? { ...input, throttle: 0, steer: 0, brake: false, boost: false, horn: false, punchPressed: false, armActionPressed: false }
+        : input;
+      activeTelemetry = flyableUfo.update(dt, ufoInput, camera, combinedGrabbables);
+    } else if (mechController.isActive()) {
+      mechController.setDamageRatio(
+        truckController.getTruckHp() / Math.max(1, truckController.getTruckMaxHp())
+      );
+      flyableUfo.updateParked(dt);
       activeTelemetry = mechController.update(
         dt,
         modalOpen ? { ...input, throttle: 0, steer: 0, boost: false, armActionPressed: false, yeetPressed: false } : input,
@@ -3003,12 +3208,14 @@ function bootstrap(): void {
         layout
       );
     } else if (alpineManager.isTruckRidingLift()) {
+      flyableUfo.updateParked(dt);
       if (!isPaused) {
         alpineManager.update(dt, truckBody, new THREE.Vector3(truckBody.position.x, truckBody.position.y, truckBody.position.z));
       }
       armSystem.setSkiLiftRideAnchor(alpineManager.getActiveChairAnchorWorldPos());
       activeTelemetry = truckController.updateOnSkiLift(dt, camera);
     } else if (borrowedVehicle.isActive()) {
+      flyableUfo.updateParked(dt);
       truckController.updateIdle(dt, truckFloorY);
       const carPos = borrowedVehicle.getWorldPosition();
       const carWater = layout.getWaterDepthAt?.(carPos.x, carPos.z);
@@ -3020,8 +3227,10 @@ function bootstrap(): void {
         : input;
       activeTelemetry = borrowedVehicle.update(dt, driveInput, camera, carFloorY);
     } else if (onFootPlayer.isActive()) {
+      flyableUfo.updateParked(dt);
       activeTelemetry = truckController.updateIdle(dt, truckFloorY);
     } else {
+      flyableUfo.updateParked(dt);
       const driveInput = modalOpen
         ? { ...input, throttle: 0, steer: 0, brake: true, boost: false, horn: false }
         : input;
@@ -3109,7 +3318,7 @@ function bootstrap(): void {
 
     // 5. Update Hydraulic Arm
     const armEffectiveInput =
-      onFootTelemetry.active || mechController.isActive() || borrowedVehicle.isActive()
+      onFootTelemetry.active || mechController.isActive() || borrowedVehicle.isActive() || flyableUfo.isActive()
         ? { ...armInput, armActionPressed: false, yeetPressed: false, compactPressed: false }
         : armInput;
     const armTelemetry = armSystem.update(dt, armEffectiveInput, combinedGrabbables);
@@ -3157,8 +3366,43 @@ function bootstrap(): void {
         truckBody,
         focusPos,
         onFootTelemetry.active && !insideBuilding ? onFootTelemetry.worldPosition : null,
-        cullActors + 14
+        cullActors + 14,
+        {
+          grabbables: combinedGrabbables,
+          ufoPos: flyableUfo.isActive() ? flyableUfo.getWorldPosition() : null,
+          onFootBody: onFootTelemetry.active && !insideBuilding ? onFootPlayer.getBody() : null,
+          extraDynamicBodies:
+            borrowedVehicle.isActive() && borrowedVehicle.getBody()
+              ? [borrowedVehicle.getBody()!]
+              : undefined,
+        }
       );
+
+      // Drive-through Stargate Teleportation Check for Truck / Mech / Car / UFO / On-Foot!
+      if (flyableUfo.isActive()) {
+        area51Manager.checkStargateTeleport(
+          flyableUfo.getWorldPosition(),
+          false,
+          flyableUfo.getVelocity(),
+          (destPos, destYaw, destVel) => flyableUfo.teleportTo(destPos, destYaw, destVel)
+        );
+      } else if (onFootTelemetry.active && !insideBuilding) {
+        const pb = onFootPlayer.getBody();
+        area51Manager.checkStargateTeleport(
+          new THREE.Vector3(pb.position.x, pb.position.y, pb.position.z),
+          false,
+          new THREE.Vector3(pb.velocity.x, pb.velocity.y, pb.velocity.z),
+          (destPos, destYaw, destVel) => {
+            onFootPlayer.teleportTo(destPos, destYaw, false);
+            pb.velocity.set(destVel.x, destVel.y, destVel.z);
+          }
+        );
+      } else {
+        const tpBody = borrowedVehicle.isActive() && borrowedVehicle.getBody()
+          ? borrowedVehicle.getBody()!
+          : truckBody;
+        area51Manager.checkStargateTeleport(tpBody, true);
+      }
       trafficManager.update(
         dt,
         onFootTelemetry.active && !onFootTelemetry.isHidden ? onFootTelemetry.worldPosition : activeTelemetry.worldPosition,
@@ -3583,6 +3827,71 @@ function bootstrap(): void {
         } else {
           hud.showToast('STOP AT CONTAINMENT BUNKER ALPHA TO LET SCIENTISTS OUT!', 'info');
         }
+      } else if (inSmuggleDropZone && hopperContents.hasRelevantPassengers('smuggle_drop')) {
+        if (activeTelemetry.speedKmh < 6.0) {
+          dropOffCooldown = 2.5;
+          const res = hopperContents.attemptDropOff(
+            'smuggle_drop',
+            activeTelemetry.worldPosition,
+            activeTelemetry.worldQuaternion
+          );
+          if (res.escapedCount > 0) {
+            const earned = res.escapedCount * 220;
+            saveData.bankCash += earned;
+            sideJobPayThisShift += earned;
+            saveProgress(saveData);
+            adjustMenace(6);
+            incrementObjective('side_jobs', 1);
+            sideJobsManager.scheduleRespawn('smuggle');
+            audio.playCashRegister();
+            spawnWorldPopup(`🕵️ SMUGGLED IN! +$${earned}`, activeTelemetry.worldPosition, 'gold');
+            hud.showToast(
+              res.stuckCount > 0
+                ? `🕵️ SECRET DROP PAID +$${earned}! (${res.stuckCount} stuck — dump hopper [Shift+Q] to deliver!)`
+                : `🕵️ CONSPIRACY NUTTER SMUGGLED INSIDE AREA 51! +$${earned}!`,
+              'cash'
+            );
+          } else {
+            hud.showToast(
+              `⚠ Nutter couldn't climb out! Dump hopper [Shift+Q] / [LB+X] at the Secret Drop to deliver!`,
+              'info'
+            );
+          }
+        } else {
+          hud.showToast('STOP AT THE SECRET DROP BEHIND HANGAR 18!', 'info');
+        }
+      } else if (inSecurityDropZone && hopperContents.hasRelevantPassengers('security_drop')) {
+        if (activeTelemetry.speedKmh < 6.0) {
+          dropOffCooldown = 2.5;
+          const res = hopperContents.attemptDropOff(
+            'security_drop',
+            activeTelemetry.worldPosition,
+            activeTelemetry.worldQuaternion
+          );
+          if (res.escapedCount > 0) {
+            const earned = res.escapedCount * 120;
+            saveData.bankCash += earned;
+            sideJobPayThisShift += earned;
+            saveProgress(saveData);
+            adjustMenace(-25);
+            incrementObjective('side_jobs', 1);
+            sideJobsManager.scheduleRespawn('smuggle');
+            audio.playTaxiBell();
+            audio.playCashRegister();
+            spawnWorldPopup(`🕶️ SNITCHED! +$${earned}`, activeTelemetry.worldPosition, 'cyan');
+            hud.showToast(
+              `🕶️ TURNED IN ${res.escapedCount} CONSPIRACY NUTTER(S) TO BASE SECURITY! +$${earned} & -25 Menace!`,
+              'cash'
+            );
+          } else {
+            hud.showToast(
+              `⚠ Nutter couldn't climb out! Dump hopper [Shift+Q] / [LB+X] at Base Security to turn them in!`,
+              'info'
+            );
+          }
+        } else {
+          hud.showToast('STOP AT BASE SECURITY TURN-IN TO HAND OVER NUTTERS!', 'info');
+        }
       }
     }
 
@@ -3614,6 +3923,8 @@ function bootstrap(): void {
       !inChaletShuttleZone &&
       !inLaunchPadZone &&
       !inContainmentZone &&
+      !inSmuggleDropZone &&
+      !inSecurityDropZone &&
       (!wasHonking || hornDisturbCooldown <= 0)
     ) {
       hornDisturbCooldown = 3.2;
@@ -3630,8 +3941,19 @@ function bootstrap(): void {
 
     // 10. Procedural & Directional Audio
     audio.updateEngine(
-      isPaused || insideBuilding ? 0 : onFootTelemetry.active ? 0.06 : activeTelemetry.rpmNormalized,
-      onFootTelemetry.active || isPaused || insideBuilding ? 0 : activeTelemetry.speedKmh
+      isPaused || insideBuilding || flyableUfo.isActive()
+        ? 0
+        : onFootTelemetry.active
+          ? 0.06
+          : activeTelemetry.rpmNormalized,
+      onFootTelemetry.active || isPaused || insideBuilding || flyableUfo.isActive()
+        ? 0
+        : activeTelemetry.speedKmh
+    );
+    audio.setUfoHum(
+      !isPaused && flyableUfo.isActive()
+        ? Math.min(1, 0.35 + (activeTelemetry.speedKmh / 140) * 0.65)
+        : 0
     );
     audio.setWoodChipperWhir(
       woodChipperActive && isDrivingBinTruck && !isPaused,
@@ -3745,6 +4067,13 @@ function bootstrap(): void {
       inChaletShuttleZone,
       inLaunchPadZone,
       inContainmentZone,
+      inSmuggleDropZone,
+      inSecurityDropZone,
+      isFlyingUfo: flyableUfo.isActive(),
+      canBoardUfo: canBoardUfoNow,
+      ufoAltitude: flyableUfo.isActive() ? Math.round(flyableUfo.getAltitude()) : undefined,
+      area51Prompt: area51InteractPrompt,
+      singularityBlueprintsStolen: Boolean(saveData.singularityBlueprintsStolen),
       ridingSkiLift: alpineManager.isTruckRidingLift(),
       onIce,
       inServoZone,
@@ -3840,6 +4169,19 @@ function bootstrap(): void {
         launchPadZ: layout.launchPadZone?.center.z,
         containmentX: layout.containmentZone?.center.x,
         containmentZ: layout.containmentZone?.center.z,
+        smuggleDropX: layout.area51?.smuggleDropZone.center.x,
+        smuggleDropZ: layout.area51?.smuggleDropZone.center.z,
+        securityDropX: layout.area51?.securityDropZone.center.x,
+        securityDropZ: layout.area51?.securityDropZone.center.z,
+        stargateAX: layout.area51?.stargateA.x,
+        stargateAZ: layout.area51?.stargateA.z,
+        stargateBX: layout.area51?.stargateB.x,
+        stargateBZ: layout.area51?.stargateB.z,
+        blackHoleGenX: layout.area51?.blackHoleGenPos.x,
+        blackHoleGenZ: layout.area51?.blackHoleGenPos.z,
+        ufoX: layout.area51?.enabled ? flyableUfo.getWorldPosition().x : undefined,
+        ufoZ: layout.area51?.enabled ? flyableUfo.getWorldPosition().z : undefined,
+        securityFenceZ: layout.area51?.enabled ? layout.area51.securityFenceZ : undefined,
         hangars: layout.area51?.enabled
           ? layout.area51.hangars.map((h) => ({
               x: h.centerX,

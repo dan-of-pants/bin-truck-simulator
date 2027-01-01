@@ -174,6 +174,14 @@ export class ProceduralAudioSynth implements AudioSynth {
   private blackHoleGain: GainNode | null = null;
   private blackHoleIntensity = 0;
 
+  // Continuous Flyable UFO Saucer Hum nodes
+  private ufoOscA: OscillatorNode | null = null;
+  private ufoOscB: OscillatorNode | null = null;
+  private ufoWarbleLfo: OscillatorNode | null = null;
+  private ufoFilter: BiquadFilterNode | null = null;
+  private ufoGain: GainNode | null = null;
+  private ufoIntensity = 0;
+
   // Continuous Wood Chipper shredder bed nodes
   private chipperOscA: OscillatorNode | null = null;
   private chipperOscB: OscillatorNode | null = null;
@@ -268,6 +276,7 @@ export class ProceduralAudioSynth implements AudioSynth {
       this.setupPoliceSiren(ctx, compressor);
       this.setupTurboBoost(ctx, compressor);
       this.setupBlackHoleHum(ctx, compressor);
+      this.setupUfoHum(ctx, compressor);
       this.setupWoodChipper(ctx, compressor);
 
       // Dedicated bus for Title Menu Music with gentle lowpass warmth -> compressor -> masterGain
@@ -325,6 +334,9 @@ export class ProceduralAudioSynth implements AudioSynth {
       if (this.blackHoleIntensity > 0) {
         this.setBlackHoleHum(this.blackHoleIntensity);
       }
+      if (this.ufoIntensity > 0) {
+        this.setUfoHum(this.ufoIntensity);
+      }
       if (this.chipperActive) {
         this.setWoodChipperWhir(true, this.chipperLoad);
       }
@@ -357,6 +369,12 @@ export class ProceduralAudioSynth implements AudioSynth {
         ? 0
         : 0.035 + Math.pow(this.blackHoleIntensity, 1.15) * 0.24;
       this.blackHoleGain.gain.setTargetAtTime(bhTarget, now, 0.04);
+    }
+    if (this.ufoGain) {
+      const ufoTarget = muted || this.ufoIntensity <= 0.005
+        ? 0
+        : 0.028 + Math.pow(this.ufoIntensity, 1.1) * 0.165;
+      this.ufoGain.gain.setTargetAtTime(ufoTarget, now, 0.04);
     }
     if (this.jukeboxMusicGain) {
       const jbTarget = muted || !this.jukeboxMusicDesired ? 0 : 0.56;
@@ -3460,6 +3478,341 @@ export class ProceduralAudioSynth implements AudioSynth {
     }
   }
 
+  public playPlasmaShot(): void {
+    if (!this.canPlay() || !this.ctx || !this.compressor) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const dest = this.compressor;
+    const now = ctx.currentTime;
+    const shotDur = 0.2;
+
+    // 1. Punchy downward FM + sawtooth energy rifle pew-pew sweep
+    const carrier = ctx.createOscillator();
+    carrier.type = 'sawtooth';
+    carrier.frequency.setValueAtTime(2450, now);
+    carrier.frequency.exponentialRampToValueAtTime(520, now + 0.055);
+    carrier.frequency.exponentialRampToValueAtTime(165, now + shotDur);
+
+    const fmMod = ctx.createOscillator();
+    fmMod.type = 'sine';
+    fmMod.frequency.setValueAtTime(420, now);
+    fmMod.frequency.exponentialRampToValueAtTime(95, now + shotDur);
+
+    const fmDepth = ctx.createGain();
+    fmDepth.gain.setValueAtTime(560, now);
+    fmDepth.gain.exponentialRampToValueAtTime(40, now + shotDur);
+
+    fmMod.connect(fmDepth);
+    fmDepth.connect(carrier.frequency);
+
+    const chirp = ctx.createOscillator();
+    chirp.type = 'triangle';
+    chirp.frequency.setValueAtTime(3400, now);
+    chirp.frequency.exponentialRampToValueAtTime(680, now + 0.085);
+
+    const chirpMix = ctx.createGain();
+    chirpMix.gain.setValueAtTime(0.45, now);
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.setValueAtTime(2.2, now);
+    bp.frequency.setValueAtTime(3600, now);
+    bp.frequency.exponentialRampToValueAtTime(480, now + shotDur);
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(0.28, now + 0.004);
+    env.gain.exponentialRampToValueAtTime(0.09, now + 0.075);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + shotDur);
+
+    carrier.connect(bp);
+    chirp.connect(chirpMix);
+    chirpMix.connect(bp);
+    bp.connect(env);
+    env.connect(dest);
+
+    fmMod.start(now);
+    carrier.start(now);
+    chirp.start(now);
+    fmMod.stop(now + shotDur + 0.02);
+    carrier.stop(now + shotDur + 0.02);
+    chirp.stop(now + 0.1);
+
+    // 2. Low magnetic capacitor kick
+    const kick = ctx.createOscillator();
+    kick.type = 'sine';
+    kick.frequency.setValueAtTime(260, now);
+    kick.frequency.exponentialRampToValueAtTime(58, now + 0.09);
+
+    const kickEnv = ctx.createGain();
+    kickEnv.gain.setValueAtTime(0.0001, now);
+    kickEnv.gain.linearRampToValueAtTime(0.2, now + 0.004);
+    kickEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
+
+    kick.connect(kickEnv);
+    kickEnv.connect(dest);
+    kick.start(now);
+    kick.stop(now + 0.105);
+
+    // 3. Crisp plasma sizzle tail
+    if (this.whiteNoiseBuffer) {
+      const tailDur = 0.18;
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.whiteNoiseBuffer;
+
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(2200, now);
+
+      const tailBp = ctx.createBiquadFilter();
+      tailBp.type = 'bandpass';
+      tailBp.Q.setValueAtTime(2.0, now);
+      tailBp.frequency.setValueAtTime(4800, now);
+      tailBp.frequency.exponentialRampToValueAtTime(1450, now + tailDur);
+
+      const nEnv = ctx.createGain();
+      nEnv.gain.setValueAtTime(0.0001, now);
+      nEnv.gain.linearRampToValueAtTime(0.18, now + 0.005);
+      nEnv.gain.exponentialRampToValueAtTime(0.0001, now + tailDur);
+
+      noise.connect(hp);
+      hp.connect(tailBp);
+      tailBp.connect(nEnv);
+      nEnv.connect(dest);
+      noise.start(now, Math.random() * 1.1, tailDur + 0.02);
+    }
+  }
+
+  public playPortalWhoosh(): void {
+    if (!this.canPlay() || !this.ctx || !this.compressor) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const dest = this.compressor;
+    const now = ctx.currentTime;
+    const dur = 0.88;
+
+    // 1. Deep wormhole sub-swell
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(88, now);
+    sub.frequency.exponentialRampToValueAtTime(172, now + 0.28);
+    sub.frequency.exponentialRampToValueAtTime(54, now + dur);
+
+    const subEnv = ctx.createGain();
+    subEnv.gain.setValueAtTime(0.0001, now);
+    subEnv.gain.linearRampToValueAtTime(0.26, now + 0.14);
+    subEnv.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    sub.connect(subEnv);
+    subEnv.connect(dest);
+    sub.start(now);
+    sub.stop(now + dur + 0.03);
+
+    // 2. Swirling resonant wormhole vortex whoosh (LFO-modulated bandpass sweep)
+    if (this.pinkNoiseBuffer || this.whiteNoiseBuffer) {
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.pinkNoiseBuffer ?? this.whiteNoiseBuffer;
+
+      const vortexBp = ctx.createBiquadFilter();
+      vortexBp.type = 'bandpass';
+      vortexBp.Q.setValueAtTime(3.8, now);
+      vortexBp.frequency.setValueAtTime(220, now);
+      vortexBp.frequency.exponentialRampToValueAtTime(1950, now + 0.3);
+      vortexBp.frequency.exponentialRampToValueAtTime(310, now + dur);
+
+      const swirlLfo = ctx.createOscillator();
+      swirlLfo.type = 'sine';
+      swirlLfo.frequency.setValueAtTime(7.5, now);
+      swirlLfo.frequency.exponentialRampToValueAtTime(3.2, now + dur);
+
+      const swirlDepth = ctx.createGain();
+      swirlDepth.gain.setValueAtTime(260, now);
+      swirlDepth.gain.exponentialRampToValueAtTime(45, now + dur);
+
+      swirlLfo.connect(swirlDepth);
+      swirlDepth.connect(vortexBp.frequency);
+
+      const nEnv = ctx.createGain();
+      nEnv.gain.setValueAtTime(0.0001, now);
+      nEnv.gain.linearRampToValueAtTime(0.28, now + 0.18);
+      nEnv.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      noise.connect(vortexBp);
+      vortexBp.connect(nEnv);
+      nEnv.connect(dest);
+
+      swirlLfo.start(now);
+      noise.start(now, Math.random() * 0.9, dur + 0.03);
+      swirlLfo.stop(now + dur + 0.03);
+    }
+
+    // 3. Ethereal Stargate harmonic shimmer chord
+    const shimmerFreqs = [392.0, 587.33, 783.99, 1174.66];
+    const shimmerLfo = ctx.createOscillator();
+    shimmerLfo.type = 'sine';
+    shimmerLfo.frequency.setValueAtTime(6.2, now);
+
+    const shimmerLfoDepth = ctx.createGain();
+    shimmerLfoDepth.gain.setValueAtTime(16, now);
+    shimmerLfo.connect(shimmerLfoDepth);
+
+    const shimmerEnv = ctx.createGain();
+    shimmerEnv.gain.setValueAtTime(0.0001, now);
+    shimmerEnv.gain.linearRampToValueAtTime(0.11, now + 0.16);
+    shimmerEnv.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    shimmerEnv.connect(dest);
+
+    for (let i = 0; i < shimmerFreqs.length; i++) {
+      const f = shimmerFreqs[i];
+      const osc = ctx.createOscillator();
+      osc.type = i % 2 === 0 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(f * 0.92, now);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.12, now + 0.34);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.98, now + dur);
+
+      shimmerLfoDepth.connect(osc.frequency);
+
+      const voiceGain = ctx.createGain();
+      voiceGain.gain.setValueAtTime(0.32 / (1 + i * 0.25), now);
+
+      osc.connect(voiceGain);
+      voiceGain.connect(shimmerEnv);
+      osc.start(now);
+      osc.stop(now + dur + 0.03);
+    }
+
+    shimmerLfo.start(now);
+    shimmerLfo.stop(now + dur + 0.03);
+  }
+
+  public playBeamUp(): void {
+    if (!this.canPlay() || !this.ctx || !this.compressor) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const dest = this.compressor;
+    const now = ctx.currentTime;
+    const dur = 1.6;
+
+    // 1. Rising retro-alien tractor-beam triangle + shimmer sine oscillators
+    const primary = ctx.createOscillator();
+    primary.type = 'triangle';
+    primary.frequency.setValueAtTime(240, now);
+    primary.frequency.exponentialRampToValueAtTime(1480, now + dur);
+
+    const shimmer = ctx.createOscillator();
+    shimmer.type = 'sine';
+    shimmer.frequency.setValueAtTime(484, now);
+    shimmer.frequency.exponentialRampToValueAtTime(2260, now + dur);
+
+    // Accelerating retro sci-fi vibrato warble LFO
+    const vibrato = ctx.createOscillator();
+    vibrato.type = 'sine';
+    vibrato.frequency.setValueAtTime(6.5, now);
+    vibrato.frequency.exponentialRampToValueAtTime(13.5, now + dur);
+
+    const vibDepthPrimary = ctx.createGain();
+    vibDepthPrimary.gain.setValueAtTime(36, now);
+    vibDepthPrimary.gain.exponentialRampToValueAtTime(98, now + dur);
+
+    const vibDepthShimmer = ctx.createGain();
+    vibDepthShimmer.gain.setValueAtTime(52, now);
+    vibDepthShimmer.gain.exponentialRampToValueAtTime(145, now + dur);
+
+    vibrato.connect(vibDepthPrimary);
+    vibrato.connect(vibDepthShimmer);
+    vibDepthPrimary.connect(primary.frequency);
+    vibDepthShimmer.connect(shimmer.frequency);
+
+    const primaryMix = ctx.createGain();
+    primaryMix.gain.setValueAtTime(0.62, now);
+
+    const shimmerMix = ctx.createGain();
+    shimmerMix.gain.setValueAtTime(0.36, now);
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.setValueAtTime(1.8, now);
+    bp.frequency.setValueAtTime(420, now);
+    bp.frequency.exponentialRampToValueAtTime(2600, now + dur);
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(0.22, now + 0.14);
+    env.gain.setValueAtTime(0.2, now + dur * 0.72);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    primary.connect(primaryMix);
+    shimmer.connect(shimmerMix);
+    primaryMix.connect(bp);
+    shimmerMix.connect(bp);
+    bp.connect(env);
+    env.connect(dest);
+
+    vibrato.start(now);
+    primary.start(now);
+    shimmer.start(now);
+    vibrato.stop(now + dur + 0.03);
+    primary.stop(now + dur + 0.03);
+    shimmer.stop(now + dur + 0.03);
+
+    // 2. Gentle rising magnetic tractor hum bed
+    const hum = ctx.createOscillator();
+    hum.type = 'sine';
+    hum.frequency.setValueAtTime(110, now);
+    hum.frequency.exponentialRampToValueAtTime(295, now + dur);
+
+    const humEnv = ctx.createGain();
+    humEnv.gain.setValueAtTime(0.0001, now);
+    humEnv.gain.linearRampToValueAtTime(0.11, now + 0.22);
+    humEnv.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    hum.connect(humEnv);
+    humEnv.connect(dest);
+    hum.start(now);
+    hum.stop(now + dur + 0.03);
+  }
+
+  public setUfoHum(intensity: number): void {
+    const level = clamp(Number.isFinite(intensity) ? intensity : 0, 0, 1);
+    this.ufoIntensity = level;
+
+    if (!this.initialized || !this.ctx || !this.ufoGain) {
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    if (this.muted || level <= 0.005) {
+      this.ufoGain.gain.setTargetAtTime(0, now, 0.055);
+      return;
+    }
+
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => undefined);
+    }
+
+    const targetGain = 0.028 + Math.pow(level, 1.1) * 0.165;
+    this.ufoGain.gain.setTargetAtTime(targetGain, now, 0.06);
+
+    if (this.ufoOscA) {
+      this.ufoOscA.frequency.setTargetAtTime(118 + level * 92, now, 0.07);
+    }
+    if (this.ufoOscB) {
+      this.ufoOscB.frequency.setTargetAtTime(178 + level * 142, now, 0.07);
+    }
+    if (this.ufoWarbleLfo) {
+      this.ufoWarbleLfo.frequency.setTargetAtTime(4.6 + level * 5.2, now, 0.08);
+    }
+    if (this.ufoFilter) {
+      this.ufoFilter.frequency.setTargetAtTime(340 + level * 880, now, 0.07);
+    }
+  }
+
   public setWoodChipperWhir(active: boolean, load = 0): void {
     const clampedLoad = clamp(Number.isFinite(load) ? load : 0, 0, 1);
     this.chipperActive = active;
@@ -4527,6 +4880,11 @@ export class ProceduralAudioSynth implements AudioSynth {
       this.blackHoleGain.gain.cancelScheduledValues(now);
       this.blackHoleGain.gain.setValueAtTime(0, now);
     }
+    if (this.ctx && this.ufoGain) {
+      const now = this.ctx.currentTime;
+      this.ufoGain.gain.cancelScheduledValues(now);
+      this.ufoGain.gain.setValueAtTime(0, now);
+    }
     if (this.ctx && this.chipperGain) {
       const now = this.ctx.currentTime;
       this.chipperGain.gain.cancelScheduledValues(now);
@@ -4579,6 +4937,12 @@ export class ProceduralAudioSynth implements AudioSynth {
     this.blackHoleLfo = null;
     this.blackHoleGain = null;
     this.blackHoleIntensity = 0;
+    this.ufoOscA = null;
+    this.ufoOscB = null;
+    this.ufoWarbleLfo = null;
+    this.ufoFilter = null;
+    this.ufoGain = null;
+    this.ufoIntensity = 0;
     this.chipperOscA = null;
     this.chipperOscB = null;
     this.chipperBladeLfo = null;
@@ -5003,6 +5367,72 @@ export class ProceduralAudioSynth implements AudioSynth {
     this.blackHoleWarbleFilter = warbleFilter;
     this.blackHoleLfo = warbleLfo;
     this.blackHoleGain = blackHoleGain;
+  }
+
+  private setupUfoHum(ctx: AudioContext, dest: AudioNode): void {
+    const now = ctx.currentTime;
+
+    // Classic sci-fi warbly dual-oscillator flying saucer hover/warp hum
+    const oscA = ctx.createOscillator();
+    oscA.type = 'sine';
+    oscA.frequency.setValueAtTime(118, now);
+
+    const oscB = ctx.createOscillator();
+    oscB.type = 'triangle';
+    oscB.frequency.setValueAtTime(178, now);
+
+    const mixA = ctx.createGain();
+    mixA.gain.setValueAtTime(0.62, now);
+
+    const mixB = ctx.createGain();
+    mixB.gain.setValueAtTime(0.42, now);
+
+    const ufoFilter = ctx.createBiquadFilter();
+    ufoFilter.type = 'bandpass';
+    ufoFilter.frequency.setValueAtTime(360, now);
+    ufoFilter.Q.setValueAtTime(2.6, now);
+
+    // Classic woo-woo-woo saucer warble LFO modulating both pitch and filter
+    const warbleLfo = ctx.createOscillator();
+    warbleLfo.type = 'sine';
+    warbleLfo.frequency.setValueAtTime(4.8, now);
+
+    const pitchDepthA = ctx.createGain();
+    pitchDepthA.gain.setValueAtTime(14, now);
+
+    const pitchDepthB = ctx.createGain();
+    pitchDepthB.gain.setValueAtTime(22, now);
+
+    const filterDepth = ctx.createGain();
+    filterDepth.gain.setValueAtTime(125, now);
+
+    warbleLfo.connect(pitchDepthA);
+    warbleLfo.connect(pitchDepthB);
+    warbleLfo.connect(filterDepth);
+    pitchDepthA.connect(oscA.frequency);
+    pitchDepthB.connect(oscB.frequency);
+    filterDepth.connect(ufoFilter.frequency);
+
+    const ufoGain = ctx.createGain();
+    ufoGain.gain.setValueAtTime(0, now);
+
+    oscA.connect(mixA);
+    oscB.connect(mixB);
+    mixA.connect(ufoFilter);
+    mixB.connect(ufoFilter);
+    ufoFilter.connect(ufoGain);
+    ufoGain.connect(dest);
+
+    oscA.start(now);
+    oscB.start(now);
+    warbleLfo.start(now);
+    this.continuousSources.push(oscA, oscB, warbleLfo);
+
+    this.ufoOscA = oscA;
+    this.ufoOscB = oscB;
+    this.ufoWarbleLfo = warbleLfo;
+    this.ufoFilter = ufoFilter;
+    this.ufoGain = ufoGain;
   }
 
   private setupWoodChipper(ctx: AudioContext, dest: AudioNode): void {

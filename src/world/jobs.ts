@@ -25,7 +25,8 @@ type PassengerKind =
   | 'stranded_skier'
   | 'vip_skier'
   | 'roswell_alien'
-  | 'hazmat_scientist';
+  | 'hazmat_scientist'
+  | 'conspiracy_nutter';
 type PassengerState =
   | 'waiting'
   | 'grabbed'
@@ -110,6 +111,14 @@ interface HazmatScientistStyle {
   specimenColor: number;
 }
 
+interface ConspiracyNutterStyle {
+  vestColor: number;
+  shirtColor: number;
+  pantsColor: number;
+  packColor: number;
+  skinColor: number;
+}
+
 interface PassengerRig {
   root: THREE.Group;
   bodyPivot: THREE.Group;
@@ -186,6 +195,7 @@ const TARGET_WAITING_STRANDED_SKIERS = 3;
 const TARGET_WAITING_VIP_SKIERS = 3;
 const TARGET_WAITING_ROSWELL_ALIENS = 4;
 const TARGET_WAITING_HAZMAT_SCIENTISTS = 3;
+const TARGET_WAITING_CONSPIRACY_NUTTERS = 4;
 const RESPAWN_DELAY_SEC = 10.0;
 
 const KID_STYLES: KidStyle[] = [
@@ -631,6 +641,56 @@ const HAZMAT_HOPPER_QUOTES = [
   'DROP ME AT CONTAINMENT BUNKER! ☢️',
   'MY SPECIMEN IS HUMMING LOUDER — DRIVE!',
   'HOPE THIS BIN TRUCK IS LEAD-LINED!',
+];
+
+const CONSPIRACY_NUTTER_STYLES: ConspiracyNutterStyle[] = [
+  {
+    vestColor: 0x9c8b63,
+    shirtColor: 0x2f3b32,
+    pantsColor: 0x334155,
+    packColor: 0x5c4b32,
+    skinColor: 0xf4c29f,
+  },
+  {
+    vestColor: 0x8d7b54,
+    shirtColor: 0x1e293b,
+    pantsColor: 0x4b5563,
+    packColor: 0x4a5d3c,
+    skinColor: 0xffd7ba,
+  },
+  {
+    vestColor: 0xa69265,
+    shirtColor: 0x3f2e26,
+    pantsColor: 0x293548,
+    packColor: 0x6b583a,
+    skinColor: 0xe8b490,
+  },
+  {
+    vestColor: 0x847451,
+    shirtColor: 0x2b3a4a,
+    pantsColor: 0x374151,
+    packColor: 0x526142,
+    skinColor: 0xd9a176,
+  },
+];
+
+const CONSPIRACY_WAIT_QUOTES = [
+  'PSST! SMUGGLE ME PAST THE GATE FOR $220!',
+  'THE TRUTH IS IN HANGAR 18! BIN ME!',
+  "I'LL PAY BIG TO GET INSIDE AREA 51!",
+  "DON'T SNITCH ME OUT TO SECURITY!",
+];
+
+const CONSPIRACY_GRAB_QUOTES = [
+  'SHHH! KEEP ME HIDDEN FROM THE CAMERAS!',
+  'GET ME PAST THAT SECURITY FENCE!',
+  'WATCH MY TINFOIL HAT — IT BLOCKS MIND RAYS!',
+];
+
+const CONSPIRACY_HOPPER_QUOTES = [
+  'PSST! SMUGGLE ME PAST THE GATE FOR $220! 🕵️',
+  "DON'T SNITCH ME OUT TO SECURITY!",
+  'THE TRUTH IS IN HANGAR 18 — STEP ON IT!',
 ];
 
 function flatMat(
@@ -1984,6 +2044,194 @@ function createHazmatScientistRig(style: HazmatScientistStyle): PassengerRig {
   };
 }
 
+function createConspiracyNutterRig(style: ConspiracyNutterStyle): PassengerRig {
+  const root = new THREE.Group();
+  const bodyPivot = new THREE.Group();
+  root.add(bodyPivot);
+
+  const vestMat = flatMat(style.vestColor, 0.82);
+  const shirtMat = flatMat(style.shirtColor, 0.85);
+  const pantsMat = flatMat(style.pantsColor, 0.86);
+  const packMat = flatMat(style.packColor, 0.82);
+  const skinMat = flatMat(style.skinColor, 0.76);
+  const darkMat = flatMat(0x181c24, 0.65, 0.25);
+  const lensMat = flatMat(0x38bdf8, 0.15, 0.7, 0x0ea5e9, 0.35);
+  const foilMat = new THREE.MeshStandardMaterial({
+    color: 0xe2e8f0,
+    roughness: 0.18,
+    metalness: 0.88,
+    flatShading: true,
+  });
+  const violetGlowMat = flatMat(0xa855f7, 0.2, 0.22, 0x9333ea, 1.45);
+  const violetTrimMat = flatMat(0xd8b4fe, 0.22, 0.18, 0xa855f7, 1.15);
+
+  // Undershirt + Khaki Cargo Vest torso (adult proportions, half-height = 0.85)
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.23, 0.56, 8), shirtMat);
+  torso.position.y = 0.05;
+  torso.castShadow = true;
+  torso.receiveShadow = true;
+  bodyPivot.add(torso);
+
+  // Khaki multi-pocket cargo vest shell
+  const vestBody = new THREE.Mesh(new THREE.CylinderGeometry(0.245, 0.255, 0.48, 8), vestMat);
+  vestBody.position.y = 0.05;
+  bodyPivot.add(vestBody);
+
+  // Utility cargo pockets on front chest & waist (+Z forward)
+  for (const px of [-0.11, 0.11]) {
+    const chestPocket = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, 0.05), vestMat);
+    chestPocket.position.set(px, 0.14, 0.24);
+    const hipPocket = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.13, 0.055), vestMat);
+    hipPocket.position.set(px, -0.06, 0.245);
+    bodyPivot.add(chestPocket, hipPocket);
+  }
+  const zipperLine = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.48, 0.03), darkMat);
+  zipperLine.position.set(0, 0.05, 0.255);
+  bodyPivot.add(zipperLine);
+
+  // Conspiracy hiking backpack on back (-Z) with rolled UFO blueprint tube & mini antenna!
+  const pack = new THREE.Group();
+  pack.position.set(0, 0.07, -0.28);
+  const packMain = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.44, 0.2), packMat);
+  const packTop = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.1, 0.18), vestMat);
+  packTop.position.set(0, 0.24, 0);
+  const mapRoll = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.048, 0.048, 0.44, 7),
+    flatMat(0xfef3c7, 0.8)
+  );
+  mapRoll.rotation.z = Math.PI * 0.5;
+  mapRoll.position.set(0, 0.31, 0.02);
+  const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.014, 0.38, 5), foilMat);
+  antenna.position.set(0.14, 0.38, -0.02);
+  pack.add(packMain, packTop, mapRoll, antenna);
+  mergeStaticChildren(pack, { castShadow: false, receiveShadow: true });
+  bodyPivot.add(pack);
+
+  // Head + Shiny Silver Conical Tinfoil Hat!
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.54, 0);
+
+  const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.21, 1), skinMat);
+  headGroup.add(head);
+
+  // Wide paranoid eyes + sneaky smirk
+  for (const ex of [-0.072, 0.072]) {
+    const eyeWhite = new THREE.Mesh(
+      new THREE.BoxGeometry(0.055, 0.05, 0.03),
+      flatMat(0xf8fafc, 0.7)
+    );
+    eyeWhite.position.set(ex, 0.04, 0.19);
+    const pupil = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.025, 0.035), darkMat);
+    pupil.position.set(ex, 0.04, 0.2);
+    headGroup.add(eyeWhite, pupil);
+  }
+  const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.024, 0.028), darkMat);
+  mouth.position.set(0, -0.07, 0.195);
+  headGroup.add(mouth);
+
+  // Shiny metallic silver conical Tinfoil Hat with crinkled brim & twisted tip!
+  const foilBrim = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.29, 0.065, 7), foilMat);
+  foilBrim.position.y = 0.14;
+  const foilCone = new THREE.Mesh(new THREE.ConeGeometry(0.25, 0.42, 7), foilMat);
+  foilCone.position.set(0, 0.34, -0.01);
+  foilCone.rotation.z = 0.07;
+  const foilTip = new THREE.Mesh(new THREE.DodecahedronGeometry(0.055, 0), foilMat);
+  foilTip.position.set(-0.025, 0.56, -0.01);
+  headGroup.add(foilBrim, foilCone, foilTip);
+
+  mergeStaticChildren(headGroup, { castShadow: false, receiveShadow: true });
+  bodyPivot.add(headGroup);
+
+  // Arms — left arm grips dark binoculars (held right up to eyes while spying on Area 51!)
+  const makeArm = (sideX: number, withBinoculars: boolean): THREE.Group => {
+    const pivot = new THREE.Group();
+    pivot.position.set(sideX * 0.3, 0.26, 0);
+    const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.38, 0.13), shirtMat);
+    sleeve.position.y = -0.17;
+    const hand = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.105, 0.105), skinMat);
+    hand.position.y = -0.4;
+    pivot.add(sleeve, hand);
+
+    if (withBinoculars) {
+      const binos = new THREE.Group();
+      // Positioned so when leftArmPivot raises to x ≈ -2.15, z ≈ 0.35, binoculars sit right over eyes!
+      binos.position.set(0.16, -0.44, 0.06);
+      binos.rotation.set(Math.PI * 0.45, 0, 0);
+      for (const bx of [-0.065, 0.065]) {
+        const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.052, 0.18, 8), darkMat);
+        tube.position.set(bx, 0, 0);
+        const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.02, 8), lensMat);
+        lens.position.set(bx, 0.092, 0);
+        binos.add(tube, lens);
+      }
+      const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.07, 0.045), darkMat);
+      binos.add(bridge);
+      pivot.add(binos);
+    }
+
+    mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
+    return pivot;
+  };
+  const leftArmPivot = makeArm(-1, true);
+  const rightArmPivot = makeArm(1, false);
+  bodyPivot.add(leftArmPivot, rightArmPivot);
+
+  // Legs + hiking boots
+  const makeLeg = (sideX: number): THREE.Group => {
+    const pivot = new THREE.Group();
+    pivot.position.set(sideX * 0.13, -0.24, 0);
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.48, 0.145), pantsMat);
+    leg.position.y = -0.24;
+    const boot = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.13, 0.24), darkMat);
+    boot.position.set(0, -0.53, 0.045);
+    pivot.add(leg, boot);
+    mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
+    return pivot;
+  };
+  const leftLegPivot = makeLeg(-1);
+  const rightLegPivot = makeLeg(1);
+  bodyPivot.add(leftLegPivot, rightLegPivot);
+
+  mergeStaticChildren(bodyPivot, {
+    castShadow: true,
+    receiveShadow: true,
+    skip: (obj) =>
+      obj === pack ||
+      obj === headGroup ||
+      obj === leftArmPivot ||
+      obj === rightArmPivot ||
+      obj === leftLegPivot ||
+      obj === rightLegPivot,
+  });
+
+  // Pulsing VIOLET 🕵️ detective/smuggle pickup beacon overhead!
+  const beaconGroup = new THREE.Group();
+  beaconGroup.position.set(0, 1.62, 0);
+
+  const diamond = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), violetGlowMat);
+  diamond.scale.set(0.9, 1.25, 0.9);
+  const spyRing = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.048, 6, 16), violetTrimMat);
+  spyRing.rotation.x = Math.PI * 0.5;
+  // Mini violet detective fedora crown silhouette atop the beacon!
+  const fedoraBrim = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.035, 10), violetGlowMat);
+  fedoraBrim.position.y = 0.38;
+  const fedoraCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.16, 0.12, 8), violetTrimMat);
+  fedoraCrown.position.y = 0.45;
+  beaconGroup.add(diamond, spyRing, fedoraBrim, fedoraCrown);
+  root.add(beaconGroup);
+
+  return {
+    root,
+    bodyPivot,
+    headGroup,
+    leftArmPivot,
+    rightArmPivot,
+    leftLegPivot,
+    rightLegPivot,
+    beaconGroup,
+  };
+}
+
 function createBuriedSnowdriftMesh(skiColor: number): THREE.Group {
   const drift = new THREE.Group();
   drift.name = 'BuriedSkierSnowdrift';
@@ -2053,6 +2301,7 @@ export class SideJobsManager {
   private readonly vipSkierSpots: SpawnSpot[] = [];
   private readonly roswellAlienSpots: SpawnSpot[] = [];
   private readonly hazmatScientistSpots: SpawnSpot[] = [];
+  private readonly conspiracyNutterSpots: SpawnSpot[] = [];
   private readonly agents: PassengerAgent[] = [];
   private readonly grabbables: GrabbableEntity[] = [];
   private readonly snowPopParticles: SnowPopParticle[] = [];
@@ -2067,6 +2316,7 @@ export class SideJobsManager {
   private nextVipSkierCursor = 0;
   private nextRoswellAlienCursor = 0;
   private nextHazmatScientistCursor = 0;
+  private nextConspiracyNutterCursor = 0;
   private passengerCounter = 0;
   private bubbleCounter = 0;
   private elapsed = 0;
@@ -2080,6 +2330,7 @@ export class SideJobsManager {
   private alpineShuttleRespawnTimer = -1;
   private launchPadRespawnTimer = -1;
   private containmentRespawnTimer = -1;
+  private smuggleRespawnTimer = -1;
 
   constructor(
     scene: THREE.Scene,
@@ -2116,6 +2367,8 @@ export class SideJobsManager {
       checkZone(this.layout.chaletShuttleZone) &&
       checkZone(this.layout.launchPadZone) &&
       checkZone(this.layout.containmentZone) &&
+      checkZone(this.layout.area51?.smuggleDropZone) &&
+      checkZone(this.layout.area51?.securityDropZone) &&
       checkZone(this.layout.servoZone)
     );
   }
@@ -2361,23 +2614,33 @@ export class SideJobsManager {
       }
     }
 
-    // 5. Area 51 (Sector 51) Exclusive Side Jobs: Roswell Grey Aliens + Hazmat Scientists!
+    // 5. Area 51 (Sector 51) Exclusive Side Jobs:
+    //    - Classified North Base (z < securityFenceZ): Roswell Grey Aliens + Hazmat Scientists
+    //    - Outer Town South of Security Fence (z = securityFenceZ + 6..+22): Conspiracy Nutters!
     if (isArea51) {
       const addUniqueSpot = (
         target: SpawnSpot[],
         pos: THREE.Vector3,
         roadNormal: THREE.Vector3,
-        houseIndex = -1
+        houseIndex = -1,
+        minSep = 10
       ): void => {
         if (!this.isClearOfZones(pos.x, pos.z)) return;
         for (let k = 0; k < target.length; k++) {
           const dx = target[k].pos.x - pos.x;
           const dz = target[k].pos.z - pos.z;
-          if (dx * dx + dz * dz < 10 * 10) return;
+          if (dx * dx + dz * dz < minSep * minSep) return;
         }
-        const norm = roadNormal.lengthSq() > 0.001 ? roadNormal.clone().normalize() : new THREE.Vector3(0, 0, 1);
+        const norm =
+          roadNormal.lengthSq() > 0.001
+            ? roadNormal.clone().normalize()
+            : new THREE.Vector3(0, 0, 1);
         target.push({
-          pos: new THREE.Vector3(pos.x, this.layout.getTerrainHeightAt?.(pos.x, pos.z) ?? 0, pos.z),
+          pos: new THREE.Vector3(
+            pos.x,
+            this.layout.getTerrainHeightAt?.(pos.x, pos.z) ?? 0,
+            pos.z
+          ),
           roadNormal: norm,
           yaw: Math.atan2(norm.x, norm.z),
           houseIndex,
@@ -2385,19 +2648,14 @@ export class SideJobsManager {
       };
 
       const hangars = this.layout.area51?.hangars ?? [];
+      const hasFence = this.layout.area51?.securityFenceZ !== undefined;
+      const fenceZ = this.layout.area51?.securityFenceZ ?? -40;
+      const checkpointX = this.layout.area51?.checkpointPos?.x ?? 0;
 
-      // 5A. Roswell Grey Aliens near military barracks (houses) & hangar edges!
-      for (let i = 0; i < this.layout.houses.length; i++) {
-        const house = this.layout.houses[i];
-        const spotPos = house.kerbPos
-          .clone()
-          .addScaledVector(house.streetTangent, -4.1)
-          .addScaledVector(house.lotNormal, 0.35);
-        const roadNormal = house.lotNormal.clone().negate().normalize();
-        addUniqueSpot(this.roswellAlienSpots, spotPos, roadNormal, house.index);
-      }
+      // 5A. Roswell Grey Aliens inside the Classified North Base (near hangars, pads & north barracks!)
       for (let i = 0; i < hangars.length; i++) {
         const h = hangars[i];
+        if (hasFence && h.centerZ > fenceZ - 2) continue;
         if (h.roadAxis === 'x') {
           addUniqueSpot(
             this.roswellAlienSpots,
@@ -2422,10 +2680,37 @@ export class SideJobsManager {
           );
         }
       }
+      for (let i = 0; i < this.layout.houses.length; i++) {
+        const house = this.layout.houses[i];
+        if (hasFence && house.kerbPos.z > fenceZ - 4) continue;
+        const spotPos = house.kerbPos
+          .clone()
+          .addScaledVector(house.streetTangent, -4.1)
+          .addScaledVector(house.lotNormal, 0.35);
+        const roadNormal = house.lotNormal.clone().negate().normalize();
+        addUniqueSpot(this.roswellAlienSpots, spotPos, roadNormal, house.index);
+      }
 
-      // 5B. Hazmat Scientists near hangars & desert aprons!
+      const northBaseAlienAprons: Array<{ x: number; z: number; nx: number; nz: number }> = [
+        { x: -6.9, z: fenceZ - 16, nx: 1, nz: 0 },
+        { x: 6.9, z: fenceZ - 26, nx: -1, nz: 0 },
+        { x: -28, z: fenceZ - 32, nx: 0, nz: 1 },
+        { x: 32, z: fenceZ - 36, nx: 0, nz: -1 },
+        { x: -69.1, z: fenceZ - 22, nx: 1, nz: 0 },
+        { x: 69.1, z: fenceZ - 28, nx: -1, nz: 0 },
+      ];
+      for (const spec of northBaseAlienAprons) {
+        addUniqueSpot(
+          this.roswellAlienSpots,
+          new THREE.Vector3(spec.x, 0, spec.z),
+          new THREE.Vector3(spec.nx, 0, spec.nz)
+        );
+      }
+
+      // 5B. Hazmat Scientists inside the Classified North Base (near hangars, labs & desert pads!)
       for (let i = 0; i < hangars.length; i++) {
         const h = hangars[i];
+        if (hasFence && h.centerZ > fenceZ - 2) continue;
         if (h.roadAxis === 'x') {
           addUniqueSpot(
             this.hazmatScientistSpots,
@@ -2451,17 +2736,15 @@ export class SideJobsManager {
         }
       }
 
-      const rawDesertApronSpecs: Array<{ x: number; z: number; nx: number; nz: number }> = [
-        { x: 6.9, z: -26, nx: -1, nz: 0 },
-        { x: -6.9, z: 24, nx: 1, nz: 0 },
-        { x: -28, z: -6.9, nx: 0, nz: 1 },
-        { x: 28, z: 6.9, nx: 0, nz: -1 },
-        { x: 69.1, z: -34, nx: 1, nz: 0 },
-        { x: -69.1, z: -24, nx: -1, nz: 0 },
-        { x: -28, z: 69.1, nx: 0, nz: 1 },
-        { x: 32, z: -69.1, nx: 0, nz: -1 },
+      const northBaseHazmatAprons: Array<{ x: number; z: number; nx: number; nz: number }> = [
+        { x: 6.9, z: fenceZ - 14, nx: -1, nz: 0 },
+        { x: -6.9, z: fenceZ - 32, nx: 1, nz: 0 },
+        { x: 26, z: fenceZ - 24, nx: 0, nz: 1 },
+        { x: -30, z: fenceZ - 20, nx: 0, nz: 1 },
+        { x: 69.1, z: fenceZ - 18, nx: -1, nz: 0 },
+        { x: -69.1, z: fenceZ - 38, nx: 1, nz: 0 },
       ];
-      for (const spec of rawDesertApronSpecs) {
+      for (const spec of northBaseHazmatAprons) {
         addUniqueSpot(
           this.hazmatScientistSpots,
           new THREE.Vector3(spec.x, 0, spec.z),
@@ -2469,14 +2752,36 @@ export class SideJobsManager {
         );
       }
 
-      // Guarantee generous fallback spots for both Area 51 jobs
+      // 5C. Conspiracy Nutters OUTSIDE the perimeter security fence (z = fenceZ + 6..+22, near Checkpoint Gate & outer town fence!)
+      const conspiracySpecs: Array<{ x: number; z: number; nx: number; nz: number }> = [
+        { x: checkpointX - 8.2, z: fenceZ + 7.5, nx: 1, nz: -0.35 },
+        { x: checkpointX + 8.4, z: fenceZ + 9.2, nx: -1, nz: -0.35 },
+        { x: -26, z: fenceZ + 11.5, nx: 0, nz: -1 },
+        { x: 28, z: fenceZ + 13.5, nx: 0, nz: -1 },
+        { x: -52, z: fenceZ + 10.0, nx: 0, nz: -1 },
+        { x: 54, z: fenceZ + 17.5, nx: 0, nz: -1 },
+        { x: checkpointX - 8.5, z: fenceZ + 19.5, nx: 1, nz: 0 },
+        { x: checkpointX + 8.5, z: fenceZ + 21.0, nx: -1, nz: 0 },
+      ];
+      for (const spec of conspiracySpecs) {
+        addUniqueSpot(
+          this.conspiracyNutterSpots,
+          new THREE.Vector3(spec.x, 0, spec.z),
+          new THREE.Vector3(spec.nx, 0, spec.nz),
+          -1,
+          8
+        );
+      }
+
+      // Guarantee generous fallback spots for all three Area 51 jobs
       if (this.roswellAlienSpots.length < 4) {
-        for (const spec of rawDesertApronSpecs) {
-          addUniqueSpot(
-            this.roswellAlienSpots,
-            new THREE.Vector3(spec.x, 0, spec.z),
-            new THREE.Vector3(spec.nx, 0, spec.nz)
-          );
+        for (let i = 0; i < this.layout.houses.length; i++) {
+          const h = this.layout.houses[i];
+          const pos = h.kerbPos
+            .clone()
+            .addScaledVector(h.streetTangent, -4.1)
+            .addScaledVector(h.lotNormal, 0.35);
+          addUniqueSpot(this.roswellAlienSpots, pos, h.lotNormal.clone().negate(), h.index);
         }
       }
       if (this.hazmatScientistSpots.length < 4) {
@@ -2486,12 +2791,7 @@ export class SideJobsManager {
             .clone()
             .addScaledVector(h.streetTangent, 4.1)
             .addScaledVector(h.lotNormal, 0.35);
-          addUniqueSpot(
-            this.hazmatScientistSpots,
-            pos,
-            h.lotNormal.clone().negate(),
-            h.index
-          );
+          addUniqueSpot(this.hazmatScientistSpots, pos, h.lotNormal.clone().negate(), h.index);
         }
       }
     }
@@ -2504,6 +2804,9 @@ export class SideJobsManager {
       }
       if (this.hazmatScientistSpots.length > 0) {
         this.ensureWaitingCount('hazmat_scientist', TARGET_WAITING_HAZMAT_SCIENTISTS);
+      }
+      if (this.conspiracyNutterSpots.length > 0) {
+        this.ensureWaitingCount('conspiracy_nutter', TARGET_WAITING_CONSPIRACY_NUTTERS);
       }
       return;
     }
@@ -2550,7 +2853,9 @@ export class SideJobsManager {
                   ? this.vipSkierSpots
                   : kind === 'roswell_alien'
                     ? this.roswellAlienSpots
-                    : this.hazmatScientistSpots;
+                    : kind === 'conspiracy_nutter'
+                      ? this.conspiracyNutterSpots
+                      : this.hazmatScientistSpots;
 
     const occupiedSpots = new Set<SpawnSpot>();
     for (let i = 0; i < this.agents.length; i++) {
@@ -2575,7 +2880,9 @@ export class SideJobsManager {
                   ? this.nextVipSkierCursor
                   : kind === 'roswell_alien'
                     ? this.nextRoswellAlienCursor
-                    : this.nextHazmatScientistCursor;
+                    : kind === 'conspiracy_nutter'
+                      ? this.nextConspiracyNutterCursor
+                      : this.nextHazmatScientistCursor;
 
     const setCursor = (next: number): void => {
       if (kind === 'school_child') this.nextBusStopCursor = next;
@@ -2585,6 +2892,7 @@ export class SideJobsManager {
       else if (kind === 'stranded_skier') this.nextStrandedSkierCursor = next;
       else if (kind === 'vip_skier') this.nextVipSkierCursor = next;
       else if (kind === 'roswell_alien') this.nextRoswellAlienCursor = next;
+      else if (kind === 'conspiracy_nutter') this.nextConspiracyNutterCursor = next;
       else this.nextHazmatScientistCursor = next;
     };
 
@@ -2687,6 +2995,7 @@ export class SideJobsManager {
     const isVipSkier = kind === 'vip_skier';
     const isRoswellAlien = kind === 'roswell_alien';
     const isHazmatScientist = kind === 'hazmat_scientist';
+    const isConspiracyNutter = kind === 'conspiracy_nutter';
 
     const halfH = isChild ? 0.62 : isSwimmer || isRoswellAlien ? 0.8 : 0.85;
     const terrainY = this.layout.getTerrainHeightAt?.(spot.pos.x, spot.pos.z) ?? spot.pos.y;
@@ -2748,6 +3057,10 @@ export class SideJobsManager {
       const style = ROSWELL_ALIEN_STYLES[idx % ROSWELL_ALIEN_STYLES.length];
       label = 'Roswell Grey Alien';
       rig = createRoswellAlienRig(style);
+    } else if (isConspiracyNutter) {
+      const style = CONSPIRACY_NUTTER_STYLES[idx % CONSPIRACY_NUTTER_STYLES.length];
+      label = 'Conspiracy Nutter';
+      rig = createConspiracyNutterRig(style);
     } else {
       const style = HAZMAT_SCIENTIST_STYLES[idx % HAZMAT_SCIENTIST_STYLES.length];
       label = 'Hazmat Scientist';
@@ -2762,7 +3075,7 @@ export class SideJobsManager {
       ? 36
       : isRoswellAlien
         ? 48
-        : isSwimmer
+        : isSwimmer || isConspiracyNutter
           ? 58
           : isTaxi || isVipSkier || isHazmatScientist
             ? 62
@@ -2794,7 +3107,12 @@ export class SideJobsManager {
       mass,
       hopperFillValue: isChild
         ? 10
-        : isSwimmer || isTaxi || isVipSkier || isRoswellAlien || isHazmatScientist
+        : isSwimmer ||
+            isTaxi ||
+            isVipSkier ||
+            isRoswellAlien ||
+            isHazmatScientist ||
+            isConspiracyNutter
           ? 12
           : 14,
       cashValue: isChild
@@ -2807,12 +3125,20 @@ export class SideJobsManager {
               ? 90
               : isTaxi
                 ? 75
-                : isRoswellAlien
-                  ? 60
-                  : isHazmatScientist
-                    ? 55
-                    : 65,
-      menaceValue: isChild || isRoswellAlien ? 6 : isSwimmer || isStrandedSkier || isHazmatScientist ? 0 : 4,
+                : isConspiracyNutter
+                  ? 220
+                  : isRoswellAlien
+                    ? 60
+                    : isHazmatScientist
+                      ? 55
+                      : 65,
+      menaceValue: isConspiracyNutter
+        ? 10
+        : isChild || isRoswellAlien
+          ? 6
+          : isSwimmer || isStrandedSkier || isHazmatScientist
+            ? 0
+            : 4,
       isBin: false,
       isEmptied: false,
       isTipped: false,
@@ -2887,9 +3213,11 @@ export class SideJobsManager {
                   ? 'HEY! MY HOT CHOCOLATE!!'
                   : isRoswellAlien
                     ? 'ACK! WATCH MY BIG CRANIUM!'
-                    : isHazmatScientist
-                      ? 'WHOA! WATCH THE RADIOACTIVE CASE!'
-                      : 'OW!! MY OTHER LEG!!';
+                    : isConspiracyNutter
+                      ? 'HEY! ARE YOU WITH THE MEN IN BLACK?!'
+                      : isHazmatScientist
+                        ? 'WHOA! WATCH THE RADIOACTIVE CASE!'
+                        : 'OW!! MY OTHER LEG!!';
         this.speak(agent, bumpQuote, 'panic', true, 2.6, true);
       }
     });
@@ -2931,14 +3259,18 @@ export class SideJobsManager {
                   ? pickRandom(VIP_SKIER_GRAB_QUOTES)
                   : isRoswellAlien
                     ? pickRandom(ALIEN_GRAB_QUOTES)
-                    : isHazmatScientist
-                      ? pickRandom(HAZMAT_GRAB_QUOTES)
-                      : pickRandom(PATIENT_GRAB_QUOTES);
+                    : isConspiracyNutter
+                      ? pickRandom(CONSPIRACY_GRAB_QUOTES)
+                      : isHazmatScientist
+                        ? pickRandom(HAZMAT_GRAB_QUOTES)
+                        : pickRandom(PATIENT_GRAB_QUOTES);
         this.speak(
           agent,
           grabQuote,
-          isChild || isTaxi || isVipSkier || isRoswellAlien ? 'cheer' : 'panic',
-          !isTaxi && !isVipSkier && !isRoswellAlien,
+          isChild || isTaxi || isVipSkier || isRoswellAlien || isConspiracyNutter
+            ? 'cheer'
+            : 'panic',
+          !isTaxi && !isVipSkier && !isRoswellAlien && !isConspiracyNutter,
           2.5,
           true
         );
@@ -2986,9 +3318,11 @@ export class SideJobsManager {
                   ? 'MY FUR PARKA!! ONE STAR!!'
                   : isRoswellAlien
                     ? 'NOT BACK INTO ORBIT!!'
-                    : isHazmatScientist
-                      ? 'CONTAINMENT FAILURE!! MY SPECIMEN!!'
-                      : 'NOT THIS WAY TO THE HOSPITAL!!';
+                    : isConspiracyNutter
+                      ? 'MY BINOCULARS!! COVER-UP!!'
+                      : isHazmatScientist
+                        ? 'CONTAINMENT FAILURE!! MY SPECIMEN!!'
+                        : 'NOT THIS WAY TO THE HOSPITAL!!';
         this.speak(agent, yeetQuote, 'panic', true, 2.6, true);
       }
     };
@@ -3019,14 +3353,18 @@ export class SideJobsManager {
                   : 'TO THE HOT CHOC CHALET, DRIVER! ☕'
                 : isRoswellAlien
                   ? pickRandom(ALIEN_HOPPER_QUOTES)
-                  : isHazmatScientist
-                    ? pickRandom(HAZMAT_HOPPER_QUOTES)
-                    : pickRandom(PATIENT_HOPPER_QUOTES);
+                  : isConspiracyNutter
+                    ? pickRandom(CONSPIRACY_HOPPER_QUOTES)
+                    : isHazmatScientist
+                      ? pickRandom(HAZMAT_HOPPER_QUOTES)
+                      : pickRandom(PATIENT_HOPPER_QUOTES);
       this.speak(
         agent,
         hopperQuote,
-        isChild || isTaxi || isVipSkier || isRoswellAlien ? 'cheer' : 'panic',
-        !isChild && !isTaxi && !isVipSkier && !isRoswellAlien,
+        isChild || isTaxi || isVipSkier || isRoswellAlien || isConspiracyNutter
+          ? 'cheer'
+          : 'panic',
+        !isChild && !isTaxi && !isVipSkier && !isRoswellAlien && !isConspiracyNutter,
         3.2,
         true
       );
@@ -3124,7 +3462,8 @@ export class SideJobsManager {
       | 'stranded_skier'
       | 'vip_skier'
       | 'roswell_alien'
-      | 'hazmat_scientist';
+      | 'hazmat_scientist'
+      | 'conspiracy_nutter';
   }> {
     const markers: Array<{
       x: number;
@@ -3137,7 +3476,8 @@ export class SideJobsManager {
         | 'stranded_skier'
         | 'vip_skier'
         | 'roswell_alien'
-        | 'hazmat_scientist';
+        | 'hazmat_scientist'
+        | 'conspiracy_nutter';
     }> = [];
     for (let i = 0; i < this.agents.length; i++) {
       const a = this.agents[i];
@@ -3175,6 +3515,7 @@ export class SideJobsManager {
       | 'alpine_shuttle'
       | 'launch_pad'
       | 'containment'
+      | 'smuggle'
   ): void {
     const isArea51 = this.layout.neighborhoodId === 'area51';
     if (jobKind === 'school') {
@@ -3208,6 +3549,10 @@ export class SideJobsManager {
     } else if (jobKind === 'containment') {
       if (isArea51) {
         this.containmentRespawnTimer = RESPAWN_DELAY_SEC;
+      }
+    } else if (jobKind === 'smuggle') {
+      if (isArea51) {
+        this.smuggleRespawnTimer = RESPAWN_DELAY_SEC;
       }
     }
   }
@@ -3391,6 +3736,14 @@ export class SideJobsManager {
         this.containmentRespawnTimer = -1;
         this.pruneFinishedAgents();
         this.ensureWaitingCount('hazmat_scientist', TARGET_WAITING_HAZMAT_SCIENTISTS);
+      }
+    }
+    if (this.smuggleRespawnTimer > 0 && this.layout.neighborhoodId === 'area51') {
+      this.smuggleRespawnTimer -= stepDt;
+      if (this.smuggleRespawnTimer <= 0) {
+        this.smuggleRespawnTimer = -1;
+        this.pruneFinishedAgents();
+        this.ensureWaitingCount('conspiracy_nutter', TARGET_WAITING_CONSPIRACY_NUTTERS);
       }
     }
 
@@ -3759,7 +4112,8 @@ export class SideJobsManager {
       agent.kind === 'stranded_skier' ||
       agent.kind === 'vip_skier' ||
       agent.kind === 'roswell_alien' ||
-      agent.kind === 'hazmat_scientist'
+      agent.kind === 'hazmat_scientist' ||
+      agent.kind === 'conspiracy_nutter'
     ) {
       const pulse = 1 + Math.sin(this.elapsed * 6.5 + agent.animTime) * 0.14;
       rig.beaconGroup.scale.setScalar(pulse);
@@ -3967,6 +4321,28 @@ export class SideJobsManager {
       if (dist < 24 && agent.speechCooldown <= 0) {
         this.speak(agent, pickRandom(HAZMAT_WAIT_QUOTES), 'panic', false, 3.4, false);
       }
+    } else if (agent.kind === 'conspiracy_nutter') {
+      // Shifty Conspiracy Nutter peering through binoculars toward Area 51 & beckoning the truck!
+      const eager = dist < 26;
+      rig.bodyPivot.position.y = eager ? Math.abs(Math.sin(agent.animTime * 6.5)) * 0.04 : 0;
+      rig.bodyPivot.rotation.set(0.06, 0, Math.sin(agent.animTime * 2.4) * 0.05);
+
+      // Left arm holds dark binoculars up to eyes; right arm waves furtively ("PSST! BIN ME!")
+      rig.leftArmPivot.rotation.x = -2.18 + Math.sin(agent.animTime * 2.2) * 0.06;
+      rig.leftArmPivot.rotation.z = 0.34;
+      const waveRate = eager ? 11.5 : 5.2;
+      rig.rightArmPivot.rotation.x = eager ? -2.35 : -1.55;
+      rig.rightArmPivot.rotation.z =
+        0.3 + Math.sin(agent.animTime * waveRate) * (eager ? 0.45 : 0.22);
+      rig.leftLegPivot.rotation.x = 0;
+      rig.rightLegPivot.rotation.x = 0;
+      // Scanning back and forth along the Area 51 fence line!
+      rig.headGroup.rotation.y = Math.sin(agent.animTime * 2.4) * 0.32;
+      rig.headGroup.rotation.z = Math.cos(agent.animTime * 1.9) * 0.06;
+
+      if (dist < 26 && agent.speechCooldown <= 0) {
+        this.speak(agent, pickRandom(CONSPIRACY_WAIT_QUOTES), 'cheer', false, 3.6, false);
+      }
     } else {
       // Patient waiting animations (Bandaged hunched wince vs Queasy clutching stomach sway)
       rig.bodyPivot.position.y = 0;
@@ -4092,7 +4468,8 @@ export class SideJobsManager {
       agent.kind === 'school_child' ||
       agent.kind === 'taxi_passenger' ||
       agent.kind === 'vip_skier' ||
-      agent.kind === 'roswell_alien'
+      agent.kind === 'roswell_alien' ||
+      agent.kind === 'conspiracy_nutter'
     ) {
       rig.leftArmPivot.rotation.x = -2.5 + Math.sin(t) * 0.45;
       rig.rightArmPivot.rotation.x = -2.5 + Math.cos(t) * 0.45;

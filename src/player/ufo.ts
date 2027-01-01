@@ -1,0 +1,1339 @@
+import * as THREE from 'three';
+import * as CANNON from 'cannon-es';
+import {
+  type GrabbableEntity,
+  type SuburbLayout,
+  type TruckInputState,
+  type TruckTelemetry,
+} from '../types';
+import { mergeStaticChildren } from '../utils/optimize';
+
+export interface FlyableUfoCallbacks {
+  onBeamBlast?: (groundPos: THREE.Vector3, radius: number) => void;
+  onBoarded?: () => void;
+  onExited?: () => void;
+  onHonk?: () => void;
+}
+
+interface WarpTrailOrb {
+  mesh: THREE.Mesh;
+  active: boolean;
+  age: number;
+  maxAge: number;
+  vel: THREE.Vector3;
+  startScale: number;
+}
+
+const SAUCER_RADIUS = 2.5;
+const PARK_ALTITUDE = 1.8;
+const MIN_ALTITUDE = 1.8;
+const MAX_ALTITUDE = 48.0;
+const BOARD_DISTANCE = 5.5;
+const BOARD_MAX_ALTITUDE = 6.2;
+
+const CRUISE_MAX_SPEED = 24.5; // ~88 km/h
+const WARP_MAX_SPEED = 42.5; // ~153 km/h (blazing 140+ km/h!)
+const HORIZ_ACCEL = 42.0;
+const WARP_ACCEL = 78.0;
+const HORIZ_DRAG = 3.2;
+
+const CLIMB_SPEED = 14.5;
+const WARP_CLIMB_SPEED = 21.0;
+const VERT_ACCEL = 36.0;
+const VERT_DRAG = 4.6;
+
+const BOOST_DRAIN_RATE = 20.0;
+const BOOST_RECHARGE_RATE = 28.0;
+
+const BEAM_PULSE_DURATION = 1.5;
+const BEAM_RADIUS = 8.5;
+const BEAM_BLAST_CALLBACK_INTERVAL = 0.45;
+
+const CAM_DISTANCE = 11.8;
+const CAM_HEIGHT = 4.8;
+const CAM_PITCH_MIN = -0.32;
+const CAM_PITCH_MAX = 0.78;
+const CAM_ZOOM_MIN = 0.68;
+const CAM_ZOOM_MAX = 1.65;
+const CAM_BASE_FOV = 62.0;
+const CAM_WARP_FOV = 77.0;
+
+const TRAIL_POOL_SIZE = 24;
+const RIM_LIGHT_COUNT = 10;
+
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
+
+function wrapAngleRad(angle: number): number {
+  let a = (angle + Math.PI) % (Math.PI * 2);
+  if (a < 0) a += Math.PI * 2;
+  return a - Math.PI;
+}
+
+function flatMat(
+  color: number,
+  roughness = 0.4,
+  metalness = 0.5,
+  emissive = 0x000000,
+  emissiveIntensity = 0
+): THREE.MeshStandardMaterial {
+  return new THREE.MeshStandardMaterial({
+    color,
+    roughness,
+    metalness,
+    emissive,
+    emissiveIntensity,
+    flatShading: true,
+  });
+}
+
+export class FlyableUfoController {
+  private readonly scene: THREE.Scene;
+  private readonly layout: SuburbLayout;
+  private readonly callbacks: FlyableUfoCallbacks;
+  private readonly enabled: boolean;
+
+  private active = false;
+  private elapsed = 0;
+
+  // World kinematic state
+  private readonly position = new THREE.Vector3();
+  private readonly velocity = new THREE.Vector3();
+  private yaw = 0;
+  private bankPitch = 0;
+  private bankRoll = 0;
+  private rimSpinAngle = 0;
+
+  // Boost & airborne telemetry
+  private boostLevel = 100;
+  private isBoosting = false;
+  private isAirborne = false;
+  private airTimeSeconds = 0;
+  private prevHornDown = false;
+  private tapAscendTimer = 0;
+
+  // Downward Tractor / Plasma Zapper Beam state
+  private beamTimer = 0;
+  private beamCallbackCooldown = 0;
+  private beamAnimPhase = 0;
+
+  // Camera orbit state
+  private camYaw = 0;
+  private camPitch = 0.24;
+  private camZoom = 1.0;
+  private isDraggingCamera = false;
+  private activePointerId: number | null = null;
+  private pointerDownX = 0;
+  private pointerDownY = 0;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+  private mouseLeftDown = false;
+  private cameraInitialized = false;
+  private readonly camPos = new THREE.Vector3();
+  private readonly camLookTarget = new THREE.Vector3();
+
+  // Direct keyboard state for smooth held flight controls
+  private readonly keysDown = new Set<string>();
+  private shiftHeld = false;
+
+  // Visual Rig
+  private readonly root = new THREE.Group();
+  private readonly bodyTiltGroup = new THREE.Group();
+  private readonly rimSpinGroup = new THREE.Group();
+  private readonly pilotGroup = new THREE.Group();
+  private readonly rimLightMats: THREE.MeshBasicMaterial[] = [];
+  private emitterLensMat!: THREE.MeshBasicMaterial;
+  private warpRingMesh!: THREE.Mesh;
+  private warpRingMat!: THREE.MeshBasicMaterial;
+
+  // Soft ground landing glow ring (world-space, tracks ground directly underneath UFO)
+  private readonly groundGlowGroup = new THREE.Group();
+  private groundGlowOuterMat!: THREE.MeshBasicMaterial;
+  private groundGlowInnerMat!: THREE.MeshBasicMaterial;
+
+  // Downward Plasma / Tractor Zapper Beam meshes
+  private readonly beamGroup = new THREE.Group();
+  private beamOuterCone!: THREE.Mesh;
+  private beamInnerCone!: THREE.Mesh;
+  private beamOuterMat!: THREE.MeshBasicMaterial;
+  private beamInnerMat!: THREE.MeshBasicMaterial;
+  private readonly beamPulseRings: THREE.Mesh[] = [];
+
+  // Pooled cyan warp exhaust trail orbs
+  private readonly trailGroup = new THREE.Group();
+  private readonly trailOrbs: WarpTrailOrb[] = [];
+  private trailCursor = 0;
+  private trailEmitAccum = 0;
+
+  // Reusable scratch math objects
+  private readonly tmpForward = new THREE.Vector3();
+  private readonly tmpRight = new THREE.Vector3();
+  private readonly tmpThrust = new THREE.Vector3();
+  private readonly tmpDesiredCamPos = new THREE.Vector3();
+  private readonly tmpDesiredLook = new THREE.Vector3();
+  private readonly tmpGroundPos = new THREE.Vector3();
+  private readonly tmpColorA = new THREE.Color(0x00f5ff);
+  private readonly tmpColorB = new THREE.Color(0x39ff14);
+  private readonly tmpColorMix = new THREE.Color();
+
+  // Bound event listeners
+  private readonly onKeyDownBound: (e: KeyboardEvent) => void;
+  private readonly onKeyUpBound: (e: KeyboardEvent) => void;
+  private readonly onPointerDownBound: (e: PointerEvent) => void;
+  private readonly onPointerMoveBound: (e: PointerEvent) => void;
+  private readonly onPointerUpBound: (e: PointerEvent) => void;
+  private readonly onWheelBound: (e: WheelEvent) => void;
+  private readonly onBlurBound: () => void;
+
+  constructor(
+    scene: THREE.Scene,
+    layout: SuburbLayout,
+    callbacks: FlyableUfoCallbacks = {}
+  ) {
+    this.scene = scene;
+    this.layout = layout;
+    this.callbacks = callbacks;
+    this.enabled = Boolean(layout.area51?.enabled);
+
+    this.onKeyDownBound = this.handleKeyDown.bind(this);
+    this.onKeyUpBound = this.handleKeyUp.bind(this);
+    this.onPointerDownBound = this.handlePointerDown.bind(this);
+    this.onPointerMoveBound = this.handlePointerMove.bind(this);
+    this.onPointerUpBound = this.handlePointerUp.bind(this);
+    this.onWheelBound = this.handleWheel.bind(this);
+    this.onBlurBound = this.handleBlur.bind(this);
+
+    if (!this.enabled || !layout.area51) {
+      this.root.visible = false;
+      this.groundGlowGroup.visible = false;
+      this.beamGroup.visible = false;
+      this.trailGroup.visible = false;
+      return;
+    }
+
+    const spawn = layout.area51.flyableUfoSpawn ?? new THREE.Vector3(-42, 0, -110);
+    const groundY = this.getGroundY(spawn.x, spawn.z);
+    this.position.set(spawn.x, groundY + PARK_ALTITUDE, spawn.z);
+    this.yaw = 0;
+    this.camYaw = 0;
+
+    this.buildSaucerVisuals();
+    this.buildGroundGlowRing();
+    this.buildZapperBeam();
+    this.buildWarpTrailPool();
+
+    this.root.position.copy(this.position);
+    this.scene.add(this.root);
+    this.scene.add(this.groundGlowGroup);
+    this.scene.add(this.beamGroup);
+    this.scene.add(this.trailGroup);
+
+    this.syncGroundGlow(0);
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('keydown', this.onKeyDownBound);
+      window.addEventListener('keyup', this.onKeyUpBound);
+      window.addEventListener('pointerdown', this.onPointerDownBound);
+      window.addEventListener('pointermove', this.onPointerMoveBound);
+      window.addEventListener('pointerup', this.onPointerUpBound);
+      window.addEventListener('pointercancel', this.onPointerUpBound);
+      window.addEventListener('wheel', this.onWheelBound, { passive: true });
+      window.addEventListener('blur', this.onBlurBound);
+    }
+  }
+
+  // ============================================================================
+  // Visual Construction
+  // ============================================================================
+
+  private buildSaucerVisuals(): void {
+    this.root.name = 'FlyableAlienUfo';
+    this.root.add(this.bodyTiltGroup);
+
+    // 1. Gleaming silver-chrome saucer hull (radius ~2.5m)
+    const hullStatic = new THREE.Group();
+    const chromeLight = flatMat(0xe6eef6, 0.2, 0.85);
+    const chromeMid = flatMat(0xb7c6d8, 0.22, 0.82);
+    const chromeDark = flatMat(0x526072, 0.3, 0.72);
+    const titaniumTrim = flatMat(0x283242, 0.35, 0.65);
+
+    // Main wide upper saucer cone
+    const upperDisc = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.12, SAUCER_RADIUS, 0.56, 20),
+      chromeLight
+    );
+    upperDisc.position.y = 0.24;
+    upperDisc.castShadow = true;
+    upperDisc.receiveShadow = true;
+    hullStatic.add(upperDisc);
+
+    // Outer razor rim bevel collar
+    const outerCollar = new THREE.Mesh(
+      new THREE.CylinderGeometry(SAUCER_RADIUS + 0.06, SAUCER_RADIUS + 0.02, 0.16, 20),
+      chromeDark
+    );
+    outerCollar.position.y = -0.04;
+    outerCollar.castShadow = true;
+    hullStatic.add(outerCollar);
+
+    // Sleek lower saucer dish
+    const lowerDisc = new THREE.Mesh(
+      new THREE.CylinderGeometry(SAUCER_RADIUS - 0.05, 0.96, 0.44, 20),
+      chromeMid
+    );
+    lowerDisc.position.y = -0.32;
+    lowerDisc.castShadow = true;
+    lowerDisc.receiveShadow = true;
+    hullStatic.add(lowerDisc);
+
+    // Cockpit deck collar & dorsal cooling fins
+    const cockpitCollar = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.22, 1.36, 0.16, 16),
+      titaniumTrim
+    );
+    cockpitCollar.position.y = 0.52;
+    hullStatic.add(cockpitCollar);
+
+    for (let f = 0; f < 5; f++) {
+      const a = (f / 5) * Math.PI * 2;
+      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, 0.76), chromeDark);
+      fin.position.set(Math.sin(a) * 1.66, 0.34, Math.cos(a) * 1.66);
+      fin.rotation.y = a;
+      fin.rotation.x = 0.22;
+      hullStatic.add(fin);
+    }
+
+    // 4 Underside landing stabilizer pods
+    for (let p = 0; p < 4; p++) {
+      const a = (p / 4) * Math.PI * 2 + Math.PI * 0.25;
+      const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.14, 0.22, 8), titaniumTrim);
+      pod.position.set(Math.cos(a) * 1.38, -0.48, Math.sin(a) * 1.38);
+      hullStatic.add(pod);
+    }
+
+    // Underside plasma emitter housing ring
+    const emitterHousing = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.76, 0.62, 0.16, 14),
+      titaniumTrim
+    );
+    emitterHousing.position.y = -0.56;
+    hullStatic.add(emitterHousing);
+
+    mergeStaticChildren(hullStatic, { castShadow: true, receiveShadow: true });
+    this.bodyTiltGroup.add(hullStatic);
+
+    // 2. Underside glowing green tractor / plasma emitter lens
+    this.emitterLensMat = new THREE.MeshBasicMaterial({
+      color: 0x39ff14,
+      toneMapped: false,
+    });
+    const emitterLens = new THREE.Mesh(
+      new THREE.SphereGeometry(0.54, 12, 8, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5),
+      this.emitterLensMat
+    );
+    emitterLens.position.y = -0.58;
+    emitterLens.scale.set(1, 0.45, 1);
+    this.bodyTiltGroup.add(emitterLens);
+
+    // 3. Rotating outer rim with 10 pulsing cyan/neon-green plasma rim lights
+    this.rimSpinGroup.name = 'UfoSpinningRim';
+    this.bodyTiltGroup.add(this.rimSpinGroup);
+
+    const lightPodGeo = new THREE.SphereGeometry(0.15, 8, 6);
+    for (let i = 0; i < RIM_LIGHT_COUNT; i++) {
+      const angle = (i / RIM_LIGHT_COUNT) * Math.PI * 2;
+      const mat = new THREE.MeshBasicMaterial({
+        color: i % 2 === 0 ? 0x00f5ff : 0x39ff14,
+        toneMapped: false,
+      });
+      this.rimLightMats.push(mat);
+
+      const lightBulb = new THREE.Mesh(lightPodGeo, mat);
+      lightBulb.position.set(
+        Math.cos(angle) * (SAUCER_RADIUS + 0.04),
+        -0.02,
+        Math.sin(angle) * (SAUCER_RADIUS + 0.04)
+      );
+      lightBulb.scale.set(1.0, 0.72, 1.0);
+      this.rimSpinGroup.add(lightBulb);
+    }
+
+    // Glowing turbo warp ring around rim equator (intensifies during Shift Turbo Warp!)
+    this.warpRingMat = new THREE.MeshBasicMaterial({
+      color: 0x00f5ff,
+      transparent: true,
+      opacity: 0.28,
+      toneMapped: false,
+    });
+    this.warpRingMesh = new THREE.Mesh(
+      new THREE.TorusGeometry(SAUCER_RADIUS + 0.08, 0.055, 6, 24),
+      this.warpRingMat
+    );
+    this.warpRingMesh.rotation.x = Math.PI * 0.5;
+    this.warpRingMesh.position.y = -0.02;
+    this.bodyTiltGroup.add(this.warpRingMesh);
+
+    // 4. Tiny hi-vis council driver silhouette seated inside cockpit (shown when boarded!)
+    this.pilotGroup.name = 'UfoHiVisPilot';
+    this.pilotGroup.position.set(0, 0.56, 0);
+    this.pilotGroup.visible = false;
+
+    const hiVisMat = flatMat(0xd4ff00, 0.55, 0.05, 0x709900, 0.35);
+    const orangeMat = flatMat(0xff6b00, 0.6, 0.05);
+    const skinMat = flatMat(0xf2c19d, 0.75, 0.05);
+    const capMat = flatMat(0x0f766e, 0.7, 0.05);
+    const darkMat = flatMat(0x18202c, 0.8, 0.1);
+
+    // Pilot torso in hi-vis vest
+    const pilotTorso = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.21, 0.44, 8), hiVisMat);
+    pilotTorso.position.y = 0.22;
+    this.pilotGroup.add(pilotTorso);
+
+    // Hi-vis orange shoulder straps
+    for (const sx of [-0.12, 0.12]) {
+      const strap = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.32, 0.26), orangeMat);
+      strap.position.set(sx, 0.3, 0);
+      this.pilotGroup.add(strap);
+    }
+
+    // Pilot head + council cap facing -Z (forward)
+    const pilotHead = new THREE.Mesh(new THREE.IcosahedronGeometry(0.18, 1), skinMat);
+    pilotHead.position.y = 0.56;
+    this.pilotGroup.add(pilotHead);
+
+    const capDome = new THREE.Mesh(
+      new THREE.SphereGeometry(0.195, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.52),
+      capMat
+    );
+    capDome.position.y = 0.6;
+    this.pilotGroup.add(capDome);
+
+    const capBrim = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.035, 0.18), capMat);
+    capBrim.position.set(0, 0.62, -0.17);
+    this.pilotGroup.add(capBrim);
+
+    // Mini glowing alien control console inside dome
+    const consoleBox = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.16, 0.22), darkMat);
+    consoleBox.position.set(0, 0.24, -0.44);
+    this.pilotGroup.add(consoleBox);
+
+    const consoleScreen = new THREE.Mesh(
+      new THREE.BoxGeometry(0.42, 0.09, 0.04),
+      new THREE.MeshBasicMaterial({ color: 0x00f5ff, toneMapped: false })
+    );
+    consoleScreen.position.set(0, 0.29, -0.34);
+    consoleScreen.rotation.x = -0.35;
+    this.pilotGroup.add(consoleScreen);
+
+    this.bodyTiltGroup.add(this.pilotGroup);
+
+    // 5. Glowing translucent glass cockpit dome (added after pilot so transparency sorts cleanly)
+    const glassDomeMat = new THREE.MeshStandardMaterial({
+      color: 0x7ef9ff,
+      emissive: 0x0891b2,
+      emissiveIntensity: 0.38,
+      roughness: 0.08,
+      metalness: 0.18,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const glassDome = new THREE.Mesh(
+      new THREE.SphereGeometry(1.16, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.52),
+      glassDomeMat
+    );
+    glassDome.position.y = 0.54;
+    glassDome.renderOrder = 2;
+    this.bodyTiltGroup.add(glassDome);
+  }
+
+  private buildGroundGlowRing(): void {
+    this.groundGlowGroup.name = 'UfoGroundGlowRing';
+
+    this.groundGlowOuterMat = new THREE.MeshBasicMaterial({
+      color: 0x00f5ff,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const outerRing = new THREE.Mesh(
+      new THREE.RingGeometry(1.65, 2.55, 24),
+      this.groundGlowOuterMat
+    );
+    outerRing.rotation.x = -Math.PI * 0.5;
+    outerRing.position.y = 0.08;
+    this.groundGlowGroup.add(outerRing);
+
+    this.groundGlowInnerMat = new THREE.MeshBasicMaterial({
+      color: 0x39ff14,
+      transparent: true,
+      opacity: 0.24,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const innerDisc = new THREE.Mesh(
+      new THREE.CircleGeometry(1.62, 20),
+      this.groundGlowInnerMat
+    );
+    innerDisc.rotation.x = -Math.PI * 0.5;
+    innerDisc.position.y = 0.06;
+    this.groundGlowGroup.add(innerDisc);
+  }
+
+  private buildZapperBeam(): void {
+    this.beamGroup.name = 'UfoTractorZapperBeam';
+    this.beamGroup.visible = false;
+
+    this.beamOuterMat = new THREE.MeshBasicMaterial({
+      color: 0x00ffb7,
+      transparent: true,
+      opacity: 0.34,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+    });
+    // Unit-height open cone (scaled in Y to match exact altitude down to ground)
+    const outerGeo = new THREE.CylinderGeometry(0.55, 3.8, 1.0, 18, 1, true);
+    outerGeo.translate(0, -0.5, 0);
+    this.beamOuterCone = new THREE.Mesh(outerGeo, this.beamOuterMat);
+    this.beamGroup.add(this.beamOuterCone);
+
+    this.beamInnerMat = new THREE.MeshBasicMaterial({
+      color: 0x80ffea,
+      transparent: true,
+      opacity: 0.52,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+    });
+    const innerGeo = new THREE.CylinderGeometry(0.24, 1.45, 1.0, 12, 1, true);
+    innerGeo.translate(0, -0.5, 0);
+    this.beamInnerCone = new THREE.Mesh(innerGeo, this.beamInnerMat);
+    this.beamGroup.add(this.beamInnerCone);
+
+    // 4 animated plasma wave rings travelling along the tractor beam
+    const ringGeo = new THREE.TorusGeometry(1.0, 0.065, 6, 18);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x39ff14,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+    });
+    for (let i = 0; i < 4; i++) {
+      const ring = new THREE.Mesh(ringGeo, ringMat);
+      ring.rotation.x = Math.PI * 0.5;
+      this.beamGroup.add(ring);
+      this.beamPulseRings.push(ring);
+    }
+  }
+
+  private buildWarpTrailPool(): void {
+    this.trailGroup.name = 'UfoWarpTrail';
+    const orbGeo = new THREE.IcosahedronGeometry(0.32, 0);
+    for (let i = 0; i < TRAIL_POOL_SIZE; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: i % 3 === 0 ? 0x39ff14 : 0x00f5ff,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        toneMapped: false,
+      });
+      const mesh = new THREE.Mesh(orbGeo, mat);
+      mesh.visible = false;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      this.trailGroup.add(mesh);
+      this.trailOrbs.push({
+        mesh,
+        active: false,
+        age: 0,
+        maxAge: 0.42,
+        vel: new THREE.Vector3(),
+        startScale: 1,
+      });
+    }
+  }
+
+  // ============================================================================
+  // Input & Camera Event Handlers
+  // ============================================================================
+
+  private handleKeyDown(e: KeyboardEvent): void {
+    this.shiftHeld = e.shiftKey;
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+      return;
+    }
+    this.keysDown.add(e.code);
+  }
+
+  private handleKeyUp(e: KeyboardEvent): void {
+    this.shiftHeld = e.shiftKey;
+    this.keysDown.delete(e.code);
+  }
+
+  private handlePointerDown(e: PointerEvent): void {
+    if (!this.active) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'BUTTON' ||
+        target.closest('button') !== null ||
+        target.closest('[role="button"]') !== null ||
+        target.closest('.bts-modal') !== null ||
+        target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.tagName === 'A')
+    ) {
+      return;
+    }
+    if (e.button === 0) {
+      this.mouseLeftDown = true;
+    }
+    if (e.button === 0 || e.button === 2) {
+      this.isDraggingCamera = true;
+      this.activePointerId = e.pointerId;
+      this.pointerDownX = e.clientX;
+      this.pointerDownY = e.clientY;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+    }
+  }
+
+  private handlePointerMove(e: PointerEvent): void {
+    if (!this.active || !this.isDraggingCamera) return;
+    if (this.activePointerId !== null && e.pointerId !== this.activePointerId) return;
+
+    const dx = e.clientX - this.lastPointerX;
+    const dy = e.clientY - this.lastPointerY;
+    this.lastPointerX = e.clientX;
+    this.lastPointerY = e.clientY;
+
+    const totalMove = Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY);
+    if (totalMove > 3 && (dx !== 0 || dy !== 0)) {
+      this.camYaw = wrapAngleRad(this.camYaw - dx * 0.0058);
+      this.camPitch = THREE.MathUtils.clamp(
+        this.camPitch + dy * 0.0046,
+        CAM_PITCH_MIN,
+        CAM_PITCH_MAX
+      );
+    }
+  }
+
+  private handlePointerUp(e: PointerEvent): void {
+    if (e.button === 0) {
+      this.mouseLeftDown = false;
+    }
+    if (this.activePointerId === null || e.pointerId === this.activePointerId) {
+      this.isDraggingCamera = false;
+      this.activePointerId = null;
+    }
+  }
+
+  private handleWheel(e: WheelEvent): void {
+    if (!this.active) return;
+    if (
+      e.target instanceof Element &&
+      e.target.closest('.bts-modal, .bts-modal-backdrop, .bts-depot-card, .bts-pause-card')
+    ) {
+      return;
+    }
+    const delta = THREE.MathUtils.clamp(e.deltaY * 0.0012, -0.14, 0.14);
+    this.camZoom = THREE.MathUtils.clamp(this.camZoom + delta, CAM_ZOOM_MIN, CAM_ZOOM_MAX);
+  }
+
+  private handleBlur(): void {
+    this.keysDown.clear();
+    this.shiftHeld = false;
+    this.mouseLeftDown = false;
+    this.isDraggingCamera = false;
+    this.activePointerId = null;
+  }
+
+  // ============================================================================
+  // Public API
+  // ============================================================================
+
+  public isActive(): boolean {
+    return this.enabled && this.active;
+  }
+
+  public isEnabled(): boolean {
+    return this.enabled;
+  }
+
+  public canBoard(playerPos: THREE.Vector3): boolean {
+    if (!this.enabled || this.active) return false;
+    const distXZ = Math.hypot(playerPos.x - this.position.x, playerPos.z - this.position.z);
+    if (distXZ > BOARD_DISTANCE) return false;
+    const groundY = this.getGroundY(this.position.x, this.position.z);
+    const altitude = this.position.y - groundY;
+    return altitude <= BOARD_MAX_ALTITUDE && Math.abs(playerPos.y - groundY) <= 4.2;
+  }
+
+  public enterUfo(): void {
+    if (!this.enabled || this.active) return;
+    this.active = true;
+    this.pilotGroup.visible = true;
+    this.cameraInitialized = false;
+    this.camPitch = 0.24;
+    this.camZoom = 1.0;
+    this.tapAscendTimer = 0;
+    this.beamTimer = 0;
+    this.beamCallbackCooldown = 0;
+    this.prevHornDown = false;
+    this.airTimeSeconds = 0;
+    this.velocity.multiplyScalar(0.35);
+    this.callbacks.onBoarded?.();
+  }
+
+  public exitUfo(): THREE.Vector3 {
+    const groundY = this.getGroundY(this.position.x, this.position.z);
+    const maxExtent = this.layout.worldHalfExtent - 7;
+    const sideAngle = this.yaw + Math.PI * 0.5;
+    const exitX = THREE.MathUtils.clamp(
+      this.position.x + Math.sin(sideAngle) * 3.6,
+      -maxExtent,
+      maxExtent
+    );
+    const exitZ = THREE.MathUtils.clamp(
+      this.position.z + Math.cos(sideAngle) * 3.6,
+      -maxExtent,
+      maxExtent
+    );
+    const exitGroundY = this.getGroundY(exitX, exitZ);
+
+    if (this.active) {
+      this.active = false;
+      this.pilotGroup.visible = false;
+      this.isBoosting = false;
+      this.beamTimer = 0;
+      this.beamGroup.visible = false;
+      this.velocity.set(this.velocity.x * 0.2, 0, this.velocity.z * 0.2);
+      // Cap very high altitudes slightly on bail-out so smooth drop-to-park finishes promptly
+      if (this.position.y > groundY + 14) {
+        this.position.y = groundY + 14;
+      }
+      this.callbacks.onExited?.();
+    }
+
+    return new THREE.Vector3(exitX, exitGroundY, exitZ);
+  }
+
+  public getWorldPosition(): THREE.Vector3 {
+    return this.position.clone();
+  }
+
+  public getVelocity(): THREE.Vector3 {
+    return this.velocity.clone();
+  }
+
+  public getAltitude(): number {
+    if (!this.enabled) return 0;
+    return Math.max(0, this.position.y - this.getGroundY(this.position.x, this.position.z));
+  }
+
+  public teleportTo(pos: THREE.Vector3, yaw?: number, newVel?: THREE.Vector3): void {
+    if (!this.enabled) return;
+    const groundY = this.getGroundY(pos.x, pos.z);
+    const maxExtent = this.layout.worldHalfExtent - 6;
+    this.position.set(
+      THREE.MathUtils.clamp(pos.x, -maxExtent, maxExtent),
+      THREE.MathUtils.clamp(pos.y, groundY + MIN_ALTITUDE, groundY + MAX_ALTITUDE),
+      THREE.MathUtils.clamp(pos.z, -maxExtent, maxExtent)
+    );
+    if (typeof yaw === 'number' && Number.isFinite(yaw)) {
+      // Align UFO forward (-Z local) and chase camera with exit yaw (sin(yaw), 0, cos(yaw))
+      const ufoFacingYaw = wrapAngleRad(yaw + Math.PI);
+      this.yaw = ufoFacingYaw;
+      this.camYaw = ufoFacingYaw;
+      if (newVel) {
+        this.velocity.copy(newVel);
+      } else {
+        const speedXZ = Math.hypot(this.velocity.x, this.velocity.z);
+        if (speedXZ > 0.5) {
+          this.velocity.x = Math.sin(yaw) * speedXZ;
+          this.velocity.z = Math.cos(yaw) * speedXZ;
+        }
+      }
+    } else if (newVel) {
+      this.velocity.copy(newVel);
+    }
+    this.root.position.copy(this.position);
+    this.root.rotation.set(0, this.yaw, 0);
+    this.cameraInitialized = false;
+    this.syncGroundGlow(0);
+  }
+
+  /**
+   * Call every frame when parked (not actively piloted) so the saucer smoothly
+   * descends to hover-park height (1.8m), bobs gently, and pulses its rim lights!
+   */
+  public updateParked(dt: number): void {
+    if (!this.enabled || this.active) return;
+    const safeDt = Math.min(Math.max(dt, 0), 0.1);
+    this.elapsed += safeDt;
+
+    const groundY = this.getGroundY(this.position.x, this.position.z);
+    const targetY = groundY + PARK_ALTITUDE;
+
+    // Smoothly bleed leftover horizontal drift & gently drop to hover-park height 1.8m
+    this.velocity.x *= Math.exp(-3.5 * safeDt);
+    this.velocity.z *= Math.exp(-3.5 * safeDt);
+    this.position.x += this.velocity.x * safeDt;
+    this.position.z += this.velocity.z * safeDt;
+
+    const maxExtent = this.layout.worldHalfExtent - 6;
+    this.position.x = THREE.MathUtils.clamp(this.position.x, -maxExtent, maxExtent);
+    this.position.z = THREE.MathUtils.clamp(this.position.z, -maxExtent, maxExtent);
+
+    if (Math.abs(this.position.y - targetY) > 0.02) {
+      const diff = targetY - this.position.y;
+      const maxDropStep = Math.max(4.5, Math.abs(diff) * 2.4) * safeDt;
+      this.position.y += THREE.MathUtils.clamp(diff, -maxDropStep, maxDropStep);
+    } else {
+      this.position.y = targetY;
+    }
+
+    this.bankPitch += (0 - this.bankPitch) * Math.min(1, safeDt * 6);
+    this.bankRoll += (0 - this.bankRoll) * Math.min(1, safeDt * 6);
+    this.rimSpinAngle += safeDt * 1.35;
+
+    const hoverBob = Math.sin(this.elapsed * 2.4) * 0.18;
+    this.root.position.set(this.position.x, this.position.y + hoverBob, this.position.z);
+    this.root.rotation.set(0, this.yaw, 0);
+    this.bodyTiltGroup.rotation.set(this.bankPitch, 0, this.bankRoll);
+    this.rimSpinGroup.rotation.y = this.rimSpinAngle;
+
+    this.beamGroup.visible = false;
+    this.updateRimLights(false, false);
+    this.syncGroundGlow(0);
+    this.updateWarpTrail(safeDt);
+  }
+
+  public update(
+    dt: number,
+    input: TruckInputState,
+    camera: THREE.PerspectiveCamera,
+    grabbables?: GrabbableEntity[]
+  ): TruckTelemetry {
+    const safeDt = Math.min(Math.max(dt, 0), 0.1);
+
+    if (!this.enabled) {
+      return this.buildTelemetry(false);
+    }
+
+    if (!this.active) {
+      this.updateParked(safeDt);
+      return this.buildTelemetry(false);
+    }
+
+    this.elapsed += safeDt;
+
+    // 1. Camera Orbit (Right-stick + recenter + mouse drag handled in events)
+    if (Math.abs(input.camOrbitX) > 0.02) {
+      this.camYaw = wrapAngleRad(this.camYaw - input.camOrbitX * 2.35 * safeDt);
+    }
+    if (Math.abs(input.camOrbitY) > 0.02) {
+      this.camPitch = THREE.MathUtils.clamp(
+        this.camPitch + input.camOrbitY * 1.75 * safeDt,
+        CAM_PITCH_MIN,
+        CAM_PITCH_MAX
+      );
+    }
+    if (input.camRecenterPressed) {
+      this.camPitch = 0.24;
+      this.camZoom = 1.0;
+    }
+
+    // 2. Poll held gamepad auxiliary buttons (if connected) alongside keyboard + TruckInputState
+    let gpAscend = false;
+    let gpDescend = false;
+    let gpBoost = false;
+    let gpBeam = false;
+    if (typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function') {
+      const pads = navigator.getGamepads();
+      for (let i = 0; i < pads.length; i++) {
+        const pad = pads[i];
+        if (!pad || !pad.connected) continue;
+        gpAscend = Boolean(pad.buttons[0]?.pressed) || (pad.buttons[7]?.value ?? 0) > 0.45;
+        gpDescend = Boolean(pad.buttons[1]?.pressed) || (pad.buttons[6]?.value ?? 0) > 0.45;
+        gpBoost = Boolean(pad.buttons[4]?.pressed);
+        gpBeam = Boolean(pad.buttons[2]?.pressed);
+        break;
+      }
+    }
+
+    // 3. Determine Flight Actions
+    if (input.armActionPressed) {
+      this.tapAscendTimer = 0.28;
+    }
+    if (this.tapAscendTimer > 0) {
+      this.tapAscendTimer = Math.max(0, this.tapAscendTimer - safeDt);
+    }
+
+    const kbShift =
+      this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight') || this.shiftHeld;
+    const kbSpace = this.keysDown.has('Space');
+    const kbDescend =
+      this.keysDown.has('KeyC') ||
+      this.keysDown.has('ControlLeft') ||
+      this.keysDown.has('ControlRight');
+    const kbF = this.keysDown.has('KeyF');
+
+    // Turbo Warp boost: Shift OR Gamepad LB (avoid triggering warp just from pressing F for Zapper Beam)
+    const wantsBoost = kbShift || gpBoost || (input.boost && !kbF);
+    if (wantsBoost && this.boostLevel > 2.5) {
+      this.isBoosting = true;
+      this.boostLevel = Math.max(0, this.boostLevel - BOOST_DRAIN_RATE * safeDt);
+    } else {
+      this.isBoosting = false;
+      this.boostLevel = Math.min(100, this.boostLevel + BOOST_RECHARGE_RATE * safeDt);
+    }
+
+    const ascendInput = kbSpace || this.tapAscendTimer > 0 || gpAscend;
+    const descendInput = kbDescend || gpDescend || (input.brake && !kbShift);
+
+    // Honk callback on rising edge
+    if (input.horn && !this.prevHornDown) {
+      this.callbacks.onHonk?.();
+    }
+    this.prevHornDown = input.horn;
+
+    // 4. Camera-Relative Omnidirectional Horizontal Thrust (W/S/A/D)
+    // Camera sits behind at +sin(camYaw), +cos(camYaw), so camera forward is (-sin(camYaw), 0, -cos(camYaw))
+    this.tmpForward.set(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
+    this.tmpRight.set(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw));
+
+    this.tmpThrust.set(0, 0, 0);
+    if (Math.abs(input.throttle) > 0.02) {
+      this.tmpThrust.addScaledVector(this.tmpForward, input.throttle);
+    }
+    if (Math.abs(input.steer) > 0.02) {
+      this.tmpThrust.addScaledVector(this.tmpRight, input.steer);
+    }
+    const thrustLen = this.tmpThrust.length();
+    if (thrustLen > 1.0) {
+      this.tmpThrust.divideScalar(thrustLen);
+    }
+
+    const maxHorizSpeed = this.isBoosting ? WARP_MAX_SPEED : CRUISE_MAX_SPEED;
+    const horizAccel = this.isBoosting ? WARP_ACCEL : HORIZ_ACCEL;
+
+    if (thrustLen > 0.02) {
+      this.velocity.x += this.tmpThrust.x * horizAccel * safeDt;
+      this.velocity.z += this.tmpThrust.z * horizAccel * safeDt;
+    } else {
+      // Smooth arcade saucer hover damping
+      const damping = Math.exp(-HORIZ_DRAG * safeDt);
+      this.velocity.x *= damping;
+      this.velocity.z *= damping;
+    }
+
+    const curHorizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+    if (curHorizSpeed > maxHorizSpeed) {
+      const scale = maxHorizSpeed / curHorizSpeed;
+      this.velocity.x *= scale;
+      this.velocity.z *= scale;
+    }
+
+    // 5. Vertical Altitude Physics (Space / C / Ctrl)
+    let vertDir = 0;
+    if (ascendInput) vertDir += 1;
+    if (descendInput) vertDir -= 1;
+
+    const maxVertSpeed = this.isBoosting ? WARP_CLIMB_SPEED : CLIMB_SPEED;
+    if (vertDir !== 0) {
+      this.velocity.y += vertDir * VERT_ACCEL * safeDt;
+      this.velocity.y = THREE.MathUtils.clamp(this.velocity.y, -maxVertSpeed, maxVertSpeed);
+    } else {
+      this.velocity.y *= Math.exp(-VERT_DRAG * safeDt);
+      if (Math.abs(this.velocity.y) < 0.05) this.velocity.y = 0;
+    }
+
+    // 6. Integrate Position & Clamp Altitude + World Bounds
+    this.position.addScaledVector(this.velocity, safeDt);
+
+    const maxExtent = this.layout.worldHalfExtent - 6;
+    if (this.position.x < -maxExtent) {
+      this.position.x = -maxExtent;
+      this.velocity.x = Math.max(0, this.velocity.x);
+    } else if (this.position.x > maxExtent) {
+      this.position.x = maxExtent;
+      this.velocity.x = Math.min(0, this.velocity.x);
+    }
+    if (this.position.z < -maxExtent) {
+      this.position.z = -maxExtent;
+      this.velocity.z = Math.max(0, this.velocity.z);
+    } else if (this.position.z > maxExtent) {
+      this.position.z = maxExtent;
+      this.velocity.z = Math.min(0, this.velocity.z);
+    }
+
+    const groundY = this.getGroundY(this.position.x, this.position.z);
+    const minY = groundY + MIN_ALTITUDE;
+    const maxY = groundY + MAX_ALTITUDE;
+    if (this.position.y < minY) {
+      this.position.y = minY;
+      if (this.velocity.y < 0) this.velocity.y = 0;
+    } else if (this.position.y > maxY) {
+      this.position.y = maxY;
+      if (this.velocity.y > 0) this.velocity.y = 0;
+    }
+
+    const altitude = this.position.y - groundY;
+    this.isAirborne = altitude > 2.4;
+    if (this.isAirborne) {
+      this.airTimeSeconds += safeDt;
+    } else {
+      this.airTimeSeconds = 0;
+    }
+
+    // 7. Visual Yaw, Banking Tilt & Smooth Rim Spin
+    // Pilot dome faces camera forward smoothly so steering feels super intuitive
+    const yawDiff = wrapAngleRad(this.camYaw - this.yaw);
+    this.yaw = wrapAngleRad(this.yaw + yawDiff * Math.min(1, safeDt * 7.5));
+
+    // Project velocity onto saucer local forward/right to compute juicy banking angles
+    const fwdDot = this.velocity.x * this.tmpForward.x + this.velocity.z * this.tmpForward.z;
+    const rightDot = this.velocity.x * this.tmpRight.x + this.velocity.z * this.tmpRight.z;
+    const speedNorm = Math.max(12, maxHorizSpeed);
+    const targetPitch = THREE.MathUtils.clamp((-fwdDot / speedNorm) * 0.34, -0.36, 0.36);
+    const targetRoll = THREE.MathUtils.clamp((-rightDot / speedNorm) * 0.38, -0.4, 0.4);
+
+    this.bankPitch += (targetPitch - this.bankPitch) * Math.min(1, safeDt * 8.5);
+    this.bankRoll += (targetRoll - this.bankRoll) * Math.min(1, safeDt * 8.5);
+
+    const spinRate = this.isBoosting ? 8.5 : 2.6 + (curHorizSpeed / CRUISE_MAX_SPEED) * 3.2;
+    this.rimSpinAngle += safeDt * spinRate;
+
+    const hoverBob = Math.sin(this.elapsed * 3.1) * 0.14;
+    this.root.position.set(this.position.x, this.position.y + hoverBob, this.position.z);
+    this.root.rotation.set(0, this.yaw, 0);
+    this.bodyTiltGroup.rotation.set(this.bankPitch, 0, this.bankRoll);
+    this.rimSpinGroup.rotation.y = this.rimSpinAngle;
+
+    // 8. Downward Alien Plasma / Tractor Zapper Beam (F / Left-Click / punchPressed / Gamepad X)
+    const beamTriggered =
+      input.punchPressed ||
+      input.yeetPressed ||
+      kbF ||
+      gpBeam ||
+      (this.mouseLeftDown && !this.isActivelyDraggingCamera());
+
+    if (beamTriggered) {
+      this.beamTimer = Math.max(this.beamTimer, BEAM_PULSE_DURATION);
+    }
+    if (this.beamCallbackCooldown > 0) {
+      this.beamCallbackCooldown = Math.max(0, this.beamCallbackCooldown - safeDt);
+    }
+
+    const beamActive = this.beamTimer > 0;
+    if (beamActive) {
+      this.beamTimer = Math.max(0, this.beamTimer - safeDt);
+      this.updateZapperBeam(safeDt, groundY, grabbables);
+    } else {
+      this.beamGroup.visible = false;
+    }
+
+    // 9. Rim Lights, Ground Glow Ring & Cyan Turbo Warp Trail
+    this.updateRimLights(this.isBoosting, beamActive);
+    this.syncGroundGlow(beamActive ? 1 : 0);
+
+    if (this.isBoosting || curHorizSpeed > 26) {
+      this.trailEmitAccum += safeDt * (this.isBoosting ? 42 : 16);
+      while (this.trailEmitAccum >= 1) {
+        this.trailEmitAccum -= 1;
+        this.spawnWarpTrailOrb();
+      }
+    }
+    this.updateWarpTrail(safeDt);
+
+    // 10. Smooth Third-Person UFO Follow Camera + Dynamic Warp FOV
+    this.updateCamera(safeDt, camera);
+
+    return this.buildTelemetry(input.horn);
+  }
+
+  public dispose(): void {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this.onKeyDownBound);
+      window.removeEventListener('keyup', this.onKeyUpBound);
+      window.removeEventListener('pointerdown', this.onPointerDownBound);
+      window.removeEventListener('pointermove', this.onPointerMoveBound);
+      window.removeEventListener('pointerup', this.onPointerUpBound);
+      window.removeEventListener('pointercancel', this.onPointerUpBound);
+      window.removeEventListener('wheel', this.onWheelBound);
+      window.removeEventListener('blur', this.onBlurBound);
+    }
+  }
+
+  // ============================================================================
+  // Internal Visual & Physics Helpers
+  // ============================================================================
+
+  private isActivelyDraggingCamera(): boolean {
+    if (!this.isDraggingCamera) return false;
+    return Math.hypot(this.lastPointerX - this.pointerDownX, this.lastPointerY - this.pointerDownY) > 10;
+  }
+
+  private getGroundY(x: number, z: number): number {
+    return this.layout.getTerrainHeightAt ? this.layout.getTerrainHeightAt(x, z) : 0;
+  }
+
+  private updateRimLights(boosting: boolean, beaming: boolean): void {
+    const chaseSpeed = boosting ? 14.0 : beaming ? 10.0 : 4.2;
+    for (let i = 0; i < this.rimLightMats.length; i++) {
+      const wave = 0.5 + 0.5 * Math.sin(this.elapsed * chaseSpeed - i * 0.65);
+      this.tmpColorMix.copy(this.tmpColorA).lerp(this.tmpColorB, wave);
+      if (boosting) {
+        this.tmpColorMix.lerp(new THREE.Color(0xffffff), 0.35);
+      }
+      this.rimLightMats[i].color.copy(this.tmpColorMix);
+    }
+
+    if (beaming) {
+      this.emitterLensMat.color.setHex(0x80ffea);
+    } else if (boosting) {
+      this.emitterLensMat.color.setHex(0x00f5ff);
+    } else {
+      const p = 0.5 + 0.5 * Math.sin(this.elapsed * 3.8);
+      this.emitterLensMat.color.copy(this.tmpColorB).lerp(this.tmpColorA, p * 0.45);
+    }
+
+    this.warpRingMat.opacity = boosting
+      ? 0.88
+      : beaming
+        ? 0.62
+        : 0.24 + 0.1 * Math.sin(this.elapsed * 4.0);
+    this.warpRingMesh.scale.setScalar(boosting ? 1.06 + Math.sin(this.elapsed * 22) * 0.03 : 1.0);
+  }
+
+  private syncGroundGlow(beamIntensity: number): void {
+    const groundY = this.getGroundY(this.position.x, this.position.z);
+    const altitude = Math.max(0, this.position.y - groundY);
+    this.groundGlowGroup.position.set(this.position.x, groundY, this.position.z);
+
+    const altFade = THREE.MathUtils.clamp(1 - altitude / 42, 0.18, 1.0);
+    const pulse = 1.0 + Math.sin(this.elapsed * 4.4) * 0.06;
+    const beamBoostScale = 1.0 + beamIntensity * 1.45;
+    const scale = (0.9 + Math.min(altitude, 24) * 0.035) * pulse * beamBoostScale;
+
+    this.groundGlowGroup.scale.set(scale, 1, scale);
+    this.groundGlowOuterMat.opacity = beamIntensity > 0 ? 0.78 : 0.4 * altFade;
+    this.groundGlowOuterMat.color.setHex(beamIntensity > 0 ? 0x39ff14 : 0x00f5ff);
+    this.groundGlowInnerMat.opacity = beamIntensity > 0 ? 0.48 : 0.22 * altFade;
+  }
+
+  private updateZapperBeam(
+    dt: number,
+    groundY: number,
+    grabbables?: GrabbableEntity[]
+  ): void {
+    this.beamAnimPhase += dt;
+    const emitterY = this.position.y - 0.55;
+    const beamHeight = Math.max(1.2, emitterY - groundY);
+
+    this.beamGroup.visible = true;
+    this.beamGroup.position.set(this.position.x, emitterY, this.position.z);
+
+    const pulseScale = 1.0 + Math.sin(this.elapsed * 26) * 0.08;
+    this.beamOuterCone.scale.set(pulseScale, beamHeight, pulseScale);
+    this.beamInnerCone.scale.set(pulseScale, beamHeight, pulseScale);
+    this.beamOuterMat.opacity = 0.28 + Math.sin(this.elapsed * 18) * 0.08;
+    this.beamInnerMat.opacity = 0.46 + Math.cos(this.elapsed * 22) * 0.1;
+
+    // Animate ascending tractor rings swirling upward from ground into saucer!
+    for (let i = 0; i < this.beamPulseRings.length; i++) {
+      const ring = this.beamPulseRings[i];
+      const frac = ((this.beamAnimPhase * 1.35 + i / this.beamPulseRings.length) % 1.0);
+      const yOff = -(1.0 - frac) * beamHeight;
+      const rScale = THREE.MathUtils.lerp(3.4, 0.58, frac);
+      ring.position.set(0, yOff, 0);
+      ring.scale.set(rScale, rScale, 1);
+    }
+
+    // Fire callback on ground blast area
+    this.tmpGroundPos.set(this.position.x, groundY + 0.3, this.position.z);
+    if (this.beamCallbackCooldown <= 0) {
+      this.beamCallbackCooldown = BEAM_BLAST_CALLBACK_INTERVAL;
+      this.callbacks.onBeamBlast?.(this.tmpGroundPos.clone(), BEAM_RADIUS);
+    }
+
+    // Lift & fling any dynamic grabbables inside the 8.5m tractor zapper zone!
+    if (grabbables && grabbables.length > 0) {
+      const radiusSq = BEAM_RADIUS * BEAM_RADIUS;
+      for (let i = 0; i < grabbables.length; i++) {
+        const g = grabbables[i];
+        if (g.isInHopper || g.isGrabbed) continue;
+        const body = g.body;
+        if (!body || body.type === CANNON.Body.STATIC || body.mass <= 0) continue;
+
+        const dx = body.position.x - this.position.x;
+        const dz = body.position.z - this.position.z;
+        const distSq = dx * dx + dz * dz;
+        if (distSq > radiusSq) continue;
+        if (body.position.y > this.position.y + 1.0) continue;
+
+        const dist = Math.max(0.35, Math.sqrt(distSq));
+        const proximity = 1.0 - dist / BEAM_RADIUS;
+        const liftAccel = (26.0 + proximity * 24.0) * (body.mass > 180 ? 0.65 : 1.0);
+
+        body.wakeUp();
+        if (body.angularFactor.x === 0 && body.angularFactor.z === 0) {
+          body.angularFactor.set(1, 1, 1);
+        }
+
+        // Swirling upward vortex + occasional playful outward fling once lifted!
+        const tangX = -dz / dist;
+        const tangZ = dx / dist;
+        const pullX = -dx / dist;
+        const pullZ = -dz / dist;
+
+        const liftedHeight = body.position.y - groundY;
+        const radialFactor = liftedHeight > 4.2 ? -6.5 : 4.2;
+
+        body.velocity.x += (tangX * 14.0 + pullX * radialFactor) * dt;
+        body.velocity.z += (tangZ * 14.0 + pullZ * radialFactor) * dt;
+        body.velocity.y = Math.min(18.5, body.velocity.y + liftAccel * dt);
+
+        body.angularVelocity.set(
+          body.angularVelocity.x + (Math.random() - 0.5) * 14 * dt,
+          body.angularVelocity.y + 12 * dt,
+          body.angularVelocity.z + (Math.random() - 0.5) * 14 * dt
+        );
+      }
+    }
+  }
+
+  private spawnWarpTrailOrb(): void {
+    const orb = this.trailOrbs[this.trailCursor];
+    this.trailCursor = (this.trailCursor + 1) % TRAIL_POOL_SIZE;
+
+    const speed = this.velocity.length();
+    const backX = speed > 1 ? -this.velocity.x / speed : Math.sin(this.yaw);
+    const backZ = speed > 1 ? -this.velocity.z / speed : Math.cos(this.yaw);
+    const sideAngle = Math.random() * Math.PI * 2;
+    const ringR = SAUCER_RADIUS * (0.45 + Math.random() * 0.5);
+
+    orb.active = true;
+    orb.age = 0;
+    orb.maxAge = this.isBoosting ? 0.44 : 0.3;
+    orb.startScale = this.isBoosting ? 1.1 + Math.random() * 0.55 : 0.65 + Math.random() * 0.3;
+    orb.mesh.position.set(
+      this.position.x + backX * 1.4 + Math.cos(sideAngle) * ringR * 0.55,
+      this.position.y - 0.08 + (Math.random() - 0.5) * 0.32,
+      this.position.z + backZ * 1.4 + Math.sin(sideAngle) * ringR * 0.55
+    );
+    orb.vel.set(
+      backX * (4 + Math.random() * 4) + (Math.random() - 0.5) * 2.2,
+      (Math.random() - 0.5) * 1.5,
+      backZ * (4 + Math.random() * 4) + (Math.random() - 0.5) * 2.2
+    );
+    orb.mesh.scale.setScalar(orb.startScale);
+    orb.mesh.visible = true;
+  }
+
+  private updateWarpTrail(dt: number): void {
+    for (let i = 0; i < this.trailOrbs.length; i++) {
+      const orb = this.trailOrbs[i];
+      if (!orb.active) continue;
+
+      orb.age += dt;
+      if (orb.age >= orb.maxAge) {
+        orb.active = false;
+        orb.mesh.visible = false;
+        continue;
+      }
+
+      orb.mesh.position.addScaledVector(orb.vel, dt);
+      const life = 1.0 - orb.age / orb.maxAge;
+      orb.mesh.scale.setScalar(Math.max(0.03, orb.startScale * life));
+      (orb.mesh.material as THREE.MeshBasicMaterial).opacity = life * 0.85;
+    }
+  }
+
+  private updateCamera(dt: number, camera: THREE.PerspectiveCamera): void {
+    const dist = CAM_DISTANCE * this.camZoom;
+    const horizDist = Math.cos(this.camPitch) * dist;
+    const vertOff = Math.sin(this.camPitch) * dist + CAM_HEIGHT * 0.55;
+
+    this.tmpDesiredCamPos.set(
+      this.position.x + Math.sin(this.camYaw) * horizDist,
+      this.position.y + vertOff,
+      this.position.z + Math.cos(this.camYaw) * horizDist
+    );
+
+    const camGroundY = this.getGroundY(this.tmpDesiredCamPos.x, this.tmpDesiredCamPos.z);
+    if (this.tmpDesiredCamPos.y < camGroundY + 1.35) {
+      this.tmpDesiredCamPos.y = camGroundY + 1.35;
+    }
+
+    this.tmpDesiredLook.set(
+      this.position.x + this.velocity.x * 0.08,
+      this.position.y + 0.55,
+      this.position.z + this.velocity.z * 0.08
+    );
+
+    if (!this.cameraInitialized) {
+      this.camPos.copy(this.tmpDesiredCamPos);
+      this.camLookTarget.copy(this.tmpDesiredLook);
+      this.cameraInitialized = true;
+    } else {
+      const posLerp = 1 - Math.exp(-8.5 * dt);
+      const lookLerp = 1 - Math.exp(-12.0 * dt);
+      this.camPos.lerp(this.tmpDesiredCamPos, posLerp);
+      this.camLookTarget.lerp(this.tmpDesiredLook, lookLerp);
+    }
+
+    camera.position.copy(this.camPos);
+    camera.up.copy(WORLD_UP);
+    camera.lookAt(this.camLookTarget);
+
+    const speedRatio = THREE.MathUtils.clamp(
+      Math.hypot(this.velocity.x, this.velocity.z) / WARP_MAX_SPEED,
+      0,
+      1
+    );
+    const targetFov = this.isBoosting
+      ? CAM_WARP_FOV
+      : THREE.MathUtils.lerp(CAM_BASE_FOV, CAM_BASE_FOV + 6.5, speedRatio);
+    if (Math.abs(camera.fov - targetFov) > 0.05) {
+      camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 6.5);
+      camera.updateProjectionMatrix();
+    }
+  }
+
+  private buildTelemetry(isHonking: boolean): TruckTelemetry {
+    const speedMs = this.velocity.length();
+    const fwdX = -Math.sin(this.yaw);
+    const fwdZ = -Math.cos(this.yaw);
+    const forwardSpeed = this.velocity.x * fwdX + this.velocity.z * fwdZ;
+
+    return {
+      speedKmh: speedMs * 3.6,
+      forwardSpeed,
+      rpmNormalized: THREE.MathUtils.clamp(0.18 + (speedMs / WARP_MAX_SPEED) * 0.82, 0.18, 1.0),
+      isReversing: forwardSpeed < -2.5,
+      isHonking,
+      isBoosting: this.isBoosting,
+      boostLevel: this.boostLevel,
+      isAirborne: this.isAirborne,
+      airTimeSeconds: this.airTimeSeconds,
+      cameraMode: 'follow',
+      worldPosition: this.position.clone(),
+      worldQuaternion: this.root.quaternion.clone(),
+      forwardDir: new THREE.Vector3(fwdX, 0, fwdZ),
+      rightDir: new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw)),
+    };
+  }
+}

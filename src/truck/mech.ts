@@ -8,6 +8,7 @@ import {
   type TruckVisualRig,
 } from '../types.ts';
 import { mergeStaticChildren } from '../utils/optimize.ts';
+import { getTruckDamageMaterialsInfo, type TruckDamageTier } from './model.ts';
 
 export interface MechCallbacks {
   onStomp?: (pos: THREE.Vector3) => void;
@@ -142,6 +143,10 @@ interface MechRigParts {
   jetpackFlames: THREE.Mesh[];
   shockwaveMesh: THREE.Mesh;
   shockwaveMat: THREE.MeshBasicMaterial;
+  councilLimeMat: THREE.MeshStandardMaterial;
+  cabWhiteMat: THREE.MeshStandardMaterial;
+  safetyOrangeMat: THREE.MeshStandardMaterial;
+  windshieldMat: THREE.MeshStandardMaterial;
 }
 
 function buildMechRig(): MechRigParts {
@@ -169,6 +174,36 @@ function buildMechRig(): MechRigParts {
   // Metallic / glossy accent tier (used on torso windshield, grille & stacks)
   const chromeMat = makeFlatMat(0xdde4ec, { roughness: 0.25, metalness: 0.5 });
   const windshieldMat = makeFlatMat(0x15283a, { roughness: 0.25, metalness: 0.5 });
+
+  // Preserve council paint & windshield material instances across mergeStaticChildren so
+  // live 4-tier procedural damage textures (mud, grime, scratches, rust, cracked visor) update cleanly!
+  const damageableMats = new Set<THREE.Material>([
+    councilLimeMat,
+    cabWhiteMat,
+    safetyOrangeMat,
+    windshieldMat,
+  ]);
+  const skipDamageable = (obj: THREE.Object3D): boolean =>
+    obj instanceof THREE.Mesh &&
+    !Array.isArray(obj.material) &&
+    damageableMats.has(obj.material);
+  const mergeMechPart = (group: THREE.Object3D): void => {
+    group.traverse((child) => {
+      if (
+        child instanceof THREE.Mesh &&
+        !Array.isArray(child.material) &&
+        damageableMats.has(child.material)
+      ) {
+        child.castShadow = true;
+        child.receiveShadow = true;
+      }
+    });
+    mergeStaticChildren(group, {
+      castShadow: true,
+      receiveShadow: true,
+      skip: skipDamageable,
+    });
+  };
 
   // Emissive glowing accents (preserved automatically by mergeStaticChildren)
   const amberGlowMat = makeFlatMat(0xffbe22, {
@@ -234,7 +269,7 @@ function buildMechRig(): MechRigParts {
     pelvisGroup.add(rearTailLight);
   }
 
-  mergeStaticChildren(pelvisGroup, { castShadow: true, receiveShadow: true });
+  mergeMechPart(pelvisGroup);
 
   // =========================================================
   // 2. ARTICULATED BIPEDAL LEGS (hip y = 2.68 -> knee y = 1.48 -> sole y = 0.0)
@@ -282,7 +317,7 @@ function buildMechRig(): MechRigParts {
     kneeJoint.position.set(0, -1.2, 0);
     thighStatic.add(kneeJoint);
 
-    mergeStaticChildren(thighStatic, { castShadow: true, receiveShadow: true });
+    mergeMechPart(thighStatic);
 
     // --- Knee Pivot & Lower Leg + Massive Stomping Truck-Tire Boot (0 down to -1.48) ---
     const kneePivot = new THREE.Group();
@@ -375,7 +410,7 @@ function buildMechRig(): MechRigParts {
     heelSpur.position.set(0, -1.34, 0.62);
     shinStatic.add(heelSpur);
 
-    mergeStaticChildren(shinStatic, { castShadow: true, receiveShadow: true });
+    mergeMechPart(shinStatic);
 
     return { legPivot, kneePivot };
   };
@@ -509,7 +544,7 @@ function buildMechRig(): MechRigParts {
       pauldronGroup.add(hs);
     }
 
-    mergeStaticChildren(pauldronGroup, { castShadow: true, receiveShadow: true });
+    mergeMechPart(pauldronGroup);
     if (side < 0) {
       leftPauldronPivot = pauldronGroup;
     } else {
@@ -653,7 +688,7 @@ function buildMechRig(): MechRigParts {
     torsoStatic.add(antenna);
   }
 
-  mergeStaticChildren(torsoStatic, { castShadow: true, receiveShadow: true });
+  mergeMechPart(torsoStatic);
 
   // =========================================================
   // 3b. TWIN SLEEK METALLIC MECH JETPACK THRUSTER PODS (upgradeable)
@@ -751,7 +786,7 @@ function buildMechRig(): MechRigParts {
     jetpackFlames.push(outerJet, innerJet);
   }
 
-  mergeStaticChildren(jetpackStatic, { castShadow: true, receiveShadow: true });
+  mergeMechPart(jetpackStatic);
 
   // SPINNING AMBER WARNING BEACON MOUNTED ON THE RIGHT SHOULDER (+X)!
   const beaconBase = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.24, 0.12, 8), chassisDarkMat);
@@ -872,7 +907,7 @@ function buildMechRig(): MechRigParts {
     thumb.rotation.x = -0.38;
     forearmGroup.add(thumb);
 
-    mergeStaticChildren(armStatic, { castShadow: true, receiveShadow: true });
+    mergeMechPart(armStatic);
     return armPivot;
   };
 
@@ -933,6 +968,10 @@ function buildMechRig(): MechRigParts {
     jetpackFlames,
     shockwaveMesh,
     shockwaveMat,
+    councilLimeMat,
+    cabWhiteMat,
+    safetyOrangeMat,
+    windshieldMat,
   };
 }
 
@@ -945,6 +984,7 @@ export class BipedalMechController {
   public readonly root: THREE.Group;
 
   private active = false;
+  private currentDamageTier: TruckDamageTier | -1 = -1;
   private yaw = 0;
   private elapsedTime = 0;
 
@@ -1014,8 +1054,48 @@ export class BipedalMechController {
 
     this.rig = buildMechRig();
     this.root = this.rig.root;
+    this.setDamageRatio(1.0);
     this.scene.add(this.root);
     this.scene.add(this.rig.shockwaveMesh);
+  }
+
+  public setDamageRatio(hpRatio: number): void {
+    const info = getTruckDamageMaterialsInfo(hpRatio);
+    if (this.currentDamageTier === info.tier) return;
+    this.currentDamageTier = info.tier;
+
+    const fallbackTint =
+      info.tier === 0 ? 1.0 : info.tier === 1 ? 0.93 : info.tier === 2 ? 0.84 : 0.72;
+
+    const applyMat = (
+      mat: THREE.MeshStandardMaterial,
+      baseHex: number,
+      tex: THREE.CanvasTexture | null,
+      roughness: number,
+    ): void => {
+      const prevHadMap = mat.map !== null;
+      const nextHasMap = tex !== null;
+      mat.map = tex;
+      if (nextHasMap) {
+        mat.color.setHex(0xffffff);
+      } else {
+        mat.color.setHex(baseHex).multiplyScalar(fallbackTint);
+      }
+      mat.roughness = roughness;
+      if (prevHadMap !== nextHasMap) {
+        mat.needsUpdate = true;
+      }
+    };
+
+    applyMat(this.rig.councilLimeMat, 0xc4e028, info.limeMap, info.paintRoughness);
+    applyMat(this.rig.cabWhiteMat, 0xf4f6f0, info.whiteMap, info.paintRoughness);
+    applyMat(this.rig.safetyOrangeMat, 0xff6b1a, info.orangeMap, info.paintRoughness);
+    applyMat(
+      this.rig.windshieldMat,
+      0x1a2c3d,
+      info.windshieldMap,
+      THREE.MathUtils.clamp(0.12 + info.tier * 0.12, 0.08, 0.96),
+    );
   }
 
   public isActive(): boolean {

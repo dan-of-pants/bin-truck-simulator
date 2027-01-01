@@ -40,6 +40,7 @@ export interface HopperCallbacks {
   }) => void;
   onDeadDumpedGore?: (pos: THREE.Vector3) => void;
   onCarShredBlocked?: (entity: GrabbableEntity) => void;
+  onAlienBeamedUp?: (worldPos: THREE.Vector3) => void;
 }
 
 export type HopperDropOffJobKind =
@@ -50,7 +51,9 @@ export type HopperDropOffJobKind =
   | 'ski_patrol'
   | 'alpine_shuttle'
   | 'launch_pad'
-  | 'containment';
+  | 'containment'
+  | 'smuggle_drop'
+  | 'security_drop';
 
 export interface DropOffResult {
   jobKind: HopperDropOffJobKind;
@@ -66,7 +69,8 @@ type OccupantState =
   | 'climbing_up'
   | 'slipping_back'
   | 'vaulting_out'
-  | 'running_off';
+  | 'running_off'
+  | 'beaming_up';
 
 type CompactedMaterialMode = 'rubbish' | 'people' | 'mixed';
 
@@ -117,7 +121,10 @@ interface HopperOccupant {
   statusHalo: THREE.Group | null;
   statusHaloKind: 'none' | 'injured' | 'incapacitated';
   dismemberedGroup: THREE.Group | null;
-  deliveredPaid: boolean;
+  delivered: boolean;
+  treatedAsNonPayingLocal: boolean;
+  dropOffJobKind?: HopperDropOffJobKind;
+  beamAuraMesh: THREE.Mesh | null;
   carCrushedToCube: boolean;
   crushedCubeMesh: THREE.Group | null;
   // Climb-out / escape animation fields
@@ -382,6 +389,25 @@ const QUOTES_ESCAPE_HAZMAT = [
   'TOP-NOTCH HAZMAT COURIER SERVICE!',
 ];
 
+const QUOTES_RIDE_NUTTER = [
+  'KEEP LOW! THE SATELLITES ARE TRACKING THIS BIN TRUCK!',
+  'GET ME PAST THE FENCE — I NEED PROOF FOR MY PODCAST!',
+  "DON'T YOU DARE SNITCH TO BASE SECURITY, MATE!",
+  'MY TINFOIL HAT IS PICKING UP ALIEN WIFI!',
+];
+
+const QUOTES_SMELLY_NUTTER = [
+  'GREAT DISGUISE! NOBODY WILL CHECK UNDER THIS RUBBISH!',
+  'WAIT — IS THIS GOVERNMENT MIND-CONTROL GARBAGE?!',
+  'SMELLS LIKE CLASSIFIED COVER-UP IN HERE!',
+];
+
+const QUOTE_NUTTER_SMUGGLE_DELIVERED =
+  "WHOA!! I'M INSIDE AREA 51! HERE'S YOUR CASH!";
+
+const QUOTE_NUTTER_SECURITY_SNITCHED =
+  'HEY!! YOU SOLD ME OUT TO THE MEN IN BLACK!!';
+
 const MAX_FLOATING_LITTER = 36;
 const WATER_POLLUTION_INTERVAL = 0.55;
 const DROWN_DURATION_SECONDS = 9.0;
@@ -409,6 +435,7 @@ function isPersonKind(kind: GrabbableKind): boolean {
     kind === 'vip_skier' ||
     kind === 'roswell_alien' ||
     kind === 'hazmat_scientist' ||
+    kind === 'conspiracy_nutter' ||
     kind === 'tip_worker'
   );
 }
@@ -458,6 +485,7 @@ export class HopperContentsManager {
   }> = [];
   private glowGreenRubbishMat!: THREE.MeshStandardMaterial;
   private glowCyanRubbishMat!: THREE.MeshStandardMaterial;
+  private radioactiveSludgeMat!: THREE.MeshStandardMaterial;
   private readonly floatingLitter: FloatingLitterPiece[] = [];
   private nextRubbishIdx = 0;
   private waterPollutionTimer = 0;
@@ -550,7 +578,11 @@ export class HopperContentsManager {
   }
 
   public hasAnyOccupants(): boolean {
-    return this.occupants.length > 0;
+    for (let i = 0; i < this.occupants.length; i++) {
+      const occ = this.occupants[i];
+      if (!occ.delivered && occ.state !== 'beaming_up') return true;
+    }
+    return false;
   }
 
   /**
@@ -705,6 +737,8 @@ export class HopperContentsManager {
         return { shirt: 0x94a3b8, pants: 0x64748b, skin: 0xcbd5e1 };
       case 'hazmat_scientist':
         return { shirt: 0xfacc15, pants: 0xeab308, skin: 0xf2c29b };
+      case 'conspiracy_nutter':
+        return { shirt: 0x4d7c0f, pants: 0x3f3f46, skin: 0xf1c29b };
       case 'tip_worker':
         return { shirt: 0xa3e635, pants: 0x1e293b, skin: 0xf1c29b };
       default:
@@ -773,6 +807,7 @@ export class HopperContentsManager {
     }
     this.glowGreenRubbishMat = makeFlatMat(0x39ff14, 0.25, 0.12, 0x22c55e, 1.35);
     this.glowCyanRubbishMat = makeFlatMat(0x22d3ee, 0.22, 0.25, 0x06b6d4, 1.35);
+    this.radioactiveSludgeMat = makeFlatMat(0x39ff14, 0.28, 0.1, 0x39ff14, 0.7);
 
     for (let i = 0; i < RUBBISH_POOL_SIZE; i++) {
       const tIdx = i % templates.length;
@@ -1174,8 +1209,11 @@ export class HopperContentsManager {
     this.callbacks.onPassengerSpeak?.(bubble, isPanic);
   }
 
-  public addRubbishVisuals(count: number): void {
-    this.spawnRubbishVisualsInternal(count, null);
+  public addRubbishVisuals(count: number, isRadioactive = false): void {
+    this.spawnRubbishVisualsInternal(
+      count,
+      isRadioactive ? this.radioactiveSludgeMat : null
+    );
   }
 
   public addGlowingRubbishVisuals(count: number, variant: 'green' | 'cyan'): void {
@@ -1419,17 +1457,21 @@ export class HopperContentsManager {
 
     const isPerson = isPersonKind(entity.kind);
     const isVehicle = entity.kind === 'vehicle';
+    const alreadyDelivered = Boolean(entity.mesh.userData?.alreadyDelivered);
     const health: HopperPassengerHealth =
       initialHealth ??
-      (entity.kind === 'patient' || entity.kind === 'stranded_skier'
+      (!alreadyDelivered &&
+      (entity.kind === 'patient' || entity.kind === 'stranded_skier')
         ? 'injured'
         : 'healthy');
-    const resolvedTaxiDest: TaxiDestinationId | undefined =
-      taxiDestination ??
-      (entity.mesh.userData?.taxiDestination as TaxiDestinationId | undefined);
-    const resolvedVipDest: AlpineShuttleDestId | undefined =
-      vipDestination ??
-      (entity.mesh.userData?.vipDestination as AlpineShuttleDestId | undefined);
+    const resolvedTaxiDest: TaxiDestinationId | undefined = alreadyDelivered
+      ? undefined
+      : (taxiDestination ??
+        (entity.mesh.userData?.taxiDestination as TaxiDestinationId | undefined));
+    const resolvedVipDest: AlpineShuttleDestId | undefined = alreadyDelivered
+      ? undefined
+      : (vipDestination ??
+        (entity.mesh.userData?.vipDestination as AlpineShuttleDestId | undefined));
 
     // Re-parent mesh into truckRig.bodyGroup while keeping it clearly visible!
     this.truckRig.bodyGroup.add(entity.mesh);
@@ -1481,7 +1523,10 @@ export class HopperContentsManager {
       statusHalo: null,
       statusHaloKind: 'none',
       dismemberedGroup: null,
-      deliveredPaid: false,
+      delivered: false,
+      treatedAsNonPayingLocal: alreadyDelivered,
+      dropOffJobKind: undefined,
+      beamAuraMesh: null,
       carCrushedToCube: false,
       crushedCubeMesh: null,
       stateTimer: 0,
@@ -1506,8 +1551,8 @@ export class HopperContentsManager {
 
     this.occupants.push(occ);
 
-    if (entity.kind === 'radioactive_barrel') {
-      this.addGlowingRubbishVisuals(8, 'green');
+    if (entity.kind === 'radioactive_barrel' || Boolean(entity.mesh.userData?.isRadioactive)) {
+      this.addRubbishVisuals(8, true);
     } else if (entity.kind === 'mini_ufo') {
       this.addGlowingRubbishVisuals(8, 'cyan');
     }
@@ -1667,12 +1712,22 @@ export class HopperContentsManager {
     jobKind: HopperDropOffJobKind,
     destId?: TaxiDestinationId | AlpineShuttleDestId
   ): boolean {
+    if (
+      occ.delivered ||
+      occ.treatedAsNonPayingLocal ||
+      Boolean(occ.entity.mesh.userData?.alreadyDelivered)
+    ) {
+      return false;
+    }
     if (jobKind === 'school') return occ.entity.kind === 'school_child';
     if (jobKind === 'hospital') return occ.entity.kind === 'patient';
     if (jobKind === 'lifeguard') return occ.entity.kind === 'swimmer';
     if (jobKind === 'ski_patrol') return occ.entity.kind === 'stranded_skier';
     if (jobKind === 'launch_pad') return occ.entity.kind === 'roswell_alien';
     if (jobKind === 'containment') return occ.entity.kind === 'hazmat_scientist';
+    if (jobKind === 'smuggle_drop' || jobKind === 'security_drop') {
+      return occ.entity.kind === 'conspiracy_nutter';
+    }
     if (jobKind === 'alpine_shuttle') {
       return (
         occ.entity.kind === 'vip_skier' &&
@@ -1687,6 +1742,44 @@ export class HopperContentsManager {
         occ.taxiDestination === undefined ||
         occ.taxiDestination === destId)
     );
+  }
+
+  private startAlienBeamUp(occ: HopperOccupant): void {
+    this.truckRig.root.updateMatrixWorld(true);
+    occ.entity.mesh.getWorldPosition(occ.vaultWorldPos);
+    this.scene.add(occ.entity.mesh);
+    occ.entity.mesh.visible = true;
+    occ.entity.mesh.position.copy(occ.vaultWorldPos);
+
+    occ.state = 'beaming_up';
+    occ.stateTimer = 0;
+    occ.stateDuration = 2.4;
+    occ.runYaw = occ.yaw;
+
+    // Glowing ethereal tractor-beam aura around the ascending alien
+    if (!occ.beamAuraMesh) {
+      const auraGeo = new THREE.CylinderGeometry(0.46, 0.34, 1.55, 10, 1, true);
+      const auraMat = new THREE.MeshBasicMaterial({
+        color: 0x39ff14,
+        transparent: true,
+        opacity: 0.42,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const aura = new THREE.Mesh(auraGeo, auraMat);
+      aura.position.y = 0.25;
+      occ.entity.mesh.add(aura);
+      occ.beamAuraMesh = aura;
+    }
+
+    this.triggerOccupantBubble(
+      occ,
+      pickRandom(QUOTES_ESCAPE_ALIEN),
+      'cheer',
+      false,
+      2.4
+    );
+    this.callbacks.onAlienBeamedUp?.(occ.vaultWorldPos.clone());
   }
 
   public attemptDropOff(
@@ -1706,7 +1799,7 @@ export class HopperContentsManager {
     for (let i = 0; i < this.occupants.length; i++) {
       const occ = this.occupants[i];
       if (!occ.isPerson || occ.state !== 'riding') continue;
-      if (occ.deliveredPaid) continue;
+      if (occ.delivered || Boolean(occ.entity.mesh.userData?.alreadyDelivered)) continue;
 
       const isRelevant = this.isMatchingJobPassenger(occ, jobKind, destId);
       // Non-relevant locals & cops also try to escape when stopped & honking;
@@ -1733,10 +1826,24 @@ export class HopperContentsManager {
       if (isRelevant) {
         if (willEscape) {
           escapedCount++;
-          occ.deliveredPaid = true;
+          occ.delivered = true;
+          occ.entity.mesh.userData.alreadyDelivered = true;
+          occ.dropOffJobKind = jobKind;
         } else {
           stuckCount++;
         }
+      }
+
+      // Real Mothership Tractor Beam-Up for delivered Roswell Aliens at Launch Pad!
+      if (
+        isRelevant &&
+        willEscape &&
+        jobKind === 'launch_pad' &&
+        occ.entity.kind === 'roswell_alien'
+      ) {
+        this.startAlienBeamUp(occ);
+        staggerIndex++;
+        continue;
       }
 
       occ.state = 'climbing_up';
@@ -1790,7 +1897,9 @@ export class HopperContentsManager {
 
     for (let i = 0; i < this.occupants.length; i++) {
       const occ = this.occupants[i];
-      if (!occ.isPerson || occ.deliveredPaid) continue;
+      if (!occ.isPerson || occ.delivered || Boolean(occ.entity.mesh.userData?.alreadyDelivered)) {
+        continue;
+      }
       if (
         occ.state !== 'riding' &&
         occ.state !== 'slipping_back' &&
@@ -1800,10 +1909,21 @@ export class HopperContentsManager {
       }
       if (!this.isMatchingJobPassenger(occ, jobKind, destId)) continue;
 
-      occ.deliveredPaid = true;
+      occ.delivered = true;
+      occ.entity.mesh.userData.alreadyDelivered = true;
+      occ.dropOffJobKind = jobKind;
       deliveredCount++;
       if (occ.health === 'injured') injuredCount++;
       else if (occ.health === 'incapacitated') incapacitatedCount++;
+
+      // Beam up conscious Roswell Aliens straight into the sky on Launch Pad dump-delivery too!
+      if (
+        jobKind === 'launch_pad' &&
+        occ.entity.kind === 'roswell_alien' &&
+        occ.health !== 'incapacitated'
+      ) {
+        this.startAlienBeamUp(occ);
+      }
     }
 
     return {
@@ -1840,6 +1960,10 @@ export class HopperContentsManager {
         occ.crushedCubeMesh.removeFromParent();
         occ.crushedCubeMesh = null;
       }
+      if (occ.beamAuraMesh) {
+        occ.beamAuraMesh.removeFromParent();
+        occ.beamAuraMesh = null;
+      }
       occ.entity.mesh.visible = false;
       occ.entity.mesh.removeFromParent();
       occ.activeBubble = null;
@@ -1875,6 +1999,13 @@ export class HopperContentsManager {
       spilledRubbishCount: rubbishCount,
       spilledPeopleCount: peopleCount,
     };
+  }
+
+  public spillForMechTransform(
+    truckWorldPos: THREE.Vector3,
+    truckQuat: THREE.Quaternion
+  ): { spilledRubbishCount: number; spilledPeopleCount: number } {
+    return this.spillAllToRoad(truckWorldPos, truckQuat);
   }
 
   /**
@@ -1922,13 +2053,53 @@ export class HopperContentsManager {
     }
 
     // 2. Eject ALL riding people & props out onto the road with full dynamic physics & panicked shouts
+    // Strictly SKIP any delivered occupant so they can NEVER be dropped back onto the road as grabbable!
     const rearDir = this.tmpVecA.set(0, 0, 1).applyQuaternion(truckQuat).normalize();
     const sideDir = this.tmpVecB.set(1, 0, 0).applyQuaternion(truckQuat).normalize();
     let peopleCount = 0;
+    const remainingOccupants: HopperOccupant[] = [];
 
     for (let i = 0; i < this.occupants.length; i++) {
       const occ = this.occupants[i];
       const entity = occ.entity;
+
+      if (occ.delivered || Boolean(entity.mesh.userData?.alreadyDelivered)) {
+        // Keep active sky beam-up animation running to completion (already detached, parked & ungrabbable!)
+        if (occ.state === 'beaming_up') {
+          remainingOccupants.push(occ);
+          continue;
+        }
+        // Cleanly retire delivered occupant without dropping back onto the road!
+        if (occ.statusHalo) {
+          entity.mesh.remove(occ.statusHalo);
+          occ.statusHalo = null;
+        }
+        if (occ.dismemberedGroup) {
+          occ.dismemberedGroup.removeFromParent();
+          occ.dismemberedGroup = null;
+        }
+        if (occ.crushedCubeMesh) {
+          occ.crushedCubeMesh.removeFromParent();
+          occ.crushedCubeMesh = null;
+        }
+        if (occ.beamAuraMesh) {
+          occ.beamAuraMesh.removeFromParent();
+          occ.beamAuraMesh = null;
+        }
+        occ.activeBubble = null;
+        entity.mesh.visible = false;
+        entity.mesh.removeFromParent();
+        entity.isInHopper = true;
+        entity.isGrabbed = false;
+        entity.body.collisionFilterGroup = COLLISION_GROUPS.GRABBED;
+        entity.body.collisionFilterMask = 0;
+        entity.body.velocity.set(0, 0, 0);
+        entity.body.angularVelocity.set(0, 0, 0);
+        entity.body.position.set(0, -60, 0);
+        entity.body.sleep();
+        continue;
+      }
+
       const isDeadPerson = occ.isPerson && occ.health === 'incapacitated';
 
       if (occ.isPerson) {
@@ -2170,6 +2341,9 @@ export class HopperContentsManager {
     }
 
     this.occupants.length = 0;
+    for (let i = 0; i < remainingOccupants.length; i++) {
+      this.occupants.push(remainingOccupants[i]);
+    }
     this.stoppedTimer = 0;
 
     // 3. Reset compacted hopper fill state & visual mesh
@@ -2193,6 +2367,7 @@ export class HopperContentsManager {
     const vipDestinations: string[] = [];
     let roswellAliens = 0;
     let hazmatScientists = 0;
+    let conspiracyNutters = 0;
     let locals = 0;
     let cops = 0;
     let injuredCount = 0;
@@ -2201,14 +2376,18 @@ export class HopperContentsManager {
     for (let i = 0; i < this.occupants.length; i++) {
       const occ = this.occupants[i];
       if (!occ.isPerson) continue;
-      // Count occupants still riding or stuck inside (exclude those already escaping)
+      if (occ.delivered) continue;
+      // Count occupants still riding or stuck inside (exclude those already escaping/beaming up)
       const isEscaping =
         (occ.state === 'climbing_up' && occ.willEscape) ||
         occ.state === 'vaulting_out' ||
-        occ.state === 'running_off';
+        occ.state === 'running_off' ||
+        occ.state === 'beaming_up';
       if (isEscaping) continue;
 
-      if (occ.entity.kind === 'school_child') kids++;
+      if (occ.treatedAsNonPayingLocal || Boolean(occ.entity.mesh.userData?.alreadyDelivered)) {
+        locals++;
+      } else if (occ.entity.kind === 'school_child') kids++;
       else if (occ.entity.kind === 'patient') patients++;
       else if (occ.entity.kind === 'swimmer') swimmers++;
       else if (occ.entity.kind === 'taxi_passenger') {
@@ -2227,6 +2406,8 @@ export class HopperContentsManager {
         roswellAliens++;
       } else if (occ.entity.kind === 'hazmat_scientist') {
         hazmatScientists++;
+      } else if (occ.entity.kind === 'conspiracy_nutter') {
+        conspiracyNutters++;
       } else if (occ.entity.kind === 'police_officer') cops++;
       else if (isNonJobPersonKind(occ.entity.kind)) locals++;
 
@@ -2245,6 +2426,7 @@ export class HopperContentsManager {
       vipDestinations,
       roswellAliens,
       hazmatScientists,
+      conspiracyNutters,
       locals,
       cops,
       injuredCount,
@@ -2260,7 +2442,8 @@ export class HopperContentsManager {
       const occ = this.occupants[i];
       if (
         occ.state === 'riding' &&
-        !occ.deliveredPaid &&
+        !occ.delivered &&
+        !occ.entity.mesh.userData?.alreadyDelivered &&
         this.isMatchingJobPassenger(occ, jobKind, destId)
       ) {
         return true;
@@ -2380,6 +2563,7 @@ export class HopperContentsManager {
     // 1. Rapidly shred riding/slipping occupants (Lv1 CANNOT shred cars; Lv2 shreds cars + faster!)
     for (let i = this.occupants.length - 1; i >= 0; i--) {
       const occ = this.occupants[i];
+      if (occ.delivered) continue;
       if (occ.state !== 'riding' && occ.state !== 'slipping_back') continue;
 
       if (occ.entity.kind === 'vehicle' && this.woodChipperTier < 2) {
@@ -2929,7 +3113,8 @@ export class HopperContentsManager {
 
     for (let i = 0; i < this.occupants.length; i++) {
       const occ = this.occupants[i];
-      const isNonJobPerson = isNonJobPersonKind(occ.entity.kind);
+      const isNonJobPerson =
+        isNonJobPersonKind(occ.entity.kind) || occ.treatedAsNonPayingLocal;
       if (!isNonJobPerson) continue;
       if (occ.state !== 'riding') continue;
       if (occ.health === 'incapacitated') continue;
@@ -2998,6 +3183,30 @@ export class HopperContentsManager {
         this.updateSlippingOccupant(occ, dt, fillSurfaceY);
       } else if (occ.state === 'vaulting_out') {
         this.updateVaultingOccupant(occ, dt);
+      } else if (occ.state === 'beaming_up') {
+        const finished = this.updateBeamingUpOccupant(occ, dt);
+        if (finished) {
+          const beamedEntity = occ.entity;
+          if (occ.statusHalo) {
+            beamedEntity.mesh.remove(occ.statusHalo);
+            occ.statusHalo = null;
+          }
+          if (occ.dismemberedGroup) {
+            occ.dismemberedGroup.removeFromParent();
+            occ.dismemberedGroup = null;
+          }
+          if (occ.beamAuraMesh) {
+            occ.beamAuraMesh.removeFromParent();
+            occ.beamAuraMesh = null;
+          }
+          beamedEntity.mesh.scale.copy(occ.baseScale);
+          beamedEntity.mesh.visible = false;
+          beamedEntity.mesh.removeFromParent();
+          beamedEntity.isInHopper = true;
+          occ.activeBubble = null;
+          this.occupants.splice(i, 1);
+          continue;
+        }
       } else if (occ.state === 'running_off') {
         const finished = this.updateRunningOffOccupant(occ, dt);
         if (finished) {
@@ -3016,7 +3225,10 @@ export class HopperContentsManager {
           escapedEntity.mesh.scale.copy(occ.baseScale);
           escapedEntity.mesh.visible = false;
           escapedEntity.mesh.removeFromParent();
-          escapedEntity.isInHopper = false;
+          // Keep delivered job passengers parked & ungrabbable so they can never be re-collected!
+          if (!occ.delivered && !escapedEntity.mesh.userData?.alreadyDelivered) {
+            escapedEntity.isInHopper = false;
+          }
           occ.activeBubble = null;
           this.occupants.splice(i, 1);
 
@@ -3303,6 +3515,9 @@ export class HopperContentsManager {
       if (kind === 'hazmat_scientist') {
         return { text: pickRandom(QUOTES_SMELLY_HAZMAT), mood: 'panic', isPanic: true };
       }
+      if (kind === 'conspiracy_nutter') {
+        return { text: pickRandom(QUOTES_SMELLY_NUTTER), mood: 'cheer', isPanic: false };
+      }
       return {
         text: pickRandom(QUOTES_SMELLY_LOCAL),
         mood: kind === 'police_officer' ? 'police' : 'furious',
@@ -3333,6 +3548,9 @@ export class HopperContentsManager {
     }
     if (kind === 'hazmat_scientist') {
       return { text: pickRandom(QUOTES_RIDE_HAZMAT), mood: 'panic', isPanic: true };
+    }
+    if (kind === 'conspiracy_nutter') {
+      return { text: pickRandom(QUOTES_RIDE_NUTTER), mood: 'annoyed', isPanic: false };
     }
     if (kind === 'skier') {
       return { text: pickRandom(QUOTES_RIDE_SKIER), mood: 'furious', isPanic: false };
@@ -3471,7 +3689,23 @@ export class HopperContentsManager {
       occ.stateDuration = 2.4;
       occ.flopTimer = occ.health === 'injured' ? 0.42 : 0;
 
-      if (occ.health === 'injured') {
+      if (occ.entity.kind === 'conspiracy_nutter' && occ.dropOffJobKind === 'security_drop') {
+        this.triggerOccupantBubble(
+          occ,
+          QUOTE_NUTTER_SECURITY_SNITCHED,
+          'furious',
+          true,
+          3.2
+        );
+      } else if (occ.entity.kind === 'conspiracy_nutter' && occ.dropOffJobKind === 'smuggle_drop') {
+        this.triggerOccupantBubble(
+          occ,
+          QUOTE_NUTTER_SMUGGLE_DELIVERED,
+          'cheer',
+          false,
+          3.2
+        );
+      } else if (occ.health === 'injured') {
         this.triggerOccupantBubble(
           occ,
           pickRandom(QUOTES_ESCAPE_INJURED),
@@ -3581,6 +3815,41 @@ export class HopperContentsManager {
     const timeLeft = occ.stateDuration - occ.stateTimer;
     if (timeLeft < 0.55) {
       const s = clamp(timeLeft / 0.55, 0.01, 1);
+      occ.entity.mesh.scale.copy(occ.baseScale).multiplyScalar(s);
+    }
+
+    return occ.stateTimer >= occ.stateDuration;
+  }
+
+  private updateBeamingUpOccupant(occ: HopperOccupant, dt: number): boolean {
+    occ.stateTimer += dt;
+    // Float straight UP into the Mothership tractor beam at +8.5 m/s while gently spinning & glowing!
+    occ.vaultWorldPos.y += 8.5 * dt;
+    occ.runYaw += dt * 4.2;
+
+    occ.entity.mesh.position.copy(occ.vaultWorldPos);
+    this.tmpEuler.set(
+      Math.sin(occ.stateTimer * 5.0) * 0.14,
+      occ.runYaw,
+      Math.cos(occ.stateTimer * 4.3) * 0.14,
+      'YXZ'
+    );
+    occ.entity.mesh.quaternion.setFromEuler(this.tmpEuler);
+
+    if (occ.beamAuraMesh) {
+      occ.beamAuraMesh.rotation.y -= dt * 6.5;
+      const pulse = 0.88 + Math.sin(occ.stateTimer * 14.0) * 0.16;
+      occ.beamAuraMesh.scale.set(pulse, 1.0 + Math.sin(occ.stateTimer * 9.0) * 0.08, pulse);
+      const auraMat = occ.beamAuraMesh.material;
+      if (auraMat instanceof THREE.MeshBasicMaterial) {
+        const fade = clamp((occ.stateDuration - occ.stateTimer) / 0.5, 0, 1);
+        auraMat.opacity = (0.34 + 0.16 * Math.sin(occ.stateTimer * 12.0)) * fade;
+      }
+    }
+
+    const timeLeft = occ.stateDuration - occ.stateTimer;
+    if (timeLeft < 0.45) {
+      const s = clamp(timeLeft / 0.45, 0.01, 1);
       occ.entity.mesh.scale.copy(occ.baseScale).multiplyScalar(s);
     }
 

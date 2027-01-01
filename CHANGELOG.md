@@ -3,6 +3,28 @@
 All notable changes to **Bin Truck Simulator** are documented here.
 Each version bumped in `package.json` is automatically packaged with the standalone `bin-truck-simulator-offline.html` file and published to GitHub Releases on push to `main`.
 
+## [0.6.0] - 2027-01-01
+
+### Sector 51 Massive Expansion
+- **Doubled 2-Zone Base Layout & Security Checkpoint Gate**: Expanded Sector 51 to a massive `460m × 460m` desert base split by a fortified barbed-wire perimeter wall (`z = -40`) with an automatic **Main Security Checkpoint Gate** that raises for the Bin Truck's inexplicable Omega Clearance. Military housing quarters, PX/Servo, Motor Pool, Tip, and Military Brig sit outside the fence while all 4 drive-through UFO hangars and experimental facilities sit inside the Classified North Base.
+- **Flyable Alien UFO**: Walk up to the gleaming parked saucer outside Hangar 18 and press `[G]` to fly! Features full arcade saucer flight (`[WASD]` + `[Space]`/`[C]` altitude + `[Shift]` warp boost), a warbly UFO hum, and a downward glowing plasma/tractor beam (`[F]`) that lifts and blasts cars, barrels, and security!
+- **Experimental Sci-Fi Tech Playground**:
+  - **Paired Drive-Through Stargate Portals**: Drive the Bin Truck, stolen cars, Mech, UFO, or walk straight through glowing Stargates Alpha & Beta to warp instantaneously across the base!
+  - **Destructive Sweeping Energy Beam Rig**: Activate the emitter console (`[E]`) to sweep a destructive plasma beam across the test lane.
+  - **Anti-Gravity Levitation Pad**: Float weightlessly 11m into the air!
+  - **Experimental Black Hole Generator & Stealable Blueprints**: Activate the reactor (`[E]`) to unleash a roaring Black Hole on base, AND steal the **Singularity Compactor Blueprints** (`[E]`) — now the official prerequisite for unlocking the Tier 3 Singularity Compactor at the Depot!
+- **Armed Base Security Forces**: Area 51 security troopers, MIB Commandos, and Armored Security Humvees now fire visible tracer rounds, glowing cyan plasma rifle bolts, and warning rockets at high menace.
+- **Real Alien Beam-Ups & Glowing Radioactive Sludge Bins**: Delivered Roswell Grey Aliens now get genuinely **beamed straight up** into a hovering Mothership tractor beam at the Launch Pad, and ~40% of Sector 51 kerb wheelie bins bubble with glowing neon-green radioactive sludge!
+- **New Side Job — Conspiracy Nutter Smuggling (Moral Choice)**: Scoop tinfoil-hat Conspiracy Nutters hanging outside the perimeter fence and choose to smuggle them to the **Discreet Secret Drop** behind Hangar 18 (`+$220`) OR snitch them out to **Base Security** (`+$120` & `-25 Menace`)!
+
+### Bug Fixes & Other Changes
+- **Fixed Infinite Passenger / Mech-Transform Exploit & Mech Dump/Eject**: Delivered passengers are permanently retired so transforming to Mech can never duplicate paying passengers, and transforming into Mech mode now triggers a full hopper dump/eject (including ejecting any black hole inside!).
+- **Mech Appearance Matches Truck Damage**: The Bipedal Bin-Mech now displays the exact same 4-tier procedural mud, grime, scratches, rust, scorch marks, and cracked visor as the Bin Truck (cleaning back to mint on Depot repair).
+- **Fixed Hangar Roof Collisions**: Added solid walk-on roof decks to all 4 drive-through hangars so the Mech lands cleanly on top without falling through.
+- **True Open-Sky Interior Windows & Smashable Servo ATM**: Removed boxy shadow-box inner walls/ceilings behind interior windows in favor of wide open exterior sky & landscape parallax, and replaced the Servo's Bin Blaster arcade cabinet with a punchable/interactive **ATM** that spits out `$55–$85` cash (once per shift).
+- **Sleek Non-Overlapping Dual-Arm Range Brackets**: Replaced the overlapping filled yellow circles on Tier 4 Dual Doc-Ock Arms with clean outward-facing curved arc brackets.
+- **Fixed Upgrade Menu Scrolling & Full Gamepad Navigation**: Fixed the 60fps `scrollIntoView` snap-back bug and enabled mouse-wheel, scrollbar, keyboard, and gamepad navigation across every upgrade (including unaffordable and blueprint-locked tiers).
+
 ## [0.5.0] - 2027-01-01
 
 ### New Neighbourhood — Sector 51 Secret Base (Area 51)

@@ -203,7 +203,8 @@ interface ScenicWindowBinding {
   skyTex: THREE.CanvasTexture | null;
   sunMesh: THREE.Mesh;
   sunMat: THREE.MeshStandardMaterial;
-  windowHeight: number;
+  cloudMat: THREE.MeshStandardMaterial;
+  horizonY: number;
   forceNeighborhood?: NeighborhoodId;
 }
 
@@ -236,6 +237,7 @@ interface BuildingInteriorState {
   jailCellUnlocked?: boolean;
   jailWallCracks?: number;
   jailEscaped?: boolean;
+  atmRobbed?: boolean;
 }
 
 interface RoomResourceTracker {
@@ -782,47 +784,46 @@ function paintShadowBoxSkyCanvas(
   ctx.fillRect(0, 0, w, h);
 
   if (tod === 'night') {
-    // Crisp pinpoint stars across upper night sky
-    ctx.fillStyle = neighborhoodId === 'area51' ? 'rgba(220, 252, 231, 0.95)' : 'rgba(241, 245, 249, 0.9)';
+    // Crisp pinpoint stars across upper open night sky
+    ctx.fillStyle = neighborhoodId === 'area51' ? 'rgba(220, 252, 231, 0.95)' : 'rgba(241, 245, 249, 0.92)';
     const stars: readonly [number, number, number][] = [
-      [0.1, 0.12, 2],
-      [0.21, 0.24, 2],
-      [0.32, 0.1, 3],
-      [0.44, 0.2, 2],
-      [0.54, 0.13, 2],
-      [0.64, 0.26, 2],
-      [0.86, 0.16, 3],
-      [0.16, 0.36, 2],
-      [0.38, 0.33, 2],
-      [0.58, 0.38, 2],
-      [0.77, 0.32, 2],
-      [0.91, 0.28, 2],
+      [0.08, 0.12, 2],
+      [0.16, 0.24, 2],
+      [0.24, 0.09, 3],
+      [0.33, 0.21, 2],
+      [0.41, 0.14, 2],
+      [0.49, 0.28, 2],
+      [0.57, 0.11, 3],
+      [0.65, 0.25, 2],
+      [0.74, 0.16, 3],
+      [0.83, 0.29, 2],
+      [0.91, 0.14, 2],
+      [0.12, 0.38, 2],
+      [0.28, 0.35, 2],
+      [0.45, 0.4, 2],
+      [0.62, 0.37, 2],
+      [0.79, 0.41, 2],
+      [0.93, 0.33, 2],
     ];
     for (const [sx, sy, sz] of stars) {
       ctx.fillRect(w * sx, h * sy, sz, sz);
     }
     if (neighborhoodId === 'area51') {
       // Subtle eerie green alien horizon haze strip
-      const haze = ctx.createLinearGradient(0, h * 0.72, 0, h);
+      const haze = ctx.createLinearGradient(0, h * 0.56, 0, h * 0.82);
       haze.addColorStop(0, 'rgba(34, 197, 94, 0)');
       haze.addColorStop(1, 'rgba(52, 211, 153, 0.34)');
       ctx.fillStyle = haze;
-      ctx.fillRect(0, h * 0.72, w, h * 0.28);
+      ctx.fillRect(0, h * 0.56, w, h * 0.26);
     }
-  } else {
-    // Subtle soft distant cloud wisps in day/sunset
-    ctx.fillStyle =
-      neighborhoodId === 'area51'
-        ? tod === 'sunset'
-          ? 'rgba(253, 186, 116, 0.32)'
-          : 'rgba(254, 243, 199, 0.28)'
-        : tod === 'sunset'
-        ? 'rgba(254, 215, 170, 0.28)'
-        : 'rgba(255, 255, 255, 0.35)';
-    ctx.beginPath();
-    ctx.ellipse(w * 0.28, h * 0.24, w * 0.16, h * 0.055, 0, 0, Math.PI * 2);
-    ctx.ellipse(w * 0.52, h * 0.18, w * 0.13, h * 0.045, 0, 0, Math.PI * 2);
-    ctx.fill();
+  } else if (tod === 'sunset') {
+    // Soft warm horizon glow band behind the 3D exterior silhouettes
+    const glow = ctx.createLinearGradient(0, h * 0.44, 0, h * 0.72);
+    glow.addColorStop(0, 'rgba(253, 186, 116, 0)');
+    glow.addColorStop(0.65, 'rgba(253, 186, 116, 0.24)');
+    glow.addColorStop(1, 'rgba(254, 215, 170, 0.12)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, h * 0.44, w, h * 0.28);
   }
 }
 
@@ -1001,6 +1002,79 @@ function paintCrackedWallCanvas(canvas: HTMLCanvasElement, cracks: number): void
     18,
     12
   );
+}
+
+function paintAtmScreenCanvas(canvas: HTMLCanvasElement, robbed: boolean): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+
+  if (!robbed) {
+    ctx.fillStyle = '#042614';
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.strokeStyle = '#4ade80';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(4, 4, w - 8, h - 8);
+
+    ctx.fillStyle = '#14532d';
+    ctx.fillRect(10, 10, w - 20, 42);
+    ctx.fillStyle = '#bbf7d0';
+    drawAutoFitText(ctx, 'CASH FAST', w * 0.5, 31, w - 30, 26, 14, 'bold', 'monospace');
+
+    ctx.fillStyle = '#4ade80';
+    drawAutoFitText(ctx, '$ ATM', w * 0.5, h * 0.54, w - 30, 52, 20, 'bold', 'monospace');
+
+    ctx.fillStyle = '#86efac';
+    drawAutoFitText(ctx, '24/7 QUICK CASH', w * 0.5, h - 26, w - 30, 18, 12, 'bold', 'monospace');
+    return;
+  }
+
+  // Cracked / Out-of-Order ATM Screen
+  ctx.fillStyle = '#121318';
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.strokeStyle = '#991b1b';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(4, 4, w - 8, h - 8);
+
+  // Subtle glitch scanlines
+  ctx.fillStyle = 'rgba(239, 68, 68, 0.12)';
+  for (let y = 14; y < h - 14; y += 16) {
+    ctx.fillRect(10, y, w - 20, 5);
+  }
+
+  // Impact center & spiderweb glass cracks
+  const cx = w * 0.44;
+  const cy = h * 0.48;
+  const crackRays: readonly [number, number][] = [
+    [16, 18],
+    [w * 0.36, 12],
+    [w - 22, 28],
+    [w - 14, h * 0.58],
+    [w * 0.72, h - 14],
+    [w * 0.28, h - 16],
+    [14, h * 0.72],
+  ];
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 2.5;
+  for (const [tx, ty] of crackRays) {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo((cx + tx) * 0.5 + 8, (cy + ty) * 0.5 - 6);
+    ctx.lineTo(tx, ty);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#09090b';
+  ctx.beginPath();
+  ctx.arc(cx, cy, 14, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#ef4444';
+  drawAutoFitText(ctx, 'OUT OF ORDER', w * 0.5, h * 0.36, w - 30, 28, 14, 'bold', 'monospace');
+  ctx.fillStyle = '#fca5a5';
+  drawAutoFitText(ctx, 'BUSTED & EMPTY!', w * 0.5, h * 0.74, w - 30, 20, 12, 'bold', 'monospace');
 }
 
 function createFlatMat(
@@ -1347,6 +1421,21 @@ export class InteriorManager {
   private jailHitWallFn: ((ctx: InteriorActionContext) => void) | null = null;
   private lastTeleportCallback: ((pos: THREE.Vector3, yaw: number) => void) | null = null;
 
+  // Servo ATM state
+  private servoAtmRobbed = false;
+  private servoAtmPos: THREE.Vector3 | null = null;
+  private readonly servoAtmBasePos = new THREE.Vector3();
+  private servoAtmGroup: THREE.Group | null = null;
+  private servoAtmCanvas: HTMLCanvasElement | null = null;
+  private servoAtmTex: THREE.CanvasTexture | null = null;
+  private servoAtmScreenMat: THREE.MeshStandardMaterial | null = null;
+  private servoAtmCardLedMat: THREE.MeshStandardMaterial | null = null;
+  private servoAtmSparkGroup: THREE.Group | null = null;
+  private servoAtmSparkLight: THREE.PointLight | null = null;
+  private servoAtmSparks: { mesh: THREE.Mesh; vel: THREE.Vector3 }[] = [];
+  private servoAtmShakeTimer = 0;
+  private servoAtmHitFn: ((ctx: InteriorActionContext, viaPunch: boolean) => void) | null = null;
+
   private elapsedTime = 0;
   private hotelBellRings = 0;
   private hideSpotPos: THREE.Vector3 | null = null;
@@ -1388,6 +1477,7 @@ export class InteriorManager {
     this.jailCellUnlocked = false;
     this.jailWallCracks = 0;
     this.jailEscaped = false;
+    this.servoAtmRobbed = false;
   }
 
   public isInside(): boolean {
@@ -1678,6 +1768,18 @@ export class InteriorManager {
       }
     }
 
+    // 0c. Punching the Servo ATM rattles & busts it for quick cash (once per shift)!
+    if (this.currentDoorway?.kind === 'servo' && this.servoAtmPos && this.servoAtmHitFn) {
+      const dAtm = Math.hypot(
+        this.tmpLocalHit.x - this.servoAtmPos.x,
+        this.tmpLocalHit.z - this.servoAtmPos.z
+      );
+      if (dAtm <= 2.1) {
+        hitProp = true;
+        this.servoAtmHitFn(ctx, true);
+      }
+    }
+
     // 1. Check punchable props within PUNCH_HIT_RANGE
     for (let i = 0; i < this.props.length; i++) {
       const prop = this.props[i];
@@ -1889,6 +1991,44 @@ export class InteriorManager {
     // 4. Animate ambient glows & moving belts
     this.updateAnimatedGlows(safeDt);
 
+    // 4b. Animate Servo ATM rattle & electrical spark burst when smacked
+    if (this.servoAtmShakeTimer > 0 && this.servoAtmGroup) {
+      this.servoAtmShakeTimer = Math.max(0, this.servoAtmShakeTimer - safeDt);
+      if (this.servoAtmShakeTimer > 0) {
+        const amp = this.servoAtmShakeTimer * 0.16;
+        this.servoAtmGroup.position.set(
+          this.servoAtmBasePos.x + Math.sin(this.elapsedTime * 78) * amp * 0.5,
+          this.servoAtmBasePos.y,
+          this.servoAtmBasePos.z + Math.cos(this.elapsedTime * 70) * amp
+        );
+        this.servoAtmGroup.rotation.z = Math.sin(this.elapsedTime * 64) * amp * 0.65;
+      } else {
+        this.servoAtmGroup.position.copy(this.servoAtmBasePos);
+        this.servoAtmGroup.rotation.z = 0;
+      }
+
+      if (this.servoAtmSparkGroup && this.servoAtmSparkGroup.visible) {
+        const frac = Math.min(1, this.servoAtmShakeTimer / 0.48);
+        for (let s = 0; s < this.servoAtmSparks.length; s++) {
+          const sp = this.servoAtmSparks[s];
+          sp.vel.y -= 9.5 * safeDt;
+          sp.mesh.position.addScaledVector(sp.vel, safeDt);
+          sp.mesh.rotation.x += 12 * safeDt;
+          sp.mesh.rotation.y += 14 * safeDt;
+          sp.mesh.scale.setScalar(Math.max(0.05, frac));
+        }
+        if (this.servoAtmSparkLight) {
+          this.servoAtmSparkLight.intensity = frac * 2.8;
+        }
+        if (this.servoAtmShakeTimer <= 0) {
+          this.servoAtmSparkGroup.visible = false;
+          if (this.servoAtmSparkLight) {
+            this.servoAtmSparkLight.intensity = 0;
+          }
+        }
+      }
+    }
+
     // 5. Step lightweight kinematic indoor props & swinging punching bag
     this.updateProps(safeDt);
 
@@ -1920,7 +2060,7 @@ export class InteriorManager {
   }
 
   private refreshScenicWindows(): void {
-    const sunHeightFrac = this.timeOfDay === 'sunset' ? 0.06 : 0.27;
+    const sunOffsetY = this.timeOfDay === 'sunset' ? 0.72 : this.timeOfDay === 'night' ? 2.15 : 2.35;
 
     for (let i = 0; i < this.scenicWindows.length; i++) {
       const win = this.scenicWindows[i];
@@ -1986,6 +2126,25 @@ export class InteriorManager {
       const sunEmissiveInt =
         this.timeOfDay === 'day' ? 0.55 : this.timeOfDay === 'sunset' ? 0.62 : 0.48;
 
+      const cloudCol =
+        this.timeOfDay === 'day'
+          ? 0xf8fafc
+          : this.timeOfDay === 'sunset'
+          ? 0xfdba74
+          : isArea51
+          ? 0x1e3f35
+          : 0x24344d;
+      const cloudEmissive =
+        this.timeOfDay === 'day'
+          ? 0xe2e8f0
+          : this.timeOfDay === 'sunset'
+          ? 0xfb923c
+          : isArea51
+          ? 0x15803d
+          : 0x1e293b;
+      const cloudEmissiveInt =
+        this.timeOfDay === 'day' ? 0.22 : this.timeOfDay === 'sunset' ? 0.24 : 0.1;
+
       if (win.skyCanvas && win.skyTex) {
         paintShadowBoxSkyCanvas(win.skyCanvas, this.timeOfDay, nid);
         win.skyTex.needsUpdate = true;
@@ -1998,7 +2157,11 @@ export class InteriorManager {
       win.sunMat.color.setHex(sunCol);
       win.sunMat.emissive.setHex(sunEmissive);
       win.sunMat.emissiveIntensity = sunEmissiveInt;
-      win.sunMesh.position.y = win.windowHeight * sunHeightFrac;
+      win.sunMesh.position.y = win.horizonY + sunOffsetY;
+
+      win.cloudMat.color.setHex(cloudCol);
+      win.cloudMat.emissive.setHex(cloudEmissive);
+      win.cloudMat.emissiveIntensity = cloudEmissiveInt;
     }
   }
 
@@ -2049,6 +2212,7 @@ export class InteriorManager {
         this.currentDoorway.kind === 'police_lobby' ? this.jailWallCracks : prev?.jailWallCracks,
       jailEscaped:
         this.currentDoorway.kind === 'police_lobby' ? this.jailEscaped : prev?.jailEscaped,
+      atmRobbed: this.currentDoorway.kind === 'servo' ? this.servoAtmRobbed : prev?.atmRobbed,
     };
 
     this.shiftStates.set(id, state);
@@ -2634,6 +2798,18 @@ export class InteriorManager {
     this.jailCrackedWallCanvas = null;
     this.jailCrackedWallTex = null;
     this.jailHitWallFn = null;
+    this.servoAtmRobbed = false;
+    this.servoAtmPos = null;
+    this.servoAtmGroup = null;
+    this.servoAtmCanvas = null;
+    this.servoAtmTex = null;
+    this.servoAtmScreenMat = null;
+    this.servoAtmCardLedMat = null;
+    this.servoAtmSparkGroup = null;
+    this.servoAtmSparkLight = null;
+    this.servoAtmSparks = [];
+    this.servoAtmShakeTimer = 0;
+    this.servoAtmHitFn = null;
   }
 
   private buildRoomForDoorway(doorway: BuildingDoorway): void {
@@ -2671,7 +2847,7 @@ export class InteriorManager {
 
     switch (kind) {
       case 'servo':
-        this.buildServoRoom(staticGroup, dynamicGroup, npcGroup);
+        this.buildServoRoom(staticGroup, dynamicGroup, npcGroup, saved);
         break;
       case 'house':
         this.buildHouseRoom(staticGroup, dynamicGroup, npcGroup, doorway, saved, rng);
@@ -2915,10 +3091,11 @@ export class InteriorManager {
   }
 
   /**
-   * Builds a true recessed 3D parallax shadow-box diorama window (~0.85m deep behind
-   * the wall opening) with outer dark frame, raised sill, deep inner jambs, mullions,
-   * translucent glass pane, and 3 real 3D depth layers (sky, mid hills/ocean/peaks,
-   * foreground trees/palms/pines/gable/buoy + glowing sun/moon disc)!
+   * Builds a crisp framed window in a real-thickness wall opening (~0.16m jambs ONLY —
+   * zero boxy shadow-box walls or dark ceiling!) looking straight out onto a wide, tall
+   * open exterior sky backdrop (14m × 9m at 3.8m outside) with free-floating 3D exterior
+   * parallax layers (sun/moon & clouds at 3.4m, distant horizon silhouettes at 2.6m, and
+   * mid/foreground 3D neighborhood props at 1.4m outside)!
    */
   private buildScenicWindow(
     staticGroup: THREE.Group,
@@ -2957,6 +3134,7 @@ export class InteriorManager {
       wx = ROOM_HALF_W;
     }
 
+    const sameWallIdx = this.wallWindowCutouts[wallSide].length;
     this.wallWindowCutouts[wallSide].push({
       u0: uCenter - width * 0.5,
       u1: uCenter + width * 0.5,
@@ -2968,12 +3146,12 @@ export class InteriorManager {
     winGroup.position.set(wx, wy, wz);
     winGroup.rotation.y = rotY;
 
-    const boxDepth = 0.85;
+    const wallDepth = 0.16;
     const barThick = 0.1;
     const frameDepth = 0.12;
-    const jambColor = new THREE.Color(frameColor).multiplyScalar(0.72).getHex();
+    const jambColor = this.currentShellOpts ? this.currentShellOpts.wallColor : frameColor;
 
-    // 1. Outer Dark Frame, Raised Sill & Cross Mullions (flush to room side of wall)
+    // 1. Crisp Outer Frame, Raised Sill & Cross Mullions (flush in punched wall opening)
     winGroup.add(
       this.makeBox(width + barThick * 2, barThick, frameDepth, frameColor, 0, height * 0.5 + barThick * 0.35, 0.025)
     );
@@ -2998,44 +3176,60 @@ export class InteriorManager {
     winGroup.add(this.makeBox(0.055, height, 0.05, frameColor, 0, 0, 0.02));
     winGroup.add(this.makeBox(width, 0.055, 0.05, frameColor, 0, 0.04, 0.02));
 
-    // 2. Deep Inner Shadow-Box Jamb Walls (0.85m deep inward-facing tunnel — invisible from outside!)
-    const jambMat = createFlatMat(this.resources, jambColor, 0.88, 0.04);
-    const leftJamb = new THREE.Mesh(new THREE.PlaneGeometry(boxDepth, height), jambMat);
-    leftJamb.position.set(-width * 0.5, 0, -boxDepth * 0.5);
+    // 2. Shallow Real-Wall-Thickness Jambs (~0.16m ONLY — ZERO 0.85m tunnel walls or ceiling!)
+    const jambMat = createFlatMat(this.resources, jambColor, 0.88, 0.03);
+    const leftJamb = new THREE.Mesh(new THREE.PlaneGeometry(wallDepth, height), jambMat);
+    leftJamb.position.set(-width * 0.5, 0, -wallDepth * 0.5);
     leftJamb.rotation.y = Math.PI * 0.5;
     winGroup.add(leftJamb);
 
-    const rightJamb = new THREE.Mesh(new THREE.PlaneGeometry(boxDepth, height), jambMat);
-    rightJamb.position.set(width * 0.5, 0, -boxDepth * 0.5);
+    const rightJamb = new THREE.Mesh(new THREE.PlaneGeometry(wallDepth, height), jambMat);
+    rightJamb.position.set(width * 0.5, 0, -wallDepth * 0.5);
     rightJamb.rotation.y = -Math.PI * 0.5;
     winGroup.add(rightJamb);
 
-    const topSoffit = new THREE.Mesh(new THREE.PlaneGeometry(width, boxDepth), jambMat);
-    topSoffit.position.set(0, height * 0.5, -boxDepth * 0.5);
+    const topSoffit = new THREE.Mesh(new THREE.PlaneGeometry(width, wallDepth), jambMat);
+    topSoffit.position.set(0, height * 0.5, -wallDepth * 0.5);
     topSoffit.rotation.x = Math.PI * 0.5;
     winGroup.add(topSoffit);
 
-    const bottomReveal = new THREE.Mesh(new THREE.PlaneGeometry(width, boxDepth), jambMat);
-    bottomReveal.position.set(0, -height * 0.5, -boxDepth * 0.5);
+    const bottomReveal = new THREE.Mesh(new THREE.PlaneGeometry(width, wallDepth), jambMat);
+    bottomReveal.position.set(0, -height * 0.5, -wallDepth * 0.5);
     bottomReveal.rotation.x = -Math.PI * 0.5;
     winGroup.add(bottomReveal);
 
-    // 3. Thin Translucent Glass Pane (opacity: 0.14, roughness: 0.12; softly frosted in bathrooms)
+    // 3. Thin Translucent Glass Pane seated inside the wall opening
     const glassMat = new THREE.MeshStandardMaterial({
       color: frosted ? 0xdbeafe : 0xe0f2fe,
       transparent: true,
-      opacity: frosted ? 0.44 : 0.14,
-      roughness: frosted ? 0.52 : 0.12,
+      opacity: frosted ? 0.42 : 0.12,
+      roughness: frosted ? 0.5 : 0.1,
       metalness: 0.08,
       depthWrite: false,
     });
     this.resources.materials.push(glassMat);
     const glassPane = new THREE.Mesh(new THREE.PlaneGeometry(width, height), glassMat);
-    glassPane.position.set(0, 0, 0.008);
+    glassPane.position.set(0, 0, -0.02);
     winGroup.add(glassPane);
 
-    // 4. BACK LAYER (depth -0.82m): Sky gradient plane tinted by timeOfDay (+ stars at night!)
-    const skyPair = createCanvasTexture(128, 128, () => {}, this.resources);
+    // 4. OPEN-SKY EXTERIOR BACKDROP & FREE-FLOATING 3D PARALLAX LAYERS (no box!)
+    // Tiny per-window depth jitter on shared walls prevents any coplanar z-fighting
+    const zJitter = sameWallIdx * 0.04;
+    const backdropZ = -3.8 - zJitter;
+    const skyPropZ = -3.4 - zJitter;
+    const distantZ = -2.6 - zJitter;
+    const foreZ = -1.4 - zJitter;
+
+    const horizonY = 1.55 - wy;
+    const foreGroundY = 1.32 - wy;
+    const skyCenterY = 2.4 - wy;
+
+    const windowBackdrop = new THREE.Group();
+    windowBackdrop.name = 'windowBackdrop';
+    winGroup.add(windowBackdrop);
+
+    // 4a. WIDE, TALL Open Exterior Sky Backdrop (14m wide × 9m tall at 3.8m outside!)
+    const skyPair = createCanvasTexture(256, 256, () => {}, this.resources);
     const skyEmissiveHex = isArea51
       ? this.timeOfDay === 'day'
         ? 0xd4b87a
@@ -3076,13 +3270,17 @@ export class InteriorManager {
       skyPair.tex.needsUpdate = true;
       skyMat = createSignMat(this.resources, skyPair.tex, fallbackSkyHex, skyEmissiveHex, skyEmissiveInt);
     } else {
-      skyMat = createFlatMat(this.resources, fallbackSkyHex, 0.8, 0.0, skyEmissiveHex, skyEmissiveInt);
+      skyMat = createFlatMat(this.resources, fallbackSkyHex, 0.9, 0.0, skyEmissiveHex, skyEmissiveInt);
     }
-    const skyPlane = new THREE.Mesh(new THREE.PlaneGeometry(width + 0.02, height + 0.02), skyMat);
-    skyPlane.position.set(0, 0, -0.82);
-    winGroup.add(skyPlane);
+    skyMat.roughness = 0.96;
+    skyMat.metalness = 0.0;
+    skyMat.fog = false;
 
-    // Glowing 3D Sun / Moon Disc inside the sky volume (updated dynamically by setTimeOfDay!)
+    const skyPlane = new THREE.Mesh(new THREE.PlaneGeometry(14, 9), skyMat);
+    skyPlane.position.set(0, skyCenterY, backdropZ);
+    windowBackdrop.add(skyPlane);
+
+    // 4b. Glowing Sun / Moon & Soft 3D Clouds high in the open sky at 3.4m outside!
     const sunCol = isArea51
       ? this.timeOfDay === 'day'
         ? 0xfff5c0
@@ -3108,14 +3306,63 @@ export class InteriorManager {
     const sunEmissiveInt =
       this.timeOfDay === 'day' ? 0.55 : this.timeOfDay === 'sunset' ? 0.62 : 0.48;
     const sunMat = createFlatMat(this.resources, sunCol, 0.4, 0.0, sunEmissive, sunEmissiveInt);
-    const sunRadius = Math.min(width, height) * 0.105;
-    const sunMesh = new THREE.Mesh(new THREE.CircleGeometry(sunRadius, 14), sunMat);
-    sunMesh.position.set(
-      width * 0.25,
-      height * (this.timeOfDay === 'sunset' ? 0.06 : 0.27),
-      -0.68
-    );
-    winGroup.add(sunMesh);
+    sunMat.fog = false;
+
+    const sunOffsetY =
+      this.timeOfDay === 'sunset' ? 0.72 : this.timeOfDay === 'night' ? 2.15 : 2.35;
+    const sunMesh = new THREE.Mesh(new THREE.CircleGeometry(0.58, 18), sunMat);
+    sunMesh.position.set(1.55, horizonY + sunOffsetY, skyPropZ);
+    windowBackdrop.add(sunMesh);
+
+    const cloudCol =
+      this.timeOfDay === 'day'
+        ? 0xf8fafc
+        : this.timeOfDay === 'sunset'
+        ? 0xfdba74
+        : isArea51
+        ? 0x1e3f35
+        : 0x24344d;
+    const cloudEmissive =
+      this.timeOfDay === 'day'
+        ? 0xe2e8f0
+        : this.timeOfDay === 'sunset'
+        ? 0xfb923c
+        : isArea51
+        ? 0x15803d
+        : 0x1e293b;
+    const cloudEmissiveInt =
+      this.timeOfDay === 'day' ? 0.22 : this.timeOfDay === 'sunset' ? 0.24 : 0.1;
+    const cloudMat = new THREE.MeshStandardMaterial({
+      color: cloudCol,
+      emissive: cloudEmissive,
+      emissiveIntensity: cloudEmissiveInt,
+      roughness: 0.92,
+      metalness: 0.0,
+      flatShading: true,
+      transparent: true,
+      opacity: 0.92,
+      fog: false,
+    });
+    this.resources.materials.push(cloudMat);
+
+    const addSkyCloud = (cx: number, cy: number, scale: number): void => {
+      const puffs: readonly [number, number, number, number][] = [
+        [0, 0.06, 0, 0.42],
+        [-0.44, -0.02, 0.03, 0.32],
+        [0.46, -0.04, 0.02, 0.34],
+        [0.18, 0.16, -0.02, 0.28],
+      ];
+      for (const [ox, oy, oz, r] of puffs) {
+        const puff = new THREE.Mesh(new THREE.DodecahedronGeometry(r * scale, 0), cloudMat);
+        puff.scale.set(1.35, 0.72, 0.48);
+        puff.position.set(cx + ox * scale, cy + oy * scale, skyPropZ + 0.06 + oz);
+        windowBackdrop.add(puff);
+      }
+    };
+    addSkyCloud(-3.3, horizonY + 2.1, 1.15);
+    addSkyCloud(-0.85, horizonY + 2.55, 1.0);
+    addSkyCloud(2.9, horizonY + 1.85, 1.1);
+    addSkyCloud(0.55, horizonY + 1.65, 0.8);
 
     this.scenicWindows.push({
       skyMat,
@@ -3123,70 +3370,87 @@ export class InteriorManager {
       skyTex: skyPair?.tex ?? null,
       sunMesh,
       sunMat,
-      windowHeight: height,
+      cloudMat,
+      horizonY,
       forceNeighborhood,
     });
 
-    // 5. MID LAYER (depth -0.52m) & FOREGROUND LAYER (depth -0.25m): Real 3D Low-Poly Diorama!
-    const baseBottomY = -height * 0.5;
-    const halfSpanX = width * 0.46;
-
+    // 4c. DISTANT HORIZON STRIP & 3D SILHOUETTES at 2.6m outside + MID/FOREGROUND 3D PROPS at 1.4m outside!
     if (effectiveNeighborhood === 'bayside') {
-      // Mid Layer (-0.52m): Turquoise ocean strip + distant 3D wave crests + headland hill
-      const oceanH = height * 0.28;
-      winGroup.add(
-        this.makeBox(width - 0.02, oceanH, 0.24, 0x1ca3b8, 0, baseBottomY + oceanH * 0.5, -0.56, 0.72, 0.05)
+      // Distant Layer (2.6m outside): Wide sparkling turquoise ocean apron + headland + distant sailboats!
+      windowBackdrop.add(
+        this.makeBox(12.2, 3.6, 0.22, 0x1ca3b8, 0, horizonY - 1.76, distantZ, 0.72, 0.04)
       );
-      // Distant white-aqua wave crest bars
-      for (let wIdx = 0; wIdx < 3; wIdx++) {
-        const wxWave = -halfSpanX * 0.58 + wIdx * halfSpanX * 0.56;
-        const wyWave = baseBottomY + oceanH * (0.62 + (wIdx % 2) * 0.18);
-        winGroup.add(this.makeBox(width * 0.18, 0.032, 0.06, 0xd8f3fc, wxWave, wyWave, -0.45, 0.75, 0.02));
+      // White-aqua wave crests across the open bay
+      for (let wIdx = 0; wIdx < 6; wIdx++) {
+        const wxWave = -4.2 + wIdx * 1.68;
+        const wyWave = horizonY - 0.18 - (wIdx % 2) * 0.22;
+        windowBackdrop.add(
+          this.makeBox(0.85, 0.05, 0.08, 0xd8f3fc, wxWave, wyWave, distantZ + 0.14, 0.75, 0.02)
+        );
       }
-      // Distant coastal headland silhouette
+      // Distant coastal headland silhouette on the left
       const headland = new THREE.Mesh(
-        new THREE.ConeGeometry(width * 0.25, height * 0.24, 6),
+        new THREE.ConeGeometry(2.1, 1.15, 6),
         createFlatMat(this.resources, 0x3b6e56, 0.9, 0.02)
       );
-      headland.scale.set(1.0, 1.0, 0.26);
-      headland.position.set(-width * 0.22, baseBottomY + oceanH + height * 0.07, -0.62);
-      winGroup.add(headland);
+      headland.scale.set(1.3, 1.0, 0.35);
+      headland.position.set(-3.1, horizonY + 0.42, distantZ - 0.12);
+      windowBackdrop.add(headland);
 
-      // Foreground Layer (-0.25m): Golden sandy beach + 3D miniature palms + 3D surf buoy
-      const sandH = height * 0.13;
-      winGroup.add(
-        this.makeBox(width - 0.02, sandH, 0.24, 0xdcb97a, 0, baseBottomY + sandH * 0.5, -0.24, 0.92, 0.01)
+      // Distant 3D Sailboats gliding along the horizon
+      const addSailboat = (bx: number, scale: number, sailHex: number): void => {
+        const by = horizonY + 0.04;
+        const bz = distantZ + 0.14;
+        windowBackdrop.add(this.makeBox(0.54 * scale, 0.12 * scale, 0.16 * scale, 0xf1f5f9, bx, by, bz));
+        windowBackdrop.add(this.makeCyl(0.015 * scale, 0.015 * scale, 0.68 * scale, 0x78350f, bx, by + 0.38 * scale, bz, 5));
+        const sail = new THREE.Mesh(
+          new THREE.ConeGeometry(0.24 * scale, 0.58 * scale, 3),
+          createFlatMat(this.resources, sailHex, 0.85, 0.02)
+        );
+        sail.scale.set(1.0, 1.0, 0.22);
+        sail.position.set(bx + 0.08 * scale, by + 0.39 * scale, bz + 0.02);
+        windowBackdrop.add(sail);
+      };
+      addSailboat(-0.7, 1.05, 0xffffff);
+      addSailboat(1.35, 0.85, 0xfef3c7);
+      addSailboat(3.15, 0.95, 0xfecaca);
+
+      // Mid/Foreground Layer (1.4m outside): Golden sandy beach + graceful 3D palm trees!
+      windowBackdrop.add(
+        this.makeBox(10.5, 3.2, 0.22, 0xdcb97a, 0, foreGroundY - 1.56, foreZ - 0.05, 0.92, 0.01)
       );
 
-      // Two miniature 3D palm trees framing left & right edges
-      const addMiniPalm = (px: number, lean: number, palmH: number): void => {
-        const trunk = this.makeCyl(0.024, 0.036, palmH, 0x784b28, px, baseBottomY + sandH + palmH * 0.45, -0.24, 6);
+      const addExteriorPalm = (px: number, lean: number, palmH: number, pz: number): void => {
+        const trunk = this.makeCyl(0.065, 0.1, palmH, 0x784b28, px, foreGroundY + palmH * 0.48, pz, 6);
         trunk.rotation.z = lean;
-        winGroup.add(trunk);
+        windowBackdrop.add(trunk);
         const topX = px - Math.sin(lean) * palmH * 0.48;
-        const topY = baseBottomY + sandH + palmH * 0.9;
-        for (let f = 0; f < 4; f++) {
-          const ang = -1.9 + f * 1.25;
-          const frond = this.makeBox(0.24, 0.028, 0.08, f % 2 === 0 ? 0x2a7a42 : 0x388e4c, topX + Math.cos(ang) * 0.11, topY + Math.sin(ang) * 0.04, -0.23);
-          frond.rotation.z = ang * 0.45;
-          frond.rotation.y = (f - 1.5) * 0.3;
-          winGroup.add(frond);
+        const topY = foreGroundY + palmH * 0.94;
+        for (let f = 0; f < 5; f++) {
+          const ang = -2.1 + f * 1.05;
+          const frond = this.makeBox(
+            0.78,
+            0.07,
+            0.22,
+            f % 2 === 0 ? 0x2a7a42 : 0x388e4c,
+            topX + Math.cos(ang) * 0.36,
+            topY + Math.sin(ang) * 0.14,
+            pz + 0.04
+          );
+          frond.rotation.z = ang * 0.42;
+          frond.rotation.y = (f - 2) * 0.25;
+          windowBackdrop.add(frond);
         }
       };
-      addMiniPalm(-width * 0.34, -0.14, height * 0.52);
-      addMiniPalm(width * 0.35, 0.16, height * 0.46);
-
-      // Cute 3D red & white coastal surf buoy bobbing in the foreground bay
-      const buoyX = width * 0.11;
-      const buoyY = baseBottomY + oceanH * 0.72;
-      winGroup.add(this.makeCyl(0.055, 0.068, 0.09, 0xdc2626, buoyX, buoyY, -0.32, 7));
-      winGroup.add(this.makeCyl(0.04, 0.055, 0.06, 0xf1f5f9, buoyX, buoyY + 0.075, -0.32, 7));
-      winGroup.add(this.makeCyl(0.012, 0.012, 0.08, 0x334155, buoyX, buoyY + 0.135, -0.32, 5));
+      addExteriorPalm(-2.8, -0.14, 1.95, foreZ);
+      addExteriorPalm(-1.35, -0.1, 1.65, foreZ - 0.06);
+      addExteriorPalm(1.45, 0.12, 1.72, foreZ - 0.04);
+      addExteriorPalm(2.95, 0.16, 2.0, foreZ);
     } else if (effectiveNeighborhood === 'alpine') {
-      // Mid Layer (-0.52m): 3D low-poly snow-capped Alpine peaks + snowy valley floor
-      const snowBaseH = height * 0.18;
-      winGroup.add(
-        this.makeBox(width - 0.02, snowBaseH, 0.3, 0xd8e6f2, 0, baseBottomY + snowBaseH * 0.5, -0.54, 0.9, 0.01)
+      // Distant Layer (2.6m outside): Snowy valley floor + towering 3D snow-capped Alpine peaks!
+      windowBackdrop.add(
+        this.makeBox(12.2, 3.6, 0.22, 0xd8e6f2, 0, horizonY - 1.76, distantZ, 0.9, 0.01)
       );
 
       const addPeak = (px: number, radius: number, peakH: number, pz: number, rockHex: number): void => {
@@ -3194,72 +3458,63 @@ export class InteriorManager {
           new THREE.ConeGeometry(radius, peakH, 5),
           createFlatMat(this.resources, rockHex, 0.88, 0.03)
         );
-        rock.scale.set(1.0, 1.0, 0.34);
-        rock.position.set(px, baseBottomY + snowBaseH * 0.5 + peakH * 0.5, pz);
-        winGroup.add(rock);
+        rock.scale.set(1.0, 1.0, 0.42);
+        rock.position.set(px, horizonY + peakH * 0.46, pz);
+        windowBackdrop.add(rock);
 
-        const capH = peakH * 0.38;
+        const capH = peakH * 0.4;
         const cap = new THREE.Mesh(
-          new THREE.ConeGeometry(radius * 0.39, capH, 5),
-          createFlatMat(this.resources, 0xeaf2f8, 0.85, 0.02)
+          new THREE.ConeGeometry(radius * 0.41, capH, 5),
+          createFlatMat(this.resources, 0xf1f5f9, 0.85, 0.02)
         );
-        cap.scale.set(1.0, 1.0, 0.35);
-        cap.position.set(px, baseBottomY + snowBaseH * 0.5 + peakH - capH * 0.48, pz + 0.005);
-        winGroup.add(cap);
+        cap.scale.set(1.0, 1.0, 0.43);
+        cap.position.set(px, horizonY + peakH * 0.96 - capH * 0.48, pz + 0.02);
+        windowBackdrop.add(cap);
       };
-      addPeak(-width * 0.21, width * 0.26, height * 0.62, -0.58, 0x5c728a);
-      addPeak(width * 0.18, width * 0.29, height * 0.7, -0.54, 0x4c6178);
-      addPeak(-width * 0.01, width * 0.19, height * 0.46, -0.48, 0x6b8199);
+      addPeak(-3.9, 1.85, 2.15, distantZ - 0.1, 0x5c728a);
+      addPeak(-1.7, 2.05, 2.45, distantZ, 0x4c6178);
+      addPeak(0.45, 1.55, 1.8, distantZ + 0.08, 0x6b8199);
+      addPeak(2.35, 2.15, 2.55, distantZ - 0.05, 0x485d73);
+      addPeak(4.3, 1.7, 1.95, distantZ - 0.12, 0x5c728a);
 
-      // Foreground Layer (-0.25m): Snowy ledge + 3D snowy pine trees + tiny distant chalet gable
-      const foreSnowH = height * 0.12;
-      winGroup.add(
-        this.makeBox(width - 0.02, foreSnowH, 0.24, 0xe2ecf5, 0, baseBottomY + foreSnowH * 0.5, -0.24, 0.9, 0.01)
+      // Mid/Foreground Layer (1.4m outside): Snowy slope + layered 3D snowy pine trees!
+      windowBackdrop.add(
+        this.makeBox(10.5, 3.2, 0.22, 0xe6eff8, 0, foreGroundY - 1.56, foreZ - 0.05, 0.9, 0.01)
       );
 
       const addSnowyPine = (px: number, pineH: number, pz: number): void => {
+        windowBackdrop.add(this.makeCyl(0.06, 0.08, pineH * 0.26, 0x5c3a21, px, foreGroundY + pineH * 0.12, pz, 6));
         const lower = new THREE.Mesh(
-          new THREE.ConeGeometry(0.11, pineH * 0.62, 6),
+          new THREE.ConeGeometry(0.42, pineH * 0.56, 6),
           createFlatMat(this.resources, 0x1d523b, 0.88, 0.02)
         );
-        lower.position.set(px, baseBottomY + foreSnowH + pineH * 0.3, pz);
-        winGroup.add(lower);
+        lower.position.set(px, foreGroundY + pineH * 0.42, pz);
+        windowBackdrop.add(lower);
 
         const upper = new THREE.Mesh(
-          new THREE.ConeGeometry(0.085, pineH * 0.5, 6),
+          new THREE.ConeGeometry(0.32, pineH * 0.46, 6),
           createFlatMat(this.resources, 0x246649, 0.88, 0.02)
         );
-        upper.position.set(px, baseBottomY + foreSnowH + pineH * 0.64, pz);
-        winGroup.add(upper);
+        upper.position.set(px, foreGroundY + pineH * 0.72, pz);
+        windowBackdrop.add(upper);
 
         const snowTip = new THREE.Mesh(
-          new THREE.ConeGeometry(0.052, pineH * 0.26, 6),
-          createFlatMat(this.resources, 0xeaf2f8, 0.85, 0.02)
+          new THREE.ConeGeometry(0.2, pineH * 0.25, 6),
+          createFlatMat(this.resources, 0xf1f5f9, 0.85, 0.02)
         );
-        snowTip.position.set(px, baseBottomY + foreSnowH + pineH * 0.84, pz);
-        winGroup.add(snowTip);
+        snowTip.position.set(px, foreGroundY + pineH * 0.92, pz);
+        windowBackdrop.add(snowTip);
       };
-      addSnowyPine(-width * 0.37, height * 0.42, -0.24);
-      addSnowyPine(-width * 0.24, height * 0.32, -0.28);
-      addSnowyPine(width * 0.26, height * 0.34, -0.27);
-      addSnowyPine(width * 0.38, height * 0.44, -0.23);
-
-      // Tiny distant alpine lodge gable in foreground clearing
-      const cabX = -width * 0.02;
-      const cabY = baseBottomY + foreSnowH;
-      winGroup.add(this.makeBox(0.24, 0.16, 0.14, 0x7c4a26, cabX, cabY + 0.08, -0.32));
-      const cabRoof = new THREE.Mesh(
-        new THREE.ConeGeometry(0.2, 0.12, 4),
-        createFlatMat(this.resources, 0xeaf2f8, 0.86, 0.02)
-      );
-      cabRoof.rotation.y = Math.PI * 0.25;
-      cabRoof.position.set(cabX, cabY + 0.22, -0.32);
-      winGroup.add(cabRoof);
+      addSnowyPine(-3.3, 1.75, foreZ);
+      addSnowyPine(-1.9, 1.4, foreZ - 0.08);
+      addSnowyPine(-0.85, 1.15, foreZ - 0.16);
+      addSnowyPine(1.2, 1.25, foreZ - 0.12);
+      addSnowyPine(2.3, 1.55, foreZ - 0.05);
+      addSnowyPine(3.5, 1.85, foreZ);
     } else if (effectiveNeighborhood === 'area51') {
-      // Mid Layer (-0.52m): Baked Nevada desert basin + 3D flat-topped red mesas / desert buttes!
-      const basinH = height * 0.18;
-      winGroup.add(
-        this.makeBox(width - 0.02, basinH, 0.3, 0xc98b4d, 0, baseBottomY + basinH * 0.5, -0.54, 0.92, 0.01)
+      // Distant Layer (2.6m outside): Nevada desert basin + 3D flat-topped red mesas / desert buttes!
+      windowBackdrop.add(
+        this.makeBox(12.2, 3.6, 0.22, 0xc98b4d, 0, horizonY - 1.76, distantZ, 0.92, 0.01)
       );
 
       const addRedMesa = (
@@ -3275,70 +3530,67 @@ export class InteriorManager {
           new THREE.CylinderGeometry(topR, botR, mesaH, 6),
           createFlatMat(this.resources, rockHex, 0.9, 0.02)
         );
-        slope.scale.set(1.25, 1.0, 0.32);
-        slope.position.set(mx, baseBottomY + basinH * 0.5 + mesaH * 0.5, mz);
-        winGroup.add(slope);
+        slope.scale.set(1.3, 1.0, 0.36);
+        slope.position.set(mx, horizonY + mesaH * 0.46, mz);
+        windowBackdrop.add(slope);
 
-        const capH = Math.max(0.04, mesaH * 0.16);
+        const capH = Math.max(0.14, mesaH * 0.18);
         const cap = new THREE.Mesh(
-          new THREE.CylinderGeometry(topR * 1.02, topR * 1.06, capH, 6),
+          new THREE.CylinderGeometry(topR * 1.02, topR * 1.07, capH, 6),
           createFlatMat(this.resources, capHex, 0.88, 0.02)
         );
-        cap.scale.set(1.25, 1.0, 0.33);
-        cap.position.set(mx, baseBottomY + basinH * 0.5 + mesaH - capH * 0.35, mz + 0.005);
-        winGroup.add(cap);
+        cap.scale.set(1.3, 1.0, 0.37);
+        cap.position.set(mx, horizonY + mesaH * 0.94 - capH * 0.35, mz + 0.02);
+        windowBackdrop.add(cap);
       };
 
-      addRedMesa(-width * 0.24, width * 0.13, width * 0.24, height * 0.44, -0.56, 0xb24a2b, 0xc9623b);
-      addRedMesa(width * 0.22, width * 0.15, width * 0.27, height * 0.52, -0.52, 0x993a20, 0xb54e30);
-      addRedMesa(-width * 0.02, width * 0.08, width * 0.15, height * 0.31, -0.48, 0xc45c36, 0xd47148);
+      addRedMesa(-3.6, 0.82, 1.45, 1.55, distantZ - 0.08, 0xb24a2b, 0xc9623b);
+      addRedMesa(-1.25, 0.62, 1.12, 1.2, distantZ + 0.04, 0xc45c36, 0xd47148);
+      addRedMesa(1.45, 0.95, 1.65, 1.75, distantZ - 0.04, 0x993a20, 0xb54e30);
+      addRedMesa(3.9, 0.72, 1.32, 1.38, distantZ - 0.1, 0xb24a2b, 0xc9623b);
 
-      // Foreground Layer (-0.25m): Desert sand strip + 3D saguaro cacti + tiny hovering metallic UFO saucer!
-      const sandH = height * 0.12;
-      winGroup.add(
-        this.makeBox(width - 0.02, sandH, 0.24, 0xdcb06d, 0, baseBottomY + sandH * 0.5, -0.24, 0.92, 0.01)
+      // Mid/Foreground Layer (1.4m outside): Desert sand ridge + 3D saguaro cacti + hovering UFO!
+      windowBackdrop.add(
+        this.makeBox(10.5, 3.2, 0.22, 0xdcb06d, 0, foreGroundY - 1.56, foreZ - 0.05, 0.92, 0.01)
       );
 
-      const addMiniSaguaro = (cx: number, cactusH: number, cz: number): void => {
+      const addExteriorSaguaro = (cx: number, cactusH: number, cz: number): void => {
         const cCol = 0x2f7039;
-        const baseY = baseBottomY + sandH;
-        // Main ribbed trunk
-        winGroup.add(this.makeCyl(0.032, 0.038, cactusH, cCol, cx, baseY + cactusH * 0.5, cz, 6));
-        // Left upturned arm
-        winGroup.add(this.makeBox(0.09, 0.036, 0.036, cCol, cx - 0.055, baseY + cactusH * 0.54, cz));
-        winGroup.add(this.makeCyl(0.022, 0.024, cactusH * 0.34, cCol, cx - 0.09, baseY + cactusH * 0.68, cz, 6));
-        // Right upturned arm (slightly lower)
-        winGroup.add(this.makeBox(0.085, 0.036, 0.036, cCol, cx + 0.052, baseY + cactusH * 0.42, cz));
-        winGroup.add(this.makeCyl(0.022, 0.024, cactusH * 0.28, cCol, cx + 0.085, baseY + cactusH * 0.54, cz, 6));
+        windowBackdrop.add(this.makeCyl(0.09, 0.11, cactusH, cCol, cx, foreGroundY + cactusH * 0.5, cz, 6));
+        windowBackdrop.add(this.makeBox(0.28, 0.1, 0.1, cCol, cx - 0.16, foreGroundY + cactusH * 0.54, cz));
+        windowBackdrop.add(
+          this.makeCyl(0.065, 0.072, cactusH * 0.34, cCol, cx - 0.27, foreGroundY + cactusH * 0.68, cz, 6)
+        );
+        windowBackdrop.add(this.makeBox(0.26, 0.1, 0.1, cCol, cx + 0.15, foreGroundY + cactusH * 0.42, cz));
+        windowBackdrop.add(
+          this.makeCyl(0.065, 0.072, cactusH * 0.28, cCol, cx + 0.25, foreGroundY + cactusH * 0.54, cz, 6)
+        );
       };
-      addMiniSaguaro(-width * 0.34, height * 0.38, -0.24);
-      addMiniSaguaro(width * 0.35, height * 0.34, -0.23);
-      addMiniSaguaro(width * 0.14, height * 0.22, -0.28);
+      addExteriorSaguaro(-2.85, 1.5, foreZ);
+      addExteriorSaguaro(-1.25, 1.15, foreZ - 0.08);
+      addExteriorSaguaro(1.35, 1.25, foreZ - 0.06);
+      addExteriorSaguaro(2.95, 1.48, foreZ);
 
-      // Tiny hovering metallic UFO saucer silhouette with glowing green underside light!
-      const ufoX = -width * 0.1;
-      const ufoY = height * 0.19;
-      const ufoZ = -0.27;
-      // Metallic disc body
-      winGroup.add(this.makeCyl(0.11, 0.18, 0.045, 0x94a3b8, ufoX, ufoY, ufoZ, 10, 0.3, 0.78));
-      winGroup.add(this.makeCyl(0.18, 0.09, 0.035, 0x64748b, ufoX, ufoY - 0.035, ufoZ, 10, 0.35, 0.72));
-      // Cockpit dome
+      // Hovering metallic 3D UFO saucer with glowing green dome & underside tractor ring!
+      const ufoX = -0.55;
+      const ufoY = horizonY + 1.18;
+      const ufoZ = foreZ - 0.05;
+      windowBackdrop.add(this.makeCyl(0.32, 0.56, 0.13, 0x94a3b8, ufoX, ufoY, ufoZ, 12, 0.3, 0.78));
+      windowBackdrop.add(this.makeCyl(0.56, 0.28, 0.1, 0x64748b, ufoX, ufoY - 0.1, ufoZ, 12, 0.35, 0.72));
       const dome = new THREE.Mesh(
-        new THREE.SphereGeometry(0.075, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.5),
-        createFlatMat(this.resources, 0x86efac, 0.25, 0.2, 0x22c55e, 0.45)
+        new THREE.SphereGeometry(0.22, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.5),
+        createFlatMat(this.resources, 0x86efac, 0.25, 0.2, 0x22c55e, 0.48)
       );
-      dome.position.set(ufoX, ufoY + 0.02, ufoZ);
-      winGroup.add(dome);
-      // Glowing green underside saucer light ring
-      winGroup.add(
-        this.makeCyl(0.085, 0.065, 0.022, 0x4ade80, ufoX, ufoY - 0.058, ufoZ, 8, 0.3, 0.05, 0x22c55e, 0.75)
+      dome.position.set(ufoX, ufoY + 0.06, ufoZ);
+      windowBackdrop.add(dome);
+      windowBackdrop.add(
+        this.makeCyl(0.26, 0.2, 0.06, 0x4ade80, ufoX, ufoY - 0.17, ufoZ, 10, 0.3, 0.05, 0x22c55e, 0.72)
       );
     } else {
       // Sunnyvale:
-      // Mid Layer (-0.52m): 3D rolling green low-poly hills + grass floor
-      const meadowH = height * 0.18;
-      winGroup.add(
-        this.makeBox(width - 0.02, meadowH, 0.3, 0x57944b, 0, baseBottomY + meadowH * 0.5, -0.54, 0.9, 0.01)
+      // Distant Layer (2.6m outside): Rolling green hills + neighbour rooftops!
+      windowBackdrop.add(
+        this.makeBox(12.2, 3.6, 0.22, 0x57944b, 0, horizonY - 1.76, distantZ, 0.9, 0.01)
       );
 
       const addHill = (hx: number, rx: number, ry: number, hz: number, hex: number): void => {
@@ -3346,60 +3598,70 @@ export class InteriorManager {
           new THREE.ConeGeometry(rx, ry, 7),
           createFlatMat(this.resources, hex, 0.9, 0.02)
         );
-        hill.scale.set(1.0, 1.0, 0.22);
-        hill.position.set(hx, baseBottomY + meadowH * 0.5 + ry * 0.48, hz);
-        winGroup.add(hill);
+        hill.scale.set(1.35, 1.0, 0.32);
+        hill.position.set(hx, horizonY + ry * 0.44, hz);
+        windowBackdrop.add(hill);
       };
-      addHill(-width * 0.2, width * 0.27, height * 0.34, -0.56, 0x5b9e56);
-      addHill(width * 0.2, width * 0.28, height * 0.38, -0.52, 0x498746);
+      addHill(-3.6, 2.0, 1.3, distantZ - 0.1, 0x5b9e56);
+      addHill(-1.1, 1.75, 1.1, distantZ - 0.04, 0x498746);
+      addHill(1.65, 2.1, 1.4, distantZ - 0.08, 0x549650);
+      addHill(4.0, 1.85, 1.18, distantZ - 0.12, 0x498746);
 
-      // Foreground Layer (-0.25m): Lawn strip + miniature 3D suburban house gable + gum trees & bushes
-      const lawnH = height * 0.12;
-      winGroup.add(
-        this.makeBox(width - 0.02, lawnH, 0.24, 0x4f8a45, 0, baseBottomY + lawnH * 0.5, -0.24, 0.9, 0.01)
+      // Neighbour suburban rooftops & chimneys nestled along the horizon
+      const addNeighbourHouse = (hx: number, wallHex: number, roofHex: number, hz: number): void => {
+        windowBackdrop.add(this.makeBox(1.15, 0.65, 0.55, wallHex, hx, horizonY + 0.32, hz));
+        const roof = new THREE.Mesh(
+          new THREE.ConeGeometry(0.92, 0.52, 4),
+          createFlatMat(this.resources, roofHex, 0.86, 0.02)
+        );
+        roof.rotation.y = Math.PI * 0.25;
+        roof.position.set(hx, horizonY + 0.9, hz);
+        windowBackdrop.add(roof);
+        windowBackdrop.add(this.makeBox(0.14, 0.32, 0.14, 0x7c3a21, hx + 0.3, horizonY + 0.96, hz - 0.06));
+        windowBackdrop.add(this.makeBox(0.2, 0.2, 0.05, 0x93c5fd, hx - 0.24, horizonY + 0.38, hz + 0.28));
+        windowBackdrop.add(this.makeBox(0.2, 0.2, 0.05, 0x93c5fd, hx + 0.24, horizonY + 0.38, hz + 0.28));
+      };
+      addNeighbourHouse(-2.1, 0xd8c3a5, 0x9a3412, distantZ + 0.12);
+      addNeighbourHouse(0.65, 0xe2d5c0, 0x475569, distantZ + 0.14);
+      addNeighbourHouse(2.95, 0xd4b696, 0x9a3412, distantZ + 0.1);
+
+      // Mid/Foreground Layer (1.4m outside): Sunlit lawn + crisp white picket fence + leafy trees!
+      windowBackdrop.add(
+        this.makeBox(10.5, 3.2, 0.22, 0x4f8a45, 0, foreGroundY - 1.56, foreZ - 0.05, 0.9, 0.01)
       );
 
-      // Miniature 3D Aussie suburban brick house gable
-      const houseX = width * 0.12;
-      const houseBaseY = baseBottomY + lawnH;
-      winGroup.add(this.makeBox(0.32, 0.2, 0.16, 0xd4b696, houseX, houseBaseY + 0.1, -0.3));
-      const roof = new THREE.Mesh(
-        new THREE.ConeGeometry(0.26, 0.14, 4),
-        createFlatMat(this.resources, 0x9a3412, 0.86, 0.02)
-      );
-      roof.rotation.y = Math.PI * 0.25;
-      roof.position.set(houseX, houseBaseY + 0.27, -0.3);
-      winGroup.add(roof);
-      winGroup.add(this.makeBox(0.06, 0.06, 0.02, 0x7dd3fc, houseX - 0.06, houseBaseY + 0.12, -0.215));
-      winGroup.add(this.makeBox(0.06, 0.06, 0.02, 0x7dd3fc, houseX + 0.06, houseBaseY + 0.12, -0.215));
-
-      // Miniature 3D eucalyptus gum trees & fluffy foreground bushes
-      const addGumTree = (tx: number, treeH: number, tz: number): void => {
-        winGroup.add(this.makeCyl(0.022, 0.03, treeH * 0.65, 0x78563c, tx, houseBaseY + treeH * 0.32, tz, 6));
-        const canopy = new THREE.Mesh(
-          new THREE.DodecahedronGeometry(treeH * 0.34, 0),
-          createFlatMat(this.resources, 0x3b7a4b, 0.88, 0.02)
-        );
-        canopy.scale.set(1.05, 0.9, 0.72);
-        canopy.position.set(tx, houseBaseY + treeH * 0.74, tz);
-        winGroup.add(canopy);
-      };
-      addGumTree(-width * 0.35, height * 0.42, -0.25);
-      addGumTree(width * 0.37, height * 0.38, -0.24);
-
-      for (const [bx, br, bcol] of [
-        [-width * 0.18, 0.095, 0x438748],
-        [-width * 0.08, 0.075, 0x529952],
-        [width * 0.28, 0.085, 0x3e7d45],
-      ] as const) {
-        const bush = new THREE.Mesh(
-          new THREE.DodecahedronGeometry(br, 0),
-          createFlatMat(this.resources, bcol, 0.9, 0.02)
-        );
-        bush.scale.set(1.2, 0.82, 0.75);
-        bush.position.set(bx, houseBaseY + br * 0.65, -0.22);
-        winGroup.add(bush);
+      // White wooden picket fence spanning cleanly across the yard
+      const fenceY = foreGroundY + 0.36;
+      windowBackdrop.add(this.makeBox(8.6, 0.07, 0.05, 0xf1f5f9, 0, fenceY - 0.14, foreZ + 0.04));
+      windowBackdrop.add(this.makeBox(8.6, 0.07, 0.05, 0xf1f5f9, 0, fenceY + 0.16, foreZ + 0.04));
+      for (let fx = -4.0; fx <= 4.01; fx += 0.32) {
+        windowBackdrop.add(this.makeBox(0.11, 0.72, 0.045, 0xf8fafc, fx, fenceY, foreZ + 0.07));
       }
+
+      // Leafy 3D eucalyptus & garden trees framing the suburban view
+      const addLeafyTree = (tx: number, treeH: number, canopyHex: number, tz: number): void => {
+        windowBackdrop.add(
+          this.makeCyl(0.07, 0.1, treeH * 0.62, 0x78563c, tx, foreGroundY + treeH * 0.31, tz, 6)
+        );
+        const canopyMain = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(treeH * 0.34, 0),
+          createFlatMat(this.resources, canopyHex, 0.88, 0.02)
+        );
+        canopyMain.scale.set(1.12, 0.92, 0.78);
+        canopyMain.position.set(tx, foreGroundY + treeH * 0.74, tz);
+        windowBackdrop.add(canopyMain);
+
+        const canopySub = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(treeH * 0.24, 0),
+          createFlatMat(this.resources, 0x4b9150, 0.88, 0.02)
+        );
+        canopySub.position.set(tx + 0.26, foreGroundY + treeH * 0.64, tz + 0.06);
+        windowBackdrop.add(canopySub);
+      };
+      addLeafyTree(-3.0, 1.85, 0x3b7a4b, foreZ - 0.14);
+      addLeafyTree(-1.35, 1.55, 0x438748, foreZ - 0.18);
+      addLeafyTree(1.6, 1.65, 0x3b7a4b, foreZ - 0.16);
+      addLeafyTree(3.2, 1.9, 0x367346, foreZ - 0.14);
     }
 
     staticGroup.add(winGroup);
@@ -3854,7 +4116,8 @@ export class InteriorManager {
   private buildServoRoom(
     staticGroup: THREE.Group,
     dynamicGroup: THREE.Group,
-    npcGroup: THREE.Group
+    npcGroup: THREE.Group,
+    saved: BuildingInteriorState | undefined
   ): void {
     this.buildRoomShell(staticGroup, {
       wallColor: 0xe6e0d2,
@@ -3924,41 +4187,127 @@ export class InteriorManager {
       }
     }
 
-    // Retro "BIN BLASTER" Arcade Cabinet on East wall
-    const arcX = 5.65;
-    const arcZ = -2.3;
-    staticGroup.add(this.makeBox(1.05, 2.15, 1.0, 0x312e81, arcX, 1.075, arcZ, 0.55, 0.15));
-    staticGroup.add(this.makeBox(0.95, 0.16, 0.45, 0x1e1b4b, arcX - 0.32, 1.0, arcZ));
-    staticGroup.add(this.makeCyl(0.04, 0.04, 0.18, 0xef4444, arcX - 0.48, 1.16, arcZ - 0.15, 6));
-    this.addBoxCollider(arcX, arcZ, 1.25, 1.08);
+    // Smashable / Cash-Spitting Low-Poly ATM Machine on East wall
+    this.servoAtmRobbed = Boolean(saved?.atmRobbed);
+    const atmX = 5.65;
+    const atmZ = -2.3;
+    this.servoAtmPos = new THREE.Vector3(atmX, 0, atmZ);
+    this.servoAtmBasePos.set(atmX, 0, atmZ);
+    this.addBoxCollider(atmX, atmZ, 1.22, 1.08);
 
-    const arcadeTex = makeSignTexture(
+    const atmGroup = new THREE.Group();
+    atmGroup.position.set(atmX, 0, atmZ);
+    // Dark metallic/navy ATM body + heavy steel base plinth
+    atmGroup.add(this.makeBox(1.04, 0.22, 1.04, 0x1e293b, 0, 0.11, 0, 0.5, 0.6));
+    atmGroup.add(this.makeBox(0.96, 1.94, 0.96, 0x172554, 0, 1.18, 0, 0.42, 0.55));
+    // Top illuminated "$ ATM" header box
+    atmGroup.add(this.makeBox(0.98, 0.34, 0.98, 0x0f172a, 0, 2.02, 0, 0.45, 0.5));
+    const atmHeaderTex = makeSignTexture(
       256,
-      192,
+      80,
       {
-        bgColor: '#090b1a',
-        borderColor: '#22d3ee',
+        bgColor: '#052e16',
+        borderColor: '#4ade80',
         borderWidth: 6,
-        lines: [
-          { text: 'BIN BLASTER', color: '#22d3ee', maxFontPx: 30, family: 'monospace' },
-          { text: 'PRESS [E] TO PLAY', color: '#4ade80', maxFontPx: 20, family: 'monospace' },
-        ],
+        lines: [{ text: '$ ATM • CASH FAST', color: '#4ade80', maxFontPx: 26, family: 'monospace' }],
       },
       this.resources
     );
-    const arcadeMat = createSignMat(this.resources, arcadeTex, 0x22d3ee, 0x38bdf8, 0.25);
-    const arcadeScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.78, 0.64), arcadeMat);
-    arcadeScreen.position.set(arcX - 0.53, 1.48, arcZ);
-    arcadeScreen.rotation.y = -Math.PI * 0.5;
-    staticGroup.add(arcadeScreen);
-    const arcadeGlow: AnimatedGlowTarget = {
-      kind: 'arcade',
-      mat: arcadeMat,
-      baseIntensity: 0.25,
-      baseY: 1.48,
-      pulseBoost: 0,
-    };
-    this.animatedGlows.push(arcadeGlow);
+    const atmHeaderPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.84, 0.24),
+      createSignMat(this.resources, atmHeaderTex, 0x22c55e, 0x22c55e, 0.24)
+    );
+    atmHeaderPlane.position.set(-0.496, 2.02, 0);
+    atmHeaderPlane.rotation.y = -Math.PI * 0.5;
+    atmGroup.add(atmHeaderPlane);
+
+    // Recessed brushed silver hood framing screen & keypad
+    atmGroup.add(this.makeBox(0.32, 0.78, 0.07, 0xcbd5e1, -0.52, 1.44, -0.43, 0.32, 0.78));
+    atmGroup.add(this.makeBox(0.32, 0.78, 0.07, 0xcbd5e1, -0.52, 1.44, 0.43, 0.32, 0.78));
+    atmGroup.add(this.makeBox(0.34, 0.07, 0.93, 0xcbd5e1, -0.53, 1.81, 0, 0.32, 0.78));
+    atmGroup.add(this.makeBox(0.08, 0.74, 0.84, 0x94a3b8, -0.46, 1.44, 0, 0.38, 0.7));
+
+    // Glowing green "$ ATM" / "CASH FAST" screen (switches to cracked OUT OF ORDER when robbed!)
+    const atmScreenPair = createCanvasTexture(256, 192, () => {}, this.resources);
+    if (atmScreenPair) {
+      paintAtmScreenCanvas(atmScreenPair.canvas, this.servoAtmRobbed);
+      atmScreenPair.tex.needsUpdate = true;
+      this.servoAtmCanvas = atmScreenPair.canvas;
+      this.servoAtmTex = atmScreenPair.tex;
+    }
+    const atmScreenMat = createSignMat(
+      this.resources,
+      this.servoAtmTex,
+      this.servoAtmRobbed ? 0xef4444 : 0x22c55e,
+      this.servoAtmRobbed ? 0xef4444 : 0x22c55e,
+      this.servoAtmRobbed ? 0.16 : 0.28
+    );
+    this.servoAtmScreenMat = atmScreenMat;
+    const atmScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.5), atmScreenMat);
+    atmScreen.position.set(-0.506, 1.47, -0.07);
+    atmScreen.rotation.y = -Math.PI * 0.5;
+    atmGroup.add(atmScreen);
+
+    // Card slot + glowing status LED on right side of bezel
+    atmGroup.add(this.makeBox(0.08, 0.16, 0.16, 0x1e293b, -0.5, 1.42, 0.31, 0.45, 0.5));
+    atmGroup.add(this.makeBox(0.09, 0.025, 0.11, 0x090b10, -0.51, 1.4, 0.31, 0.6, 0.2));
+    const cardLedMat = createFlatMat(
+      this.resources,
+      this.servoAtmRobbed ? 0xef4444 : 0x4ade80,
+      0.3,
+      0.1,
+      this.servoAtmRobbed ? 0xef4444 : 0x22c55e,
+      0.55
+    );
+    this.servoAtmCardLedMat = cardLedMat;
+    const cardLed = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.03, 0.09), cardLedMat);
+    cardLed.position.set(-0.52, 1.47, 0.31);
+    atmGroup.add(cardLed);
+
+    // Angled metallic keypad shelf with silver keys & red/yellow/green function buttons
+    const keypadShelf = this.makeBox(0.32, 0.12, 0.88, 0x64748b, -0.56, 1.04, 0, 0.38, 0.68);
+    keypadShelf.rotation.z = 0.22;
+    atmGroup.add(keypadShelf);
+    const keypadPad = this.makeBox(0.2, 0.03, 0.38, 0x1e293b, -0.58, 1.11, -0.08, 0.5, 0.35);
+    keypadPad.rotation.z = 0.22;
+    atmGroup.add(keypadPad);
+    // Silver key matrix + colored control keys
+    for (let kr = 0; kr < 3; kr++) {
+      for (let kc = 0; kc < 3; kc++) {
+        atmGroup.add(
+          this.makeBox(0.036, 0.024, 0.048, 0xe2e8f0, -0.54 - kr * 0.048, 1.13 - kr * 0.011, -0.19 + kc * 0.07, 0.35, 0.6)
+        );
+      }
+    }
+    atmGroup.add(this.makeBox(0.04, 0.026, 0.06, 0xef4444, -0.54, 1.13, 0.04, 0.45, 0.15));
+    atmGroup.add(this.makeBox(0.04, 0.026, 0.06, 0xfacc15, -0.588, 1.118, 0.04, 0.45, 0.15));
+    atmGroup.add(this.makeBox(0.04, 0.026, 0.06, 0x22c55e, -0.636, 1.106, 0.04, 0.45, 0.15));
+
+    // Recessed Cash Dispenser Slot below keypad
+    atmGroup.add(this.makeBox(0.12, 0.18, 0.54, 0x94a3b8, -0.49, 0.78, 0, 0.35, 0.72));
+    atmGroup.add(this.makeBox(0.14, 0.09, 0.44, 0x090d16, -0.5, 0.78, 0, 0.75, 0.15));
+
+    // Hidden burst-spark group + flash light for satisfying hit feedback
+    const sparkGroup = new THREE.Group();
+    sparkGroup.visible = false;
+    const sparkMat = createFlatMat(this.resources, 0xfef08a, 0.2, 0.1, 0xf59e0b, 0.9);
+    const sparkGeo = new THREE.OctahedronGeometry(0.065, 0);
+    const sparks: { mesh: THREE.Mesh; vel: THREE.Vector3 }[] = [];
+    for (let s = 0; s < 6; s++) {
+      const m = new THREE.Mesh(sparkGeo, sparkMat);
+      sparkGroup.add(m);
+      sparks.push({ mesh: m, vel: new THREE.Vector3() });
+    }
+    const sparkLight = new THREE.PointLight(0xfbbf24, 0, 5.5, 1.5);
+    sparkLight.position.set(-0.75, 1.35, 0);
+    sparkGroup.add(sparkLight);
+    atmGroup.add(sparkGroup);
+
+    this.roomRoot.add(atmGroup);
+    this.servoAtmGroup = atmGroup;
+    this.servoAtmSparkGroup = sparkGroup;
+    this.servoAtmSparkLight = sparkLight;
+    this.servoAtmSparks = sparks;
 
     // Servo Clerk NPC
     const clerk = this.registerNpc(npcGroup, {
@@ -3996,6 +4345,74 @@ export class InteriorManager {
       ],
     });
 
+    const hitServoAtm = (ctx: InteriorActionContext, viaPunch: boolean) => {
+      if (this.servoAtmRobbed) {
+        this.servoAtmShakeTimer = 0.16;
+        ctx.playSound('punch');
+        ctx.showToast('🏧 ATM is already busted & empty! Try again next shift.', 'info');
+        return;
+      }
+
+      this.servoAtmRobbed = true;
+      this.servoAtmShakeTimer = 0.48;
+
+      // Launch electrical spark burst from the ATM screen & cash dispenser
+      if (this.servoAtmSparkGroup) {
+        this.servoAtmSparkGroup.visible = true;
+        for (let s = 0; s < this.servoAtmSparks.length; s++) {
+          const sp = this.servoAtmSparks[s];
+          sp.mesh.position.set(-0.56, 1.05 + (s % 3) * 0.2, (Math.random() - 0.5) * 0.45);
+          sp.mesh.scale.setScalar(1);
+          sp.vel.set(
+            -(1.4 + Math.random() * 1.8),
+            1.2 + Math.random() * 2.2,
+            (Math.random() - 0.5) * 2.6
+          );
+        }
+      }
+      if (this.servoAtmSparkLight) {
+        this.servoAtmSparkLight.intensity = 2.8;
+      }
+
+      // Swap ATM screen to cracked / OUT OF ORDER state
+      if (this.servoAtmCanvas && this.servoAtmTex) {
+        paintAtmScreenCanvas(this.servoAtmCanvas, true);
+        this.servoAtmTex.needsUpdate = true;
+      }
+      if (this.servoAtmScreenMat) {
+        this.servoAtmScreenMat.emissive.setHex(0xef4444);
+        this.servoAtmScreenMat.emissiveIntensity = 0.16;
+      }
+      if (this.servoAtmCardLedMat) {
+        this.servoAtmCardLedMat.color.setHex(0xef4444);
+        this.servoAtmCardLedMat.emissive.setHex(0xef4444);
+      }
+
+      const amount = 55 + Math.floor(Math.random() * 31); // $55 - $85
+      ctx.playSound('crash');
+      ctx.playSound('cash');
+      ctx.addCash?.(amount);
+      ctx.adjustMenace(8);
+      ctx.spawnPopup(
+        `+$${amount} ATM JACKPOT!`,
+        new THREE.Vector3(atmX - 0.55, INTERIOR_FLOOR_Y + 2.05, atmZ),
+        'gold'
+      );
+      ctx.showToast(
+        viaPunch
+          ? `🏧 Punched the ATM wide open! +$${amount} cash! (+8 Menace)`
+          : `🏧 Smacked the ATM wide open! +$${amount} cash! (+8 Menace)`,
+        'cash'
+      );
+
+      if (clerk.state !== 'ko') {
+        clerk.state = 'panicking';
+        clerk.panicTimer = Math.max(clerk.panicTimer, 5.0);
+        this.setNpcBubble(clerk, 'HEY!! HANDS OFF THE ATM!! CALLING THE COPS!!', 'furious', 3.6);
+      }
+    };
+    this.servoAtmHitFn = hitServoAtm;
+
     this.stations.push(
       {
         id: 'servo_counter',
@@ -4021,21 +4438,16 @@ export class InteriorManager {
         },
       },
       {
-        id: 'servo_arcade',
+        id: 'servo_atm',
         localPos: new THREE.Vector3(4.35, 0, -2.3),
-        prompt: '🕹️ [E] Play Bin Blaster — Free +40 Stamina!',
-        cooldown: 3.0,
+        prompt: '[E] 🏧 Smack ATM for Quick Cash',
+        getPrompt: () =>
+          this.servoAtmRobbed
+            ? '🏧 ATM is Busted & Empty (Try Again Next Shift)'
+            : '[E] 🏧 Smack ATM for Quick Cash',
+        cooldown: 0.75,
         cooldownTimer: 0,
-        onInteract: (ctx) => {
-          arcadeGlow.pulseBoost = 1.0;
-          ctx.refillStamina(40);
-          ctx.playSound('arcade');
-          ctx.spawnPopup('HIGH SCORE! +40 STAMINA', new THREE.Vector3(5.2, INTERIOR_FLOOR_Y + 2.0, -2.3), 'cyan');
-          ctx.showToast('🕹️ NEW HIGH SCORE on BIN BLASTER! (+40 Stamina)', 'info');
-          if (clerk.state !== 'ko') {
-            this.setNpcBubble(clerk, "Whoa! You just beat Bazza's high score!", 'cheer', 3.0);
-          }
-        },
+        onInteract: (ctx) => hitServoAtm(ctx, false),
       }
     );
 

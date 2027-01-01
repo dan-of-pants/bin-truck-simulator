@@ -103,7 +103,7 @@ export interface UpgradeDefinition {
   description: string;
 }
 
-export const APP_VERSION = '0.5.0';
+export const APP_VERSION = '0.6.0';
 export const GAME_VERSION = APP_VERSION;
 export const JAIL_ARREST_FINE = 200;
 export const HOSPITAL_MEDICAL_BILL = 120;
@@ -312,6 +312,7 @@ function createFreshSave(): SaveProgressData {
     unlockedNeighborhoods: ['sunnyvale'],
     selectedNeighborhood: 'sunnyvale',
     startInJailNextShift: false,
+    singularityBlueprintsStolen: false,
   };
 }
 
@@ -366,6 +367,7 @@ function sanitizeSaveData(raw: unknown): SaveProgressData {
     unlockedNeighborhoods,
     selectedNeighborhood,
     startInJailNextShift: Boolean(obj.startInJailNextShift),
+    singularityBlueprintsStolen: Boolean(obj.singularityBlueprintsStolen),
   };
 }
 

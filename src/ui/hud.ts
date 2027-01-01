@@ -1278,6 +1278,31 @@ const HUD_CSS = `
   display: inline-flex;
 }
 
+/* Flyable UFO Top-Center Flight HUD Banner */
+.bts-ufo-banner {
+  display: none;
+  pointer-events: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 9px 20px;
+  border-radius: 999px;
+  border: 3px solid #22d3ee;
+  background: linear-gradient(90deg, #0f172a 0%, #1e1b4b 45%, #064e3b 100%);
+  color: #a7f3d0;
+  font-size: 13.5px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  text-align: center;
+  text-shadow: 0 1px 4px rgba(34, 211, 238, 0.65);
+  white-space: nowrap;
+  box-shadow: 4px 4px 0 #020617, 0 0 20px rgba(34, 211, 238, 0.72);
+}
+
+.bts-ufo-banner.visible {
+  display: inline-flex;
+}
+
 @keyframes bts-skilift-glow {
   0%, 100% {
     box-shadow: 4px 4px 0 #1b1f2a, 0 0 14px rgba(56, 189, 248, 0.75);
@@ -2020,6 +2045,40 @@ const HUD_CSS = `
   animation: bts-pulse-prompt 1.0s ease-in-out infinite;
 }
 
+.bts-context-prompt.mode-smuggle-drop {
+  background: linear-gradient(135deg, #7c3aed 0%, #a855f7 55%, #d8b4fe 100%);
+  color: #ffffff;
+  text-shadow: 1.5px 1.5px 0 #2e1065;
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 18px rgba(168, 85, 247, 0.88);
+  animation: bts-pulse-prompt 1.0s ease-in-out infinite;
+}
+
+.bts-context-prompt.mode-security-drop {
+  background: linear-gradient(135deg, #0f172a 0%, #1e293b 55%, #0284c7 100%);
+  color: #e0f2fe;
+  border-color: #38bdf8;
+  text-shadow: 1.5px 1.5px 0 #020617;
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 18px rgba(56, 189, 248, 0.85);
+  animation: bts-pulse-prompt 1.0s ease-in-out infinite;
+}
+
+.bts-context-prompt.mode-board-ufo {
+  background: linear-gradient(135deg, #06b6d4 0%, #10b981 55%, #a3e635 100%);
+  color: #052e16;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.7);
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 20px rgba(74, 222, 128, 0.92);
+  animation: bts-pulse-prompt 0.95s ease-in-out infinite;
+}
+
+.bts-context-prompt.mode-area51 {
+  background: linear-gradient(135deg, #1e1b4b 0%, #6d28d9 52%, #06b6d4 100%);
+  color: #f0fdfa;
+  border-color: #22d3ee;
+  text-shadow: 1.5px 1.5px 0 #0f172a;
+  box-shadow: 4px 4px 0 #1b1f2a, 0 0 18px rgba(168, 85, 247, 0.88);
+  animation: bts-pulse-prompt 1.0s ease-in-out infinite;
+}
+
 .bts-context-prompt.mode-yeet {
   background: #fb923c;
   color: #1b1f2a;
@@ -2323,6 +2382,10 @@ const HUD_CSS = `
 
 .bts-manifest-item.kind-hazmat-scientists {
   color: #fde047;
+}
+
+.bts-manifest-item.kind-conspiracy-nutters {
+  color: #c084fc;
 }
 
 .bts-manifest-warn {
@@ -2923,7 +2986,7 @@ const HUD_CSS = `
 /* End-of-Shift Paycheck & Report Card Modal */
 .bts-paycheck-card {
   width: min(580px, 95vw);
-  max-height: 92vh;
+  max-height: 88vh;
   display: flex;
   flex-direction: column;
   background: #fffbeb;
@@ -2931,6 +2994,7 @@ const HUD_CSS = `
   border-radius: 20px;
   box-shadow: 8px 8px 0 #1b1f2a;
   overflow: hidden;
+  pointer-events: auto;
   animation: bts-bubble-pop 0.24s cubic-bezier(0.2, 1.35, 0.4, 1) forwards;
 }
 
@@ -2947,6 +3011,9 @@ const HUD_CSS = `
   padding: 16px 18px;
   overflow-y: auto;
   flex: 1 1 auto;
+  min-height: 0;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -2966,7 +3033,7 @@ const HUD_CSS = `
 /* Council Depot Workshop & Repairs Modal */
 .bts-depot-card {
   width: min(880px, 96vw);
-  max-height: 92vh;
+  max-height: 88vh;
   display: flex;
   flex-direction: column;
   background: #fffbeb;
@@ -2974,6 +3041,7 @@ const HUD_CSS = `
   border-radius: 20px;
   box-shadow: 8px 8px 0 #1b1f2a;
   overflow: hidden;
+  pointer-events: auto;
   animation: bts-bubble-pop 0.24s cubic-bezier(0.2, 1.35, 0.4, 1) forwards;
 }
 
@@ -3038,16 +3106,17 @@ const HUD_CSS = `
   transition: transform 0.08s ease, box-shadow 0.08s ease, filter 0.12s ease;
 }
 
-.bts-depot-repair-btn:hover:not(:disabled) {
+.bts-depot-repair-btn:hover:not(:disabled):not(.is-unaffordable) {
   filter: brightness(1.06);
 }
 
-.bts-depot-repair-btn:active:not(:disabled) {
+.bts-depot-repair-btn:active:not(:disabled):not(.is-unaffordable) {
   transform: translate(2px, 2px);
   box-shadow: 1px 1px 0 #1b1f2a;
 }
 
-.bts-depot-repair-btn:disabled {
+.bts-depot-repair-btn:disabled,
+.bts-depot-repair-btn.is-unaffordable {
   background: #e2e8f0;
   color: #64748b;
   opacity: 0.72;
@@ -3110,7 +3179,7 @@ const HUD_CSS = `
 /* Between-Shifts Garage & Upgrade Shop Modal (Shared Upgrade Card Styles) */
 .bts-shop-card {
   width: min(820px, 95vw);
-  max-height: 92vh;
+  max-height: 88vh;
   display: flex;
   flex-direction: column;
   background: #fffbeb;
@@ -3118,6 +3187,7 @@ const HUD_CSS = `
   border-radius: 20px;
   box-shadow: 8px 8px 0 #1b1f2a;
   overflow: hidden;
+  pointer-events: auto;
   animation: bts-bubble-pop 0.24s cubic-bezier(0.2, 1.35, 0.4, 1) forwards;
 }
 
@@ -3178,10 +3248,40 @@ const HUD_CSS = `
   flex: 1 1 auto;
   min-height: 0;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   -webkit-overflow-scrolling: touch;
+  pointer-events: auto;
 }
 
-.bts-shop-grid {
+.bts-shop-body::-webkit-scrollbar,
+.bts-depot-body::-webkit-scrollbar,
+.bts-paycheck-body::-webkit-scrollbar {
+  width: 10px;
+}
+
+.bts-shop-body::-webkit-scrollbar-track,
+.bts-depot-body::-webkit-scrollbar-track,
+.bts-paycheck-body::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.08);
+  border-radius: 999px;
+}
+
+.bts-shop-body::-webkit-scrollbar-thumb,
+.bts-depot-body::-webkit-scrollbar-thumb,
+.bts-paycheck-body::-webkit-scrollbar-thumb {
+  background: #64748b;
+  border-radius: 999px;
+  border: 2px solid #fffbeb;
+}
+
+.bts-shop-body::-webkit-scrollbar-thumb:hover,
+.bts-depot-body::-webkit-scrollbar-thumb:hover,
+.bts-paycheck-body::-webkit-scrollbar-thumb:hover {
+  background: #334155;
+}
+
+.bts-shop-grid,
+.bts-depot-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
   gap: 12px;
@@ -3201,6 +3301,11 @@ const HUD_CSS = `
 
 .bts-upgrade-card.is-maxed {
   background: linear-gradient(180deg, #fefce8 0%, #fef9c3 100%);
+}
+
+.bts-upgrade-card.is-locked {
+  background: linear-gradient(180deg, #f5f3ff 0%, #ede9fe 100%);
+  border-color: #6d28d9;
 }
 
 .bts-upgrade-top {
@@ -3290,11 +3395,11 @@ const HUD_CSS = `
   transition: transform 0.08s ease, box-shadow 0.08s ease, filter 0.12s ease;
 }
 
-.bts-upgrade-buy-btn:hover:not(:disabled):not(.is-unaffordable):not(.is-maxed) {
+.bts-upgrade-buy-btn:hover:not(:disabled):not(.is-unaffordable):not(.is-locked):not(.is-maxed) {
   filter: brightness(1.06);
 }
 
-.bts-upgrade-buy-btn:active:not(:disabled):not(.is-unaffordable):not(.is-maxed) {
+.bts-upgrade-buy-btn:active:not(:disabled):not(.is-unaffordable):not(.is-locked):not(.is-maxed) {
   transform: translate(2px, 2px);
   box-shadow: 1px 1px 0 #1b1f2a;
 }
@@ -3303,9 +3408,23 @@ const HUD_CSS = `
 .bts-upgrade-buy-btn.is-unaffordable {
   background: #e2e8f0;
   color: #64748b;
-  opacity: 0.72;
+  opacity: 0.78;
   cursor: not-allowed;
   box-shadow: 2px 2px 0 #475569;
+}
+
+.bts-upgrade-buy-btn.is-locked {
+  background: linear-gradient(135deg, #312e81 0%, #581c87 100%);
+  color: #e9d5ff;
+  border-color: #7c3aed;
+  cursor: not-allowed;
+  box-shadow: 2px 2px 0 #1e1b4b, 0 0 10px rgba(139, 92, 246, 0.35);
+}
+
+.bts-upgrade-buy-btn.is-verified {
+  background: linear-gradient(135deg, #22d3ee 0%, #22c55e 100%);
+  color: #052e16;
+  box-shadow: 3px 3px 0 #1b1f2a, 0 0 12px rgba(34, 211, 238, 0.55);
 }
 
 .bts-upgrade-buy-btn.is-maxed {
@@ -3790,6 +3909,7 @@ export class HudOverlay {
   private readonly drunkPillEl: HTMLDivElement;
   private readonly activityPillEl: HTMLDivElement;
   private readonly skiLiftBannerEl: HTMLDivElement;
+  private readonly ufoBannerEl: HTMLDivElement;
   private readonly iceBannerEl: HTMLDivElement;
   private readonly blackHoleBannerEl: HTMLDivElement;
   private readonly witnessBannerEl: HTMLDivElement;
@@ -4006,6 +4126,7 @@ export class HudOverlay {
   private lastInteriorFadeAlpha = 0;
   private lastMinimapIndoorsDim = false;
   private lastRidingSkiLift = false;
+  private lastUfoBannerSig = '';
   private lastOnIce = false;
   private lastGamepadConnected: boolean | null = null;
   private lastMechUnlocked: boolean | null = null;
@@ -4235,6 +4356,11 @@ export class HudOverlay {
     this.skiLiftBannerEl.textContent =
       '🚡 RIDING SKI LIFT TO SUMMIT! [Q] / [E] Release Early';
 
+    this.ufoBannerEl = document.createElement('div');
+    this.ufoBannerEl.className = 'bts-ufo-banner';
+    this.ufoBannerEl.textContent =
+      '🛸 FLYING SAUCER • ALT 0m • [WASD] Fly • [Space] Up • [C] Down • [F] Plasma Beam • [G] Land';
+
     this.iceBannerEl = document.createElement('div');
     this.iceBannerEl.className = 'bts-ice-banner';
     this.iceBannerEl.textContent = '❄️ BLACK ICE — SLIPPERY!';
@@ -4291,6 +4417,7 @@ export class HudOverlay {
       this.interiorBannerEl,
       this.drunkPillEl,
       this.skiLiftBannerEl,
+      this.ufoBannerEl,
       this.iceBannerEl,
       this.blackHoleBannerEl,
       this.witnessBannerEl,
@@ -4729,6 +4856,9 @@ export class HudOverlay {
 
     const shopBody = document.createElement('div');
     shopBody.className = 'bts-paycheck-body';
+    shopBody.addEventListener('wheel', (e: WheelEvent) => {
+      e.stopPropagation();
+    }, { passive: true });
 
     this.shopArrestedBannerEl = document.createElement('div');
     this.shopArrestedBannerEl.className = 'bts-shop-banner-alert arrested';
@@ -4947,6 +5077,9 @@ export class HudOverlay {
 
     const depotBody = document.createElement('div');
     depotBody.className = 'bts-shop-body bts-depot-body';
+    depotBody.addEventListener('wheel', (e: WheelEvent) => {
+      e.stopPropagation();
+    }, { passive: true });
 
     // Truck Repair Card at top of Depot modal
     const repairCard = document.createElement('div');
@@ -4977,6 +5110,10 @@ export class HudOverlay {
     this.depotRepairBtn.className = 'bts-depot-repair-btn';
     this.depotRepairBtn.textContent = '🔧 Repair Bin Truck (-$0)';
     this.depotRepairBtn.addEventListener('click', () => {
+      if (this.depotRepairBtn.getAttribute('aria-disabled') === 'true') {
+        this.showToast('Not enough cash to repair the truck!', 'info');
+        return;
+      }
       this.callbacks.onDepotRepair?.();
     });
 
@@ -4990,7 +5127,10 @@ export class HudOverlay {
 
     // Upgrades Grid inside Council Depot (renders ALL upgrades from UPGRADE_CATALOG)
     const depotGrid = document.createElement('div');
-    depotGrid.className = 'bts-shop-grid';
+    depotGrid.className = 'bts-shop-grid bts-depot-grid';
+    depotGrid.addEventListener('wheel', (e: WheelEvent) => {
+      e.stopPropagation();
+    }, { passive: true });
 
     for (const def of UPGRADE_CATALOG) {
       const cardEl = document.createElement('div');
@@ -5025,6 +5165,14 @@ export class HudOverlay {
       buyBtn.addEventListener('click', () => {
         const btnState = buyBtn.dataset.state;
         if (btnState === 'maxed') {
+          this.showToast(`${def.name} is already at max level!`, 'info');
+          return;
+        }
+        if (btnState === 'locked') {
+          this.showToast(
+            '🔒 Steal the Singularity Blueprints from Sector 51\'s Black Hole Generator first!',
+            'info',
+          );
           return;
         }
         if (btnState === 'unaffordable') {
@@ -5712,11 +5860,24 @@ export class HudOverlay {
       this.minimapCardEl.classList.toggle('indoors-dim', isInsideBuilding);
     }
 
-    // Alpine Ski Lift Ride & Black Ice top-center banners
+    // Alpine Ski Lift Ride, Flyable UFO & Black Ice top-center banners
     const ridingSkiLift = Boolean(state.ridingSkiLift);
     if (ridingSkiLift !== this.lastRidingSkiLift) {
       this.lastRidingSkiLift = ridingSkiLift;
       this.skiLiftBannerEl.classList.toggle('visible', ridingSkiLift);
+    }
+
+    const isFlyingUfo = Boolean(state.isFlyingUfo);
+    const ufoAlt = Math.max(0, Math.round(state.ufoAltitude ?? 0));
+    const ufoBannerSig = isFlyingUfo ? `1|${ufoAlt}` : '0';
+    if (ufoBannerSig !== this.lastUfoBannerSig) {
+      this.lastUfoBannerSig = ufoBannerSig;
+      if (isFlyingUfo) {
+        this.ufoBannerEl.textContent = `🛸 FLYING SAUCER • ALT ${ufoAlt}m • [WASD] Fly • [Space] Up • [C] Down • [F] Plasma Beam • [G] Land`;
+        this.ufoBannerEl.classList.add('visible');
+      } else {
+        this.ufoBannerEl.classList.remove('visible');
+      }
     }
 
     const onIce = Boolean(state.onIce);
@@ -6078,9 +6239,11 @@ export class HudOverlay {
       return;
     }
 
+    let movedFocus = false;
     if (this.activeModalKind !== activeKind) {
       this.activeModalKind = activeKind;
       this.modalFocusIndex = 0;
+      movedFocus = true;
     } else if (this.modalFocusIndex >= buttons.length) {
       this.modalFocusIndex = buttons.length - 1;
     } else if (this.modalFocusIndex < 0) {
@@ -6090,9 +6253,10 @@ export class HudOverlay {
     const step = navX !== 0 ? Math.sign(navX) : navY !== 0 ? Math.sign(navY) : 0;
     if (step !== 0) {
       this.modalFocusIndex = (this.modalFocusIndex + step + buttons.length) % buttons.length;
+      movedFocus = true;
     }
 
-    this.applyModalFocus(buttons[this.modalFocusIndex]);
+    this.applyModalFocus(buttons[this.modalFocusIndex], movedFocus);
 
     if (confirmPressed) {
       buttons[this.modalFocusIndex]?.click();
@@ -6420,6 +6584,30 @@ export class HudOverlay {
         }
         ctx.stroke();
       }
+      ctx.restore();
+    }
+
+    // 2c. Area 51 Fortified Security Perimeter Fence Line (bold dashed yellow-and-black border)
+    if (
+      minimap.securityFenceZ !== undefined &&
+      Number.isFinite(minimap.securityFenceZ)
+    ) {
+      const fy = toMapY(minimap.securityFenceZ);
+      ctx.save();
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 3.6;
+      ctx.beginPath();
+      ctx.moveTo(0, fy);
+      ctx.lineTo(size, fy);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 2.0;
+      ctx.setLineDash([6, 5]);
+      ctx.beginPath();
+      ctx.moveTo(0, fy);
+      ctx.lineTo(size, fy);
+      ctx.stroke();
       ctx.restore();
     }
 
@@ -6907,6 +7095,91 @@ export class HudOverlay {
       ctx.restore();
     }
 
+    // 3n. Area 51 Stargate A & B Portals (🌀)
+    const drawMiniArea51Icon = (
+      wx: number | undefined,
+      wz: number | undefined,
+      emoji: string,
+      fillColor: string,
+      strokeColor: string,
+      haloColor: string,
+    ): void => {
+      if (wx === undefined || wz === undefined || !Number.isFinite(wx) || !Number.isFinite(wz)) {
+        return;
+      }
+      const ix = toMapX(wx);
+      const iy = toMapY(wz);
+      ctx.save();
+      ctx.translate(ix, iy);
+      ctx.beginPath();
+      ctx.arc(0, 0, 8.6 + pulse * 2.2, 0, Math.PI * 2);
+      ctx.fillStyle = haloColor;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, 7.2, 0, Math.PI * 2);
+      ctx.fillStyle = fillColor;
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = strokeColor;
+      ctx.stroke();
+
+      ctx.font = '900 8.5px "Segoe UI Emoji", "Trebuchet MS", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(emoji, 0, 0.5);
+      ctx.restore();
+    };
+
+    drawMiniArea51Icon(
+      minimap.stargateAX,
+      minimap.stargateAZ,
+      '🌀',
+      '#1e1b4b',
+      '#22d3ee',
+      `rgba(34, 211, 238, ${(0.26 + pulse * 0.22).toFixed(2)})`,
+    );
+    drawMiniArea51Icon(
+      minimap.stargateBX,
+      minimap.stargateBZ,
+      '🌀',
+      '#1e1b4b',
+      '#a855f7',
+      `rgba(168, 85, 247, ${(0.26 + pulse * 0.22).toFixed(2)})`,
+    );
+    drawMiniArea51Icon(
+      minimap.smuggleDropX,
+      minimap.smuggleDropZ,
+      '🕵️',
+      '#581c87',
+      '#d8b4fe',
+      `rgba(168, 85, 247, ${(0.28 + pulse * 0.22).toFixed(2)})`,
+    );
+    drawMiniArea51Icon(
+      minimap.securityDropX,
+      minimap.securityDropZ,
+      '🕶️',
+      '#0f172a',
+      '#38bdf8',
+      `rgba(56, 189, 248, ${(0.26 + pulse * 0.2).toFixed(2)})`,
+    );
+    drawMiniArea51Icon(
+      minimap.blackHoleGenX,
+      minimap.blackHoleGenZ,
+      '🕳️',
+      '#2e1065',
+      '#e879f9',
+      `rgba(217, 70, 239, ${(0.28 + pulse * 0.24).toFixed(2)})`,
+    );
+    drawMiniArea51Icon(
+      minimap.ufoX,
+      minimap.ufoZ,
+      '🛸',
+      '#064e3b',
+      '#a3e635',
+      `rgba(74, 222, 128, ${(0.3 + pulse * 0.24).toFixed(2)})`,
+    );
+
     // 4. Wheelie bins (emptied faded, remaining bright orange)
     for (const bin of minimap.bins) {
       const bx = toMapX(bin.x);
@@ -7033,6 +7306,20 @@ export class HudOverlay {
           ctx.fill();
           ctx.lineWidth = 1.4;
           ctx.strokeStyle = '#1b1f2a';
+          ctx.stroke();
+        } else if (pax.kind === 'conspiracy_nutter') {
+          // Bright violet pulsing Conspiracy Nutter dot
+          ctx.beginPath();
+          ctx.arc(px, py, 5.2 + paxPulse * 2.6, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(192, 132, 252, ${(0.36 + paxPulse * 0.3).toFixed(2)})`;
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(px, py, 3.5 + paxPulse * 0.55, 0, Math.PI * 2);
+          ctx.fillStyle = paxPulse > 0.5 ? '#c084fc' : '#a855f7';
+          ctx.fill();
+          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = '#2e1065';
           ctx.stroke();
         } else {
           // Pulsing red/white dot for hospital patient
@@ -7515,6 +7802,45 @@ export class HudOverlay {
       ctx.restore();
     }
 
+    // 2c. Area 51 Fortified Security Perimeter Fence Line (bold dashed yellow-and-black border)
+    if (
+      minimap.securityFenceZ !== undefined &&
+      Number.isFinite(minimap.securityFenceZ)
+    ) {
+      const fy = toMapY(minimap.securityFenceZ);
+      ctx.save();
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 6.0;
+      ctx.beginPath();
+      ctx.moveTo(0, fy);
+      ctx.lineTo(width, fy);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 3.2;
+      ctx.setLineDash([12, 9]);
+      ctx.beginPath();
+      ctx.moveTo(0, fy);
+      ctx.lineTo(width, fy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const fenceTag = '⚠ CLASSIFIED PERIMETER';
+      ctx.font = '900 9px "Trebuchet MS", sans-serif';
+      const ftw = ctx.measureText(fenceTag).width;
+      const fbw = ftw + 10;
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(10, fy - 7, fbw, 14);
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(10, fy - 7, fbw, 14);
+      ctx.fillStyle = '#facc15';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(fenceTag, 15, fy + 0.5);
+      ctx.restore();
+    }
+
     // 3. Bins: Collected (dimmed) vs Uncollected (bright glowing lime with crisp white border)
     for (const bin of minimap.bins) {
       const bx = toMapX(bin.x);
@@ -7783,6 +8109,89 @@ export class HudOverlay {
       'rgba(245, 158, 11, 0.42)',
     );
 
+    // Subtle wormhole link between Stargate A & B on the full map
+    if (
+      minimap.stargateAX !== undefined &&
+      minimap.stargateAZ !== undefined &&
+      minimap.stargateBX !== undefined &&
+      minimap.stargateBZ !== undefined &&
+      Number.isFinite(minimap.stargateAX) &&
+      Number.isFinite(minimap.stargateAZ) &&
+      Number.isFinite(minimap.stargateBX) &&
+      Number.isFinite(minimap.stargateBZ)
+    ) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(168, 85, 247, 0.52)';
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath();
+      ctx.moveTo(toMapX(minimap.stargateAX), toMapY(minimap.stargateAZ));
+      ctx.lineTo(toMapX(minimap.stargateBX), toMapY(minimap.stargateBZ));
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    drawPin(
+      minimap.stargateAX,
+      minimap.stargateAZ,
+      '🌀',
+      'STARGATE A',
+      '#1e1b4b',
+      '#22d3ee',
+      '#ffffff',
+      'rgba(34, 211, 238, 0.42)',
+    );
+    drawPin(
+      minimap.stargateBX,
+      minimap.stargateBZ,
+      '🌀',
+      'STARGATE B',
+      '#1e1b4b',
+      '#a855f7',
+      '#ffffff',
+      'rgba(168, 85, 247, 0.42)',
+    );
+    drawPin(
+      minimap.smuggleDropX,
+      minimap.smuggleDropZ,
+      '🕵️',
+      'SECRET DROP',
+      '#581c87',
+      '#d8b4fe',
+      '#ffffff',
+      'rgba(168, 85, 247, 0.44)',
+    );
+    drawPin(
+      minimap.securityDropX,
+      minimap.securityDropZ,
+      '🕶️',
+      'SECURITY',
+      '#0f172a',
+      '#38bdf8',
+      '#ffffff',
+      'rgba(56, 189, 248, 0.4)',
+    );
+    drawPin(
+      minimap.blackHoleGenX,
+      minimap.blackHoleGenZ,
+      '🕳️',
+      'BH GEN',
+      '#2e1065',
+      '#e879f9',
+      '#ffffff',
+      'rgba(217, 70, 239, 0.45)',
+    );
+    drawPin(
+      minimap.ufoX,
+      minimap.ufoZ,
+      '🛸',
+      'FLYABLE UFO',
+      '#064e3b',
+      '#a3e635',
+      '#ffffff',
+      'rgba(74, 222, 128, 0.46)',
+    );
+
     // 5. Active Side Job Markers (👧 / 🏥 / 🛟 / 🚕 / ⛷️ / ☕)
     if (minimap.passengers && minimap.passengers.length > 0) {
       const paxPulse = 0.5 + 0.5 * Math.sin(nowMs * 0.01);
@@ -7885,6 +8294,30 @@ export class HudOverlay {
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText('☢️', 0, 0.5);
+          ctx.restore();
+          continue;
+        }
+
+        if (pax.kind === 'conspiracy_nutter') {
+          ctx.save();
+          ctx.translate(px, py);
+          ctx.beginPath();
+          ctx.arc(0, 0, 10.8 + paxPulse * 3.4, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(192, 132, 252, ${(0.36 + paxPulse * 0.32).toFixed(2)})`;
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(0, 0, 7.6 + paxPulse * 0.85, 0, Math.PI * 2);
+          ctx.fillStyle = paxPulse > 0.5 ? '#c084fc' : '#a855f7';
+          ctx.fill();
+          ctx.lineWidth = 2.2;
+          ctx.strokeStyle = '#2e1065';
+          ctx.stroke();
+
+          ctx.font = '900 9.5px "Segoe UI Emoji", "Trebuchet MS", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('🕵️', 0, 0.5);
           ctx.restore();
           continue;
         }
@@ -8169,6 +8602,7 @@ export class HudOverlay {
     const vipDestinations = manifest?.vipDestinations ?? [];
     const roswellAliens = manifest ? Math.max(0, Math.floor(manifest.roswellAliens ?? 0)) : 0;
     const hazmatScientists = manifest ? Math.max(0, Math.floor(manifest.hazmatScientists ?? 0)) : 0;
+    const conspiracyNutters = manifest ? Math.max(0, Math.floor(manifest.conspiracyNutters ?? 0)) : 0;
     const locals = manifest ? Math.max(0, Math.floor(manifest.locals)) : 0;
     const cops = manifest ? Math.max(0, Math.floor(manifest.cops)) : 0;
     const injured = manifest ? Math.max(0, Math.floor(manifest.injuredCount)) : 0;
@@ -8183,11 +8617,12 @@ export class HudOverlay {
       vipSkiers +
       roswellAliens +
       hazmatScientists +
+      conspiracyNutters +
       locals +
       cops;
     const sig =
       totalRiders > 0
-        ? `${kids}|${patients}|${swimmers}|${taxiPassengers}:${taxiDestinations.join(',')}|${strandedSkiers}|${vipSkiers}:${vipDestinations.join(',')}|${roswellAliens}|${hazmatScientists}|${locals}|${cops}|${injured}|${squished}`
+        ? `${kids}|${patients}|${swimmers}|${taxiPassengers}:${taxiDestinations.join(',')}|${strandedSkiers}|${vipSkiers}:${vipDestinations.join(',')}|${roswellAliens}|${hazmatScientists}|${conspiracyNutters}|${locals}|${cops}|${injured}|${squished}`
         : '';
 
     if (sig === this.lastManifestSig) {
@@ -8238,6 +8673,9 @@ export class HudOverlay {
     if (hazmatScientists > 0) {
       addItem('kind-hazmat-scientists', `☢️ ${hazmatScientists}`);
     }
+    if (conspiracyNutters > 0) {
+      addItem('kind-conspiracy-nutters', `🕵️ ${conspiracyNutters}`);
+    }
     if (locals > 0) {
       addItem('kind-locals', `😠 ${locals} ${locals === 1 ? 'Local' : 'Locals'}`);
     }
@@ -8276,6 +8714,7 @@ export class HudOverlay {
     const vipInHopper = state.hopperManifest?.vipSkiers ?? 0;
     const aliensInHopper = state.hopperManifest?.roswellAliens ?? 0;
     const scientistsInHopper = state.hopperManifest?.hazmatScientists ?? 0;
+    const nuttersInHopper = state.hopperManifest?.conspiracyNutters ?? 0;
 
     const isDrivingBorrowedCar = Boolean(state.drivingVehicleLabel);
     const leftHeld = state.leftHeldLabel ?? null;
@@ -8293,6 +8732,15 @@ export class HudOverlay {
     } else if (state.isOnFoot && state.doorwayPrompt) {
       text = state.doorwayPrompt;
       modeClass = 'mode-doorway';
+    } else if (state.area51Prompt) {
+      text = state.area51Prompt;
+      modeClass = 'mode-area51';
+    } else if (!state.isFlyingUfo && state.canBoardUfo) {
+      text = '🛸 [G] BOARD FLYABLE UFO!';
+      modeClass = 'mode-board-ufo';
+    } else if (state.isFlyingUfo) {
+      text = '';
+      modeClass = '';
     } else if (state.inServoZone) {
       text = `🥧☕ PRESS [${servoKey}] — Pie & Iced Coffee ($15, +60 HP)`;
       modeClass = 'mode-servo';
@@ -8366,6 +8814,20 @@ export class HudOverlay {
     ) {
       text = '☢️ [H] HONK TO DELIVER HAZMAT SCIENTISTS!';
       modeClass = 'mode-containment';
+    } else if (
+      !state.isOnFoot &&
+      state.inSmuggleDropZone &&
+      (nuttersInHopper > 0 || !state.hopperManifest)
+    ) {
+      text = '🕵️ [H] HONK FOR SECRET DROP (+$220)!';
+      modeClass = 'mode-smuggle-drop';
+    } else if (
+      !state.isOnFoot &&
+      state.inSecurityDropZone &&
+      (nuttersInHopper > 0 || !state.hopperManifest)
+    ) {
+      text = '🕶️ [H] HONK TO TURN IN NUTTER (+$120, -25 Menace)!';
+      modeClass = 'mode-security-drop';
     } else if (!state.isOnFoot && (state.heldLabel || leftHeld)) {
       if (state.heldLabel && leftHeld) {
         text = `🦾 L: ${state.heldLabel} | R: ${leftHeld} — [${yeetKey}] YEET!`;
@@ -8419,6 +8881,12 @@ export class HudOverlay {
     } else if (!state.isOnFoot && state.inContainmentZone) {
       text = '☢️ [H] HONK TO DELIVER HAZMAT SCIENTISTS!';
       modeClass = 'mode-containment';
+    } else if (!state.isOnFoot && state.inSmuggleDropZone) {
+      text = '🕵️ [H] HONK FOR SECRET DROP (+$220)!';
+      modeClass = 'mode-smuggle-drop';
+    } else if (!state.isOnFoot && state.inSecurityDropZone) {
+      text = '🕶️ [H] HONK TO TURN IN NUTTER (+$120, -25 Menace)!';
+      modeClass = 'mode-security-drop';
     }
 
     const sig = `${text}|${modeClass}`;
@@ -8711,7 +9179,8 @@ export class HudOverlay {
     const maxHp = Math.max(1, Math.round(modal.truckMaxHp));
     const repairCost = Math.max(0, Math.round(modal.repairCost));
     const depotDebt = Math.max(0, Math.round(modal.debt ?? 0));
-    const sig = `${Math.round(modal.bankCash)}|${depotDebt}|${hp}/${maxHp}|${repairCost}|${modal.binsCollected}/${modal.totalTownBins}|${modal.allBinsCollected ? 1 : 0}|${Math.round(modal.projectedShiftPay)}|${modal.earlyPenaltyApplies ? 1 : 0}|${modal.tipClosedForNight ? 1 : 0}|${upgradeSig}`;
+    const blueprintsStolen = Boolean(modal.singularityBlueprintsStolen);
+    const sig = `${Math.round(modal.bankCash)}|${depotDebt}|${hp}/${maxHp}|${repairCost}|${modal.binsCollected}/${modal.totalTownBins}|${modal.allBinsCollected ? 1 : 0}|${Math.round(modal.projectedShiftPay)}|${modal.earlyPenaltyApplies ? 1 : 0}|${modal.tipClosedForNight ? 1 : 0}|${blueprintsStolen ? 1 : 0}|${upgradeSig}`;
 
     if (sig === this.lastDepotModalSig) {
       return;
@@ -8736,16 +9205,24 @@ export class HudOverlay {
     if (repairCost > 0) {
       const canAffordRepair = modal.bankCash >= repairCost;
       this.depotRepairBtn.style.display = '';
-      this.depotRepairBtn.disabled = !canAffordRepair;
+      this.depotRepairBtn.disabled = false;
+      if (canAffordRepair) {
+        this.depotRepairBtn.removeAttribute('aria-disabled');
+        this.depotRepairBtn.className = 'bts-depot-repair-btn';
+      } else {
+        this.depotRepairBtn.setAttribute('aria-disabled', 'true');
+        this.depotRepairBtn.className = 'bts-depot-repair-btn is-unaffordable';
+      }
       this.depotRepairBtn.textContent = `🔧 Repair Bin Truck (-${formatMoney(repairCost)})`;
       this.depotMintBadgeEl.classList.remove('visible');
     } else {
       this.depotRepairBtn.style.display = 'none';
       this.depotRepairBtn.disabled = true;
+      this.depotRepairBtn.removeAttribute('aria-disabled');
       this.depotMintBadgeEl.classList.add('visible');
     }
 
-    // Upgrades Grid (ALL upgrades from UPGRADE_CATALOG)
+    // Upgrades Grid (ALL upgrades from UPGRADE_CATALOG — keep every button focusable via aria-disabled!)
     for (const def of UPGRADE_CATALOG) {
       const refs = this.depotUpgradeCards.get(def.id);
       if (!refs) continue;
@@ -8753,9 +9230,14 @@ export class HudOverlay {
       const level = Math.max(0, Math.min(def.maxLevel, modal.upgrades[def.id] ?? 0));
       const isMaxed = level >= def.maxLevel;
       const nextCost = isMaxed ? 0 : (def.costs[level] ?? 0);
-      const canAfford = !isMaxed && modal.bankCash >= nextCost;
+      const needsSingularityBlueprints =
+        def.id === 'compactorTier' && level === 2 && !blueprintsStolen;
+      const verifiedSingularityBlueprints =
+        def.id === 'compactorTier' && level === 2 && blueprintsStolen;
+      const canAfford = !isMaxed && !needsSingularityBlueprints && modal.bankCash >= nextCost;
 
       refs.cardEl.classList.toggle('is-maxed', isMaxed);
+      refs.cardEl.classList.toggle('is-locked', needsSingularityBlueprints);
 
       refs.pipsEl.replaceChildren();
       for (let i = 0; i < def.maxLevel; i++) {
@@ -8768,17 +9250,45 @@ export class HudOverlay {
       if (isMaxed) {
         refs.nextLabelEl.textContent = '★ Max Level Reached!';
         refs.buyBtn.disabled = false;
+        refs.buyBtn.setAttribute('aria-disabled', 'true');
         refs.buyBtn.dataset.state = 'maxed';
         refs.buyBtn.className = 'bts-upgrade-buy-btn is-maxed';
         refs.buyBtn.textContent = 'MAXED';
+      } else if (needsSingularityBlueprints) {
+        const nextTierLabel = def.levelLabels[level] ?? `Level ${level + 1}`;
+        refs.nextLabelEl.textContent = `Next (Lv ${level + 1}): ${nextTierLabel}`;
+        refs.buyBtn.disabled = false;
+        refs.buyBtn.setAttribute('aria-disabled', 'true');
+        refs.buyBtn.dataset.state = 'locked';
+        refs.buyBtn.className = 'bts-upgrade-buy-btn is-locked';
+        refs.buyBtn.textContent = '🔒 Steal Blueprints in Sector 51!';
+      } else if (verifiedSingularityBlueprints) {
+        const nextTierLabel = def.levelLabels[level] ?? `Level ${level + 1}`;
+        refs.nextLabelEl.textContent = `Next (Lv ${level + 1}): ${nextTierLabel}`;
+        refs.buyBtn.disabled = false;
+        if (canAfford) {
+          refs.buyBtn.removeAttribute('aria-disabled');
+          refs.buyBtn.dataset.state = 'buy';
+          refs.buyBtn.className = 'bts-upgrade-buy-btn is-verified';
+        } else {
+          refs.buyBtn.setAttribute('aria-disabled', 'true');
+          refs.buyBtn.dataset.state = 'unaffordable';
+          refs.buyBtn.className = 'bts-upgrade-buy-btn is-dimmed is-unaffordable';
+        }
+        refs.buyBtn.textContent = `📄 Blueprints Verified — Buy (${formatMoney(nextCost)})`;
       } else {
         const nextTierLabel = def.levelLabels[level] ?? `Level ${level + 1}`;
         refs.nextLabelEl.textContent = `Next (Lv ${level + 1}): ${nextTierLabel}`;
         refs.buyBtn.disabled = false;
-        refs.buyBtn.dataset.state = canAfford ? 'buy' : 'unaffordable';
-        refs.buyBtn.className = canAfford
-          ? 'bts-upgrade-buy-btn'
-          : 'bts-upgrade-buy-btn is-dimmed is-unaffordable';
+        if (canAfford) {
+          refs.buyBtn.removeAttribute('aria-disabled');
+          refs.buyBtn.dataset.state = 'buy';
+          refs.buyBtn.className = 'bts-upgrade-buy-btn';
+        } else {
+          refs.buyBtn.setAttribute('aria-disabled', 'true');
+          refs.buyBtn.dataset.state = 'unaffordable';
+          refs.buyBtn.className = 'bts-upgrade-buy-btn is-dimmed is-unaffordable';
+        }
         refs.buyBtn.textContent = `Buy (${formatMoney(nextCost)})`;
       }
     }
@@ -9054,10 +9564,10 @@ export class HudOverlay {
 
     if (kind === 'depot') {
       const list: HTMLButtonElement[] = [];
-      if (!this.depotRepairBtn.disabled && this.depotRepairBtn.style.display !== 'none') {
+      if (this.depotRepairBtn.style.display !== 'none') {
         list.push(this.depotRepairBtn);
       }
-      // Include ALL 12 upgrades so D-pad / Arrow keys scroll cleanly through every single one
+      // Include ALL upgrades in catalog order (including unaffordable, locked, and maxed)
       for (const def of UPGRADE_CATALOG) {
         const refs = this.depotUpgradeCards.get(def.id);
         if (refs) {
@@ -9105,18 +9615,19 @@ export class HudOverlay {
     } else {
       this.modalFocusIndex = Math.max(0, Math.min(this.modalFocusIndex, buttons.length - 1));
     }
-    this.applyModalFocus(buttons[this.modalFocusIndex]);
+    this.applyModalFocus(buttons[this.modalFocusIndex], resetToFirst);
   }
 
-  private applyModalFocus(btn: HTMLButtonElement | undefined): void {
+  private applyModalFocus(btn: HTMLButtonElement | undefined, shouldScroll = false): void {
+    const changed = this.focusedModalBtn !== (btn ?? null);
     if (this.focusedModalBtn && this.focusedModalBtn !== btn) {
       this.focusedModalBtn.classList.remove('bts-gp-focus');
     }
     this.focusedModalBtn = btn ?? null;
     if (this.focusedModalBtn) {
       this.focusedModalBtn.classList.add('bts-gp-focus');
-      if (typeof this.focusedModalBtn.scrollIntoView === 'function') {
-        this.focusedModalBtn.scrollIntoView({ block: 'nearest' });
+      if ((shouldScroll || changed) && typeof this.focusedModalBtn.scrollIntoView === 'function') {
+        this.focusedModalBtn.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       }
     }
   }

@@ -26,6 +26,7 @@ const PROP_COLLISION_MASK =
 
 const TIP_ANGLE_RAD = (64 * Math.PI) / 180;
 const RUBBISH_POOL_SIZE = 200;
+const SLUDGE_POOL_SIZE = 72;
 const MAX_ILLEGAL_DUMP_PIECES = 48;
 
 interface IllegalDumpPiece {
@@ -39,6 +40,7 @@ interface BinRecord {
   lidAngle: number;
   shakeOpenTimer: number;
   lastTouchedByPlayerTime: number;
+  isRadioactive: boolean;
 }
 
 interface RubbishParticle {
@@ -80,8 +82,19 @@ const SHARED_TROLLEY_BASKET_MAT = new THREE.MeshStandardMaterial({
   wireframe: true,
 });
 const SHARED_TROLLEY_BASKET_GEO = new THREE.BoxGeometry(0.58, 0.44, 0.82, 4, 3, 5);
+const SHARED_RADIOACTIVE_OOZE_MAT = new THREE.MeshStandardMaterial({
+  color: 0x39ff14,
+  emissive: 0x39ff14,
+  emissiveIntensity: 0.85,
+  roughness: 0.32,
+  metalness: 0.08,
+  flatShading: true,
+});
 
-function createWheelieBinMesh(kind: 'bin_red' | 'bin_yellow' | 'bin_green'): {
+function createWheelieBinMesh(
+  kind: 'bin_red' | 'bin_yellow' | 'bin_green',
+  isRadioactive = false
+): {
   root: THREE.Group;
   lidPivot: THREE.Group;
 } {
@@ -149,6 +162,46 @@ function createWheelieBinMesh(kind: 'bin_red' | 'bin_yellow' | 'bin_green'): {
   lidPivot.add(lidCrown);
 
   root.add(lidPivot);
+
+  // Subtle glowing neon-green radioactive ooze lip & bubbling drips peeking from under the lid rim!
+  if (isRadioactive) {
+    const oozeLip = new THREE.Mesh(
+      new THREE.BoxGeometry(0.65, 0.048, 0.67),
+      SHARED_RADIOACTIVE_OOZE_MAT
+    );
+    oozeLip.position.set(0, 0.476, 0);
+    oozeLip.castShadow = false;
+    oozeLip.receiveShadow = false;
+    root.add(oozeLip);
+
+    const bubbleSpecs: Array<[number, number, number, number]> = [
+      [-0.22, 0.495, -0.33, 0.058],
+      [0.14, 0.49, -0.335, 0.068],
+      [0.32, 0.49, -0.1, 0.052],
+      [-0.32, 0.49, 0.08, 0.055],
+    ];
+    for (const [bx, by, bz, br] of bubbleSpecs) {
+      const bubble = new THREE.Mesh(
+        new THREE.IcosahedronGeometry(br, 0),
+        SHARED_RADIOACTIVE_OOZE_MAT
+      );
+      bubble.position.set(bx, by, bz);
+      bubble.castShadow = false;
+      root.add(bubble);
+    }
+
+    const drip1 = new THREE.Mesh(
+      new THREE.BoxGeometry(0.065, 0.16, 0.032),
+      SHARED_RADIOACTIVE_OOZE_MAT
+    );
+    drip1.position.set(-0.16, 0.39, -0.326);
+    const drip2 = new THREE.Mesh(
+      new THREE.BoxGeometry(0.055, 0.11, 0.032),
+      SHARED_RADIOACTIVE_OOZE_MAT
+    );
+    drip2.position.set(0.2, 0.415, -0.326);
+    root.add(drip1, drip2);
+  }
 
   // Merge static body parts & lid parts separately so each bin is just 2 draw calls
   mergeStaticChildren(root, {
@@ -582,6 +635,12 @@ export class PropsManager {
   private readonly rubbishDirty: boolean[] = [];
   private nextRubbishIndex = 0;
 
+  private readonly sludgePool: RubbishParticle[] = [];
+  private readonly sludgeInstancedMeshes: THREE.InstancedMesh[] = [];
+  private readonly sludgeActiveCounts: number[] = [];
+  private readonly sludgeDirty: boolean[] = [];
+  private nextSludgeIndex = 0;
+
   // High-visibility uncollected bin indicators (2 InstancedMesh draw calls total!)
   private binRingInstancedMesh!: THREE.InstancedMesh;
   private binBeaconInstancedMesh!: THREE.InstancedMesh;
@@ -613,6 +672,7 @@ export class PropsManager {
     this.callbacks = callbacks ?? {};
 
     this.initRubbishPool();
+    this.initSludgePool();
     this.spawnWheelieBins(layout);
     this.initBinIndicators();
     this.spawnMischiefProps(layout);
@@ -690,6 +750,114 @@ export class PropsManager {
       }
       this.rubbishInstancedMeshes[t].visible = this.rubbishActiveCounts[t] > 0;
     }
+  }
+
+  private initSludgePool(): void {
+    const templates: { geo: THREE.BufferGeometry; color: number; emissiveIntensity: number }[] = [
+      { geo: new THREE.IcosahedronGeometry(0.098, 0), color: 0x39ff14, emissiveIntensity: 0.92 },
+      { geo: new THREE.IcosahedronGeometry(0.078, 0), color: 0x84cc16, emissiveIntensity: 0.85 },
+    ];
+
+    const perTemplateCapacity = Math.ceil(SLUDGE_POOL_SIZE / templates.length);
+    const assignedCounts = new Array<number>(templates.length).fill(0);
+
+    for (let t = 0; t < templates.length; t++) {
+      const mat = new THREE.MeshStandardMaterial({
+        color: templates[t].color,
+        emissive: templates[t].color,
+        emissiveIntensity: templates[t].emissiveIntensity,
+        roughness: 0.28,
+        metalness: 0.08,
+        flatShading: true,
+      });
+      const im = new THREE.InstancedMesh(templates[t].geo, mat, perTemplateCapacity);
+      im.castShadow = false;
+      im.receiveShadow = false;
+      im.frustumCulled = false;
+      im.visible = false;
+      for (let j = 0; j < perTemplateCapacity; j++) {
+        im.setMatrixAt(j, this.zeroMat4);
+      }
+      im.instanceMatrix.needsUpdate = true;
+      this.scene.add(im);
+      this.sludgeInstancedMeshes.push(im);
+      this.sludgeActiveCounts.push(0);
+      this.sludgeDirty.push(false);
+    }
+
+    for (let i = 0; i < SLUDGE_POOL_SIZE; i++) {
+      const templateIdx = i % templates.length;
+      const instanceIdx = assignedCounts[templateIdx]++;
+      this.sludgePool.push({
+        templateIdx,
+        instanceIdx,
+        active: false,
+        pos: new THREE.Vector3(),
+        rot: new THREE.Euler(),
+        scale: 1,
+        vel: new THREE.Vector3(),
+        rotVel: new THREE.Vector3(),
+        age: 0,
+        maxAge: 10,
+        resting: false,
+      });
+    }
+  }
+
+  private writeSludgeMatrix(p: RubbishParticle): void {
+    this.tmpQuat.setFromEuler(p.rot);
+    this.tmpScale.setScalar(p.scale);
+    this.tmpMat4.compose(p.pos, this.tmpQuat, this.tmpScale);
+    this.sludgeInstancedMeshes[p.templateIdx].setMatrixAt(p.instanceIdx, this.tmpMat4);
+    this.sludgeDirty[p.templateIdx] = true;
+  }
+
+  private flushSludgeInstances(): void {
+    for (let t = 0; t < this.sludgeInstancedMeshes.length; t++) {
+      if (this.sludgeDirty[t]) {
+        this.sludgeInstancedMeshes[t].instanceMatrix.needsUpdate = true;
+        this.sludgeDirty[t] = false;
+      }
+      this.sludgeInstancedMeshes[t].visible = this.sludgeActiveCounts[t] > 0;
+    }
+  }
+
+  public spawnRadioactiveSludgeBurst(pos: THREE.Vector3, count: number, spread = 2.4): void {
+    const safeCount = Math.min(count, SLUDGE_POOL_SIZE);
+    for (let i = 0; i < safeCount; i++) {
+      const p = this.sludgePool[this.nextSludgeIndex];
+      this.nextSludgeIndex = (this.nextSludgeIndex + 1) % SLUDGE_POOL_SIZE;
+
+      if (!p.active) {
+        this.sludgeActiveCounts[p.templateIdx]++;
+      }
+      p.active = true;
+      p.resting = false;
+      p.age = 0;
+      p.maxAge = 7.5 + Math.random() * 4.5;
+
+      p.pos.set(
+        pos.x + (Math.random() - 0.5) * 0.42,
+        Math.max(0.24, pos.y + (Math.random() - 0.25) * 0.35),
+        pos.z + (Math.random() - 0.5) * 0.42
+      );
+      const angle = Math.random() * Math.PI * 2;
+      const horizSpeed = (0.35 + Math.random() * 0.65) * spread;
+      p.vel.set(
+        Math.cos(angle) * horizSpeed,
+        1.8 + Math.random() * 3.1,
+        Math.sin(angle) * horizSpeed
+      );
+      p.rotVel.set(
+        (Math.random() - 0.5) * 11,
+        (Math.random() - 0.5) * 11,
+        (Math.random() - 0.5) * 11
+      );
+      p.rot.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+      p.scale = 0.85 + Math.random() * 0.55;
+      this.writeSludgeMatrix(p);
+    }
+    this.flushSludgeInstances();
   }
 
   private initBinIndicators(): void {
@@ -809,6 +977,7 @@ export class PropsManager {
       bin_green: 'Green Garden Bin',
     };
 
+    const isArea51 = layout.neighborhoodId === 'area51';
     let binIndex = 0;
     for (const house of layout.houses) {
       // Every 4th house (0, 4, 8, 12, 16, 20) gets 2 bins; others get 1 => 28 bins across 22 houses
@@ -824,7 +993,14 @@ export class PropsManager {
           .addScaledVector(house.streetTangent, offsetAlongStreet);
         spawnPos.y = 0.54;
 
-        const { root, lidPivot } = createWheelieBinMesh(kind);
+        const currentBinIdx = binIndex++;
+        const isRadioactive =
+          isArea51 && (currentBinIdx % 5 === 0 || currentBinIdx % 5 === 2);
+
+        const { root, lidPivot } = createWheelieBinMesh(kind, isRadioactive);
+        if (isRadioactive) {
+          root.userData.isRadioactiveBin = true;
+        }
         root.position.copy(spawnPos);
         root.rotation.y = yaw;
         this.scene.add(root);
@@ -845,11 +1021,11 @@ export class PropsManager {
         body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), yaw);
         this.world.addBody(body);
 
-        const id = `bin_${binIndex++}`;
+        const id = `bin_${currentBinIdx}`;
         const entity: GrabbableEntity = {
           id,
           kind,
-          label: labels[kind],
+          label: isRadioactive ? `${labels[kind]} (Radioactive)` : labels[kind],
           body,
           mesh: root,
           mass: 14,
@@ -871,6 +1047,7 @@ export class PropsManager {
           lidAngle: 0,
           shakeOpenTimer: 0,
           lastTouchedByPlayerTime: -999,
+          isRadioactive,
         };
 
         this.attachClatterListener(body, () => {
@@ -892,13 +1069,21 @@ export class PropsManager {
         entity.onShakeOverHopper = (hopperWorldPos: THREE.Vector3): number => {
           record.shakeOpenTimer = 0.75;
           if (entity.isEmptied) {
-            this.spawnRubbishBurst(hopperWorldPos, 2, 0.9);
+            if (isRadioactive) {
+              this.spawnRadioactiveSludgeBurst(hopperWorldPos, 3, 1.0);
+            } else {
+              this.spawnRubbishBurst(hopperWorldPos, 2, 0.9);
+            }
             return 0;
           }
           entity.isEmptied = true;
           const dropPos = hopperWorldPos.clone();
           dropPos.y += 0.6;
-          this.spawnRubbishBurst(dropPos, 12, 1.3);
+          if (isRadioactive) {
+            this.spawnRadioactiveSludgeBurst(dropPos, 14, 1.5);
+          } else {
+            this.spawnRubbishBurst(dropPos, 12, 1.3);
+          }
           this.callbacks.onRubbishSpilled?.(dropPos, 12);
           return entity.hopperFillValue;
         };
@@ -1427,7 +1612,11 @@ export class PropsManager {
           .applyQuaternion(this.tmpQuat)
           .add(entity.mesh.position);
         const spillCount = 10;
-        this.spawnRubbishBurst(this.tmpMouthPos, spillCount, 2.7);
+        if (record.isRadioactive) {
+          this.spawnRadioactiveSludgeBurst(this.tmpMouthPos, spillCount + 2, 2.7);
+        } else {
+          this.spawnRubbishBurst(this.tmpMouthPos, spillCount, 2.7);
+        }
         entity.onTipped?.();
         const causedByPlayer = this.elapsedTime - record.lastTouchedByPlayerTime < 3.5;
         this.callbacks.onBinTipped?.(entity, causedByPlayer);
@@ -1435,10 +1624,14 @@ export class PropsManager {
       }
     }
 
+    // Subtle neon-green radioactive ooze pulse across all Area 51 sludge bins
+    SHARED_RADIOACTIVE_OOZE_MAT.emissiveIntensity =
+      0.85 + Math.sin(this.elapsedTime * 4.4) * 0.14;
+
     // 2b. Update glowing rings & hovering beacon diamonds for uncollected bins
     this.updateBinIndicators();
 
-    // 3. Update lightweight pooled rubbish particles (instanced)
+    // 3. Update lightweight pooled rubbish & radioactive sludge particles (instanced)
     const gravity = -14.5;
     for (let i = 0; i < this.rubbishPool.length; i++) {
       const p = this.rubbishPool[i];
@@ -1493,5 +1686,58 @@ export class PropsManager {
       }
     }
     this.flushRubbishInstances();
+
+    for (let i = 0; i < this.sludgePool.length; i++) {
+      const p = this.sludgePool[i];
+      if (!p.active) continue;
+
+      p.age += clampedDt;
+      if (p.age >= p.maxAge) {
+        p.active = false;
+        this.sludgeActiveCounts[p.templateIdx] = Math.max(
+          0,
+          this.sludgeActiveCounts[p.templateIdx] - 1
+        );
+        this.sludgeInstancedMeshes[p.templateIdx].setMatrixAt(p.instanceIdx, this.zeroMat4);
+        this.sludgeDirty[p.templateIdx] = true;
+        continue;
+      }
+
+      let moved = false;
+      if (!p.resting) {
+        p.vel.y += gravity * clampedDt;
+        p.pos.addScaledVector(p.vel, clampedDt);
+
+        if (p.pos.y <= 0.08) {
+          p.pos.y = 0.08;
+          if (Math.abs(p.vel.y) < 0.7 && p.vel.x * p.vel.x + p.vel.z * p.vel.z < 0.14) {
+            p.vel.set(0, 0, 0);
+            p.rotVel.set(0, 0, 0);
+            p.resting = true;
+          } else {
+            p.vel.y = -p.vel.y * 0.28;
+            p.vel.x *= 0.65;
+            p.vel.z *= 0.65;
+            p.rotVel.multiplyScalar(0.6);
+          }
+        }
+
+        p.rot.x += p.rotVel.x * clampedDt;
+        p.rot.y += p.rotVel.y * clampedDt;
+        p.rot.z += p.rotVel.z * clampedDt;
+        moved = true;
+      }
+
+      const timeLeft = p.maxAge - p.age;
+      if (timeLeft < 1.2) {
+        p.scale = Math.max(0.01, timeLeft / 1.2);
+        moved = true;
+      }
+
+      if (moved) {
+        this.writeSludgeMatrix(p);
+      }
+    }
+    this.flushSludgeInstances();
   }
 }
