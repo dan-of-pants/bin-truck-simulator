@@ -233,6 +233,35 @@ const HUD_CSS = `
   display: inline-flex;
 }
 
+/* Shift Clock Pill in top-left bar */
+.bts-clock-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 48px;
+  padding: 0 13px;
+  border: 3px solid #1b1f2a;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #fffbeb 0%, #fef3c7 100%);
+  color: #1e293b;
+  font-size: 13.5px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  box-shadow: 4px 4px 0 #1b1f2a;
+}
+
+.bts-clock-pill.mode-sunset {
+  background: linear-gradient(180deg, #ffedd5 0%, #fdba74 100%);
+  color: #7c2d12;
+}
+
+.bts-clock-pill.mode-night {
+  background: linear-gradient(180deg, #312e81 0%, #1e1b4b 100%);
+  color: #fde68a;
+  border-color: #f59e0b;
+}
+
 /* Debt Pill inside Depot & End-of-Shift Modal Headers */
 .bts-shop-debt-pill {
   display: none;
@@ -3708,6 +3737,8 @@ export class HudOverlay {
   // Top-left elements
   private readonly cashValueEl: HTMLSpanElement;
   private readonly debtBadgeEl: HTMLDivElement;
+  private readonly clockPillEl: HTMLDivElement;
+  private lastClockSig = '';
   private readonly muteBtn: HTMLButtonElement;
   private readonly menuBtn: HTMLButtonElement;
   private readonly fpsPillEl: HTMLDivElement;
@@ -4022,6 +4053,10 @@ export class HudOverlay {
     this.debtBadgeEl.className = 'bts-debt-badge';
     this.debtBadgeEl.textContent = 'DEBT: -$0';
 
+    this.clockPillEl = document.createElement('div');
+    this.clockPillEl.className = 'bts-clock-pill';
+    this.clockPillEl.textContent = '🌅 6:00 AM';
+
     this.muteBtn = document.createElement('button');
     this.muteBtn.type = 'button';
     this.muteBtn.className = 'bts-mute-btn';
@@ -4044,7 +4079,7 @@ export class HudOverlay {
     this.fpsPillEl.className = 'bts-fps-pill';
     this.fpsPillEl.textContent = '-- FPS • MED';
 
-    cashRow.append(cashCard, this.debtBadgeEl, this.muteBtn, this.menuBtn, this.fpsPillEl);
+    cashRow.append(cashCard, this.debtBadgeEl, this.clockPillEl, this.muteBtn, this.menuBtn, this.fpsPillEl);
 
     const menaceCard = document.createElement('div');
     menaceCard.className = 'bts-card bts-menace-card';
@@ -5300,6 +5335,23 @@ export class HudOverlay {
       } else {
         this.debtBadgeEl.classList.remove('visible');
       }
+    }
+
+    // 1b-ii. Shift Clock Pill (always visible in top-left bar!)
+    const clockText = state.shiftClockLabel || '🌅 6:00 AM';
+    const clockMode = state.tipClosedForNight ? 'night' : state.timeOfDay;
+    const clockSig = `${clockText}|${clockMode}|${state.tipClosedForNight ? 1 : 0}`;
+    if (clockSig !== this.lastClockSig) {
+      this.lastClockSig = clockSig;
+      this.clockPillEl.textContent = state.tipClosedForNight
+        ? `${clockText} • CURFEW`
+        : clockText;
+      this.clockPillEl.className =
+        clockMode === 'night'
+          ? 'bts-clock-pill mode-night'
+          : clockMode === 'sunset'
+            ? 'bts-clock-pill mode-sunset'
+            : 'bts-clock-pill';
     }
 
     // 1c. Progressive Drunk Screen Overlay & Status Pill

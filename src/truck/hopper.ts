@@ -884,112 +884,198 @@ export class HopperContentsManager {
     this.syncDismemberedVisual(occ);
   }
 
+  private static readonly compactedBaleTexCache = new Map<string, THREE.CanvasTexture>();
+
+  private static getCompactedBaleTexture(
+    mode: CompactedMaterialMode,
+    useGore: boolean
+  ): THREE.CanvasTexture | null {
+    if (typeof document === 'undefined') return null;
+    const key = `${mode}|${useGore ? 'gore' : 'clean'}`;
+    const cached = HopperContentsManager.compactedBaleTexCache.get(key);
+    if (cached) return cached;
+
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    let seed = mode === 'people' ? 4421 : mode === 'mixed' ? 7717 : 1337;
+    if (useGore) seed += 991;
+    const rng = () => {
+      seed = (seed + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+
+    // Base compacted ground tone
+    if (mode === 'people' && useGore) {
+      ctx.fillStyle = '#5c070f';
+    } else if (mode === 'mixed' && useGore) {
+      ctx.fillStyle = '#3c1e1e';
+    } else if (mode === 'people') {
+      ctx.fillStyle = '#3f3d47';
+    } else {
+      ctx.fillStyle = '#2d333b';
+    }
+    ctx.fillRect(0, 0, size, size);
+
+    const drawBlob = (cx: number, cy: number, rx: number, ry: number, col: string) => {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(rng() * Math.PI);
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      const lobes = 7;
+      for (let i = 0; i <= lobes; i++) {
+        const a = (i / lobes) * Math.PI * 2;
+        const sc = 0.72 + rng() * 0.45;
+        const px = Math.cos(a) * rx * sc;
+        const py = Math.sin(a) * ry * sc;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    };
+
+    if (mode === 'rubbish' || mode === 'mixed') {
+      // Matted black bin bags, crushed damp cardboard, olive compost & grime folds
+      const bagColors = [
+        'rgba(34, 40, 48, 0.86)',
+        'rgba(50, 58, 68, 0.8)',
+        'rgba(104, 80, 54, 0.78)',
+        'rgba(66, 82, 48, 0.74)',
+        'rgba(78, 70, 58, 0.72)',
+      ];
+      for (let i = 0; i < 68; i++) {
+        drawBlob(
+          rng() * size,
+          rng() * size,
+          12 + rng() * 26,
+          8 + rng() * 18,
+          bagColors[Math.floor(rng() * bagColors.length)]
+        );
+      }
+      // Subtle plastic bag crease highlights & compacted fold lines
+      ctx.lineWidth = 1.6;
+      for (let i = 0; i < 42; i++) {
+        const x0 = rng() * size;
+        const y0 = rng() * size;
+        ctx.strokeStyle =
+          rng() < 0.5 ? 'rgba(20, 24, 28, 0.45)' : 'rgba(170, 182, 194, 0.16)';
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.quadraticCurveTo(
+          x0 + (rng() - 0.5) * 36,
+          y0 + (rng() - 0.5) * 36,
+          x0 + (rng() - 0.5) * 52,
+          y0 + (rng() - 0.5) * 52
+        );
+        ctx.stroke();
+      }
+    }
+
+    if (mode === 'people' || mode === 'mixed') {
+      if (useGore) {
+        // Organic crimson gore clots, wet streaks & torn clothing shreds (zero blocky triangles!)
+        const goreCount = mode === 'people' ? 84 : 46;
+        const goreCols = [
+          'rgba(128, 8, 16, 0.86)',
+          'rgba(92, 5, 11, 0.88)',
+          'rgba(164, 14, 24, 0.78)',
+          'rgba(66, 4, 9, 0.86)',
+          'rgba(148, 22, 28, 0.72)',
+        ];
+        for (let i = 0; i < goreCount; i++) {
+          drawBlob(
+            rng() * size,
+            rng() * size,
+            10 + rng() * 24,
+            7 + rng() * 18,
+            goreCols[Math.floor(rng() * goreCols.length)]
+          );
+        }
+        // Embedded dark denim & fabric scraps tucked inside the gore
+        const clothCols = ['rgba(36, 56, 98, 0.78)', 'rgba(54, 48, 62, 0.75)', 'rgba(140, 118, 86, 0.65)'];
+        for (let i = 0; i < 16; i++) {
+          drawBlob(
+            rng() * size,
+            rng() * size,
+            8 + rng() * 14,
+            5 + rng() * 10,
+            clothCols[Math.floor(rng() * clothCols.length)]
+          );
+        }
+        // Glossy wet arterial streaks & splatter flecks
+        for (let i = 0; i < 48; i++) {
+          const sx = rng() * size;
+          const sy = rng() * size;
+          ctx.fillStyle =
+            rng() < 0.6 ? 'rgba(196, 22, 34, 0.58)' : 'rgba(42, 2, 6, 0.62)';
+          ctx.beginPath();
+          ctx.arc(sx, sy, 1.8 + rng() * 5.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        // Clean mode: matted denim, hoodies, wool & cloth folds (cohesive, never neon triangles!)
+        const fabricCols = [
+          'rgba(48, 74, 122, 0.82)',
+          'rgba(84, 62, 92, 0.78)',
+          'rgba(116, 74, 58, 0.76)',
+          'rgba(62, 86, 76, 0.78)',
+          'rgba(96, 88, 72, 0.76)',
+          'rgba(52, 56, 68, 0.84)',
+        ];
+        const count = mode === 'people' ? 70 : 34;
+        for (let i = 0; i < count; i++) {
+          drawBlob(
+            rng() * size,
+            rng() * size,
+            10 + rng() * 20,
+            7 + rng() * 14,
+            fabricCols[Math.floor(rng() * fabricCols.length)]
+          );
+        }
+      }
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+    HopperContentsManager.compactedBaleTexCache.set(key, tex);
+    return tex;
+  }
+
   private applyCompactedFillPalette(mode: CompactedMaterialMode): void {
     this.currentFillMode = mode;
     const useGoreCrimson = this.goreEnabled && this.hasCompactedPeople && mode !== 'rubbish';
     this.lastFillGoreApplied = useGoreCrimson;
 
     const fillMesh = this.truckRig.hopperFillMesh;
-    const geo = fillMesh.geometry;
-    const pos = geo.getAttribute('position');
-    let colorAttr = geo.getAttribute('color');
-
-    if (!pos) return;
-    if (!colorAttr) {
-      const arr = new Float32Array(pos.count * 3);
-      colorAttr = new THREE.BufferAttribute(arr, 3);
-      geo.setAttribute('color', colorAttr);
-    }
-
-    const rubbishPalette = [
-      new THREE.Color(0x272d36), // dark black bin-bag plastic
-      new THREE.Color(0x323a44), // charcoal plastic sack
-      new THREE.Color(0x465b38), // muted compressed garden waste
-      new THREE.Color(0x7c6244), // damp crushed kraft cardboard
-      new THREE.Color(0x3d4652), // compressed dark slate wrap
-      new THREE.Color(0x5b6b49), // olive composted scraps
-    ];
-
-    const peoplePalette = useGoreCrimson
-      ? [
-          new THREE.Color(0x8c0710), // glossy deep blood crimson
-          new THREE.Color(0x6e040c), // dark arterial crimson
-          new THREE.Color(0xa60c17), // fresh crimson splash
-          new THREE.Color(0x590309), // coagulated dark red
-          new THREE.Color(0x263f7d), // blood-soaked denim scrap
-          new THREE.Color(0x910913), // rich crimson
-          new THREE.Color(0xb8101c), // bright crimson gore
-          new THREE.Color(0x7a060e), // crimson sludge
-        ]
-      : [
-          new THREE.Color(0x2b59c3), // denim blue
-          new THREE.Color(0xfacc15), // bright yellow shirt
-          new THREE.Color(0xc92a3e), // suspicious crimson meatloaf
-          new THREE.Color(0xe85d75), // coral pink blob
-          new THREE.Color(0x14b8a6), // teal sweater fabric
-          new THREE.Color(0xa82438), // deep crimson blob
-          new THREE.Color(0x8b5cf6), // purple hoodie fabric
-          new THREE.Color(0xf28482), // suspicious salmon-coral
-        ];
-
-    const mixedPalette = useGoreCrimson
-      ? [
-          new THREE.Color(0x8f0812), // glossy blood crimson
-          new THREE.Color(0x6c050c), // dark blood crimson
-          new THREE.Color(0x4f6830), // blood-stained rubbish olive
-          new THREE.Color(0xa30b16), // vivid crimson streak
-          new THREE.Color(0x2e343d), // bin-bag charcoal
-          new THREE.Color(0x7a060e), // deep crimson blob
-          new THREE.Color(0x8f6642), // soaked cardboard brown
-          new THREE.Color(0x960a14), // crimson splatter
-          new THREE.Color(0x5e040a), // dark gore
-        ]
-      : [
-          new THREE.Color(0x5a8f35), // rubbish olive green
-          new THREE.Color(0xb88b5a), // cardboard brown
-          new THREE.Color(0x2e343d), // bin-bag charcoal
-          new THREE.Color(0x2b59c3), // denim scrap
-          new THREE.Color(0xfacc15), // yellow shirt scrap
-          new THREE.Color(0xd62839), // bright suspicious crimson streak
-          new THREE.Color(0xf06595), // suspicious pink streak
-          new THREE.Color(0x9b5de5), // fabric scrap
-          new THREE.Color(0xc92a3e), // crimson blob
-        ];
-
-    const palette =
-      mode === 'people'
-        ? peoplePalette
-        : mode === 'mixed'
-          ? mixedPalette
-          : rubbishPalette;
-
-    const colors = colorAttr.array as Float32Array;
-    for (let i = 0; i < pos.count; i += 3) {
-      const cx = (pos.getX(i) + pos.getX(i + 1) + pos.getX(i + 2)) / 3;
-      const cy = (pos.getY(i) + pos.getY(i + 1) + pos.getY(i + 2)) / 3;
-      const cz = (pos.getZ(i) + pos.getZ(i + 1) + pos.getZ(i + 2)) / 3;
-      // Smooth spatial clustering so compressed bags/materials look organic instead of checkerboard triangles
-      const clusterWave =
-        0.5 +
-        0.28 * Math.sin(cx * 2.1 + cz * 1.45 + cy * 1.8) +
-        0.22 * Math.cos(cz * 2.35 - cx * 1.7);
-      const idx = Math.min(
-        palette.length - 1,
-        Math.max(0, Math.floor(clusterWave * palette.length))
-      );
-      const col = palette[idx];
-      for (let k = 0; k < 3; k++) {
-        colors[(i + k) * 3] = col.r;
-        colors[(i + k) * 3 + 1] = col.g;
-        colors[(i + k) * 3 + 2] = col.b;
-      }
-    }
-
-    colorAttr.needsUpdate = true;
     const fillMat = fillMesh.material;
     if (fillMat instanceof THREE.MeshStandardMaterial) {
-      fillMat.roughness = useGoreCrimson ? 0.24 : 0.85;
-      fillMat.metalness = useGoreCrimson ? 0.14 : 0.05;
+      const baleTex = HopperContentsManager.getCompactedBaleTexture(mode, useGoreCrimson);
+      fillMat.vertexColors = false;
+      fillMat.flatShading = false;
+      if (baleTex) {
+        fillMat.map = baleTex;
+        fillMat.color.setHex(0xffffff);
+      } else {
+        fillMat.map = null;
+        fillMat.color.setHex(
+          useGoreCrimson ? 0x6e0810 : mode === 'people' ? 0x4b5563 : 0x353c45
+        );
+      }
+      fillMat.roughness = useGoreCrimson ? 0.3 : 0.88;
+      fillMat.metalness = useGoreCrimson ? 0.12 : 0.04;
       fillMat.needsUpdate = true;
     }
     this.compactedPeopleBumps.visible = mode === 'people' || mode === 'mixed';

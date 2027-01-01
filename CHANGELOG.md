@@ -3,6 +3,14 @@
 All notable changes to **Bin Truck Simulator** are documented here.
 Each version bumped in `package.json` is automatically packaged with the standalone `bin-truck-simulator-offline.html` file and published to GitHub Releases on push to `main`.
 
+## [0.4.2] - 2027-01-01
+
+### Visual & UI Polish
+- **Restored Shift Clock to HUD**: Added a dedicated, high-contrast Shift Clock pill (`🌅 6:00 AM` → `☀️` → `🌇` → `🌙 CURFEW`) back into the top-left HUD bar alongside Cash, Debt, Audio, Menu, and FPS.
+- **Seamless Truck & Hopper Grime Textures**: Removed the bolted-on tile/rivet grid lines from both the exterior truck paintwork and interior hopper steel so the truck stays cleanly painted when fresh and builds up seamless organic mud, bin-juice stains, scrapes, rust, and scorch damage as it wears down.
+- **Organic Compacted Hopper Bale Textures**: Replaced the remaining blocky colored-triangle vertex-color collage on compacted people/mixed loads with smooth, cached procedural textures (matted dark rubbish, crimson gore & torn fabric when Blood & Gore is ON, or compressed folded clothing when OFF).
+- **Blood & Gore Enabled by Default**: Turned Blood & Gore **ON** by default (still freely toggleable in Main Menu Settings and the Pause Menu).
+
 ## [0.4.1] - 2027-01-01
 
 ### Visual & Gameplay Upgrades

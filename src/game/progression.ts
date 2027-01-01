@@ -97,7 +97,7 @@ export interface UpgradeDefinition {
   description: string;
 }
 
-export const APP_VERSION = '0.4.1';
+export const APP_VERSION = '0.4.2';
 export const GAME_VERSION = APP_VERSION;
 export const JAIL_ARREST_FINE = 200;
 export const HOSPITAL_MEDICAL_BILL = 120;
@@ -117,7 +117,7 @@ const PLAYER_MAX_STAMINA_BY_TIER = [100, 140, 185, 240] as const;
 
 const DEFAULT_USER_SETTINGS: UserSettings = {
   showArmRangeCircles: true,
-  bloodAndGore: false,
+  bloodAndGore: true,
   graphicsQuality: 'low',
   showFpsCounter: false,
 };
@@ -551,18 +551,21 @@ export function loadUserSettings(): UserSettings {
     if (!parsed || typeof parsed !== 'object') {
       return { ...DEFAULT_USER_SETTINGS };
     }
-    const obj = parsed as Partial<UserSettings>;
+    const obj = parsed as Partial<UserSettings> & { bloodAndGoreDefaultV2?: boolean };
     const validQuality: GraphicsQuality =
       obj.graphicsQuality === 'high' ? 'high' : 'low';
+    // Migrate older pre-v0.4.2 settings (where bloodAndGore defaulted to false) to ON by default once;
+    // any explicit toggle saved after v0.4.2 is always respected!
+    const goreVal =
+      obj.bloodAndGoreDefaultV2 && typeof obj.bloodAndGore === 'boolean'
+        ? obj.bloodAndGore
+        : DEFAULT_USER_SETTINGS.bloodAndGore;
     return {
       showArmRangeCircles:
         typeof obj.showArmRangeCircles === 'boolean'
           ? obj.showArmRangeCircles
           : DEFAULT_USER_SETTINGS.showArmRangeCircles,
-      bloodAndGore:
-        typeof obj.bloodAndGore === 'boolean'
-          ? obj.bloodAndGore
-          : DEFAULT_USER_SETTINGS.bloodAndGore,
+      bloodAndGore: goreVal,
       graphicsQuality: validQuality,
       showFpsCounter:
         typeof obj.showFpsCounter === 'boolean'
@@ -581,9 +584,10 @@ export function saveUserSettings(settings: UserSettings): void {
   try {
     const validQuality: GraphicsQuality =
       settings.graphicsQuality === 'high' ? 'high' : 'low';
-    const clean: UserSettings = {
+    const clean = {
       showArmRangeCircles: Boolean(settings.showArmRangeCircles),
       bloodAndGore: Boolean(settings.bloodAndGore),
+      bloodAndGoreDefaultV2: true,
       graphicsQuality: validQuality,
       showFpsCounter: Boolean(settings.showFpsCounter),
     };

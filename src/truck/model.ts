@@ -181,7 +181,7 @@ function createPaintPanelTexture(
     const rng = createSeededRng(seedBase * 31 + tier * 977);
     const palette = BASE_PAINT_CSS[channel];
 
-    // 1. Crisp painted council base coat with subtle top-to-bottom paint sheen
+    // 1. Clean painted council base coat with subtle top-to-bottom paint sheen (no artificial tile/rivet grid!)
     const baseGrad = ctx.createLinearGradient(0, 0, 0, size);
     baseGrad.addColorStop(0.0, palette.top);
     baseGrad.addColorStop(0.55, palette.mid);
@@ -189,65 +189,11 @@ function createPaintPanelTexture(
     ctx.fillStyle = baseGrad;
     ctx.fillRect(0, 0, size, size);
 
-    // Subtle micro-grain paint texture so large panels feel painted rather than flat plastic
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.035)';
-    for (let i = 0; i < 45; i++) {
-      ctx.fillRect(rng() * size, rng() * size, 3 + rng() * 14, 1.5);
-    }
-
-    // 2. Crisp panel seam lines & rivet detail (present on all tiers, weathered on higher tiers)
-    const seamPositionsX = [64, 128, 192];
-    const seamPositionsY = [46, 198];
-    const seamAlpha = tier === 0 ? 0.22 : 0.3;
-
-    ctx.lineWidth = 1.5;
-    for (let i = 0; i < seamPositionsX.length; i++) {
-      const sx = seamPositionsX[i];
-      ctx.strokeStyle = `rgba(18, 24, 28, ${seamAlpha.toFixed(2)})`;
-      ctx.beginPath();
-      ctx.moveTo(sx, 0);
-      ctx.lineTo(sx, size);
-      ctx.stroke();
-
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
-      ctx.beginPath();
-      ctx.moveTo(sx + 1.5, 0);
-      ctx.lineTo(sx + 1.5, size);
-      ctx.stroke();
-    }
-    for (let i = 0; i < seamPositionsY.length; i++) {
-      const sy = seamPositionsY[i];
-      ctx.strokeStyle = `rgba(18, 24, 28, ${(seamAlpha * 0.9).toFixed(2)})`;
-      ctx.beginPath();
-      ctx.moveTo(0, sy);
-      ctx.lineTo(size, sy);
-      ctx.stroke();
-
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
-      ctx.beginPath();
-      ctx.moveTo(0, sy + 1.5);
-      ctx.lineTo(size, sy + 1.5);
-      ctx.stroke();
-    }
-
-    // Small industrial rivets along panel borders & seams
-    const rivetXs = [10, 56, 72, 120, 136, 184, 200, 246];
-    const rivetYs = [12, 38, 54, 124, 190, 206, 244];
-    for (let ix = 0; ix < rivetXs.length; ix++) {
-      for (let iy = 0; iy < rivetYs.length; iy++) {
-        const rx = rivetXs[ix];
-        const ry = rivetYs[iy];
-        // Keep rivets neatly along seams/edges rather than an overly busy grid
-        if (iy === 3 && ix !== 0 && ix !== 7 && ix !== 3 && ix !== 4) continue;
-        ctx.fillStyle = 'rgba(20, 26, 32, 0.28)';
-        ctx.beginPath();
-        ctx.arc(rx + 0.7, ry + 0.8, 1.9, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
-        ctx.beginPath();
-        ctx.arc(rx, ry, 1.6, 0, Math.PI * 2);
-        ctx.fill();
-      }
+    // Subtle organic brushed paint micro-grain so panels feel painted rather than flat plastic
+    for (let i = 0; i < 95; i++) {
+      ctx.fillStyle =
+        rng() < 0.5 ? 'rgba(255, 255, 255, 0.032)' : 'rgba(18, 24, 28, 0.028)';
+      ctx.fillRect(rng() * size, rng() * size, 4 + rng() * 18, 1.4);
     }
 
     // 3. Tier 1+: Lower-body road grime, mud splatters, wheel-arch streaks & light kerb scrapes
@@ -337,10 +283,10 @@ function createPaintPanelTexture(
         ctx.stroke();
       }
 
-      // Rust patches around seams & lower panels
+      // Rust patches scattered organically across weathered lower panels
       const rustCount = tier === 2 ? 8 : 15;
       for (let i = 0; i < rustCount; i++) {
-        const rx = i < 4 ? seamPositionsX[i % seamPositionsX.length] + (rng() - 0.5) * 14 : rng() * size;
+        const rx = rng() * size;
         const ry = size * (0.25 + rng() * 0.72);
         const rr = 10 + rng() * (tier === 2 ? 16 : 24);
         drawRustPatch(ctx, rx, ry, rr, rng, tier === 2 ? 0.8 : 1.0);
@@ -660,92 +606,47 @@ function createHopperInnerTexture(tier: TruckDamageTier): THREE.CanvasTexture {
   if (ctx) {
     const rng = createSeededRng(8831 + tier * 1093);
 
-    // 1. Clean industrial brushed grey steel base coat
+    // 1. Seamless dark brushed steel base coat (no tiled squares or bolted grid!)
     const steelGrad = ctx.createLinearGradient(0, 0, 0, size);
-    steelGrad.addColorStop(0.0, '#6d7784');
-    steelGrad.addColorStop(0.52, '#5a6470');
-    steelGrad.addColorStop(1.0, '#47505b');
+    steelGrad.addColorStop(0.0, '#5a636e');
+    steelGrad.addColorStop(0.52, '#4a535d');
+    steelGrad.addColorStop(1.0, '#3a424b');
     ctx.fillStyle = steelGrad;
     ctx.fillRect(0, 0, size, size);
 
-    // Fine directional brushed-steel grain
-    for (let i = 0; i < 140; i++) {
+    // Subtle organic brushed-steel & working dust mottling
+    for (let i = 0; i < 180; i++) {
       const gx = rng() * size;
       const gy = rng() * size;
-      const gw = 12 + rng() * 44;
+      const gw = 10 + rng() * 48;
       ctx.fillStyle =
-        rng() < 0.5 ? 'rgba(226, 236, 248, 0.055)' : 'rgba(20, 26, 34, 0.065)';
-      ctx.fillRect(gx, gy, gw, 1.2);
+        rng() < 0.5 ? 'rgba(215, 226, 238, 0.045)' : 'rgba(18, 22, 28, 0.06)';
+      ctx.fillRect(gx, gy, gw, 1.4);
     }
 
-    // 2. Parallel industrial drainage / stiffener ribs
-    const ribXs = [24, 56, 88, 120, 152, 184, 216, 244];
-    for (let i = 0; i < ribXs.length; i++) {
-      const rx = ribXs[i];
-      ctx.fillStyle = 'rgba(22, 27, 34, 0.24)';
-      ctx.fillRect(rx - 2, 0, 3, size);
-      ctx.fillStyle = 'rgba(210, 222, 236, 0.16)';
-      ctx.fillRect(rx + 1, 0, 2, size);
-    }
-
-    // Welded plate seams with subtle weld-bead texture
-    const weldXs = [86, 170];
-    const weldYs = [66, 190];
-    const seamDarkAlpha = tier === 0 ? 0.34 : 0.46;
-
-    for (let i = 0; i < weldXs.length; i++) {
-      const wx = weldXs[i];
-      ctx.strokeStyle = `rgba(18, 22, 28, ${seamDarkAlpha.toFixed(2)})`;
-      ctx.lineWidth = 2.4;
+    // Soft organic working patina & light grime clouds even on Tier 0 so the hopper feels used
+    for (let i = 0; i < 14; i++) {
+      const px = rng() * size;
+      const py = rng() * size;
+      const pr = 18 + rng() * 34;
+      const patina = ctx.createRadialGradient(px, py, 2, px, py, pr);
+      patina.addColorStop(0, 'rgba(44, 42, 30, 0.24)');
+      patina.addColorStop(1, 'rgba(44, 42, 30, 0.0)');
+      ctx.fillStyle = patina;
       ctx.beginPath();
-      ctx.moveTo(wx, 0);
-      ctx.lineTo(wx, size);
-      ctx.stroke();
-
-      ctx.strokeStyle = 'rgba(196, 208, 220, 0.24)';
-      ctx.lineWidth = 1.2;
-      for (let y = 4; y < size; y += 9) {
-        ctx.beginPath();
-        ctx.arc(wx + 0.5, y, 2.2, -0.7, 0.7);
-        ctx.stroke();
-      }
+      ctx.arc(px, py, pr, 0, Math.PI * 2);
+      ctx.fill();
     }
 
-    for (let i = 0; i < weldYs.length; i++) {
-      const wy = weldYs[i];
-      ctx.strokeStyle = `rgba(18, 22, 28, ${seamDarkAlpha.toFixed(2)})`;
-      ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      ctx.moveTo(0, wy);
-      ctx.lineTo(size, wy);
-      ctx.stroke();
-
-      ctx.strokeStyle = 'rgba(196, 208, 220, 0.22)';
-      ctx.lineWidth = 1.2;
-      for (let x = 4; x < size; x += 9) {
-        ctx.beginPath();
-        ctx.arc(x, wy + 0.5, 2.2, 0.8, 2.3);
-        ctx.stroke();
-      }
-    }
-
-    // Subtle drainage slots & weld bolts near lower floor-wall seam
-    for (let x = 18; x < size; x += 38) {
-      ctx.fillStyle = 'rgba(20, 24, 30, 0.42)';
-      ctx.fillRect(x, size - 15, 14, 4);
-      ctx.fillStyle = 'rgba(195, 208, 222, 0.22)';
-      ctx.fillRect(x, size - 11, 14, 1.2);
-    }
-
-    // Light operational wear scuffs (subtle on Tier 0 so freshly-washed steel stays crisp)
-    const wearBands = tier === 0 ? 7 : 10;
+    // Light operational wear scuffs (subtle on Tier 0 so freshly-washed steel stays organic)
+    const wearBands = tier === 0 ? 10 : 12;
     for (let i = 0; i < wearBands; i++) {
       const x0 = rng() * (size * 0.78);
-      const y0 = 18 + rng() * (size - 36);
-      const len = 18 + rng() * 44;
-      const dy = (rng() - 0.5) * 14;
+      const y0 = 14 + rng() * (size - 28);
+      const len = 20 + rng() * 48;
+      const dy = (rng() - 0.5) * 16;
       ctx.strokeStyle =
-        rng() < 0.6 ? 'rgba(208, 220, 232, 0.16)' : 'rgba(30, 36, 44, 0.18)';
+        rng() < 0.55 ? 'rgba(204, 216, 228, 0.14)' : 'rgba(26, 30, 36, 0.18)';
       ctx.lineWidth = 1.2 + rng() * 2.2;
       ctx.beginPath();
       ctx.moveTo(x0, y0);
@@ -753,39 +654,33 @@ function createHopperInnerTexture(tier: TruckDamageTier): THREE.CanvasTexture {
       ctx.stroke();
     }
 
-    // 3. Tier 1+: Mud/grime stains, brownish-green bin-juice puddles/streaks along seams & silver drag scrapes
+    // 3. Tier 1+: Seamless mud/grime stains, brownish-green bin-juice puddles/streaks & silver drag scrapes
     if (tier >= 1) {
       // Lower floor-junction grime & damp sludge gradient
-      const grimeHeight = tier === 1 ? 0.36 : tier === 2 ? 0.54 : 0.74;
+      const grimeHeight = tier === 1 ? 0.42 : tier === 2 ? 0.58 : 0.78;
       const grimeTop = size * (1 - grimeHeight);
       const grimeGrad = ctx.createLinearGradient(0, grimeTop, 0, size);
       grimeGrad.addColorStop(0.0, 'rgba(62, 52, 28, 0.0)');
       grimeGrad.addColorStop(
         0.5,
-        `rgba(62, 52, 26, ${(tier === 1 ? 0.26 : tier === 2 ? 0.44 : 0.64).toFixed(2)})`,
+        `rgba(62, 52, 26, ${(tier === 1 ? 0.3 : tier === 2 ? 0.48 : 0.66).toFixed(2)})`,
       );
       grimeGrad.addColorStop(
         1.0,
-        `rgba(42, 36, 18, ${(tier === 1 ? 0.56 : tier === 2 ? 0.76 : 0.92).toFixed(2)})`,
+        `rgba(42, 36, 18, ${(tier === 1 ? 0.6 : tier === 2 ? 0.78 : 0.92).toFixed(2)})`,
       );
       ctx.fillStyle = grimeGrad;
       ctx.fillRect(0, grimeTop, size, size - grimeTop);
 
-      // Brownish-green bin-juice puddles & seepage along welded seams & ribs
-      const juicePuddles = tier === 1 ? 10 : tier === 2 ? 18 : 26;
+      // Organic brownish-green bin-juice puddles & seepage spread across the steel
+      const juicePuddles = tier === 1 ? 12 : tier === 2 ? 20 : 28;
       for (let i = 0; i < juicePuddles; i++) {
-        const anchorToSeam = i < Math.ceil(juicePuddles * 0.65);
-        const px = anchorToSeam
-          ? weldXs[i % weldXs.length] + (rng() - 0.5) * 28
-          : rng() * size;
-        const py = anchorToSeam
-          ? (i % 2 === 0 ? weldYs[i % weldYs.length] : size * (0.58 + rng() * 0.38)) +
-            (rng() - 0.5) * 20
-          : size * (0.25 + rng() * 0.72);
-        const pr = 9 + rng() * (tier === 1 ? 14 : tier === 2 ? 20 : 26);
+        const px = rng() * size;
+        const py = size * (0.18 + rng() * 0.78);
+        const pr = 10 + rng() * (tier === 1 ? 16 : tier === 2 ? 22 : 28);
 
         const juiceGrad = ctx.createRadialGradient(px, py, pr * 0.12, px, py, pr);
-        const juiceAlpha = tier === 1 ? 0.44 : tier === 2 ? 0.58 : 0.72;
+        const juiceAlpha = tier === 1 ? 0.46 : tier === 2 ? 0.6 : 0.74;
         juiceGrad.addColorStop(0.0, `rgba(68, 76, 24, ${juiceAlpha.toFixed(2)})`);
         juiceGrad.addColorStop(0.58, `rgba(88, 92, 32, ${(juiceAlpha * 0.72).toFixed(2)})`);
         juiceGrad.addColorStop(0.86, `rgba(52, 46, 20, ${(juiceAlpha * 0.55).toFixed(2)})`);
@@ -796,12 +691,12 @@ function createHopperInnerTexture(tier: TruckDamageTier): THREE.CanvasTexture {
         ctx.fill();
       }
 
-      // Bin-juice runoff & drip streaks down ribs and seams
+      // Organic bin-juice runoff & drip streaks down the walls & floor
       const dripCount = tier === 1 ? 16 : tier === 2 ? 28 : 42;
       for (let i = 0; i < dripCount; i++) {
-        const dx = i < 8 ? ribXs[i % ribXs.length] + (rng() - 0.5) * 5 : rng() * size;
-        const dy0 = size * (tier === 1 ? 0.35 + rng() * 0.45 : 0.12 + rng() * 0.62);
-        const dLen = 22 + rng() * (34 + tier * 18);
+        const dx = rng() * size;
+        const dy0 = size * (tier === 1 ? 0.3 + rng() * 0.48 : 0.1 + rng() * 0.64);
+        const dLen = 22 + rng() * (36 + tier * 18);
         ctx.strokeStyle =
           rng() < 0.55
             ? `rgba(76, 84, 28, ${(0.28 + tier * 0.11).toFixed(2)})`
@@ -901,8 +796,8 @@ function createHopperInnerTexture(tier: TruckDamageTier): THREE.CanvasTexture {
 
       const seamRustCount = tier === 2 ? 8 : 16;
       for (let i = 0; i < seamRustCount; i++) {
-        const rx = i < 5 ? weldXs[i % weldXs.length] + (rng() - 0.5) * 18 : rng() * size;
-        const ry = i < 5 ? weldYs[i % weldYs.length] + (rng() - 0.5) * 24 : size * (0.2 + rng() * 0.76);
+        const rx = rng() * size;
+        const ry = size * (0.15 + rng() * 0.8);
         const rr = 12 + rng() * (tier === 2 ? 16 : 26);
         drawRustPatch(ctx, rx, ry, rr, rng, tier === 2 ? 0.82 : 1.0);
       }
@@ -1270,45 +1165,24 @@ function createHopperFillMesh(): THREE.Mesh {
     pos.setXYZ(i, v.x, v.y, v.z);
   }
 
-  // Cohesive earthy/industrial compressed garbage bale tones (clustered smoothly — no rainbow checkerboard!)
-  const balePalette = [
-    new THREE.Color(0x272d36), // dark black bin-bag plastic
-    new THREE.Color(0x323a44), // charcoal plastic sack
-    new THREE.Color(0x465b38), // muted compressed garden waste
-    new THREE.Color(0x7c6244), // damp crushed kraft cardboard
-    new THREE.Color(0x3d4652), // compressed dark slate wrap
-    new THREE.Color(0x5b6b49), // olive composted scraps
-  ];
-
-  const colors = new Float32Array(pos.count * 3);
-  for (let i = 0; i < pos.count; i += 3) {
-    const cx = (pos.getX(i) + pos.getX(i + 1) + pos.getX(i + 2)) / 3;
-    const cy = (pos.getY(i) + pos.getY(i + 1) + pos.getY(i + 2)) / 3;
-    const cz = (pos.getZ(i) + pos.getZ(i + 1) + pos.getZ(i + 2)) / 3;
-    // Low-frequency spatial clustering so adjacent faces form coherent compressed bags/boxes
-    const clusterWave =
-      0.5 +
-      0.28 * Math.sin(cx * 2.1 + cz * 1.45 + cy * 1.8) +
-      0.22 * Math.cos(cz * 2.35 - cx * 1.7);
-    const idx = Math.min(
-      balePalette.length - 1,
-      Math.max(0, Math.floor(clusterWave * balePalette.length))
-    );
-    const col = balePalette[idx];
-    for (let k = 0; k < 3; k++) {
-      colors[(i + k) * 3] = col.r;
-      colors[(i + k) * 3 + 1] = col.g;
-      colors[(i + k) * 3 + 2] = col.b;
+  // Clean planar top-down UVs so procedural organic bale textures wrap seamlessly (no triangle collage!)
+  const uv = nonIndexed.getAttribute('uv');
+  if (uv) {
+    for (let i = 0; i < pos.count; i++) {
+      const px = pos.getX(i);
+      const pz = pos.getZ(i);
+      uv.setXY(i, (px / width + 0.5) * 1.35, (pz / length + 0.5) * 2.1);
     }
+    uv.needsUpdate = true;
   }
 
-  nonIndexed.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   nonIndexed.computeVertexNormals();
 
-  const fillMat = makeFlatMat(0xffffff, {
+  const fillMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
     roughness: 0.9,
     metalness: 0.04,
-    vertexColors: true,
+    flatShading: false,
   });
 
   const mesh = new THREE.Mesh(nonIndexed, fillMat);

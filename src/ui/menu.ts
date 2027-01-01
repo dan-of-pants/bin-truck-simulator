@@ -716,7 +716,7 @@ export class TitleMenuOverlay {
     this.hasSave = hasSave;
     this.callbacks = callbacks;
     this.armRangeCirclesState = callbacks.initialShowArmRangeCircles ?? true;
-    this.bloodAndGoreState = callbacks.initialBloodAndGore ?? false;
+    this.bloodAndGoreState = callbacks.initialBloodAndGore ?? true;
     this.graphicsQualityState = callbacks.initialGraphicsQuality ?? 'low';
     this.showFpsCounterState = callbacks.initialShowFpsCounter ?? false;
 
