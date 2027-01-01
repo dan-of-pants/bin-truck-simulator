@@ -3,6 +3,22 @@
 All notable changes to **Bin Truck Simulator** are documented here.
 Each version bumped in `package.json` is automatically packaged with the standalone `bin-truck-simulator-offline.html` file and published to GitHub Releases on push to `main`.
 
+## [0.4.1] - 2027-01-01
+
+### Visual & Gameplay Upgrades
+- **Procedural Building Exterior & Tree Textures**: Added a cached procedural texture library (`brick`, `weatherboard`, `stucco`, `timber_log`, `tiles`, `corrugated`, `shingle`, sectional garage doors, tree bark, and leafy foliage) applied across houses, commercial storefronts, landmarks, and trees in all 3 neighbourhoods.
+- **3D Parallax Shadow-Box Diorama Windows**: Upgraded interior windows from flat paintings into genuine `0.85m`-deep recessed 3D shadow-box alcoves with real punched wall openings, inner sills/mullions, and 3 parallax depth layers (sky/sun/moon, hills/ocean/peaks, foreground trees/palms/pines/cabins) that shift naturally as you walk past!
+- **Procedural Hopper Interior Grime & Wear**: Extended the 4-tier procedural truck damage texture system to the inside of the hopper (floor, inner walls, bulkhead, tailgate, and compactor paddle), building up realistic grime, bin-juice stains, scrapes, and rust that clean back to fresh steel on Depot repair.
+- **Zero HP Ends Shift + Medical Bill**: Dropping to `0 HP` on foot now ends the current shift and charges a `$120` Medical Bill (adding to Council Debt if unaffordable) instead of silently reviving mid-shift.
+- **Longer-Lasting Drunk Effects**: Slowed sober-up decay rate so bar drinks last noticeably longer while keeping drunk torso sway realistically bounded.
+
+### Bug Fixes
+- **Fixed Cross-Dimensional Outdoor Attacks Indoors**: Outdoor locals near `(0, 0)` no longer attack the player while inside a pocket interior at `y = -180`.
+- **Fixed Seamless Textured Interior Floors**: Replaced multi-mesh floorboards and Servo tile/dot meshes with single seamless `CanvasTexture`-mapped quads (zero light gaps, zero weird floating tile squares, fewer triangles).
+- **Fixed Interiors Polish**: Removed wall-clipped signs inside houses, fixed house dining chair orientation to face each other across the table, blocked indoor NPCs from being punched through partition walls, added live colliders for standing Servo racks/standees, and suppressed Alpine snowfall particles while indoors.
+- **Fixed Building Exit Camera & Jail Escape Spawn**: Added exterior camera-vs-building wall ray clamping + clean sidewalk step-out on exit, and fixed the mid-frame room bounds clamp that previously warped wall-punch jail escapees to the middle of the neighbourhood.
+- **Fixed Exterior Physics & Signage**: Added solid on-foot collisions to picket fences (still punchable & vehicle-smashable), added solid pitched/stepped roof colliders to houses (plus Mech rooftop standing support), fixed 3-hit fuel pump punching with blast damage/menace/local reactions, fixed extreme drunk torso folding, and auto-fitted all exterior shop/landmark signs (`SNOWY PEAK FUEL & HOT CHOC`, etc.).
+
 ## [0.4.0] - 2027-01-01
 
 ### Pocket Interiors Overhaul

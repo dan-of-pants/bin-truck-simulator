@@ -97,9 +97,10 @@ export interface UpgradeDefinition {
   description: string;
 }
 
-export const APP_VERSION = '0.4.0';
+export const APP_VERSION = '0.4.1';
 export const GAME_VERSION = APP_VERSION;
 export const JAIL_ARREST_FINE = 200;
+export const HOSPITAL_MEDICAL_BILL = 120;
 
 const SAVE_STORAGE_KEY = 'bts_save_v1';
 const SETTINGS_STORAGE_KEY = 'bts_settings_v1';

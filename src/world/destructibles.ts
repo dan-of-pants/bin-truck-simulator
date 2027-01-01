@@ -2,6 +2,16 @@ import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { mergeStaticChildren } from '../utils/optimize';
 import {
+  getGarageDoorTexture,
+  getHouseWallTexture,
+  getRoofTexture,
+  getTreeBarkTexture,
+  getTreeFoliageTexture,
+  mergeTexturedChildren,
+  type HouseWallStyle,
+  type RoofStyle,
+} from './textures';
+import {
   COLLISION_GROUPS,
   DestructibleSpawn,
   GrabbableEntity,
@@ -62,6 +72,7 @@ interface FenceRecord {
   spawn: DestructibleSpawn;
   mesh: THREE.Group;
   body: CANNON.Body;
+  playerSolidBody: CANNON.Body | null;
   destroyed: boolean;
 }
 
@@ -166,6 +177,7 @@ interface FuelPumpRecord {
   blastMat: THREE.MeshBasicMaterial;
   blastAge: number;
   body: CANNON.Body;
+  hp: number;
   destroyed: boolean;
   uprooted: boolean;
   chunkThrown: boolean;
@@ -704,11 +716,26 @@ export class DestructiblesManager {
     body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), spawn.yaw);
     this.world.addBody(body);
 
+    // Companion solid static collider ONLY for on-foot driver & locals (COLLISION_GROUPS.LOCAL)
+    // so the driver cannot walk through intact fences (must jump over or punch them down!),
+    // while vehicles still smash cleanly through without bouncing!
+    const playerSolidBody = new CANNON.Body({
+      mass: 0,
+      shape: new CANNON.Box(new CANNON.Vec3(length / 2, 0.55, 0.22)),
+      position: new CANNON.Vec3(spawn.x, groundY + 0.55, spawn.z),
+      collisionFilterGroup: COLLISION_GROUPS.STATIC,
+      collisionFilterMask: COLLISION_GROUPS.LOCAL,
+      collisionResponse: true,
+    });
+    playerSolidBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), spawn.yaw);
+    this.world.addBody(playerSolidBody);
+
     const record: FenceRecord = {
       kind: 'fence',
       spawn,
       mesh: g,
       body,
+      playerSolidBody,
       destroyed: false,
     };
 
@@ -973,9 +1000,13 @@ export class DestructiblesManager {
     const groundY = this.getTerrainHeightAt(spawn.x, spawn.z);
 
     const isPalm = variant === 'palm';
-    const trunkMat = flatMat(isPalm ? 0xb08968 : 0x7c5338, 0.84);
-    const palmRingMat = flatMat(0x8c6747, 0.84);
-    const cutTopMat = flatMat(0xdcb98a, 0.84);
+    const barkTex = getTreeBarkTexture(1.5, 2.0);
+    const foliageTex = getTreeFoliageTexture(2.0, 2.0);
+    const trunkMat = flatMat(isPalm ? 0xb08968 : 0x7c5338, 0.9, 0.02, {
+      map: barkTex ?? undefined,
+    });
+    const palmRingMat = flatMat(0x8c6747, 0.88, 0.02);
+    const cutTopMat = flatMat(0xdcb98a, 0.86, 0.02);
 
     // Cute little tree stump that stays behind after the tree snaps (hidden while intact)!
     const stumpMesh = new THREE.Group();
@@ -1084,8 +1115,12 @@ export class DestructiblesManager {
 
       // 7 radiating, slightly drooping arched bright tropical-green palm fronds
       canopyColor = [0x38b000, 0x4cc936, 0x2d9f3c][seedIndex % 3];
-      const frondMat = flatMat(canopyColor, 0.82);
-      const frondTipMat = flatMat(0x65d43f, 0.82);
+      const frondMat = flatMat(canopyColor, 0.88, 0.02, {
+        map: foliageTex ?? undefined,
+      });
+      const frondTipMat = flatMat(0x65d43f, 0.88, 0.02, {
+        map: foliageTex ?? undefined,
+      });
 
       const frondCount = 7;
       for (let f = 0; f < frondCount; f++) {
@@ -1139,7 +1174,9 @@ export class DestructiblesManager {
 
       if (variant === 'pine') {
         canopyColor = this.isAlpine ? (seedIndex % 2 === 0 ? 0x1e5e3b : 0x246b42) : 0x2d7d46;
-        const foliageMat = flatMat(canopyColor, 0.84);
+        const foliageMat = flatMat(canopyColor, 0.9, 0.02, {
+          map: foliageTex ?? undefined,
+        });
         const snowCapMat = this.isAlpine ? flatMat(0xf8fafc, 0.82) : null;
         const layers = [
           { y: 2.4, r: 1.8, h: 2.3 },
@@ -1173,7 +1210,9 @@ export class DestructiblesManager {
           variant === 'jacaranda'
             ? 0x9b72cf
             : [0x58a547, 0x4b9440, 0x6ab547][seedIndex % 3];
-        const canopyMat = flatMat(canopyColor, 0.84);
+        const canopyMat = flatMat(canopyColor, 0.9, 0.02, {
+          map: foliageTex ?? undefined,
+        });
 
         const main = new THREE.Mesh(
           new THREE.DodecahedronGeometry(1.75 * scale, 0),
@@ -1204,6 +1243,7 @@ export class DestructiblesManager {
     }
 
     mergeStaticChildren(upperGroup, { castShadow: true, receiveShadow: true, freezeMatrix: true });
+    mergeTexturedChildren(upperGroup, { castShadow: true, receiveShadow: true, freezeMatrix: true });
     upperGroup.userData.chipperMaterial = 'wood';
     upperGroup.userData.isStandingTree = true;
     this.scene.add(upperGroup);
@@ -1373,11 +1413,40 @@ export class DestructiblesManager {
     root.position.set(spawn.x, groundY, spawn.z);
     root.rotation.y = spawn.yaw;
 
-    const wallMat = flatMat(wallColor, 0.82);
-    const roofMat = flatMat(roofColor, 0.82);
-    const accentMat = flatMat(accentColor, 0.8);
-    const trimMat = flatMat(0xf8f9fa, 0.82);
-    const brickMat = flatMat(0x9e5b40, 0.84);
+    const sunnyWallStyles: readonly HouseWallStyle[] = ['brick', 'weatherboard', 'stucco'];
+    const wallStyle: HouseWallStyle = this.isAlpine
+      ? 'timber_log'
+      : this.isBayside
+        ? 'stucco'
+        : sunnyWallStyles[houseIndex % sunnyWallStyles.length];
+    const wallTex = getHouseWallTexture(wallStyle, 3, 1.5);
+
+    const roofStyle: RoofStyle = this.isAlpine
+      ? 'shingle'
+      : hasGable
+        ? 'corrugated'
+        : 'tiles';
+    const roofTex = this.isAlpine
+      ? getRoofTexture('shingle', 3, 2.5)
+      : hasGable
+        ? getRoofTexture('corrugated', 0.4, 0.4)
+        : getRoofTexture('tiles', 4, 2);
+    const porchRoofTex = getRoofTexture(roofStyle, 2, 1.2);
+    const garageDoorTex = getGarageDoorTexture(1, 1);
+
+    const wallMat = flatMat(wallColor, 0.88, 0.02, { map: wallTex ?? undefined });
+    const roofMat = flatMat(roofColor, roofStyle === 'corrugated' ? 0.82 : 0.88, roofStyle === 'corrugated' ? 0.08 : 0.03, {
+      map: roofTex ?? undefined,
+    });
+    const porchRoofMat = flatMat(roofColor, 0.86, 0.04, {
+      map: porchRoofTex ?? undefined,
+    });
+    const garageDoorMat = flatMat(0xf4f5f7, 0.82, 0.06, {
+      map: garageDoorTex ?? undefined,
+    });
+    const accentMat = flatMat(accentColor, 0.82);
+    const trimMat = flatMat(0xf8f9fa, 0.84);
+    const brickMat = flatMat(0x9e5b40, 0.88);
 
     // Walls subgroup (crunches downward on collapse)
     const wallsGroup = new THREE.Group();
@@ -1512,9 +1581,12 @@ export class DestructiblesManager {
       root.add(wallsGroup);
 
       // Flat Terraced Roof with crisp white parapet rim + cedar pergola + glass balustrade balcony!
+      const terraceDeckMat = flatMat(0xe6d5b8, 0.88, 0.02, {
+        map: getRoofTexture('tiles', 3, 3) ?? undefined,
+      });
       const roofDeck = new THREE.Mesh(
         new THREE.BoxGeometry(width + 0.4, 0.28, depth + 0.4),
-        sandstoneMat
+        terraceDeckMat
       );
       roofDeck.position.y = 0.14;
       roofDeck.castShadow = true;
@@ -1882,6 +1954,12 @@ export class DestructiblesManager {
         freezeMatrix: true,
         skip: (o) => !o.visible,
       });
+      mergeTexturedChildren(roofGroup, {
+        castShadow: true,
+        receiveShadow: true,
+        freezeMatrix: true,
+        skip: (o) => !o.visible,
+      });
       root.add(roofGroup);
 
       // Tall Rugged Stone Fireplace Chimney
@@ -1973,7 +2051,7 @@ export class DestructiblesManager {
       door.position.set(-0.6, 1.4, frontZ - 0.08);
       wallsGroup.add(door);
 
-      const garageDoor = new THREE.Mesh(new THREE.BoxGeometry(3.0, 2.4, 0.18), trimMat);
+      const garageDoor = new THREE.Mesh(new THREE.BoxGeometry(3.0, 2.4, 0.18), garageDoorMat);
       garageDoor.position.set(width / 2 - 2.1, 1.38, frontZ - 0.06);
       wallsGroup.add(garageDoor);
 
@@ -2082,7 +2160,7 @@ export class DestructiblesManager {
       porchFloor.receiveShadow = true;
       porchGroup.add(porchFloor);
 
-      const porchRoof = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.18, 1.8), roofMat);
+      const porchRoof = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.18, 1.8), porchRoofMat);
       porchRoof.position.set(-0.6, 2.85, frontZ - 0.85);
       porchRoof.castShadow = true;
       porchGroup.add(porchRoof);
@@ -2110,12 +2188,78 @@ export class DestructiblesManager {
 
     const body = new CANNON.Body({
       mass: 0,
-      shape: new CANNON.Box(new CANNON.Vec3(width / 2, height / 2 + 0.5, depth / 2)),
+      shape: new CANNON.Box(new CANNON.Vec3(width / 2, height / 2, depth / 2)),
       position: new CANNON.Vec3(spawn.x, groundY + height / 2, spawn.z),
       collisionFilterGroup: COLLISION_GROUPS.STATIC,
       collisionFilterMask: -1,
     });
     body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), spawn.yaw);
+
+    // Solid roof collider shapes matching each neighborhood's roof profile so players & mechs
+    // jumping onto ANY house roof land solidly ON the roof surface instead of falling inside!
+    if (this.isBayside) {
+      // Bayside flat coastal terrace deck cap flush with rooftop surface (height + 0.32)
+      body.addShape(
+        new CANNON.Box(new CANNON.Vec3((width + 0.4) / 2, 0.16, (depth + 0.4) / 2)),
+        new CANNON.Vec3(0, height / 2 + 0.16, 0)
+      );
+    } else if (this.isAlpine) {
+      // Alpine steep overhanging A-frame chalet roof (2 angled slope boxes matching snow blanket)
+      const roofH = 3.55;
+      const halfSpanX = width / 2 + 1.05;
+      const totalRoofD = depth + 1.45 * 2;
+      const slopeLen = Math.hypot(halfSpanX, roofH);
+      const slopeAngle = Math.atan2(roofH, halfSpanX);
+      const halfThick = 0.3;
+      const normalShift = 0.11;
+      for (const side of [-1, 1] as const) {
+        const ox = side * (halfSpanX / 2) + side * Math.sin(slopeAngle) * normalShift;
+        const oy = height / 2 + roofH / 2 - 0.12 + Math.cos(slopeAngle) * normalShift;
+        const slopeQuat = new CANNON.Quaternion();
+        slopeQuat.setFromAxisAngle(new CANNON.Vec3(0, 0, 1), -side * slopeAngle);
+        body.addShape(
+          new CANNON.Box(new CANNON.Vec3((slopeLen + 0.42) / 2, halfThick, totalRoofD / 2)),
+          new CANNON.Vec3(ox, oy, 0),
+          slopeQuat
+        );
+      }
+    } else if (hasGable) {
+      // Sunnyvale pitched gable roof (2 angled slope boxes flush with roof surface)
+      const roofH = 2.6;
+      const halfSpanX = width / 2 + 0.55;
+      const roofD = depth + 1.0;
+      const slopeLen = Math.hypot(halfSpanX, roofH);
+      const slopeAngle = Math.atan2(roofH, halfSpanX);
+      const halfThick = 0.28;
+      for (const side of [-1, 1] as const) {
+        const ox = side * (halfSpanX / 2) - side * Math.sin(slopeAngle) * halfThick;
+        const oy = height / 2 + roofH / 2 - Math.cos(slopeAngle) * halfThick;
+        const slopeQuat = new CANNON.Quaternion();
+        slopeQuat.setFromAxisAngle(new CANNON.Vec3(0, 0, 1), -side * slopeAngle);
+        body.addShape(
+          new CANNON.Box(new CANNON.Vec3(slopeLen / 2 + 0.12, halfThick, roofD / 2)),
+          new CANNON.Vec3(ox, oy, 0),
+          slopeQuat
+        );
+      }
+    } else {
+      // Sunnyvale 4-sided hip/pyramid roof (stepped concentric roof cap tiers matching the peak)
+      const roofH = 2.7;
+      const baseHalfW = width * 0.535;
+      const baseHalfD = depth * 0.535;
+      const tiers = 4;
+      const tierH = roofH / tiers;
+      for (let t = 0; t < tiers; t++) {
+        const frac = (t + 0.5) / tiers;
+        const hx = Math.max(0.65, baseHalfW * (1 - frac * 0.92));
+        const hz = Math.max(0.65, baseHalfD * (1 - frac * 0.92));
+        body.addShape(
+          new CANNON.Box(new CANNON.Vec3(hx, tierH / 2, hz)),
+          new CANNON.Vec3(0, height / 2 + (t + 0.5) * tierH, 0)
+        );
+      }
+    }
+
     this.world.addBody(body);
 
     // Lightweight sleeping proxy body & colorful uprooted House Roof + Upper Walls Chunk for Doc-Ock grabbing!
@@ -2916,6 +3060,7 @@ export class DestructiblesManager {
       blastMat,
       blastAge: -1,
       body,
+      hp: 3,
       destroyed: false,
       uprooted: false,
       chunkThrown: false,
@@ -2975,6 +3120,8 @@ export class DestructiblesManager {
 
     body.addEventListener('collide', (ev: CollideEventLike) => {
       if (record.destroyed || record.uprooted) return;
+      // Walking or sprinting into a steel fuel pump on foot should NOT detonate it!
+      if ((ev.body.collisionFilterGroup & COLLISION_GROUPS.LOCAL) !== 0) return;
       const impactSpeed = computeImpactSpeed(ev);
       if (impactSpeed > 4.2) {
         this.pendingImpacts.push({
@@ -3411,6 +3558,10 @@ export class DestructiblesManager {
     this.destroyedCount++;
 
     this.world.removeBody(record.body);
+    if (record.playerSolidBody) {
+      this.world.removeBody(record.playerSolidBody);
+      record.playerSolidBody = null;
+    }
     record.mesh.visible = false;
 
     const groundY = this.getTerrainHeightAt(record.spawn.x, record.spawn.z);
@@ -4573,6 +4724,119 @@ export class DestructiblesManager {
       }
     }
     return list;
+  }
+
+  public applyPlayerPunch(
+    hitPos: THREE.Vector3,
+    forwardDir: THREE.Vector3,
+    damage: number
+  ): {
+    hitFuelPump: boolean;
+    explodedFuelPump: boolean;
+    pumpHitsLeft: number;
+    smashedFence: boolean;
+    hitPos: THREE.Vector3 | null;
+  } {
+    const horizLen = Math.hypot(forwardDir.x, forwardDir.z);
+    const impactDir =
+      horizLen > 0.001
+        ? new THREE.Vector3(forwardDir.x / horizLen, 0, forwardDir.z / horizLen)
+        : new THREE.Vector3(0, 0, -1);
+
+    // 1. Check intact Servo fuel pumps within 2.1m (3 punches to detonate!)
+    let bestPump: FuelPumpRecord | null = null;
+    let bestPumpDist = 2.1;
+    let bestPumpPos: THREE.Vector3 | null = null;
+
+    for (let i = 0; i < this.fuelPumps.length; i++) {
+      const pump = this.fuelPumps[i];
+      if (pump.destroyed || pump.uprooted) continue;
+      const groundY = this.getTerrainHeightAt(pump.spawn.x, pump.spawn.z);
+      const py = groundY + 1.05;
+      const dist = Math.hypot(hitPos.x - pump.spawn.x, hitPos.y - py, hitPos.z - pump.spawn.z);
+      if (dist <= bestPumpDist) {
+        bestPumpDist = dist;
+        bestPump = pump;
+        bestPumpPos = new THREE.Vector3(pump.spawn.x, py, pump.spawn.z);
+      }
+    }
+
+    if (bestPump && bestPumpPos) {
+      bestPump.hp = Math.max(0, bestPump.hp - 1);
+      if (bestPump.hp > 0) {
+        // Hits 1 & 2: orange fuel sparks + metallic clank warning!
+        this.spawnParticles(bestPumpPos, 10, 0xff8c00, 5.8, 4.4, 0.55, 0.65, -14, 0xff5500);
+        this.spawnParticles(bestPumpPos, 5, 0xffea70, 6.4, 4.8, 0.45, 0.5, -15, 0xffaa00);
+        this.callbacks.onCrashImpact?.('metal', THREE.MathUtils.clamp(0.55 + damage / 200, 0.55, 0.9));
+        return {
+          hitFuelPump: true,
+          explodedFuelPump: false,
+          pumpHitsLeft: bestPump.hp,
+          smashedFence: false,
+          hitPos: bestPumpPos,
+        };
+      }
+
+      // Hit 3: kaboom! Triggers onExplosion, onDestroyed('fuel_pump'), & chain reactions
+      this.explodeFuelPump(bestPump, 10.5, impactDir, null, true, bestPumpPos);
+      return {
+        hitFuelPump: true,
+        explodedFuelPump: true,
+        pumpHitsLeft: 0,
+        smashedFence: false,
+        hitPos: bestPumpPos,
+      };
+    }
+
+    // 2. Check intact picket fences within 2.0m (distance to full fence segment, not just center!)
+    let bestFence: FenceRecord | null = null;
+    let bestFenceDist = 2.0;
+    let bestFencePos: THREE.Vector3 | null = null;
+
+    for (let i = 0; i < this.fences.length; i++) {
+      const fence = this.fences[i];
+      if (fence.destroyed) continue;
+      const groundY = this.getTerrainHeightAt(fence.spawn.x, fence.spawn.z);
+      const dx = hitPos.x - fence.spawn.x;
+      const dz = hitPos.z - fence.spawn.z;
+      const cosY = Math.cos(fence.spawn.yaw);
+      const sinY = Math.sin(fence.spawn.yaw);
+      const localX = dx * cosY - dz * sinY;
+      const localZ = dx * sinY + dz * cosY;
+      const halfLen = (fence.spawn.width ?? 6.8) * 0.5;
+      const clampedX = THREE.MathUtils.clamp(localX, -halfLen, halfLen);
+      const dy = hitPos.y - (groundY + 0.55);
+      const dist = Math.hypot(localX - clampedX, dy, localZ);
+      if (dist <= bestFenceDist) {
+        bestFenceDist = dist;
+        bestFence = fence;
+        bestFencePos = new THREE.Vector3(
+          fence.spawn.x + clampedX * cosY,
+          groundY + 0.55,
+          fence.spawn.z - clampedX * sinY
+        );
+      }
+    }
+
+    if (bestFence && bestFencePos) {
+      const punchImpactSpd = 7.2 + Math.min(4.0, Math.max(0, damage) * 0.04);
+      this.breakFence(bestFence, punchImpactSpd, impactDir, true);
+      return {
+        hitFuelPump: false,
+        explodedFuelPump: false,
+        pumpHitsLeft: 0,
+        smashedFence: true,
+        hitPos: bestFencePos,
+      };
+    }
+
+    return {
+      hitFuelPump: false,
+      explodedFuelPump: false,
+      pumpHitsLeft: 0,
+      smashedFence: false,
+      hitPos: null,
+    };
   }
 
   public isHouseIntact(houseIndex: number): boolean {

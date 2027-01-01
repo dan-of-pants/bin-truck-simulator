@@ -369,15 +369,38 @@ function createLiftTerminalSignTexture(
   ctx.fillRect(14, 14, canvas.width - 28, 8);
   ctx.fillRect(14, canvas.height - 22, canvas.width - 28, 8);
 
-  ctx.fillStyle = '#ffffff';
-  ctx.font = '900 44px system-ui, -apple-system, sans-serif';
+  const drawFitted = (
+    text: string,
+    x: number,
+    y: number,
+    maxWidth: number,
+    maxPx: number,
+    minPx: number,
+    weight: string
+  ) => {
+    const family = 'system-ui, -apple-system, sans-serif';
+    let px = maxPx;
+    ctx.font = `${weight} ${px}px ${family}`;
+    let w = ctx.measureText(text).width;
+    if (w > maxWidth && w > 0) {
+      px = Math.max(minPx, Math.floor((px * maxWidth) / w));
+      ctx.font = `${weight} ${px}px ${family}`;
+      while (ctx.measureText(text).width > maxWidth && px > minPx) {
+        px -= 1;
+        ctx.font = `${weight} ${px}px ${family}`;
+      }
+    }
+    ctx.fillText(text, x, y, maxWidth);
+  };
+
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(title, canvas.width / 2, 66);
+
+  ctx.fillStyle = '#ffffff';
+  drawFitted(title, canvas.width / 2, 66, canvas.width - 72, 44, 18, '900');
 
   ctx.fillStyle = '#bae6fd';
-  ctx.font = '700 24px system-ui, -apple-system, sans-serif';
-  ctx.fillText(subtitle, canvas.width / 2, 118);
+  drawFitted(subtitle, canvas.width / 2, 118, canvas.width - 72, 24, 13, '700');
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -3236,6 +3259,12 @@ export class AlpineResortManager {
     ) {
       return;
     }
+
+    if (focusPos.y < -20) {
+      this.snowfallPoints.visible = false;
+      return;
+    }
+    this.snowfallPoints.visible = true;
 
     const pos = this.snowfallPositions;
     const speeds = this.snowfallFallSpeeds;

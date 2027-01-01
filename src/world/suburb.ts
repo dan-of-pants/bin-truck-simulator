@@ -8,6 +8,14 @@ import {
   getWaterRippleTexture,
 } from '../utils/textures';
 import {
+  getCommercialWallTexture,
+  getHouseWallTexture,
+  getRoofTexture,
+  getTreeBarkTexture,
+  getTreeFoliageTexture,
+  mergeTexturedChildren,
+} from './textures';
+import {
   AlpineInfo,
   BuildingDoorway,
   COLLISION_GROUPS,
@@ -725,6 +733,33 @@ function addStaticBox(
   return body;
 }
 
+function drawFittedText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+  maxFontPx: number,
+  minFontPx = 14,
+  fontWeight = '900'
+): void {
+  const family = 'system-ui, -apple-system, sans-serif';
+  let fontSize = maxFontPx;
+  ctx.font = `${fontWeight} ${fontSize}px ${family}`;
+  let measured = ctx.measureText(text).width;
+  if (measured > maxWidth && measured > 0) {
+    fontSize = Math.max(minFontPx, Math.floor((fontSize * maxWidth) / measured));
+    ctx.font = `${fontWeight} ${fontSize}px ${family}`;
+    measured = ctx.measureText(text).width;
+    while (measured > maxWidth && fontSize > minFontPx) {
+      fontSize -= 1;
+      ctx.font = `${fontWeight} ${fontSize}px ${family}`;
+      measured = ctx.measureText(text).width;
+    }
+  }
+  ctx.fillText(text, x, y, maxWidth);
+}
+
 function createTipZoneSignTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 768;
@@ -755,10 +790,9 @@ function createTipZoneSignTexture(): THREE.CanvasTexture {
     }
 
     ctx.fillStyle = '#14161a';
-    ctx.font = '900 44px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('SUBURBAN TIP & RECYCLING', 384, 74);
+    drawFittedText(ctx, 'SUBURBAN TIP & RECYCLING', 384, 74, 672, 44, 18, '900');
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -811,13 +845,17 @@ function createCouncilDepotSignTexture(isAlpine = false): THREE.CanvasTexture {
     drawBadge(956, 80);
 
     ctx.fillStyle = '#ffffff';
-    ctx.font = '900 38px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(
+    drawFittedText(
+      ctx,
       isAlpine ? 'ALPINE COUNCIL DEPOT — UPGRADES' : 'COUNCIL DEPOT — UPGRADES & REPAIRS',
       512,
-      82
+      82,
+      760,
+      38,
+      18,
+      '900'
     );
   }
   const tex = new THREE.CanvasTexture(canvas);
@@ -891,10 +929,9 @@ function createShopSignTexture(text: string, bg: string, fg: string): THREE.Canv
     ctx.lineWidth = 6;
     ctx.strokeRect(6, 6, 500, 84);
     ctx.fillStyle = fg;
-    ctx.font = '900 42px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(text, 256, 50);
+    drawFittedText(ctx, text, 256, 50, 446, 42, 16, '900');
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -919,26 +956,37 @@ function createServoCounterBoardTexture(isBayside = false, isAlpine = false): TH
     ctx.strokeRect(20, 20, 472, 216);
 
     ctx.fillStyle = isAlpine ? '#bae6fd' : isBayside ? '#67e8f9' : '#22d3ee';
-    ctx.font = '900 24px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(
+    drawFittedText(
+      ctx,
       isAlpine
         ? 'SNOWY PEAK FUEL & HOT CHOC'
         : isBayside
           ? 'BAYSIDE SURF & FUEL'
           : 'SUBURB SERVO SPECIAL',
       256,
-      58
+      58,
+      420,
+      24,
+      14,
+      '900'
     );
 
     ctx.fillStyle = isAlpine ? '#fde68a' : isBayside ? '#ffd6c2' : '#fde047';
-    ctx.font = '900 38px system-ui, -apple-system, sans-serif';
-    ctx.fillText(isAlpine ? 'HOT CHOC & MEAT PIE' : 'PIE & ICED COFFEE', 256, 126);
+    drawFittedText(
+      ctx,
+      isAlpine ? 'HOT CHOC & MEAT PIE' : 'PIE & ICED COFFEE',
+      256,
+      126,
+      420,
+      38,
+      16,
+      '900'
+    );
 
     ctx.fillStyle = '#ffffff';
-    ctx.font = '900 54px system-ui, -apple-system, sans-serif';
-    ctx.fillText('$15', 256, 194);
+    drawFittedText(ctx, '$15', 256, 194, 420, 54, 24, '900');
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -966,10 +1014,9 @@ function createCoastalDirectionalSignTexture(
     ctx.strokeRect(10, 18, 492, 92);
 
     ctx.fillStyle = '#faf8f2';
-    ctx.font = '900 38px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(text, 256, 66);
+    drawFittedText(ctx, text, 256, 66, 434, 38, 16, '900');
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -1029,10 +1076,9 @@ function createFacilityBannerTexture(
     drawEmblem(952, 80);
 
     ctx.fillStyle = fg;
-    ctx.font = '900 46px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(title, 512, 82);
+    drawFittedText(ctx, title, 512, 82, 744, 46, 20, '900');
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -1091,13 +1137,10 @@ function createBayMarkingTexture(
     }
 
     ctx.fillStyle = textColor;
-    ctx.font = '900 44px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(line1, 384, 152);
-
-    ctx.font = '800 32px system-ui, -apple-system, sans-serif';
-    ctx.fillText(line2, 384, 224);
+    drawFittedText(ctx, line1, 384, 152, 680, 44, 18, '900');
+    drawFittedText(ctx, line2, 384, 224, 680, 32, 14, '800');
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -1182,17 +1225,21 @@ function createPoliceSignTexture(isBayside = false, isAlpine = false): THREE.Can
     drawBadge(948, 88);
 
     ctx.fillStyle = '#ffffff';
-    ctx.font = '900 50px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(
+    drawFittedText(
+      ctx,
       isAlpine
         ? 'ALPINE SKI PATROL HQ'
         : isBayside
           ? 'BAYSIDE BEACH PATROL'
           : 'SUBURB POLICE STATION',
       512,
-      90
+      90,
+      736,
+      50,
+      20,
+      '900'
     );
   }
   const tex = new THREE.CanvasTexture(canvas);
@@ -1228,15 +1275,13 @@ function createAlpineSignTexture(
     ctx.fillStyle = fg;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
+    const maxW = Math.max(120, width - 76);
     if (line2) {
-      ctx.font = '900 44px system-ui, -apple-system, sans-serif';
-      ctx.fillText(line1, width / 2, height * 0.39);
-      ctx.font = '800 28px system-ui, -apple-system, sans-serif';
+      drawFittedText(ctx, line1, width / 2, height * 0.39, maxW, 44, 18, '900');
       ctx.fillStyle = '#fde68a';
-      ctx.fillText(line2, width / 2, height * 0.72);
+      drawFittedText(ctx, line2, width / 2, height * 0.72, maxW, 28, 14, '800');
     } else {
-      ctx.font = '900 42px system-ui, -apple-system, sans-serif';
-      ctx.fillText(line1, width / 2, height / 2 + 2);
+      drawFittedText(ctx, line1, width / 2, height / 2 + 2, maxW, 42, 18, '900');
     }
   }
   const tex = new THREE.CanvasTexture(canvas);
@@ -2395,7 +2440,9 @@ function createSunnyParkBlock(
     const snowGroundMat = flatMat(0xeef6ff, 0.88);
     const snowPathMat = flatMat(0xdbe6f0, 0.9);
     const stoneMat = flatMat(0x64748b, 0.9);
-    const timberMat = flatMat(0x6b4423, 0.88);
+    const timberMat = flatMat(0x6b4423, 0.88, 0.02, {
+    map: getHouseWallTexture('timber_log', 4, 2) ?? undefined,
+  });
     const darkTimberMat = flatMat(0x452b1a, 0.9);
     const snowCapMat = flatMat(0xf8fafc, 0.78);
     const roofRedMat = flatMat(0x9b2226, 0.78);
@@ -2951,8 +2998,13 @@ function createCornerShopPlazaBlock(
       ];
 
   const glassMat = flatMat(0x7cc6fe, 0.2, 0.2);
-  const trimMat = flatMat(0xf8f9fa, 0.8);
-  const roofCapMat = flatMat(isBayside ? 0x1e88a8 : 0x525963, 0.85);
+  const trimMat = flatMat(0xf8f9fa, 0.84);
+  const shopWallTex = isAlpine
+    ? getHouseWallTexture('timber_log', 3, 1.5)
+    : getCommercialWallTexture(3, 1.5);
+  const roofCapMat = flatMat(isBayside ? 0x1e88a8 : 0x525963, 0.84, 0.08, {
+    map: getRoofTexture('corrugated', 3, 2) ?? undefined,
+  });
   const darkMat = flatMat(0x2b2f36, 0.8);
 
   for (const s of shops) {
@@ -2960,7 +3012,10 @@ function createCornerShopPlazaBlock(
     shop.position.set(s.x, 0, 17);
 
     // Main shop block (depth 10m -> front face at z = +5 -> world z = 22)
-    const body = new THREE.Mesh(new THREE.BoxGeometry(s.w, s.h, 10), flatMat(s.wall, 0.86));
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(s.w, s.h, 10),
+      flatMat(s.wall, 0.88, 0.02, { map: shopWallTex ?? undefined })
+    );
     body.position.y = s.h / 2;
     body.castShadow = true;
     body.receiveShadow = true;
@@ -3184,7 +3239,9 @@ function createCornerShopPlazaBlock(
   const fcZ = 40.2;
   const fcAccentPrimary = isAlpine ? 0xd97706 : isBayside ? 0x22d3ee : 0xf4a261;
   const fcAccentSecondary = isAlpine ? 0xf8fafc : isBayside ? 0xff7b6b : 0xe63946;
-  const fcCanopyBodyMat = flatMat(isAlpine ? 0x2b2f36 : 0xf8fafc, 0.65);
+  const fcCanopyBodyMat = flatMat(isAlpine ? 0x2b2f36 : 0xf8fafc, 0.82, 0.04, {
+    map: getCommercialWallTexture(3, 1.2) ?? undefined,
+  });
   const fcAccentPrimaryMat = flatMat(fcAccentPrimary, 0.55);
   const fcAccentSecondaryMat = flatMat(fcAccentSecondary, 0.55);
   const fcCurbMat = flatMat(0x94a3b8, 0.88);
@@ -3624,11 +3681,16 @@ function createSchoolCampusBlock(
   schoolGroundGroup.add(innerPad);
 
   // Overhead "SUNNYVALE PRIMARY SCHOOL" Arch spanning wide across bay entrance (x = -49.6 .. -26.4)
-  const brickMat = flatMat(0xb84a39, 0.86);
+  const brickMat = flatMat(0xb84a39, 0.88, 0.02, {
+    map: getHouseWallTexture('brick', 4, 2) ?? undefined,
+  });
   const creamMat = flatMat(0xfdf4dc, 0.85);
   const navyMat = flatMat(0x1e3a8a, 0.75);
   const goldMat = flatMat(0xfacc15, 0.48, 0.25);
-  const darkSlateMat = flatMat(0x3a4352, 0.82);
+  const darkSlateMat = flatMat(0x3a4352, 0.84);
+  const schoolRoofMat = flatMat(0x3a4352, 0.86, 0.03, {
+    map: getRoofTexture('tiles', 0.45, 0.45) ?? undefined,
+  });
   const glassMat = flatMat(0x7dd3fc, 0.2, 0.2);
 
   for (const px of [-49.6, -26.4]) {
@@ -3744,7 +3806,7 @@ function createSchoolCampusBlock(
   });
   mainRoofGeo.rotateY(Math.PI / 2);
   mainRoofGeo.translate(-9.1, 7.8, 0);
-  const mainRoof = new THREE.Mesh(mainRoofGeo, darkSlateMat);
+  const mainRoof = new THREE.Mesh(mainRoofGeo, schoolRoofMat);
   mainRoof.castShadow = true;
   mainRoof.receiveShadow = true;
   schoolHouse.add(mainRoof);
@@ -3773,7 +3835,7 @@ function createSchoolCampusBlock(
     });
     wingRoofGeo.rotateY(Math.PI / 2);
     wingRoofGeo.translate(wx - 4.7, 5.65, -0.5);
-    const wingRoof = new THREE.Mesh(wingRoofGeo, darkSlateMat);
+    const wingRoof = new THREE.Mesh(wingRoofGeo, schoolRoofMat);
     wingRoof.castShadow = true;
     schoolHouse.add(wingRoof);
 
@@ -4248,9 +4310,12 @@ function createHospitalCampusBlock(
   // --- Crisp White & Teal Multi-Story Hospital Building (centered at x = 38, z = -124) ---
   const hospBuilding = new THREE.Group();
   hospBuilding.position.set(cx, 0, -124);
+  const hospCladdingMat = flatMat(0xf4f7fa, 0.86, 0.02, {
+    map: getCommercialWallTexture(5, 4) ?? undefined,
+  });
 
   // Central 4-story main tower (22m wide x 15.5m tall x 18m deep)
-  const mainTower = new THREE.Mesh(new THREE.BoxGeometry(22.0, 15.5, 18.0), whiteMat);
+  const mainTower = new THREE.Mesh(new THREE.BoxGeometry(22.0, 15.5, 18.0), hospCladdingMat);
   mainTower.position.y = 7.75;
   mainTower.castShadow = true;
   mainTower.receiveShadow = true;
@@ -4266,7 +4331,7 @@ function createHospitalCampusBlock(
   // Flanking 2-story West & East medical wings
   for (const side of [-1, 1]) {
     const wx = side * 16.8;
-    const wing = new THREE.Mesh(new THREE.BoxGeometry(12.0, 9.2, 13.6), whiteMat);
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(12.0, 9.2, 13.6), hospCladdingMat);
     wing.position.set(wx, 4.6, -0.5);
     wing.castShadow = true;
     wing.receiveShadow = true;
@@ -4609,11 +4674,15 @@ function createCouncilDepot(
 
   const concreteMat = flatMat(0x636b75, 0.9);
   const apronBorderMat = flatMat(0x47505a, 0.9);
-  const creamWallMat = flatMat(0xf2eee3, 0.84);
+  const creamWallMat = flatMat(0xf2eee3, 0.86, 0.02, {
+    map: getCommercialWallTexture(4, 1.5) ?? undefined,
+  });
   const creamRibMat = flatMat(0xe2dccd, 0.86);
-  const councilGreenMat = flatMat(0x1b6b4c, 0.78);
-  const councilBlueMat = flatMat(0x1d4e89, 0.7);
-  const roofBlueMat = flatMat(0x285a84, 0.76, 0.18);
+  const councilGreenMat = flatMat(0x1b6b4c, 0.82);
+  const councilBlueMat = flatMat(0x1d4e89, 0.78);
+  const roofBlueMat = flatMat(0x285a84, 0.82, 0.1, {
+    map: getRoofTexture('corrugated', 0.5, 0.5) ?? undefined,
+  });
   const darkMetalMat = flatMat(0x262b33, 0.65, 0.35);
   const rollerSteelMat = flatMat(0x94a3b8, 0.55, 0.42);
   const interiorDarkMat = flatMat(0x1e242c, 0.92);
@@ -5068,10 +5137,15 @@ function createPoliceStation(
   const polGroundGroup = new THREE.Group();
   const polCastersGroup = new THREE.Group();
 
-  const navyMat = flatMat(isBayside ? 0x0284c7 : 0x1e3a8a, 0.72);
-  const royalBlueMat = flatMat(isBayside ? 0x38bdf8 : 0x2563eb, 0.58);
-  const whiteMat = flatMat(isBayside ? 0xfaf8f2 : 0xf4f7fa, 0.78);
-  const slateRoofMat = flatMat(isBayside ? 0x1e6091 : 0x334155, 0.84);
+  const navyMat = flatMat(isBayside ? 0x0284c7 : 0x1e3a8a, 0.76);
+  const royalBlueMat = flatMat(isBayside ? 0x38bdf8 : 0x2563eb, 0.65);
+  const whiteMat = flatMat(isBayside ? 0xfaf8f2 : 0xf4f7fa, 0.82);
+  const hqWallMat = flatMat(isBayside ? 0xfaf8f2 : 0xf4f7fa, 0.86, 0.02, {
+    map: getCommercialWallTexture(4, 2) ?? undefined,
+  });
+  const slateRoofMat = flatMat(isBayside ? 0x1e6091 : 0x334155, 0.84, 0.08, {
+    map: getRoofTexture('corrugated', 3, 2) ?? undefined,
+  });
   const concreteMat = flatMat(isBayside ? 0xdcc59b : 0x94a3b8, 0.9);
   const glassMat = flatMat(0x7dd3fc, 0.18, 0.22);
   const goldMat = flatMat(0xfacc15, 0.42, 0.35);
@@ -5124,7 +5198,7 @@ function createPoliceStation(
   building.position.set(-38, 0, 104); // spans x in [-46..-30], z in [98..110]
 
   // White main structure (16m wide x 7.2m tall x 12m deep)
-  const mainBody = new THREE.Mesh(new THREE.BoxGeometry(16.0, 7.2, 12.0), whiteMat);
+  const mainBody = new THREE.Mesh(new THREE.BoxGeometry(16.0, 7.2, 12.0), hqWallMat);
   mainBody.position.y = 3.6;
   mainBody.castShadow = true;
   mainBody.receiveShadow = true;
@@ -5323,16 +5397,39 @@ function createPoliceStation(
   };
 }
 
+let sharedPalmBarkMatA: THREE.MeshStandardMaterial | null = null;
+let sharedPalmBarkMatB: THREE.MeshStandardMaterial | null = null;
+let sharedPalmFrondMats: THREE.MeshStandardMaterial[] | null = null;
+
+function getSharedPalmMaterials(): {
+  trunkMatA: THREE.MeshStandardMaterial;
+  trunkMatB: THREE.MeshStandardMaterial;
+  frondMats: THREE.MeshStandardMaterial[];
+} {
+  if (!sharedPalmBarkMatA || !sharedPalmBarkMatB || !sharedPalmFrondMats) {
+    const barkTex = getTreeBarkTexture(1.5, 2.0);
+    const foliageTex = getTreeFoliageTexture(2.0, 1.5);
+    sharedPalmBarkMatA = flatMat(0x9c7248, 0.9, 0.02, { map: barkTex ?? undefined });
+    sharedPalmBarkMatB = flatMat(0x8a613a, 0.9, 0.02, { map: barkTex ?? undefined });
+    sharedPalmFrondMats = [0x2ecc71, 0x34d399, 0x22c55e, 0x4ade80].map((col) =>
+      flatMat(col, 0.88, 0.02, { map: foliageTex ?? undefined })
+    );
+  }
+  return {
+    trunkMatA: sharedPalmBarkMatA,
+    trunkMatB: sharedPalmBarkMatB,
+    frondMats: sharedPalmFrondMats,
+  };
+}
+
 /**
  * Creates a stylized low-poly coastal Palm Tree (curved segmented trunk, coconuts & arched fronds)
- * using simple solid MeshStandardMaterials so mergeStaticChildren batches all palms efficiently.
+ * with cached procedural bark & foliage textures that batch cleanly via mergeTexturedChildren.
  */
 function createPalmTree(heightScale = 1.0, leanAngle = 0): THREE.Group {
   const palm = new THREE.Group();
-  const trunkMatA = flatMat(0x9c7248, 0.92);
-  const trunkMatB = flatMat(0x8a613a, 0.92);
+  const { trunkMatA, trunkMatB, frondMats } = getSharedPalmMaterials();
   const coconutMat = flatMat(0x5c3a21, 0.88);
-  const frondColors = [0x2ecc71, 0x34d399, 0x22c55e, 0x4ade80];
 
   const segments = 5;
   const segH = 1.28 * heightScale;
@@ -5374,7 +5471,7 @@ function createPalmTree(heightScale = 1.0, leanAngle = 0): THREE.Group {
   const frondCount = 7;
   for (let f = 0; f < frondCount; f++) {
     const fa = (f / frondCount) * Math.PI * 2 + 0.3;
-    const fMat = flatMat(frondColors[f % frondColors.length], 0.82);
+    const fMat = frondMats[f % frondMats.length];
 
     const frondPivot = new THREE.Group();
     frondPivot.position.set(curX, curY + 0.06 * heightScale, 0);
@@ -5434,14 +5531,11 @@ function createCoastalSignTexture(
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     if (subtitle) {
-      ctx.font = '900 54px system-ui, -apple-system, sans-serif';
-      ctx.fillText(title, 512, 72);
+      drawFittedText(ctx, title, 512, 72, 914, 54, 20, '900');
       ctx.fillStyle = borderColor;
-      ctx.font = '800 28px system-ui, -apple-system, sans-serif';
-      ctx.fillText(subtitle, 512, 128);
+      drawFittedText(ctx, subtitle, 512, 128, 914, 28, 14, '800');
     } else {
-      ctx.font = '900 62px system-ui, -apple-system, sans-serif';
-      ctx.fillText(title, 512, 90);
+      drawFittedText(ctx, title, 512, 90, 914, 62, 20, '900');
     }
   }
   const tex = new THREE.CanvasTexture(canvas);
@@ -5737,8 +5831,13 @@ function createBaysideGymBlock(
   const gym = new THREE.Group();
   gym.position.set(cx, 0, -103);
 
-  const slateMat = flatMat(0x1e293b, 0.72);
-  const lightWallMat = flatMat(0xf1f5f9, 0.78);
+  const slateMat = flatMat(0x1e293b, 0.78);
+  const gymRoofMat = flatMat(0x1e293b, 0.84, 0.08, {
+    map: getRoofTexture('corrugated', 4, 2) ?? undefined,
+  });
+  const lightWallMat = flatMat(0xf1f5f9, 0.86, 0.02, {
+    map: getCommercialWallTexture(5, 2) ?? undefined,
+  });
   const cyanAccentMat = flatMat(0x06b6d4, 0.45, 0.15);
   const yellowAccentMat = flatMat(0xfacc15, 0.48, 0.2);
   const glassMat = flatMat(0x38bdf8, 0.15, 0.28);
@@ -5773,7 +5872,7 @@ function createBaysideGymBlock(
     gym.add(glowBar);
   }
 
-  const roofOverhang = new THREE.Mesh(new THREE.BoxGeometry(23.4, 0.75, 13.0), slateMat);
+  const roofOverhang = new THREE.Mesh(new THREE.BoxGeometry(23.4, 0.75, 13.0), gymRoofMat);
   roofOverhang.position.set(0, 7.65, 0.6);
   roofOverhang.castShadow = true;
   gym.add(roofOverhang);
@@ -5968,8 +6067,14 @@ function createBaysideHotelBlock(
   const hotel = new THREE.Group();
   hotel.position.set(27, 0, -116);
 
-  const creamMat = flatMat(0xfff4e0, 0.78);
-  const warmSandMat = flatMat(0xf5e1bf, 0.82);
+  const creamMat = flatMat(0xfff4e0, 0.82);
+  const hotelTowerWallMat = flatMat(0xfff4e0, 0.86, 0.02, {
+    map: getCommercialWallTexture(5, 5) ?? undefined,
+  });
+  const hotelLobbyWallMat = flatMat(0xfff4e0, 0.86, 0.02, {
+    map: getCommercialWallTexture(4, 2) ?? undefined,
+  });
+  const warmSandMat = flatMat(0xf5e1bf, 0.84);
   const aquaMat = flatMat(0x2dd4bf, 0.55);
   const deepAquaMat = flatMat(0x0f766e, 0.62);
   const glassMat = flatMat(0x67e8f9, 0.16, 0.25);
@@ -5983,7 +6088,7 @@ function createBaysideHotelBlock(
   const towerH = 21.6;
 
   // Main resort tower shaft
-  const towerBody = new THREE.Mesh(new THREE.BoxGeometry(towerW, towerH, towerD), creamMat);
+  const towerBody = new THREE.Mesh(new THREE.BoxGeometry(towerW, towerH, towerD), hotelTowerWallMat);
   towerBody.position.y = towerH / 2;
   towerBody.castShadow = true;
   towerBody.receiveShadow = true;
@@ -6104,7 +6209,7 @@ function createBaysideHotelBlock(
   const lobby = new THREE.Group();
   lobby.position.set(35, 0, -103.5);
 
-  const lobbyBody = new THREE.Mesh(new THREE.BoxGeometry(18.0, 6.2, 9.6), creamMat);
+  const lobbyBody = new THREE.Mesh(new THREE.BoxGeometry(18.0, 6.2, 9.6), hotelLobbyWallMat);
   lobbyBody.position.y = 3.1;
   lobbyBody.castShadow = true;
   lobbyBody.receiveShadow = true;
@@ -6469,13 +6574,19 @@ function createBaysideOceanfront(
   // Charming Coral & White Beachside Cafe pavilion at (92.4, 0.18, -28)
   const cafeGroup = new THREE.Group();
   cafeGroup.position.set(92.4, 0.18, -28);
-  const cafeCoralMat = flatMat(0xff7b6b, 0.72);
-  const cafeWhiteMat = flatMat(0xfffaf3, 0.8);
-  const cafeAquaMat = flatMat(0x2dd4bf, 0.65);
+  const cafeCoralMat = flatMat(0xff7b6b, 0.78);
+  const cafeWhiteMat = flatMat(0xfffaf3, 0.82);
+  const cafeWallMat = flatMat(0xfffaf3, 0.86, 0.02, {
+    map: getCommercialWallTexture(3, 1.5) ?? undefined,
+  });
+  const cafeRoofMat = flatMat(0xff7b6b, 0.84, 0.06, {
+    map: getRoofTexture('corrugated', 2, 3) ?? undefined,
+  });
+  const cafeAquaMat = flatMat(0x2dd4bf, 0.68);
   const cafeDarkMat = flatMat(0x2d3748, 0.78);
   const cafeGlassMat = flatMat(0x7dd3fc, 0.18, 0.22);
 
-  const cafeBody = new THREE.Mesh(new THREE.BoxGeometry(6.0, 4.2, 10.0), cafeWhiteMat);
+  const cafeBody = new THREE.Mesh(new THREE.BoxGeometry(6.0, 4.2, 10.0), cafeWallMat);
   cafeBody.position.y = 2.1;
   cafeBody.castShadow = true;
   cafeBody.receiveShadow = true;
@@ -6486,7 +6597,7 @@ function createBaysideOceanfront(
   cafeBaseBand.position.y = 0.68;
   cafeGroup.add(cafeBaseBand);
 
-  const cafeRoof = new THREE.Mesh(new THREE.BoxGeometry(6.6, 0.55, 10.6), cafeCoralMat);
+  const cafeRoof = new THREE.Mesh(new THREE.BoxGeometry(6.6, 0.55, 10.6), cafeRoofMat);
   cafeRoof.position.y = 4.45;
   cafeRoof.castShadow = true;
   cafeGroup.add(cafeRoof);
@@ -6614,11 +6725,15 @@ function createBaysideOceanfront(
   // - Warm hanging veranda lanterns & North/South/East patio tables & stools!
   const barGroup = new THREE.Group();
   barGroup.position.set(92.4, 0.18, 32);
-  const whitewashMat = flatMat(0xfaf4e8, 0.84);
+  const whitewashMat = flatMat(0xfaf4e8, 0.88, 0.02, {
+    map: getHouseWallTexture('weatherboard', 3, 1.5) ?? undefined,
+  });
   const timberSidingMat = flatMat(0x9c6638, 0.86);
   const darkWoodMat = flatMat(0x523420, 0.86);
   const bambooMat = flatMat(0xb68248, 0.86);
-  const roofShingleMatA = flatMat(0xd9a857, 0.9);
+  const roofShingleMatA = flatMat(0xd9a857, 0.88, 0.02, {
+    map: getRoofTexture('shingle', 0.55, 0.55) ?? undefined,
+  });
   const roofShingleMatB = flatMat(0xc48f3e, 0.9);
   const tavernInteriorMat = flatMat(0x2a1810, 0.92);
   const warmWindowGlowMat = new THREE.MeshStandardMaterial({
@@ -7367,10 +7482,14 @@ function createAlpineHotChocChaletBlock(
   const snowMat = flatMat(0xf8fafc, 0.78);
   const snowGroundMat = flatMat(0xeef6ff, 0.88);
   const plazaSlateMat = flatMat(0xdbe6f0, 0.9);
-  const timberMat = flatMat(0x6b4423, 0.88);
+  const timberMat = flatMat(0x6b4423, 0.88, 0.02, {
+    map: getHouseWallTexture('timber_log', 4, 2) ?? undefined,
+  });
   const darkTimberMat = flatMat(0x452b1a, 0.9);
   const stoneMat = flatMat(0x64748b, 0.92);
-  const roofCrimsonMat = flatMat(0x9b2226, 0.78);
+  const roofCrimsonMat = flatMat(0x9b2226, 0.86, 0.02, {
+    map: getRoofTexture('shingle', 3, 2) ?? undefined,
+  });
   const warmWinMat = new THREE.MeshStandardMaterial({
     color: 0xffe19c,
     emissive: 0xf59e0b,
@@ -7612,9 +7731,13 @@ function createAlpineVillageSquareBlock(
   const snowGroundMat = flatMat(0xeef6ff, 0.88);
   const plazaSlateMat = flatMat(0xdbe6f0, 0.9);
   const snowMat = flatMat(0xf8fafc, 0.78);
-  const timberMat = flatMat(0x5c3d2e, 0.88);
+  const timberMat = flatMat(0x5c3d2e, 0.88, 0.02, {
+    map: getHouseWallTexture('timber_log', 4, 2) ?? undefined,
+  });
   const darkTimberMat = flatMat(0x3e2723, 0.9);
-  const roofForestMat = flatMat(0x1b4332, 0.8);
+  const roofForestMat = flatMat(0x1b4332, 0.86, 0.02, {
+    map: getRoofTexture('shingle', 4, 2) ?? undefined,
+  });
   const stoneMat = flatMat(0x64748b, 0.92);
   const warmWinMat = new THREE.MeshStandardMaterial({
     color: 0xffe19c,
@@ -7783,7 +7906,9 @@ function createAlpineSkiMountainAndHazards(
   const snowCapMat = flatMat(0xf8fafc, 0.78);
   const rockMatA = flatMat(0x64748b, 0.92);
   const rockMatB = flatMat(0x475569, 0.94);
-  const timberMat = flatMat(0x6b4423, 0.88);
+  const timberMat = flatMat(0x6b4423, 0.88, 0.02, {
+    map: getHouseWallTexture('timber_log', 4, 2) ?? undefined,
+  });
   const darkTimberMat = flatMat(0x452b1a, 0.9);
   const redPatrolMat = flatMat(0xdc2626, 0.6);
   const blueGateMat = flatMat(0x2563eb, 0.6);
@@ -8168,7 +8293,10 @@ function createAlpineSkiMountainAndHazards(
   // Cozy Red-and-White Timber First-Aid Cabin right behind the bay at (90.5, 0, -34), facing West (-X)
   const patrolLodge = new THREE.Group();
   patrolLodge.position.set(90.5, 0, -34);
-  const pBody = new THREE.Mesh(new THREE.BoxGeometry(7.2, 4.6, 10.4), flatMat(0xf8fafc, 0.82));
+  const pBody = new THREE.Mesh(
+    new THREE.BoxGeometry(7.2, 4.6, 10.4),
+    flatMat(0xf8fafc, 0.86, 0.02, { map: getCommercialWallTexture(3, 1.5) ?? undefined })
+  );
   pBody.position.y = 2.3;
   pBody.castShadow = true;
   pBody.receiveShadow = true;
@@ -8318,8 +8446,11 @@ function createAlpineSkiMountainAndHazards(
   }
 
   // Steep snow-capped grand A-frame roof over the Summit Lodge
+  const summitRoofMat = flatMat(0x2f3e46, 0.86, 0.02, {
+    map: getRoofTexture('shingle', 3, 2) ?? undefined,
+  });
   for (const side of [-1, 1]) {
-    const rSlab = new THREE.Mesh(new THREE.BoxGeometry(13.2, 0.34, 13.0), flatMat(0x2f3e46, 0.8));
+    const rSlab = new THREE.Mesh(new THREE.BoxGeometry(13.2, 0.34, 13.0), summitRoofMat);
     rSlab.position.set(0, sH + 2.6, side * 5.2);
     rSlab.rotation.x = side * 0.52;
     rSlab.castShadow = true;
@@ -8950,6 +9081,7 @@ function createInstancedFoliage(
   shrubGeo.translate(0, 0.36, 0);
   const shrubMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
+    map: getTreeFoliageTexture(2, 2),
     roughness: 0.88,
     metalness: 0.0,
     flatShading: true,
@@ -10017,6 +10149,12 @@ export function createSuburb(
     skip: (o) => Boolean(o.userData.noMerge),
   });
   mergeStaticChildren(staticCastersGroup, {
+    castShadow: true,
+    receiveShadow: true,
+    freezeMatrix: true,
+    skip: (o) => Boolean(o.userData.noMerge),
+  });
+  mergeTexturedChildren(staticCastersGroup, {
     castShadow: true,
     receiveShadow: true,
     freezeMatrix: true,

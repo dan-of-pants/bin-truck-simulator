@@ -72,6 +72,34 @@ export interface InteriorActionContext {
 
 type InteriorPhase = 'outside' | 'fading_in_enter' | 'inside' | 'fading_in_exit';
 type NpcActivityRole = 'standing' | 'seated' | 'treadmill' | 'lifting' | 'stretching';
+type WallSide = 'north' | 'south' | 'west' | 'east';
+
+type FloorTextureStyle =
+  | 'wood_planks'
+  | 'servo_lino'
+  | 'cafe_terrazzo'
+  | 'police_slate'
+  | 'tavern_boards'
+  | 'gym_rubber'
+  | 'hotel_marble'
+  | 'depot_concrete'
+  | 'chalet_timber';
+
+interface WindowCutout {
+  u0: number;
+  u1: number;
+  y0: number;
+  y1: number;
+}
+
+interface RoomShellOptions {
+  wallColor: number;
+  wainscotColor: number;
+  trimColor: number;
+  ceilingColor: number;
+  beamColor: number;
+  floorStyle: FloorTextureStyle;
+}
 
 interface RegisteredCollider extends InteriorCollider {
   id?: string;
@@ -98,6 +126,9 @@ interface InteriorProp {
   restOffsetY: number;
   radius: number;
   settled: boolean;
+  knocked: boolean;
+  colliderHalfW: number;
+  colliderHalfD: number;
   swingX: number;
   swingZ: number;
   swingVelX: number;
@@ -152,10 +183,12 @@ interface AnimatedGlowTarget {
 }
 
 interface ScenicWindowBinding {
-  mat: THREE.MeshStandardMaterial;
-  canvas: HTMLCanvasElement;
-  tex: THREE.CanvasTexture;
-  frosted: boolean;
+  skyMat: THREE.MeshStandardMaterial;
+  skyCanvas: HTMLCanvasElement | null;
+  skyTex: THREE.CanvasTexture | null;
+  sunMesh: THREE.Mesh;
+  sunMat: THREE.MeshStandardMaterial;
+  windowHeight: number;
 }
 
 interface SavedPropState {
@@ -166,6 +199,7 @@ interface SavedPropState {
   ry: number;
   rz: number;
   settled: boolean;
+  knocked?: boolean;
 }
 
 interface SavedNpcState {
@@ -346,194 +380,367 @@ function createCanvasTexture(
   return { canvas, tex };
 }
 
-function paintScenicWindowCanvas(
-  canvas: HTMLCanvasElement,
-  neighborhood: NeighborhoodId,
-  tod: TimeOfDayMode,
-  frosted: boolean
+const FLOOR_STYLE_META: Record<
+  FloorTextureStyle,
+  { fallbackColor: number; roughness: number; repeatX: number; repeatY: number }
+> = {
+  wood_planks: { fallbackColor: 0x9c6b40, roughness: 0.87, repeatX: 3.5, repeatY: 3.0 },
+  servo_lino: { fallbackColor: 0x949ba3, roughness: 0.88, repeatX: 3.5, repeatY: 3.0 },
+  cafe_terrazzo: { fallbackColor: 0xc69d7e, roughness: 0.87, repeatX: 3.5, repeatY: 3.0 },
+  police_slate: { fallbackColor: 0x5f6e80, roughness: 0.88, repeatX: 3.5, repeatY: 3.0 },
+  tavern_boards: { fallbackColor: 0x54341e, roughness: 0.88, repeatX: 3.5, repeatY: 3.0 },
+  gym_rubber: { fallbackColor: 0x2a2f38, roughness: 0.92, repeatX: 1.0, repeatY: 1.0 },
+  hotel_marble: { fallbackColor: 0xb6ab9a, roughness: 0.85, repeatX: 3.5, repeatY: 3.0 },
+  depot_concrete: { fallbackColor: 0x6c737b, roughness: 0.91, repeatX: 1.0, repeatY: 1.0 },
+  chalet_timber: { fallbackColor: 0x91633a, roughness: 0.87, repeatX: 3.0, repeatY: 2.5 },
+};
+
+const cachedFloorTextures = new Map<FloorTextureStyle, THREE.CanvasTexture>();
+
+function paintTimberPlanks(
+  ctx: CanvasRenderingContext2D,
+  size: number,
+  rows: number,
+  palette: readonly string[],
+  seamColor: string,
+  grainAlpha: number,
+  seed: number
 ): void {
+  const rng = mulberry32(seed);
+  const rowH = size / rows;
+  ctx.fillStyle = seamColor;
+  ctx.fillRect(0, 0, size, size);
+
+  for (let r = 0; r < rows; r++) {
+    const y = r * rowH;
+    const offset = Math.floor(((r * 173 + 64) % size));
+    const segments = 2;
+    const segW = size / segments;
+
+    for (let s = -1; s <= segments; s++) {
+      const x = s * segW + offset - size;
+      const drawX = ((x % size) + size) % size;
+      const tone = palette[(r * 3 + Math.abs(s) + Math.floor(rng() * palette.length)) % palette.length];
+      ctx.fillStyle = tone;
+      // Draw seamless wrapping plank span
+      if (drawX + segW <= size) {
+        ctx.fillRect(drawX, y + 1, segW - 2, rowH - 2);
+      } else {
+        const firstPart = size - drawX;
+        ctx.fillRect(drawX, y + 1, firstPart, rowH - 2);
+        ctx.fillRect(0, y + 1, segW - firstPart - 2, rowH - 2);
+      }
+    }
+
+    // Subtle horizontal wood grain streaks
+    for (let g = 0; g < 9; g++) {
+      const gy = y + 3 + rng() * (rowH - 6);
+      ctx.fillStyle = g % 2 === 0 ? `rgba(38, 22, 10, ${grainAlpha})` : `rgba(255, 236, 208, ${grainAlpha * 0.55})`;
+      ctx.fillRect(0, gy, size, 1.5);
+    }
+
+    // Crisp horizontal seam between courses (no gap!)
+    ctx.fillStyle = seamColor;
+    ctx.fillRect(0, y, size, 2);
+
+    // Staggered vertical butt-joint seams
+    for (let s = 0; s < segments; s++) {
+      const jx = (offset + s * segW) % size;
+      ctx.fillRect(jx, y, 2, rowH);
+    }
+  }
+}
+
+function getFloorTexture(style: FloorTextureStyle): THREE.CanvasTexture | null {
+  const existing = cachedFloorTextures.get(style);
+  if (existing) return existing;
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    return null;
+  }
+
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  try {
+    const rng = mulberry32(style.length * 9137 + 4242);
+
+    if (style === 'wood_planks') {
+      paintTimberPlanks(
+        ctx,
+        size,
+        8,
+        ['#a67549', '#9b6b41', '#ae7d51', '#91623a', '#a17045'],
+        '#57371d',
+        0.13,
+        101
+      );
+    } else if (style === 'tavern_boards') {
+      paintTimberPlanks(
+        ctx,
+        size,
+        8,
+        ['#5c3a22', '#4f301b', '#664026', '#482b18', '#56361f'],
+        '#2b180c',
+        0.18,
+        202
+      );
+    } else if (style === 'chalet_timber') {
+      paintTimberPlanks(
+        ctx,
+        size,
+        6,
+        ['#996a3f', '#8d5f36', '#a47346', '#855831', '#94663c'],
+        '#4c2e17',
+        0.15,
+        303
+      );
+    } else if (style === 'servo_lino') {
+      // Clean matte speckled retail lino tiles (4x4 per tile, zero floating squares!)
+      const grid = 4;
+      const cell = size / grid;
+      ctx.fillStyle = '#7b838b';
+      ctx.fillRect(0, 0, size, size);
+      for (let ix = 0; ix < grid; ix++) {
+        for (let iz = 0; iz < grid; iz++) {
+          ctx.fillStyle = (ix + iz) % 2 === 0 ? '#99a0a8' : '#8e969e';
+          ctx.fillRect(ix * cell + 2, iz * cell + 2, cell - 3, cell - 3);
+        }
+      }
+      // Fine matte terrazzo-style lino micro-flecks
+      const fleckCols = ['#747c85', '#afb6be', '#66707a', '#c4cacf', '#838b94'];
+      for (let i = 0; i < 650; i++) {
+        ctx.fillStyle = fleckCols[i % fleckCols.length];
+        const fx = Math.floor(rng() * size);
+        const fy = Math.floor(rng() * size);
+        const fw = 2 + Math.floor(rng() * 3);
+        const fh = 2 + Math.floor(rng() * 2);
+        ctx.fillRect(fx, fy, fw, fh);
+      }
+    } else if (style === 'cafe_terrazzo') {
+      // Warm coastal terracotta & cream terrazzo tile grid
+      const grid = 4;
+      const cell = size / grid;
+      ctx.fillStyle = '#8f7763';
+      ctx.fillRect(0, 0, size, size);
+      for (let ix = 0; ix < grid; ix++) {
+        for (let iz = 0; iz < grid; iz++) {
+          const isTerracotta = (ix + iz) % 2 === 0;
+          ctx.fillStyle = isTerracotta ? '#bc7757' : '#d5c2a6';
+          ctx.fillRect(ix * cell + 2, iz * cell + 2, cell - 4, cell - 4);
+        }
+      }
+      // Delicate terrazzo stone chips
+      const chipCols = ['#e6dac8', '#a05c3e', '#827164', '#cbb092', '#6e5c50'];
+      for (let i = 0; i < 420; i++) {
+        ctx.fillStyle = chipCols[i % chipCols.length];
+        const cx = rng() * size;
+        const cy = rng() * size;
+        const r = 1.5 + rng() * 3.0;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (style === 'police_slate') {
+      // Institutional muted slate & steel-blue vinyl tiles
+      const grid = 4;
+      const cell = size / grid;
+      ctx.fillStyle = '#475464';
+      ctx.fillRect(0, 0, size, size);
+      for (let ix = 0; ix < grid; ix++) {
+        for (let iz = 0; iz < grid; iz++) {
+          ctx.fillStyle = (ix + iz) % 2 === 0 ? '#687788' : '#57687d';
+          ctx.fillRect(ix * cell + 2, iz * cell + 2, cell - 3, cell - 3);
+        }
+      }
+      // Subtle vinyl micro-grain
+      for (let i = 0; i < 320; i++) {
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.08)';
+        ctx.fillRect(rng() * size, rng() * size, 8 + rng() * 14, 1.5);
+      }
+    } else if (style === 'gym_rubber') {
+      // Matte dark speckled gym rubber flooring with subtle lane lines
+      ctx.fillStyle = '#272c35';
+      ctx.fillRect(0, 0, size, size);
+
+      // Subtle rubber interlocking mat grid
+      ctx.strokeStyle = '#1f242c';
+      ctx.lineWidth = 2;
+      for (let k = 0; k <= 8; k++) {
+        const p = (k * size) / 8;
+        ctx.beginPath();
+        ctx.moveTo(p, 0);
+        ctx.lineTo(p, size);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(0, p);
+        ctx.lineTo(size, p);
+        ctx.stroke();
+      }
+
+      // Fine matte EPDM rubber crumb speckles
+      const crumbCols = ['#3c4350', '#4f5766', '#1c2028', '#8c7634'];
+      for (let i = 0; i < 1200; i++) {
+        ctx.fillStyle = crumbCols[i % crumbCols.length];
+        ctx.fillRect(rng() * size, rng() * size, 2, 2);
+      }
+
+      // Subtle training lane lines (muted gold + dark center training box)
+      ctx.fillStyle = '#313844';
+      ctx.fillRect(size * 0.42, size * 0.34, size * 0.22, size * 0.26);
+      ctx.strokeStyle = '#a88424';
+      ctx.lineWidth = 5;
+      ctx.strokeRect(size * 0.06, size * 0.08, size * 0.88, size * 0.84);
+      // Subtle sprint track lane divider
+      ctx.strokeStyle = 'rgba(168, 132, 36, 0.45)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(size * 0.28, size * 0.08);
+      ctx.lineTo(size * 0.28, size * 0.92);
+      ctx.stroke();
+    } else if (style === 'hotel_marble') {
+      // Tasteful warm cream / muted slate checkerboard marble with delicate veining
+      const grid = 4;
+      const cell = size / grid;
+      ctx.fillStyle = '#6f6b64';
+      ctx.fillRect(0, 0, size, size);
+      for (let ix = 0; ix < grid; ix++) {
+        for (let iz = 0; iz < grid; iz++) {
+          const isCream = (ix + iz) % 2 === 0;
+          ctx.fillStyle = isCream ? '#cfc4b1' : '#7b7f87';
+          const x0 = ix * cell + 1;
+          const y0 = iz * cell + 1;
+          ctx.fillRect(x0, y0, cell - 2, cell - 2);
+
+          // Soft organic marble veins clipped inside each tile
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(x0, y0, cell - 2, cell - 2);
+          ctx.clip();
+          ctx.strokeStyle = isCream ? 'rgba(128, 114, 96, 0.22)' : 'rgba(220, 214, 202, 0.16)';
+          ctx.lineWidth = 1.5;
+          for (let v = 0; v < 3; v++) {
+            const sy = y0 + rng() * cell;
+            ctx.beginPath();
+            ctx.moveTo(x0, sy);
+            ctx.bezierCurveTo(
+              x0 + cell * 0.35,
+              sy + (rng() - 0.5) * 32,
+              x0 + cell * 0.68,
+              sy + (rng() - 0.5) * 32,
+              x0 + cell,
+              sy + (rng() - 0.5) * 24
+            );
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      }
+    } else {
+      // depot_concrete: brushed workshop concrete with expansion joints & yellow safety border
+      ctx.fillStyle = '#6c737b';
+      ctx.fillRect(0, 0, size, size);
+
+      // Subtle brushed concrete variation
+      for (let i = 0; i < 900; i++) {
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.045)' : 'rgba(25,30,36,0.065)';
+        ctx.fillRect(rng() * size, rng() * size, 12 + rng() * 28, 2);
+      }
+
+      // Expansion joint grid lines
+      ctx.strokeStyle = '#525860';
+      ctx.lineWidth = 3;
+      for (let k = 1; k < 4; k++) {
+        const p = (k * size) / 4;
+        ctx.beginPath();
+        ctx.moveTo(p, 0);
+        ctx.lineTo(p, size);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(0, p);
+        ctx.lineTo(size, p);
+        ctx.stroke();
+      }
+
+      // Muted yellow safety perimeter border inset around workshop bay
+      const inset = 30;
+      ctx.strokeStyle = '#c49a22';
+      ctx.lineWidth = 9;
+      ctx.strokeRect(inset, inset, size - inset * 2, size - inset * 2);
+      ctx.strokeStyle = '#3c424a';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(inset - 5, inset - 5, size - (inset - 5) * 2, size - (inset - 5) * 2);
+    }
+  } catch {
+    return null;
+  }
+
+  const meta = FLOOR_STYLE_META[style];
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(meta.repeatX, meta.repeatY);
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  cachedFloorTextures.set(style, tex);
+  return tex;
+}
+
+function paintShadowBoxSkyCanvas(canvas: HTMLCanvasElement, tod: TimeOfDayMode): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const w = canvas.width;
   const h = canvas.height;
 
-  // Sky gradient by time of day
-  const skyGrad = ctx.createLinearGradient(0, 0, 0, h * 0.65);
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, h);
   if (tod === 'day') {
-    skyGrad.addColorStop(0, '#5b9bd5');
-    skyGrad.addColorStop(1, '#bfe3f7');
+    skyGrad.addColorStop(0, '#4a8fd4');
+    skyGrad.addColorStop(0.55, '#8ec6eb');
+    skyGrad.addColorStop(1, '#d2ecfa');
   } else if (tod === 'sunset') {
-    skyGrad.addColorStop(0, '#4c3b6e');
-    skyGrad.addColorStop(0.55, '#d97742');
-    skyGrad.addColorStop(1, '#f3c26b');
+    skyGrad.addColorStop(0, '#3e2f63');
+    skyGrad.addColorStop(0.48, '#c8663d');
+    skyGrad.addColorStop(1, '#f0be6a');
   } else {
-    skyGrad.addColorStop(0, '#0f172a');
-    skyGrad.addColorStop(1, '#1e3a5f');
+    skyGrad.addColorStop(0, '#0a1226');
+    skyGrad.addColorStop(0.6, '#142544');
+    skyGrad.addColorStop(1, '#1e395f');
   }
   ctx.fillStyle = skyGrad;
   ctx.fillRect(0, 0, w, h);
 
-  // Sun / Moon & Stars
   if (tod === 'night') {
-    ctx.fillStyle = '#e2e8f0';
-    ctx.beginPath();
-    ctx.arc(w * 0.78, h * 0.22, 16, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#142642';
-    ctx.beginPath();
-    ctx.arc(w * 0.81, h * 0.2, 14, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(241,245,249,0.85)';
-    for (const [sx, sy] of [
-      [0.14, 0.14],
-      [0.28, 0.25],
-      [0.44, 0.12],
-      [0.58, 0.22],
-      [0.35, 0.34],
-      [0.67, 0.13],
-      [0.9, 0.3],
-    ]) {
-      ctx.fillRect(w * sx, h * sy, 3, 3);
+    // Crisp pinpoint stars across upper night sky
+    ctx.fillStyle = 'rgba(241, 245, 249, 0.9)';
+    const stars: readonly [number, number, number][] = [
+      [0.1, 0.12, 2],
+      [0.21, 0.24, 2],
+      [0.32, 0.1, 3],
+      [0.44, 0.2, 2],
+      [0.54, 0.13, 2],
+      [0.64, 0.26, 2],
+      [0.86, 0.16, 3],
+      [0.16, 0.36, 2],
+      [0.38, 0.33, 2],
+      [0.58, 0.38, 2],
+      [0.77, 0.32, 2],
+      [0.91, 0.28, 2],
+    ];
+    for (const [sx, sy, sz] of stars) {
+      ctx.fillRect(w * sx, h * sy, sz, sz);
     }
   } else {
-    ctx.fillStyle = tod === 'sunset' ? '#fcd34d' : '#fef3c7';
+    // Subtle soft distant cloud wisps in day/sunset
+    ctx.fillStyle = tod === 'sunset' ? 'rgba(254, 215, 170, 0.28)' : 'rgba(255, 255, 255, 0.35)';
     ctx.beginPath();
-    ctx.arc(w * 0.76, tod === 'sunset' ? h * 0.45 : h * 0.22, 22, 0, Math.PI * 2);
+    ctx.ellipse(w * 0.28, h * 0.24, w * 0.16, h * 0.055, 0, 0, Math.PI * 2);
+    ctx.ellipse(w * 0.52, h * 0.18, w * 0.13, h * 0.045, 0, 0, Math.PI * 2);
     ctx.fill();
   }
-
-  const nightDarken = tod === 'night';
-  const sunsetWarm = tod === 'sunset';
-
-  if (neighborhood === 'bayside') {
-    // Distant turquoise ocean
-    ctx.fillStyle = nightDarken ? '#13314c' : sunsetWarm ? '#2d6880' : '#1ca3b8';
-    ctx.fillRect(0, h * 0.56, w, h * 0.24);
-    // Gentle wave shimmer
-    ctx.fillStyle = nightDarken ? 'rgba(148,163,184,0.22)' : sunsetWarm ? 'rgba(253,224,71,0.35)' : 'rgba(224,242,254,0.45)';
-    for (let i = 0; i < 6; i++) {
-      ctx.fillRect(22 + i * 42, h * 0.62 + (i % 2) * 10, 26, 3);
-    }
-    // Golden sandy beach
-    ctx.fillStyle = nightDarken ? '#5c5346' : sunsetWarm ? '#c9935b' : '#dfbe83';
-    ctx.fillRect(0, h * 0.78, w, h * 0.22);
-    // Palm trees silhouettes
-    for (const px of [w * 0.18, w * 0.84]) {
-      ctx.strokeStyle = nightDarken ? '#2c2520' : '#6b4423';
-      ctx.lineWidth = 8;
-      ctx.beginPath();
-      ctx.moveTo(px, h * 0.92);
-      ctx.quadraticCurveTo(px + 8, h * 0.68, px - 6, h * 0.46);
-      ctx.stroke();
-      ctx.fillStyle = nightDarken ? '#143326' : '#2f7a47';
-      for (const ang of [-2.4, -1.7, -0.9, -0.2, 0.4]) {
-        ctx.beginPath();
-        ctx.ellipse(
-          px - 6 + Math.cos(ang) * 20,
-          h * 0.46 + Math.sin(ang) * 10,
-          20,
-          6,
-          ang,
-          0,
-          Math.PI * 2
-        );
-        ctx.fill();
-      }
-    }
-  } else if (neighborhood === 'alpine') {
-    // Distant snow-capped mountain range
-    const drawPeak = (x0: number, peakX: number, x1: number, peakY: number, baseCol: string, snowCol: string) => {
-      ctx.fillStyle = baseCol;
-      ctx.beginPath();
-      ctx.moveTo(x0, h * 0.78);
-      ctx.lineTo(peakX, peakY);
-      ctx.lineTo(x1, h * 0.78);
-      ctx.closePath();
-      ctx.fill();
-      // Snow cap
-      ctx.fillStyle = snowCol;
-      ctx.beginPath();
-      ctx.moveTo(peakX, peakY);
-      ctx.lineTo(peakX - (peakX - x0) * 0.35, peakY + (h * 0.78 - peakY) * 0.35);
-      ctx.lineTo(peakX + (x1 - peakX) * 0.35, peakY + (h * 0.78 - peakY) * 0.35);
-      ctx.closePath();
-      ctx.fill();
-    };
-    const mtnBase = nightDarken ? '#28364a' : sunsetWarm ? '#625673' : '#647991';
-    const snowCol = nightDarken ? '#94a3b8' : sunsetWarm ? '#f5d6c6' : '#e8f1f8';
-    drawPeak(-20, w * 0.25, w * 0.58, h * 0.25, mtnBase, snowCol);
-    drawPeak(w * 0.35, w * 0.68, w + 20, h * 0.2, nightDarken ? '#1e2b3d' : '#53687e', snowCol);
-    // Snowy valley floor
-    ctx.fillStyle = nightDarken ? '#64748b' : sunsetWarm ? '#dec9bf' : '#dbe7f0';
-    ctx.fillRect(0, h * 0.76, w, h * 0.24);
-    // Pine trees
-    ctx.fillStyle = nightDarken ? '#0f281f' : '#1f543d';
-    for (const tx of [w * 0.12, w * 0.24, w * 0.78, w * 0.9]) {
-      ctx.beginPath();
-      ctx.moveTo(tx, h * 0.54);
-      ctx.lineTo(tx - 16, h * 0.85);
-      ctx.lineTo(tx + 16, h * 0.85);
-      ctx.closePath();
-      ctx.fill();
-    }
-  } else {
-    // Sunnyvale: rolling green hills, eucalyptus trees, suburban brick houses
-    ctx.fillStyle = nightDarken ? '#1d3b2b' : sunsetWarm ? '#4c6b42' : '#5b9c57';
-    ctx.beginPath();
-    ctx.ellipse(w * 0.28, h * 0.76, w * 0.45, h * 0.25, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = nightDarken ? '#173022' : sunsetWarm ? '#3d5935' : '#4a8748';
-    ctx.beginPath();
-    ctx.ellipse(w * 0.76, h * 0.78, w * 0.48, h * 0.26, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = nightDarken ? '#1c3323' : '#598d4b';
-    ctx.fillRect(0, h * 0.76, w, h * 0.24);
-
-    // Cute distant Aussie brick-veneer houses
-    for (const [hx, roofCol] of [
-      [w * 0.22, '#9a3412'],
-      [w * 0.66, '#7c2d12'],
-    ] as const) {
-      ctx.fillStyle = nightDarken ? '#6b5b4e' : '#d6b99c';
-      ctx.fillRect(hx, h * 0.63, 44, 28);
-      ctx.fillStyle = nightDarken ? '#472215' : roofCol;
-      ctx.beginPath();
-      ctx.moveTo(hx - 6, h * 0.64);
-      ctx.lineTo(hx + 22, h * 0.52);
-      ctx.lineTo(hx + 50, h * 0.64);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = nightDarken ? '#fcd34d' : '#7dd3fc';
-      ctx.fillRect(hx + 10, h * 0.69, 10, 10);
-      ctx.fillRect(hx + 25, h * 0.69, 10, 10);
-    }
-
-    // Gum trees
-    for (const tx of [w * 0.1, w * 0.48, w * 0.88]) {
-      ctx.fillStyle = nightDarken ? '#3a2c22' : '#78563c';
-      ctx.fillRect(tx - 3, h * 0.64, 6, 28);
-      ctx.fillStyle = nightDarken ? '#193b2a' : '#3d7a4f';
-      ctx.beginPath();
-      ctx.arc(tx, h * 0.58, 16, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
-  // Frosted privacy overlay (bathroom)
-  if (frosted) {
-    ctx.fillStyle = 'rgba(226, 238, 245, 0.56)';
-    ctx.fillRect(0, 0, w, h);
-  }
-
-  // Subtle diagonal glass sheen
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
-  ctx.beginPath();
-  ctx.moveTo(w * 0.12, 0);
-  ctx.lineTo(w * 0.28, 0);
-  ctx.lineTo(0, h * 0.48);
-  ctx.lineTo(0, h * 0.24);
-  ctx.closePath();
-  ctx.fill();
 }
 
 function paintTvChannelCanvas(canvas: HTMLCanvasElement, channel: number, isOn: boolean): void {
@@ -978,6 +1185,13 @@ export class InteriorManager {
   private colliders: RegisteredCollider[] = [];
   private publicColliders: InteriorCollider[] = [];
   private resources: RoomResourceTracker = { materials: [], textures: [] };
+  private currentShellOpts: RoomShellOptions | null = null;
+  private wallWindowCutouts: Record<WallSide, WindowCutout[]> = {
+    north: [],
+    south: [],
+    west: [],
+    east: [],
+  };
 
   /** Per-building shift persistence keyed by doorway.id */
   private shiftStates = new Map<string, BuildingInteriorState>();
@@ -1381,6 +1595,10 @@ export class InteriorManager {
           (Math.random() - 0.5) * 14
         );
         prop.settled = false;
+        if (!prop.knocked) {
+          prop.knocked = true;
+          this.syncPublicColliders();
+        }
 
         ctx.playSound('crash');
         ctx.adjustMenace(3);
@@ -1513,7 +1731,7 @@ export class InteriorManager {
         this.jailedInside = false;
         this.phase = 'outside';
         if (doorway) {
-          onTeleport(doorway.entryPos.clone(), doorway.exitYaw);
+          onTeleport(this.computeExteriorExitPos(doorway), doorway.exitYaw);
         }
       }
     } else if (this.phase === 'outside') {
@@ -1571,13 +1789,43 @@ export class InteriorManager {
     }
   }
 
+  private computeExteriorExitPos(doorway: BuildingDoorway): THREE.Vector3 {
+    return doorway.entryPos
+      .clone()
+      .add(new THREE.Vector3(Math.sin(doorway.exitYaw) * 1.35, 0, Math.cos(doorway.exitYaw) * 1.35));
+  }
+
   private refreshScenicWindows(): void {
-    const emissiveInt = this.timeOfDay === 'day' ? 0.18 : this.timeOfDay === 'sunset' ? 0.16 : 0.08;
+    const skyEmissiveHex =
+      this.timeOfDay === 'day' ? 0x93c5fd : this.timeOfDay === 'sunset' ? 0xf59e0b : 0x1e3a5f;
+    const skyEmissiveInt =
+      this.timeOfDay === 'day' ? 0.28 : this.timeOfDay === 'sunset' ? 0.24 : 0.14;
+    const fallbackSkyHex =
+      this.timeOfDay === 'day' ? 0x7ec0ee : this.timeOfDay === 'sunset' ? 0xd97742 : 0x111f3b;
+
+    const sunCol =
+      this.timeOfDay === 'day' ? 0xfef3c7 : this.timeOfDay === 'sunset' ? 0xfcd34d : 0xe2e8f0;
+    const sunEmissive =
+      this.timeOfDay === 'day' ? 0xfde68a : this.timeOfDay === 'sunset' ? 0xf59e0b : 0xcbd5e1;
+    const sunEmissiveInt =
+      this.timeOfDay === 'day' ? 0.55 : this.timeOfDay === 'sunset' ? 0.62 : 0.45;
+    const sunHeightFrac = this.timeOfDay === 'sunset' ? 0.06 : 0.27;
+
     for (let i = 0; i < this.scenicWindows.length; i++) {
       const win = this.scenicWindows[i];
-      paintScenicWindowCanvas(win.canvas, this.neighborhoodId, this.timeOfDay, win.frosted);
-      win.tex.needsUpdate = true;
-      win.mat.emissiveIntensity = emissiveInt;
+      if (win.skyCanvas && win.skyTex) {
+        paintShadowBoxSkyCanvas(win.skyCanvas, this.timeOfDay);
+        win.skyTex.needsUpdate = true;
+      } else {
+        win.skyMat.color.setHex(fallbackSkyHex);
+      }
+      win.skyMat.emissive.setHex(skyEmissiveHex);
+      win.skyMat.emissiveIntensity = skyEmissiveInt;
+
+      win.sunMat.color.setHex(sunCol);
+      win.sunMat.emissive.setHex(sunEmissive);
+      win.sunMat.emissiveIntensity = sunEmissiveInt;
+      win.sunMesh.position.y = win.windowHeight * sunHeightFrac;
     }
   }
 
@@ -1598,6 +1846,7 @@ export class InteriorManager {
         ry: p.group.rotation.y,
         rz: p.group.rotation.z,
         settled: p.settled,
+        knocked: p.knocked,
       };
     }
 
@@ -1647,10 +1896,12 @@ export class InteriorManager {
         p.group.position.set(sp.x, sp.y, sp.z);
         p.group.rotation.set(sp.rx, sp.ry, sp.rz);
         p.settled = sp.settled;
+        p.knocked = Boolean(sp.knocked);
         p.vel.set(0, 0, 0);
         p.angVel.set(0, 0, 0);
       }
     }
+    this.syncPublicColliders();
 
     // Restore NPCs (KO'd NPCs stay lying flat on the floor with spinning stars!)
     for (let i = 0; i < this.npcs.length; i++) {
@@ -1697,6 +1948,19 @@ export class InteriorManager {
     for (let i = 0; i < this.colliders.length; i++) {
       const c = this.colliders[i];
       this.publicColliders.push({ minX: c.minX, maxX: c.maxX, minZ: c.minZ, maxZ: c.maxZ });
+    }
+    for (let i = 0; i < this.props.length; i++) {
+      const p = this.props[i];
+      if (p.kind !== 'standard' || p.knocked) continue;
+      if (p.colliderHalfW <= 0 || p.colliderHalfD <= 0) continue;
+      const cx = p.group.position.x;
+      const cz = p.group.position.z;
+      this.publicColliders.push({
+        minX: cx - p.colliderHalfW,
+        maxX: cx + p.colliderHalfW,
+        minZ: cz - p.colliderHalfD,
+        maxZ: cz + p.colliderHalfD,
+      });
     }
   }
 
@@ -1859,10 +2123,11 @@ export class InteriorManager {
   }
 
   private updateNpcs(dt: number, playerPos: THREE.Vector3): void {
-    const minX = -ROOM_HALF_W + 0.65;
-    const maxX = ROOM_HALF_W - 0.65;
-    const minZ = -ROOM_HALF_D + 0.65;
-    const maxZ = ROOM_HALF_D - 0.65;
+    const NPC_RADIUS = 0.36;
+    const minX = -ROOM_HALF_W + NPC_RADIUS + 0.16;
+    const maxX = ROOM_HALF_W - NPC_RADIUS - 0.16;
+    const minZ = -ROOM_HALF_D + NPC_RADIUS + 0.16;
+    const maxZ = ROOM_HALF_D - NPC_RADIUS - 0.16;
 
     for (let i = 0; i < this.npcs.length; i++) {
       const npc = this.npcs[i];
@@ -1891,8 +2156,85 @@ export class InteriorManager {
       }
 
       if (npc.vel.lengthSq() > 0.001) {
-        npc.localPos.x = THREE.MathUtils.clamp(npc.localPos.x + npc.vel.x * dt, minX, maxX);
-        npc.localPos.z = THREE.MathUtils.clamp(npc.localPos.z + npc.vel.z * dt, minZ, maxZ);
+        // Substep movement so knocked NPCs can never tunnel through thin partition walls
+        const moveDist = Math.hypot(npc.vel.x * dt, npc.vel.z * dt);
+        const steps = Math.max(1, Math.min(6, Math.ceil(moveDist / 0.16)));
+        const subDt = dt / steps;
+        const restitution = 0.45;
+
+        for (let s = 0; s < steps; s++) {
+          npc.localPos.x += npc.vel.x * subDt;
+          npc.localPos.z += npc.vel.z * subDt;
+
+          // Resolve 2D circle-vs-AABB against interior partition walls, furniture & standing props
+          for (let iter = 0; iter < 2; iter++) {
+            for (let c = 0; c < this.publicColliders.length; c++) {
+              const box = this.publicColliders[c];
+              const closestX = THREE.MathUtils.clamp(npc.localPos.x, box.minX, box.maxX);
+              const closestZ = THREE.MathUtils.clamp(npc.localPos.z, box.minZ, box.maxZ);
+              const dx = npc.localPos.x - closestX;
+              const dz = npc.localPos.z - closestZ;
+              const distSq = dx * dx + dz * dz;
+
+              if (distSq < NPC_RADIUS * NPC_RADIUS) {
+                let nx = 0;
+                let nz = 0;
+                let overlap = 0;
+                if (distSq > 1e-6) {
+                  const dist = Math.sqrt(distSq);
+                  nx = dx / dist;
+                  nz = dz / dist;
+                  overlap = NPC_RADIUS - dist;
+                } else {
+                  const penLeft = npc.localPos.x - box.minX;
+                  const penRight = box.maxX - npc.localPos.x;
+                  const penTop = npc.localPos.z - box.minZ;
+                  const penBottom = box.maxZ - npc.localPos.z;
+                  const minPen = Math.min(penLeft, penRight, penTop, penBottom);
+                  if (minPen === penLeft) {
+                    nx = -1;
+                    overlap = penLeft + NPC_RADIUS;
+                  } else if (minPen === penRight) {
+                    nx = 1;
+                    overlap = penRight + NPC_RADIUS;
+                  } else if (minPen === penTop) {
+                    nz = -1;
+                    overlap = penTop + NPC_RADIUS;
+                  } else {
+                    nz = 1;
+                    overlap = penBottom + NPC_RADIUS;
+                  }
+                }
+
+                npc.localPos.x += nx * overlap;
+                npc.localPos.z += nz * overlap;
+
+                const vn = npc.vel.x * nx + npc.vel.z * nz;
+                if (vn < 0) {
+                  npc.vel.x -= (1 + restitution) * vn * nx;
+                  npc.vel.z -= (1 + restitution) * vn * nz;
+                }
+              }
+            }
+
+            // Outer room wall bounds with clean bounce
+            if (npc.localPos.x < minX) {
+              npc.localPos.x = minX;
+              if (npc.vel.x < 0) npc.vel.x = -npc.vel.x * restitution;
+            } else if (npc.localPos.x > maxX) {
+              npc.localPos.x = maxX;
+              if (npc.vel.x > 0) npc.vel.x = -npc.vel.x * restitution;
+            }
+            if (npc.localPos.z < minZ) {
+              npc.localPos.z = minZ;
+              if (npc.vel.z < 0) npc.vel.z = -npc.vel.z * restitution;
+            } else if (npc.localPos.z > maxZ) {
+              npc.localPos.z = maxZ;
+              if (npc.vel.z > 0) npc.vel.z = -npc.vel.z * restitution;
+            }
+          }
+        }
+
         npc.vel.multiplyScalar(Math.pow(0.06, dt));
         if (npc.vel.lengthSq() < 0.01) npc.vel.set(0, 0, 0);
       }
@@ -2041,6 +2383,8 @@ export class InteriorManager {
     }
 
     this.resources = { materials: [], textures: [] };
+    this.currentShellOpts = null;
+    this.wallWindowCutouts = { north: [], south: [], west: [], east: [] };
     this.stations = [];
     this.props = [];
     this.npcs = [];
@@ -2137,6 +2481,9 @@ export class InteriorManager {
       this.buildExitDoor(staticGroup);
     }
 
+    // Build perimeter walls with true rectangular openings punched for every 3D shadow-box window!
+    this.buildPerimeterWalls(staticGroup);
+
     // Restore persisted prop positions & KO'd NPCs for this building
     this.applySavedBuildingState(doorway);
 
@@ -2187,179 +2534,38 @@ export class InteriorManager {
     }
   }
 
-  private buildRoomShell(
-    staticGroup: THREE.Group,
-    opts: {
-      wallColor: number;
-      wainscotColor: number;
-      trimColor: number;
-      ceilingColor: number;
-      beamColor: number;
-      floorStyle:
-        | 'speckled_lino'
-        | 'terracotta_tiles'
-        | 'institutional_lino'
-        | 'concrete'
-        | 'planks'
-        | 'rubber'
-        | 'carpet';
-      floorColorA: number;
-      floorColorB: number;
-      carpetBorderColor?: number;
-    }
-  ): void {
+  private buildRoomShell(staticGroup: THREE.Group, opts: RoomShellOptions): void {
     const W = ROOM_HALF_W * 2;
     const D = ROOM_HALF_D * 2;
     const H = ROOM_HEIGHT;
 
-    const wallMat = createFlatMat(this.resources, opts.wallColor, 0.9, 0.02);
-    const wainscotMat = createFlatMat(this.resources, opts.wainscotColor, 0.86, 0.03);
-    const trimMat = createFlatMat(this.resources, opts.trimColor, 0.8, 0.04);
+    // Remember shell styling so buildPerimeterWalls() can punch exact openings for 3D windows
+    this.currentShellOpts = opts;
+
     const ceilMat = createFlatMat(this.resources, opts.ceilingColor, 0.94, 0.01);
     const beamMat = createFlatMat(this.resources, opts.beamColor, 0.84, 0.04);
 
-    // 1. Matte Floors (roughness ~0.88+, no pure white glare!)
-    if (opts.floorStyle === 'speckled_lino') {
-      const base = new THREE.Mesh(
-        new THREE.BoxGeometry(W, 0.14, D),
-        createFlatMat(this.resources, opts.floorColorA, 0.88, 0.02)
-      );
-      base.position.set(0, -0.07, 0);
-      staticGroup.add(base);
-
-      // Subtle matte tile grid & speckled flecks
-      const accentMat = createFlatMat(this.resources, opts.floorColorB, 0.88, 0.02);
-      const speckMat = createFlatMat(this.resources, 0x7c838a, 0.9, 0.02);
-      const cols = 7;
-      const rows = 6;
-      const tw = W / cols;
-      const td = D / rows;
-      for (let ix = 0; ix < cols; ix++) {
-        for (let iz = 0; iz < rows; iz++) {
-          if ((ix + iz) % 2 === 0) {
-            const tile = new THREE.Mesh(new THREE.BoxGeometry(tw - 0.04, 0.012, td - 0.04), accentMat);
-            tile.position.set(-ROOM_HALF_W + (ix + 0.5) * tw, 0.004, -ROOM_HALF_D + (iz + 0.5) * td);
-            staticGroup.add(tile);
-          }
-          const speck = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.014, 0.18), speckMat);
-          speck.position.set(
-            -ROOM_HALF_W + (ix + 0.35 + ((ix * 7 + iz * 3) % 4) * 0.08) * tw,
-            0.005,
-            -ROOM_HALF_D + (iz + 0.3 + ((ix * 5 + iz * 11) % 4) * 0.09) * td
-          );
-          staticGroup.add(speck);
-        }
-      }
-    } else if (opts.floorStyle === 'terracotta_tiles' || opts.floorStyle === 'institutional_lino') {
-      const matA = createFlatMat(this.resources, opts.floorColorA, 0.88, 0.02);
-      const matB = createFlatMat(this.resources, opts.floorColorB, 0.88, 0.02);
-      const cols = 7;
-      const rows = 6;
-      const tileW = W / cols;
-      const tileD = D / rows;
-      const tileGeo = new THREE.BoxGeometry(tileW - 0.03, 0.14, tileD - 0.03);
-      const groutBase = new THREE.Mesh(
-        new THREE.BoxGeometry(W, 0.12, D),
-        createFlatMat(this.resources, opts.floorStyle === 'terracotta_tiles' ? 0x8f7763 : 0x475569, 0.92, 0.01)
-      );
-      groutBase.position.set(0, -0.075, 0);
-      staticGroup.add(groutBase);
-
-      for (let ix = 0; ix < cols; ix++) {
-        for (let iz = 0; iz < rows; iz++) {
-          const tile = new THREE.Mesh(tileGeo, (ix + iz) % 2 === 0 ? matA : matB);
-          tile.position.set(-ROOM_HALF_W + (ix + 0.5) * tileW, -0.07, -ROOM_HALF_D + (iz + 0.5) * tileD);
-          staticGroup.add(tile);
-        }
-      }
-    } else if (opts.floorStyle === 'concrete') {
-      const base = new THREE.Mesh(
-        new THREE.BoxGeometry(W, 0.14, D),
-        createFlatMat(this.resources, opts.floorColorA, 0.91, 0.02)
-      );
-      base.position.set(0, -0.07, 0);
-      staticGroup.add(base);
-      const stripeMat = createFlatMat(this.resources, opts.floorColorB, 0.85, 0.03);
-      const sN = new THREE.Mesh(new THREE.BoxGeometry(W - 2.4, 0.014, 0.15), stripeMat);
-      sN.position.set(0, 0.005, -2.5);
-      const sS = new THREE.Mesh(new THREE.BoxGeometry(W - 2.4, 0.014, 0.15), stripeMat);
-      sS.position.set(0, 0.005, 3.3);
-      staticGroup.add(sN, sS);
-    } else if (opts.floorStyle === 'planks') {
-      const matA = createFlatMat(this.resources, opts.floorColorA, 0.84, 0.03);
-      const matB = createFlatMat(this.resources, opts.floorColorB, 0.86, 0.03);
-      const plankCount = 10;
-      const plankD = D / plankCount;
-      const plankGeo = new THREE.BoxGeometry(W, 0.14, plankD - 0.02);
-      for (let i = 0; i < plankCount; i++) {
-        const plank = new THREE.Mesh(plankGeo, i % 2 === 0 ? matA : matB);
-        plank.position.set(0, -0.07, -ROOM_HALF_D + (i + 0.5) * plankD);
-        staticGroup.add(plank);
-      }
-    } else if (opts.floorStyle === 'rubber') {
-      const base = new THREE.Mesh(
-        new THREE.BoxGeometry(W, 0.14, D),
-        createFlatMat(this.resources, opts.floorColorA, 0.92, 0.02)
-      );
-      base.position.set(0, -0.07, 0);
-      staticGroup.add(base);
-      const stripeMat = createFlatMat(this.resources, opts.floorColorB, 0.82, 0.04);
-      const stripeN = new THREE.Mesh(new THREE.BoxGeometry(W - 1.6, 0.016, 0.14), stripeMat);
-      stripeN.position.set(0, 0.005, -4.7);
-      const stripeS = new THREE.Mesh(new THREE.BoxGeometry(W - 1.6, 0.016, 0.14), stripeMat);
-      stripeS.position.set(0, 0.005, 4.4);
-      const centerRing = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.016, 2.6), createFlatMat(this.resources, 0x374151, 0.92));
-      centerRing.position.set(0.4, 0.004, -0.5);
-      staticGroup.add(stripeN, stripeS, centerRing);
-    } else {
-      const carpetBase = new THREE.Mesh(
-        new THREE.BoxGeometry(W, 0.14, D),
-        createFlatMat(this.resources, opts.floorColorA, 0.95, 0.01)
-      );
-      carpetBase.position.set(0, -0.07, 0);
-      staticGroup.add(carpetBase);
-
-      const borderMat = createFlatMat(this.resources, opts.carpetBorderColor ?? opts.floorColorB, 0.82, 0.06);
-      const bN = new THREE.Mesh(new THREE.BoxGeometry(W - 1.4, 0.018, 0.22), borderMat);
-      bN.position.set(0, 0.006, -ROOM_HALF_D + 0.85);
-      const bS = new THREE.Mesh(new THREE.BoxGeometry(W - 1.4, 0.018, 0.22), borderMat);
-      bS.position.set(0, 0.006, ROOM_HALF_D - 0.85);
-      const bW = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.018, D - 1.5), borderMat);
-      bW.position.set(-ROOM_HALF_W + 0.85, 0.006, 0);
-      const bE = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.018, D - 1.5), borderMat);
-      bE.position.set(ROOM_HALF_W - 0.85, 0.006, 0);
-      staticGroup.add(bN, bS, bW, bE);
-    }
-
-    // 2. Four Inward-Facing Walls (single-sided so camera outside boundary never gets occluded)
-    const addInwardWall = (width: number, px: number, pz: number, rotY: number): void => {
-      const upper = new THREE.Mesh(new THREE.PlaneGeometry(width, H), wallMat);
-      upper.position.set(px, H * 0.5, pz);
-      upper.rotation.y = rotY;
-      staticGroup.add(upper);
-
-      const inX = Math.sin(rotY) * 0.015;
-      const inZ = Math.cos(rotY) * 0.015;
-      const wainscot = new THREE.Mesh(new THREE.PlaneGeometry(width, 1.12), wainscotMat);
-      wainscot.position.set(px + inX, 0.56, pz + inZ);
-      wainscot.rotation.y = rotY;
-      staticGroup.add(wainscot);
-
-      const baseStrip = new THREE.Mesh(new THREE.PlaneGeometry(width, 0.16), trimMat);
-      baseStrip.position.set(px + inX * 1.8, 0.08, pz + inZ * 1.8);
-      baseStrip.rotation.y = rotY;
-      const dadoStrip = new THREE.Mesh(new THREE.PlaneGeometry(width, 0.09), trimMat);
-      dadoStrip.position.set(px + inX * 1.8, 1.13, pz + inZ * 1.8);
-      dadoStrip.rotation.y = rotY;
-      staticGroup.add(baseStrip, dadoStrip);
+    // 1. Single Seamless Textured Floor (1 quad = 2 triangles, roughness >= 0.85 so zero bloom!)
+    const floorMeta = FLOOR_STYLE_META[opts.floorStyle];
+    const floorTex = getFloorTexture(opts.floorStyle);
+    const floorMatParams: THREE.MeshStandardMaterialParameters = {
+      color: floorTex ? 0xffffff : floorMeta.fallbackColor,
+      roughness: Math.max(0.85, floorMeta.roughness),
+      metalness: 0.02,
     };
+    if (floorTex) {
+      floorMatParams.map = floorTex;
+    }
+    const floorMat = new THREE.MeshStandardMaterial(floorMatParams);
+    this.resources.materials.push(floorMat);
 
-    addInwardWall(W, 0, -ROOM_HALF_D, 0);
-    addInwardWall(W, 0, ROOM_HALF_D, Math.PI);
-    addInwardWall(D, -ROOM_HALF_W, 0, Math.PI * 0.5);
-    addInwardWall(D, ROOM_HALF_W, 0, -Math.PI * 0.5);
+    const floorMesh = new THREE.Mesh(new THREE.PlaneGeometry(W, D), floorMat);
+    floorMesh.rotation.x = -Math.PI * 0.5;
+    floorMesh.position.set(0, 0, 0);
+    floorMesh.receiveShadow = true;
+    staticGroup.add(floorMesh);
 
-    // 3. Inward-Facing Ceiling + Beams + Gentle Fixture
+    // 2. Inward-Facing Ceiling + Beams + Gentle Fixture
     const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(W, D), ceilMat);
     ceiling.position.set(0, H, 0);
     ceiling.rotation.x = Math.PI * 0.5;
@@ -2380,7 +2586,106 @@ export class InteriorManager {
   }
 
   /**
-   * Adds a framed scenic window looking out onto the active neighbourhood!
+   * Builds the four inward-facing perimeter walls with exact rectangular openings
+   * punched out for every recessed 3D shadow-box window on each wall.
+   */
+  private buildPerimeterWalls(staticGroup: THREE.Group): void {
+    const opts = this.currentShellOpts;
+    if (!opts) return;
+
+    const W = ROOM_HALF_W * 2;
+    const D = ROOM_HALF_D * 2;
+    const H = ROOM_HEIGHT;
+
+    const wallMat = createFlatMat(this.resources, opts.wallColor, 0.9, 0.02);
+    const wainscotMat = createFlatMat(this.resources, opts.wainscotColor, 0.86, 0.03);
+    const trimMat = createFlatMat(this.resources, opts.trimColor, 0.8, 0.04);
+
+    const addWallWithCutouts = (
+      side: WallSide,
+      wallW: number,
+      px: number,
+      pz: number,
+      rotY: number
+    ): void => {
+      const cosR = Math.cos(rotY);
+      const sinR = Math.sin(rotY);
+      const inX = sinR * 0.015;
+      const inZ = cosR * 0.015;
+
+      const placePanel = (
+        u0: number,
+        u1: number,
+        y0: number,
+        y1: number,
+        mat: THREE.MeshStandardMaterial,
+        inwardOffset = 0
+      ): void => {
+        const pw = u1 - u0;
+        const ph = y1 - y0;
+        if (pw <= 0.005 || ph <= 0.005) return;
+        const uc = (u0 + u1) * 0.5;
+        const yc = (y0 + y1) * 0.5;
+        const mesh = new THREE.Mesh(new THREE.PlaneGeometry(pw, ph), mat);
+        mesh.position.set(
+          px + uc * cosR + sinR * inwardOffset,
+          yc,
+          pz - uc * sinR + cosR * inwardOffset
+        );
+        mesh.rotation.y = rotY;
+        staticGroup.add(mesh);
+      };
+
+      const cutouts = [...this.wallWindowCutouts[side]].sort((a, b) => a.u0 - b.u0);
+      const halfW = wallW * 0.5;
+      let cursor = -halfW;
+
+      for (let i = 0; i < cutouts.length; i++) {
+        const c = cutouts[i];
+        const cu0 = Math.max(-halfW, c.u0);
+        const cu1 = Math.min(halfW, c.u1);
+        const cy0 = Math.max(0, c.y0);
+        const cy1 = Math.min(H, c.y1);
+        if (cu1 <= cu0 || cy1 <= cy0) continue;
+
+        if (cu0 > cursor) {
+          placePanel(cursor, cu0, 0, H, wallMat, 0);
+        }
+        // Header strip above window opening & spandrel below opening
+        placePanel(cu0, cu1, cy1, H, wallMat, 0);
+        placePanel(cu0, cu1, 0, cy0, wallMat, 0);
+        cursor = Math.max(cursor, cu1);
+      }
+      if (cursor < halfW) {
+        placePanel(cursor, halfW, 0, H, wallMat, 0);
+      }
+
+      // Wainscot, baseboard & dado trim (all windows sit above y = 1.25m)
+      const wainscot = new THREE.Mesh(new THREE.PlaneGeometry(wallW, 1.12), wainscotMat);
+      wainscot.position.set(px + inX, 0.56, pz + inZ);
+      wainscot.rotation.y = rotY;
+      staticGroup.add(wainscot);
+
+      const baseStrip = new THREE.Mesh(new THREE.PlaneGeometry(wallW, 0.16), trimMat);
+      baseStrip.position.set(px + inX * 1.8, 0.08, pz + inZ * 1.8);
+      baseStrip.rotation.y = rotY;
+      const dadoStrip = new THREE.Mesh(new THREE.PlaneGeometry(wallW, 0.09), trimMat);
+      dadoStrip.position.set(px + inX * 1.8, 1.13, pz + inZ * 1.8);
+      dadoStrip.rotation.y = rotY;
+      staticGroup.add(baseStrip, dadoStrip);
+    };
+
+    addWallWithCutouts('north', W, 0, -ROOM_HALF_D, 0);
+    addWallWithCutouts('south', W, 0, ROOM_HALF_D, Math.PI);
+    addWallWithCutouts('west', D, -ROOM_HALF_W, 0, Math.PI * 0.5);
+    addWallWithCutouts('east', D, ROOM_HALF_W, 0, -Math.PI * 0.5);
+  }
+
+  /**
+   * Builds a true recessed 3D parallax shadow-box diorama window (~0.85m deep behind
+   * the wall opening) with outer dark frame, raised sill, deep inner jambs, mullions,
+   * translucent glass pane, and 3 real 3D depth layers (sky, mid hills/ocean/peaks,
+   * foreground trees/palms/pines/gable/buoy + glowing sun/moon disc)!
    */
   private buildScenicWindow(
     staticGroup: THREE.Group,
@@ -2391,51 +2696,351 @@ export class InteriorManager {
     frameColor = 0x5c3a21,
     frosted = false
   ): void {
-    const winGroup = new THREE.Group();
-    winGroup.position.set(pos[0], pos[1], pos[2]);
-    winGroup.rotation.y = rotY;
+    // Identify perimeter wall & register rectangular opening cutout
+    let wallSide: WallSide = 'north';
+    let uCenter = pos[0];
+    let wx = pos[0];
+    const wy = pos[1];
+    let wz = pos[2];
 
-    const canvasPair = createCanvasTexture(
-      256,
-      192,
-      () => {
-        /* painted right below */
-      },
-      this.resources
-    );
-
-    const emissiveInt = this.timeOfDay === 'day' ? 0.18 : this.timeOfDay === 'sunset' ? 0.16 : 0.08;
-    let paneMat: THREE.MeshStandardMaterial;
-    if (canvasPair) {
-      paintScenicWindowCanvas(canvasPair.canvas, this.neighborhoodId, this.timeOfDay, frosted);
-      canvasPair.tex.needsUpdate = true;
-      paneMat = createSignMat(this.resources, canvasPair.tex, 0x7dd3fc, 0x93c5fd, emissiveInt);
-      this.scenicWindows.push({
-        mat: paneMat,
-        canvas: canvasPair.canvas,
-        tex: canvasPair.tex,
-        frosted,
-      });
+    if (Math.abs(rotY) < 0.25) {
+      wallSide = 'north';
+      uCenter = pos[0];
+      wz = -ROOM_HALF_D;
+    } else if (Math.abs(Math.abs(rotY) - Math.PI) < 0.25) {
+      wallSide = 'south';
+      uCenter = -pos[0];
+      wz = ROOM_HALF_D;
+    } else if (rotY > 0) {
+      wallSide = 'west';
+      uCenter = -pos[2];
+      wx = -ROOM_HALF_W;
     } else {
-      paneMat = createFlatMat(this.resources, 0x7dd3fc, 0.4, 0.05, 0x7dd3fc, 0.16);
+      wallSide = 'east';
+      uCenter = pos[2];
+      wx = ROOM_HALF_W;
     }
 
-    const pane = new THREE.Mesh(new THREE.PlaneGeometry(width, height), paneMat);
-    pane.position.set(0, 0, 0.04);
-    winGroup.add(pane);
+    this.wallWindowCutouts[wallSide].push({
+      u0: uCenter - width * 0.5,
+      u1: uCenter + width * 0.5,
+      y0: wy - height * 0.5,
+      y1: wy + height * 0.5,
+    });
 
-    // 3D Outer Frame + Sill + Cross Mullions
-    const frameDepth = 0.1;
+    const winGroup = new THREE.Group();
+    winGroup.position.set(wx, wy, wz);
+    winGroup.rotation.y = rotY;
+
+    const boxDepth = 0.85;
     const barThick = 0.1;
-    // Top & bottom frame bars
-    winGroup.add(this.makeBox(width + barThick * 2, barThick, frameDepth, frameColor, 0, height * 0.5 + barThick * 0.4, 0.05));
-    winGroup.add(this.makeBox(width + barThick * 2.4, barThick * 1.3, frameDepth + 0.08, frameColor, 0, -height * 0.5 - barThick * 0.5, 0.07));
-    // Left & right jambs
-    winGroup.add(this.makeBox(barThick, height, frameDepth, frameColor, -width * 0.5 - barThick * 0.4, 0, 0.05));
-    winGroup.add(this.makeBox(barThick, height, frameDepth, frameColor, width * 0.5 + barThick * 0.4, 0, 0.05));
-    // Center mullions
-    winGroup.add(this.makeBox(0.055, height, 0.05, frameColor, 0, 0, 0.06));
-    winGroup.add(this.makeBox(width, 0.055, 0.05, frameColor, 0, 0.04, 0.06));
+    const frameDepth = 0.12;
+    const jambColor = new THREE.Color(frameColor).multiplyScalar(0.72).getHex();
+
+    // 1. Outer Dark Frame, Raised Sill & Cross Mullions (flush to room side of wall)
+    winGroup.add(
+      this.makeBox(width + barThick * 2, barThick, frameDepth, frameColor, 0, height * 0.5 + barThick * 0.35, 0.025)
+    );
+    winGroup.add(
+      this.makeBox(
+        width + barThick * 2.5,
+        barThick * 1.25,
+        frameDepth + 0.1,
+        frameColor,
+        0,
+        -height * 0.5 - barThick * 0.45,
+        0.055
+      )
+    );
+    winGroup.add(
+      this.makeBox(barThick, height, frameDepth, frameColor, -width * 0.5 - barThick * 0.35, 0, 0.025)
+    );
+    winGroup.add(
+      this.makeBox(barThick, height, frameDepth, frameColor, width * 0.5 + barThick * 0.35, 0, 0.025)
+    );
+    // Cross mullions
+    winGroup.add(this.makeBox(0.055, height, 0.05, frameColor, 0, 0, 0.02));
+    winGroup.add(this.makeBox(width, 0.055, 0.05, frameColor, 0, 0.04, 0.02));
+
+    // 2. Deep Inner Shadow-Box Jamb Walls (0.85m deep inward-facing tunnel — invisible from outside!)
+    const jambMat = createFlatMat(this.resources, jambColor, 0.88, 0.04);
+    const leftJamb = new THREE.Mesh(new THREE.PlaneGeometry(boxDepth, height), jambMat);
+    leftJamb.position.set(-width * 0.5, 0, -boxDepth * 0.5);
+    leftJamb.rotation.y = Math.PI * 0.5;
+    winGroup.add(leftJamb);
+
+    const rightJamb = new THREE.Mesh(new THREE.PlaneGeometry(boxDepth, height), jambMat);
+    rightJamb.position.set(width * 0.5, 0, -boxDepth * 0.5);
+    rightJamb.rotation.y = -Math.PI * 0.5;
+    winGroup.add(rightJamb);
+
+    const topSoffit = new THREE.Mesh(new THREE.PlaneGeometry(width, boxDepth), jambMat);
+    topSoffit.position.set(0, height * 0.5, -boxDepth * 0.5);
+    topSoffit.rotation.x = Math.PI * 0.5;
+    winGroup.add(topSoffit);
+
+    const bottomReveal = new THREE.Mesh(new THREE.PlaneGeometry(width, boxDepth), jambMat);
+    bottomReveal.position.set(0, -height * 0.5, -boxDepth * 0.5);
+    bottomReveal.rotation.x = -Math.PI * 0.5;
+    winGroup.add(bottomReveal);
+
+    // 3. Thin Translucent Glass Pane (opacity: 0.14, roughness: 0.12; softly frosted in bathrooms)
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: frosted ? 0xdbeafe : 0xe0f2fe,
+      transparent: true,
+      opacity: frosted ? 0.44 : 0.14,
+      roughness: frosted ? 0.52 : 0.12,
+      metalness: 0.08,
+      depthWrite: false,
+    });
+    this.resources.materials.push(glassMat);
+    const glassPane = new THREE.Mesh(new THREE.PlaneGeometry(width, height), glassMat);
+    glassPane.position.set(0, 0, 0.008);
+    winGroup.add(glassPane);
+
+    // 4. BACK LAYER (depth -0.82m): Sky gradient plane tinted by timeOfDay (+ stars at night!)
+    const skyPair = createCanvasTexture(128, 128, () => {}, this.resources);
+    const skyEmissiveHex =
+      this.timeOfDay === 'day' ? 0x93c5fd : this.timeOfDay === 'sunset' ? 0xf59e0b : 0x1e3a5f;
+    const skyEmissiveInt =
+      this.timeOfDay === 'day' ? 0.28 : this.timeOfDay === 'sunset' ? 0.24 : 0.14;
+    const fallbackSkyHex =
+      this.timeOfDay === 'day' ? 0x7ec0ee : this.timeOfDay === 'sunset' ? 0xd97742 : 0x111f3b;
+
+    let skyMat: THREE.MeshStandardMaterial;
+    if (skyPair) {
+      paintShadowBoxSkyCanvas(skyPair.canvas, this.timeOfDay);
+      skyPair.tex.needsUpdate = true;
+      skyMat = createSignMat(this.resources, skyPair.tex, fallbackSkyHex, skyEmissiveHex, skyEmissiveInt);
+    } else {
+      skyMat = createFlatMat(this.resources, fallbackSkyHex, 0.8, 0.0, skyEmissiveHex, skyEmissiveInt);
+    }
+    const skyPlane = new THREE.Mesh(new THREE.PlaneGeometry(width + 0.02, height + 0.02), skyMat);
+    skyPlane.position.set(0, 0, -0.82);
+    winGroup.add(skyPlane);
+
+    // Glowing 3D Sun / Moon Disc inside the sky volume (updated dynamically by setTimeOfDay!)
+    const sunCol =
+      this.timeOfDay === 'day' ? 0xfef3c7 : this.timeOfDay === 'sunset' ? 0xfcd34d : 0xe2e8f0;
+    const sunEmissive =
+      this.timeOfDay === 'day' ? 0xfde68a : this.timeOfDay === 'sunset' ? 0xf59e0b : 0xcbd5e1;
+    const sunEmissiveInt =
+      this.timeOfDay === 'day' ? 0.55 : this.timeOfDay === 'sunset' ? 0.62 : 0.45;
+    const sunMat = createFlatMat(this.resources, sunCol, 0.4, 0.0, sunEmissive, sunEmissiveInt);
+    const sunRadius = Math.min(width, height) * 0.105;
+    const sunMesh = new THREE.Mesh(new THREE.CircleGeometry(sunRadius, 14), sunMat);
+    sunMesh.position.set(
+      width * 0.25,
+      height * (this.timeOfDay === 'sunset' ? 0.06 : 0.27),
+      -0.68
+    );
+    winGroup.add(sunMesh);
+
+    this.scenicWindows.push({
+      skyMat,
+      skyCanvas: skyPair?.canvas ?? null,
+      skyTex: skyPair?.tex ?? null,
+      sunMesh,
+      sunMat,
+      windowHeight: height,
+    });
+
+    // 5. MID LAYER (depth -0.52m) & FOREGROUND LAYER (depth -0.25m): Real 3D Low-Poly Diorama!
+    const baseBottomY = -height * 0.5;
+    const halfSpanX = width * 0.46;
+
+    if (this.neighborhoodId === 'bayside') {
+      // Mid Layer (-0.52m): Turquoise ocean strip + distant 3D wave crests + headland hill
+      const oceanH = height * 0.28;
+      winGroup.add(
+        this.makeBox(width - 0.02, oceanH, 0.24, 0x1ca3b8, 0, baseBottomY + oceanH * 0.5, -0.56, 0.72, 0.05)
+      );
+      // Distant white-aqua wave crest bars
+      for (let wIdx = 0; wIdx < 3; wIdx++) {
+        const wxWave = -halfSpanX * 0.58 + wIdx * halfSpanX * 0.56;
+        const wyWave = baseBottomY + oceanH * (0.62 + (wIdx % 2) * 0.18);
+        winGroup.add(this.makeBox(width * 0.18, 0.032, 0.06, 0xd8f3fc, wxWave, wyWave, -0.45, 0.75, 0.02));
+      }
+      // Distant coastal headland silhouette
+      const headland = new THREE.Mesh(
+        new THREE.ConeGeometry(width * 0.25, height * 0.24, 6),
+        createFlatMat(this.resources, 0x3b6e56, 0.9, 0.02)
+      );
+      headland.scale.set(1.0, 1.0, 0.26);
+      headland.position.set(-width * 0.22, baseBottomY + oceanH + height * 0.07, -0.62);
+      winGroup.add(headland);
+
+      // Foreground Layer (-0.25m): Golden sandy beach + 3D miniature palms + 3D surf buoy
+      const sandH = height * 0.13;
+      winGroup.add(
+        this.makeBox(width - 0.02, sandH, 0.24, 0xdcb97a, 0, baseBottomY + sandH * 0.5, -0.24, 0.92, 0.01)
+      );
+
+      // Two miniature 3D palm trees framing left & right edges
+      const addMiniPalm = (px: number, lean: number, palmH: number): void => {
+        const trunk = this.makeCyl(0.024, 0.036, palmH, 0x784b28, px, baseBottomY + sandH + palmH * 0.45, -0.24, 6);
+        trunk.rotation.z = lean;
+        winGroup.add(trunk);
+        const topX = px - Math.sin(lean) * palmH * 0.48;
+        const topY = baseBottomY + sandH + palmH * 0.9;
+        for (let f = 0; f < 4; f++) {
+          const ang = -1.9 + f * 1.25;
+          const frond = this.makeBox(0.24, 0.028, 0.08, f % 2 === 0 ? 0x2a7a42 : 0x388e4c, topX + Math.cos(ang) * 0.11, topY + Math.sin(ang) * 0.04, -0.23);
+          frond.rotation.z = ang * 0.45;
+          frond.rotation.y = (f - 1.5) * 0.3;
+          winGroup.add(frond);
+        }
+      };
+      addMiniPalm(-width * 0.34, -0.14, height * 0.52);
+      addMiniPalm(width * 0.35, 0.16, height * 0.46);
+
+      // Cute 3D red & white coastal surf buoy bobbing in the foreground bay
+      const buoyX = width * 0.11;
+      const buoyY = baseBottomY + oceanH * 0.72;
+      winGroup.add(this.makeCyl(0.055, 0.068, 0.09, 0xdc2626, buoyX, buoyY, -0.32, 7));
+      winGroup.add(this.makeCyl(0.04, 0.055, 0.06, 0xf1f5f9, buoyX, buoyY + 0.075, -0.32, 7));
+      winGroup.add(this.makeCyl(0.012, 0.012, 0.08, 0x334155, buoyX, buoyY + 0.135, -0.32, 5));
+    } else if (this.neighborhoodId === 'alpine') {
+      // Mid Layer (-0.52m): 3D low-poly snow-capped Alpine peaks + snowy valley floor
+      const snowBaseH = height * 0.18;
+      winGroup.add(
+        this.makeBox(width - 0.02, snowBaseH, 0.3, 0xd8e6f2, 0, baseBottomY + snowBaseH * 0.5, -0.54, 0.9, 0.01)
+      );
+
+      const addPeak = (px: number, radius: number, peakH: number, pz: number, rockHex: number): void => {
+        const rock = new THREE.Mesh(
+          new THREE.ConeGeometry(radius, peakH, 5),
+          createFlatMat(this.resources, rockHex, 0.88, 0.03)
+        );
+        rock.scale.set(1.0, 1.0, 0.34);
+        rock.position.set(px, baseBottomY + snowBaseH * 0.5 + peakH * 0.5, pz);
+        winGroup.add(rock);
+
+        const capH = peakH * 0.38;
+        const cap = new THREE.Mesh(
+          new THREE.ConeGeometry(radius * 0.39, capH, 5),
+          createFlatMat(this.resources, 0xeaf2f8, 0.85, 0.02)
+        );
+        cap.scale.set(1.0, 1.0, 0.35);
+        cap.position.set(px, baseBottomY + snowBaseH * 0.5 + peakH - capH * 0.48, pz + 0.005);
+        winGroup.add(cap);
+      };
+      addPeak(-width * 0.21, width * 0.26, height * 0.62, -0.58, 0x5c728a);
+      addPeak(width * 0.18, width * 0.29, height * 0.7, -0.54, 0x4c6178);
+      addPeak(-width * 0.01, width * 0.19, height * 0.46, -0.48, 0x6b8199);
+
+      // Foreground Layer (-0.25m): Snowy ledge + 3D snowy pine trees + tiny distant chalet gable
+      const foreSnowH = height * 0.12;
+      winGroup.add(
+        this.makeBox(width - 0.02, foreSnowH, 0.24, 0xe2ecf5, 0, baseBottomY + foreSnowH * 0.5, -0.24, 0.9, 0.01)
+      );
+
+      const addSnowyPine = (px: number, pineH: number, pz: number): void => {
+        const lower = new THREE.Mesh(
+          new THREE.ConeGeometry(0.11, pineH * 0.62, 6),
+          createFlatMat(this.resources, 0x1d523b, 0.88, 0.02)
+        );
+        lower.position.set(px, baseBottomY + foreSnowH + pineH * 0.3, pz);
+        winGroup.add(lower);
+
+        const upper = new THREE.Mesh(
+          new THREE.ConeGeometry(0.085, pineH * 0.5, 6),
+          createFlatMat(this.resources, 0x246649, 0.88, 0.02)
+        );
+        upper.position.set(px, baseBottomY + foreSnowH + pineH * 0.64, pz);
+        winGroup.add(upper);
+
+        const snowTip = new THREE.Mesh(
+          new THREE.ConeGeometry(0.052, pineH * 0.26, 6),
+          createFlatMat(this.resources, 0xeaf2f8, 0.85, 0.02)
+        );
+        snowTip.position.set(px, baseBottomY + foreSnowH + pineH * 0.84, pz);
+        winGroup.add(snowTip);
+      };
+      addSnowyPine(-width * 0.37, height * 0.42, -0.24);
+      addSnowyPine(-width * 0.24, height * 0.32, -0.28);
+      addSnowyPine(width * 0.26, height * 0.34, -0.27);
+      addSnowyPine(width * 0.38, height * 0.44, -0.23);
+
+      // Tiny distant alpine lodge gable in foreground clearing
+      const cabX = -width * 0.02;
+      const cabY = baseBottomY + foreSnowH;
+      winGroup.add(this.makeBox(0.24, 0.16, 0.14, 0x7c4a26, cabX, cabY + 0.08, -0.32));
+      const cabRoof = new THREE.Mesh(
+        new THREE.ConeGeometry(0.2, 0.12, 4),
+        createFlatMat(this.resources, 0xeaf2f8, 0.86, 0.02)
+      );
+      cabRoof.rotation.y = Math.PI * 0.25;
+      cabRoof.position.set(cabX, cabY + 0.22, -0.32);
+      winGroup.add(cabRoof);
+    } else {
+      // Sunnyvale:
+      // Mid Layer (-0.52m): 3D rolling green low-poly hills + grass floor
+      const meadowH = height * 0.18;
+      winGroup.add(
+        this.makeBox(width - 0.02, meadowH, 0.3, 0x57944b, 0, baseBottomY + meadowH * 0.5, -0.54, 0.9, 0.01)
+      );
+
+      const addHill = (hx: number, rx: number, ry: number, hz: number, hex: number): void => {
+        const hill = new THREE.Mesh(
+          new THREE.ConeGeometry(rx, ry, 7),
+          createFlatMat(this.resources, hex, 0.9, 0.02)
+        );
+        hill.scale.set(1.0, 1.0, 0.22);
+        hill.position.set(hx, baseBottomY + meadowH * 0.5 + ry * 0.48, hz);
+        winGroup.add(hill);
+      };
+      addHill(-width * 0.2, width * 0.27, height * 0.34, -0.56, 0x5b9e56);
+      addHill(width * 0.2, width * 0.28, height * 0.38, -0.52, 0x498746);
+
+      // Foreground Layer (-0.25m): Lawn strip + miniature 3D suburban house gable + gum trees & bushes
+      const lawnH = height * 0.12;
+      winGroup.add(
+        this.makeBox(width - 0.02, lawnH, 0.24, 0x4f8a45, 0, baseBottomY + lawnH * 0.5, -0.24, 0.9, 0.01)
+      );
+
+      // Miniature 3D Aussie suburban brick house gable
+      const houseX = width * 0.12;
+      const houseBaseY = baseBottomY + lawnH;
+      winGroup.add(this.makeBox(0.32, 0.2, 0.16, 0xd4b696, houseX, houseBaseY + 0.1, -0.3));
+      const roof = new THREE.Mesh(
+        new THREE.ConeGeometry(0.26, 0.14, 4),
+        createFlatMat(this.resources, 0x9a3412, 0.86, 0.02)
+      );
+      roof.rotation.y = Math.PI * 0.25;
+      roof.position.set(houseX, houseBaseY + 0.27, -0.3);
+      winGroup.add(roof);
+      winGroup.add(this.makeBox(0.06, 0.06, 0.02, 0x7dd3fc, houseX - 0.06, houseBaseY + 0.12, -0.215));
+      winGroup.add(this.makeBox(0.06, 0.06, 0.02, 0x7dd3fc, houseX + 0.06, houseBaseY + 0.12, -0.215));
+
+      // Miniature 3D eucalyptus gum trees & fluffy foreground bushes
+      const addGumTree = (tx: number, treeH: number, tz: number): void => {
+        winGroup.add(this.makeCyl(0.022, 0.03, treeH * 0.65, 0x78563c, tx, houseBaseY + treeH * 0.32, tz, 6));
+        const canopy = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(treeH * 0.34, 0),
+          createFlatMat(this.resources, 0x3b7a4b, 0.88, 0.02)
+        );
+        canopy.scale.set(1.05, 0.9, 0.72);
+        canopy.position.set(tx, houseBaseY + treeH * 0.74, tz);
+        winGroup.add(canopy);
+      };
+      addGumTree(-width * 0.35, height * 0.42, -0.25);
+      addGumTree(width * 0.37, height * 0.38, -0.24);
+
+      for (const [bx, br, bcol] of [
+        [-width * 0.18, 0.095, 0x438748],
+        [-width * 0.08, 0.075, 0x529952],
+        [width * 0.28, 0.085, 0x3e7d45],
+      ] as const) {
+        const bush = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(br, 0),
+          createFlatMat(this.resources, bcol, 0.9, 0.02)
+        );
+        bush.scale.set(1.2, 0.82, 0.75);
+        bush.position.set(bx, houseBaseY + br * 0.65, -0.22);
+        winGroup.add(bush);
+      }
+    }
 
     staticGroup.add(winGroup);
   }
@@ -2606,6 +3211,14 @@ export class InteriorManager {
     radius = 0.55
   ): InteriorProp {
     group.position.set(x, y, z);
+    group.updateMatrixWorld(true);
+    const bounds = new THREE.Box3().setFromObject(group);
+    const sizeX = bounds.isEmpty() ? 0 : bounds.max.x - bounds.min.x;
+    const sizeZ = bounds.isEmpty() ? 0 : bounds.max.z - bounds.min.z;
+    const needsCollider = sizeX > 0.35 || sizeZ > 0.35;
+    const colliderHalfW = needsCollider ? Math.max(0.22, sizeX * 0.5) : 0;
+    const colliderHalfD = needsCollider ? Math.max(0.22, sizeZ * 0.5) : 0;
+
     dynamicGroup.add(group);
     const prop: InteriorProp = {
       id,
@@ -2617,6 +3230,9 @@ export class InteriorManager {
       restOffsetY,
       radius,
       settled: true,
+      knocked: false,
+      colliderHalfW,
+      colliderHalfD,
       swingX: 0,
       swingZ: 0,
       swingVelX: 0,
@@ -2624,6 +3240,9 @@ export class InteriorManager {
       bagHitCooldown: 0,
     };
     this.props.push(prop);
+    if (needsCollider) {
+      this.syncPublicColliders();
+    }
     return prop;
   }
 
@@ -2882,9 +3501,7 @@ export class InteriorManager {
       trimColor: 0xb91c1c,
       ceilingColor: 0xd6dce3,
       beamColor: 0x7d8896,
-      floorStyle: 'speckled_lino',
-      floorColorA: 0x9aa0a6,
-      floorColorB: 0x8d949b,
+      floorStyle: 'servo_lino',
     });
 
     this.addWallBanner(
@@ -3096,14 +3713,10 @@ export class InteriorManager {
       wainscot: number;
       trim: number;
       ceil: number;
-      floorA: number;
-      floorB: number;
       couch: number;
       rug: number;
       bedSpread: number;
       bathTile: number;
-      artTitle: string;
-      artSub: string;
     };
 
     const sunnyvaleThemes: HouseTheme[] = [
@@ -3112,42 +3725,30 @@ export class InteriorManager {
         wainscot: 0xcba987,
         trim: 0x7c3a1d,
         ceil: 0xf2ede4,
-        floorA: 0xa16c40,
-        floorB: 0x8f5d35,
         couch: 0x1e6b48,
         rug: 0x9a3412,
         bedSpread: 0x1e40af,
         bathTile: 0xbcd4c8,
-        artTitle: 'SUNNYVALE HOME',
-        artSub: 'WIPE YOUR BOOTS!',
       },
       {
         wall: 0xdbe8da,
         wainscot: 0x8f735b,
         trim: 0x5c3821,
         ceil: 0xedf0ea,
-        floorA: 0x875436,
-        floorB: 0x75472d,
         couch: 0x255399,
         rug: 0xb45309,
         bedSpread: 0x0f766e,
         bathTile: 0xc7d6df,
-        artTitle: 'HOME SWEET HOME',
-        artSub: 'BINS OUT THURSDAY!',
       },
       {
         wall: 0xf5e0cc,
         wainscot: 0x7a967e,
         trim: 0x455e49,
         ceil: 0xf2ede6,
-        floorA: 0xb58654,
-        floorB: 0xa37546,
         couch: 0x9c3626,
         rug: 0x1d4ed8,
         bedSpread: 0x9a3412,
         bathTile: 0xd4cfc0,
-        artTitle: 'AUSSIE BACKYARD',
-        artSub: 'PUT THE KETTLE ON!',
       },
     ];
 
@@ -3157,42 +3758,30 @@ export class InteriorManager {
         wainscot: 0x2c4b6e,
         trim: 0xdce4ea,
         ceil: 0xf0f4f7,
-        floorA: 0xc7b299,
-        floorB: 0xb8a38a,
         couch: 0x0f7688,
         rug: 0x1e40af,
         bedSpread: 0x0284c7,
         bathTile: 0xbad9e3,
-        artTitle: 'BAYSIDE VILLA',
-        artSub: 'SANDY FEET WELCOME',
       },
       {
         wall: 0xf2ebe0,
         wainscot: 0xa8947d,
         trim: 0x6b5a48,
         ceil: 0xf2efe9,
-        floorA: 0xbda282,
-        floorB: 0xae9273,
         couch: 0xc95b45,
         rug: 0x0f766e,
         bedSpread: 0xd97706,
         bathTile: 0xd8d3c3,
-        artTitle: 'COASTAL BREEZE',
-        artSub: 'SURF • SLEEP • REPEAT',
       },
       {
         wall: 0xe3eef2,
         wainscot: 0x7e9c91,
         trim: 0x4a635a,
         ceil: 0xedf2f4,
-        floorA: 0xb8aa98,
-        floorB: 0xa89a88,
         couch: 0x3b5b8c,
         rug: 0xb45309,
         bedSpread: 0x1d4ed8,
         bathTile: 0xc2d8d3,
-        artTitle: 'BEACH HOUSE',
-        artSub: 'LIFE IS BETTER BY THE BAY',
       },
     ];
 
@@ -3202,42 +3791,30 @@ export class InteriorManager {
         wainscot: 0x6e4726,
         trim: 0x4a2e18,
         ceil: 0x785231,
-        floorA: 0x754a2b,
-        floorB: 0x663f24,
         couch: 0x8f2424,
         rug: 0x14532d,
         bedSpread: 0x991b1b,
         bathTile: 0x9aa9b2,
-        artTitle: 'ALPINE CHALET',
-        artSub: 'HOT COCOA INSIDE',
       },
       {
         wall: 0xb08456,
         wainscot: 0x47525e,
         trim: 0x333c45,
         ceil: 0x87603b,
-        floorA: 0x855c3c,
-        floorB: 0x754f32,
         couch: 0x1b5c3e,
         rug: 0x9a3412,
         bedSpread: 0x166534,
         bathTile: 0xa8b5bd,
-        artTitle: 'SNOWY PEAKS',
-        artSub: 'APRÈS-SKI SANCTUARY',
       },
       {
         wall: 0xe6dccb,
         wainscot: 0x3d5446,
         trim: 0x2c3d33,
         ceil: 0x8a6443,
-        floorA: 0x9c6e44,
-        floorB: 0x8c613b,
         couch: 0xb57b1b,
         rug: 0x7f1d1d,
         bedSpread: 0x3730a3,
         bathTile: 0xb8c7c2,
-        artTitle: 'TIMBER LODGE',
-        artSub: 'MIND THE SNOWBOOTS',
       },
     ];
 
@@ -3255,9 +3832,7 @@ export class InteriorManager {
       trimColor: theme.trim,
       ceilingColor: theme.ceil,
       beamColor: theme.trim,
-      floorStyle: 'planks',
-      floorColorA: theme.floorA,
-      floorColorB: theme.floorB,
+      floorStyle: this.neighborhoodId === 'alpine' ? 'chalet_timber' : 'wood_planks',
     });
 
     // === INTERIOR PARTITION WALLS (4 Recognizable Rooms + 1.8m Walk-Through Doorways!) ===
@@ -3293,23 +3868,6 @@ export class InteriorManager {
     this.buildScenicWindow(staticGroup, 2.0, 1.3, [ROOM_HALF_W - 0.04, 2.3, 2.4], -Math.PI * 0.5, theme.trim);
     this.buildScenicWindow(staticGroup, 2.2, 1.4, [-4.3, 2.25, -ROOM_HALF_D + 0.04], 0, theme.trim);
     this.buildScenicWindow(staticGroup, 1.5, 1.15, [ROOM_HALF_W - 0.04, 2.35, -1.9], -Math.PI * 0.5, theme.trim, true);
-
-    // High-contrast framed home art (dark ink on warm cream!)
-    this.addWallBanner(
-      staticGroup,
-      2.1,
-      1.05,
-      [0.2, 2.45, -0.27],
-      0,
-      '#f5ebd6',
-      '#7c2d12',
-      theme.artTitle,
-      theme.artSub,
-      0x000000,
-      0,
-      '#1c1917',
-      '#7c2d12'
-    );
 
     // =========================================================================
     // ROOM A: LOUNGE / LIVING ROOM (Front-Left: x -7..0, z -0.3..+6.0)
@@ -3394,33 +3952,38 @@ export class InteriorManager {
     staticGroup.add(this.makeBox(0.08, 0.42, 0.08, 0x64748b, 5.02, 0.72, 0.78));
     this.addBoxCollider(5.45, 0.28, 1.18, 1.04);
 
-    // Static Dining Table + Sittable Chair
-    staticGroup.add(this.makeBox(1.68, 0.1, 1.12, 0x7c4a26, 3.15, 0.82, 3.45));
+    // Static Dining Table (length along Z) + 2 Dining Chairs facing EACH OTHER across table
+    const tableX = 3.35;
+    const tableZ = 3.35;
+    staticGroup.add(this.makeBox(1.14, 0.1, 1.68, 0x7c4a26, tableX, 0.82, tableZ));
     for (const [lx, lz] of [
-      [-0.72, -0.45],
-      [0.72, -0.45],
-      [-0.72, 0.45],
-      [0.72, 0.45],
+      [-0.46, -0.72],
+      [0.46, -0.72],
+      [-0.46, 0.72],
+      [0.46, 0.72],
     ]) {
-      staticGroup.add(this.makeBox(0.09, 0.8, 0.09, 0x5c361a, 3.15 + lx, 0.4, 3.45 + lz));
+      staticGroup.add(this.makeBox(0.09, 0.8, 0.09, 0x5c361a, tableX + lx, 0.4, tableZ + lz));
     }
-    this.addBoxCollider(3.15, 3.45, 1.74, 1.18);
+    this.addBoxCollider(tableX, tableZ, 1.2, 1.74);
 
-    // Static Sittable Chair on North side of Dining Table (facing +Z toward table)
+    // Chair 1 (Left side of table, rotated +PI/2 to face +X toward table)
     const sitChair = this.buildChairGroup(0x6b3e1f, 0xd97706);
-    sitChair.position.set(3.15, 0, 2.55);
+    sitChair.position.set(tableX - 1.02, 0, tableZ);
+    sitChair.rotation.y = Math.PI * 0.5;
     staticGroup.add(sitChair);
-    this.addBoxCollider(3.15, 2.55, 0.58, 0.58);
+    this.addBoxCollider(tableX - 1.02, tableZ, 0.58, 0.58);
 
-    // Punchable extra dining chair
+    // Chair 2 (Right side of table, rotated -PI/2 to face -X toward Chair 1 across table)
+    const diningChair2 = this.buildChairGroup(0x6b3e1f, 0xd97706);
+    diningChair2.rotation.y = -Math.PI * 0.5;
     this.registerProp(
       dynamicGroup,
       'house_chair_1',
       'Dining Chair',
-      this.buildChairGroup(0x6b3e1f, 0xd97706),
-      1.85,
+      diningChair2,
+      tableX + 1.02,
       0,
-      3.45
+      tableZ
     );
 
     // =========================================================================
@@ -3584,15 +4147,15 @@ export class InteriorManager {
       },
       {
         id: 'house_dining_chair',
-        localPos: new THREE.Vector3(2.25, 0, 2.35),
+        localPos: new THREE.Vector3(2.0, 0, 3.35),
         prompt: '🪑 [E] Sit at Dining Table',
         cooldown: 0.6,
         cooldownTimer: 0,
         onInteract: (ctx) => {
           ctx.setActivityPose?.(
             'sit',
-            new THREE.Vector3(3.15, INTERIOR_FLOOR_Y + 0.05, 2.55),
-            0,
+            new THREE.Vector3(2.33, INTERIOR_FLOOR_Y + 0.05, 3.35),
+            Math.PI * 0.5,
             'Sitting at Dining Table'
           );
           ctx.refillStamina(20);
@@ -3733,9 +4296,7 @@ export class InteriorManager {
       trimColor: 0x854d0e,
       ceilingColor: 0x261712,
       beamColor: 0x5c361a,
-      floorStyle: 'planks',
-      floorColorA: 0x5a361d,
-      floorColorB: 0x4c2d18,
+      floorStyle: 'tavern_boards',
     });
 
     // Consistent high-contrast SUNSET BEACH TAVERN signage!
@@ -3983,9 +4544,7 @@ export class InteriorManager {
       trimColor: 0x7c3a1f,
       ceilingColor: 0xede3d2,
       beamColor: 0x875030,
-      floorStyle: 'terracotta_tiles',
-      floorColorA: 0xc27756,
-      floorColorB: 0xd9c6aa,
+      floorStyle: 'cafe_terrazzo',
     });
 
     // Crisp auto-fit BEACHSIDE CAFE signage
@@ -4189,9 +4748,7 @@ export class InteriorManager {
       trimColor: 0xd4a017,
       ceilingColor: 0x1e293b,
       beamColor: 0x475569,
-      floorStyle: 'rubber',
-      floorColorA: 0x262a33,
-      floorColorB: 0xd4a017,
+      floorStyle: 'gym_rubber',
     });
 
     this.addWallBanner(
@@ -4264,6 +4821,9 @@ export class InteriorManager {
       restOffsetY: ROOM_HEIGHT - 0.15,
       radius: 0.45,
       settled: false,
+      knocked: false,
+      colliderHalfW: 0,
+      colliderHalfD: 0,
       swingX: 0,
       swingZ: 0,
       swingVelX: 0,
@@ -4480,10 +5040,7 @@ export class InteriorManager {
       trimColor: 0xb88b1a,
       ceilingColor: 0xede2cb,
       beamColor: 0x78350f,
-      floorStyle: 'carpet',
-      floorColorA: 0x7a1c28,
-      floorColorB: 0xc2951d,
-      carpetBorderColor: 0xc2951d,
+      floorStyle: 'hotel_marble',
     });
 
     this.addWallBanner(
@@ -4659,9 +5216,7 @@ export class InteriorManager {
       trimColor: 0xc29a27,
       ceilingColor: 0xcfd7e0,
       beamColor: 0x5c6b7e,
-      floorStyle: 'institutional_lino',
-      floorColorA: 0x677586,
-      floorColorB: 0x55677d,
+      floorStyle: 'police_slate',
     });
 
     // Restore persisted jail cell state unless freshly arrested via enterJailCell()
@@ -4711,12 +5266,12 @@ export class InteriorManager {
     // Concrete holding cell floor overlay
     staticGroup.add(this.makeBox(4.2, 0.025, 7.8, 0x525860, -4.9, 0.012, -2.1, 0.92, 0.02));
 
-    // Holding Cell Header Sign above cell bars
+    // Holding Cell Header Sign above cell bars (proud of east header face at x = -2.68)
     this.addWallBanner(
       staticGroup,
       2.6,
       0.65,
-      [-2.74, 3.35, -0.6],
+      [-2.66, 3.35, -0.6],
       Math.PI * 0.5,
       '#1e293b',
       '#facc15',
@@ -4893,7 +5448,7 @@ export class InteriorManager {
       this.phase = 'outside';
       this.fadeAlpha = 0.85;
       if (exitDoorway) {
-        this.lastTeleportCallback?.(exitDoorway.entryPos.clone(), exitDoorway.exitYaw);
+        this.lastTeleportCallback?.(this.computeExteriorExitPos(exitDoorway), exitDoorway.exitYaw);
       }
       ctx.onEscapedJail?.(method);
     };
@@ -5102,9 +5657,7 @@ export class InteriorManager {
       trimColor: 0x4a2c14,
       ceilingColor: 0x5c361a,
       beamColor: 0x3f2310,
-      floorStyle: 'planks',
-      floorColorA: 0xa67442,
-      floorColorB: 0x966537,
+      floorStyle: 'chalet_timber',
     });
 
     this.addWallBanner(
@@ -5278,17 +5831,14 @@ export class InteriorManager {
       trimColor: 0xc2951d,
       ceilingColor: 0x452716,
       beamColor: 0x2e190d,
-      floorStyle: 'carpet',
-      floorColorA: 0x6b2737,
-      floorColorB: 0xc2951d,
-      carpetBorderColor: 0xc2951d,
+      floorStyle: 'chalet_timber',
     });
 
     this.addWallBanner(
       staticGroup,
-      5.0,
-      1.15,
-      [0, 3.35, -ROOM_HALF_D + 0.06],
+      2.8,
+      0.92,
+      [0, 3.45, -4.72],
       0,
       '#3b0764',
       '#facc15',
@@ -5452,9 +6002,7 @@ export class InteriorManager {
       trimColor: 0xd49b1a,
       ceilingColor: 0x47505a,
       beamColor: 0x333a42,
-      floorStyle: 'concrete',
-      floorColorA: 0x6b727a,
-      floorColorB: 0xc9a332,
+      floorStyle: 'depot_concrete',
     });
 
     // High-contrast Industrial Depot Header Banner

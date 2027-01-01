@@ -25,6 +25,7 @@ import { BorrowedVehicleController } from './player/hijack';
 import { MenuBackdropDiorama } from './player/menuBackdrop';
 import {
   GRAPHICS_PRESETS,
+  HOSPITAL_MEDICAL_BILL,
   JAIL_ARREST_FINE,
   UPGRADE_CATALOG,
   applyFineOrDebt,
@@ -898,37 +899,12 @@ function bootstrap(): void {
       hud.showToast(`OUCH! ${source} hit you (-${damage} HP, ${newHp} left)! Visit the Servo for a Pie!`, 'menace');
     },
     onPlayerHospitalized: () => {
-      interiorManager.forceExitImmediate();
-      audio.setJukeboxMusic(false);
-      onFootPlayer.clearActivityPose();
-      drunkLevel = 0;
-      vomitTimer = 0;
-      onFootPlayer.setDrunkLevel(0);
-      truckController.setDrunkLevel(0);
-      const billRes = applyFineOrDebt(saveData, 50);
-      saveProgress(saveData);
-      menace = Math.min(menace, 20);
-      const billNote =
-        billRes.addedToDebt > 0
-          ? `-$${billRes.paidFromCash} + $${billRes.addedToDebt} DEBT`
-          : `-$${billRes.paidFromCash}`;
-      if (layout.hasHospital) {
-        onFootPlayer.teleportTo(new THREE.Vector3(38, 0.2, -83));
-        truckController.resetTruck(new THREE.Vector3(31, 0.05, -79), -Math.PI / 2);
-        hud.showToast(
-          `🏥 HOSPITALIZED! ${billNote} ER Bill — Restored at Suburb General!`,
-          'menace'
-        );
-      } else {
-        const respawnX = layout.servoZone.center.x - 4;
-        const respawnZ = layout.servoZone.center.z + 6;
-        onFootPlayer.teleportTo(new THREE.Vector3(respawnX, 0.2, respawnZ));
-        truckController.resetTruck(new THREE.Vector3(respawnX - 5, 0.05, respawnZ), 0);
-        hud.showToast(
-          `🩹 PATCHED UP! ${billNote} First Aid Bill — Restored at Servo!`,
-          'menace'
-        );
-      }
+      audio.playCompactorMaxed();
+      hud.showToast(
+        `🏥 KNOCKED OUT! Shift Ended — -$${HOSPITAL_MEDICAL_BILL} Medical Bill!`,
+        'menace'
+      );
+      openEndOfShiftGarage(false, HOSPITAL_MEDICAL_BILL, 'Hospitalized — Medical Bill');
     },
     onPunch: (hitPos, forwardDir, damage, knockback) => {
       audio.playGrabClank();
@@ -944,6 +920,23 @@ function bootstrap(): void {
           truckController.triggerCameraShake(0.22, 0.14);
         }
         return;
+      }
+      recentPlayerActionTimer = Math.max(recentPlayerActionTimer, 3.0);
+      const destructPunchRes = destructiblesManager.applyPlayerPunch(hitPos, forwardDir, damage);
+      if (destructPunchRes.hitFuelPump && !destructPunchRes.explodedFuelPump && destructPunchRes.hitPos) {
+        audio.playCrash('metal', 0.65);
+        truckController.triggerCameraShake(0.22, 0.14);
+        spawnWorldPopup(
+          `⛽ FUEL LEAK! (${destructPunchRes.pumpHitsLeft} left)`,
+          destructPunchRes.hitPos,
+          'gold'
+        );
+        hud.showToast(
+          `⚠️ Fuel pump damaged! (${destructPunchRes.pumpHitsLeft} more hit${destructPunchRes.pumpHitsLeft === 1 ? '' : 's'} until BOOM!)`,
+          'menace'
+        );
+      } else if (destructPunchRes.smashedFence) {
+        truckController.triggerCameraShake(0.18, 0.14);
       }
       const tipPunchRes = tipWorkers.applyPlayerPunch(hitPos, forwardDir, damage, knockback);
       if (tipPunchRes.hitCount > 0) {
@@ -1063,7 +1056,7 @@ function bootstrap(): void {
       }
     },
     onAttackPlayer: (damage, attackerLabel) => {
-      if (onFootPlayer.isActive()) {
+      if (onFootPlayer.isActive() && !interiorManager.isInside()) {
         onFootPlayer.takeDamage(damage, attackerLabel);
       }
     },
@@ -1433,7 +1426,29 @@ function bootstrap(): void {
         audio.playExplosion();
         truckController.triggerCameraShake(0.9, 0.5);
         truckController.triggerHopperBounce(1.3);
-        if (causedByPlayer && !onFootPlayer.isActive() && !mechController.isActive() && !borrowedVehicle.isActive()) {
+        // Alert & anger nearby neighbourhood residents within 30m of the blast!
+        for (const house of layout.houses) {
+          const hdx = house.housePos.x - pos.x;
+          const hdz = house.housePos.z - pos.z;
+          if (hdx * hdx + hdz * hdz < 30 * 30) {
+            localsManager.notifyDisturbance(house.index, 'lawn_driven', pos);
+          }
+        }
+        if (onFootPlayer.isActive() && !interiorManager.isInside()) {
+          const fp = onFootPlayer.getWorldPosition();
+          const fdx = fp.x - pos.x;
+          const fdz = fp.z - pos.z;
+          const fDist = Math.hypot(fdx, fdz);
+          if (fDist < 7.8) {
+            const pBody = onFootPlayer.getBody();
+            const nx = fDist > 0.05 ? fdx / fDist : 0;
+            const nz = fDist > 0.05 ? fdz / fDist : 1;
+            pBody.velocity.x += nx * 11.5;
+            pBody.velocity.y = Math.max(pBody.velocity.y, 6.2);
+            pBody.velocity.z += nz * 11.5;
+            onFootPlayer.takeDamage(45, 'Fuel Pump Explosion');
+          }
+        } else if (causedByPlayer && !mechController.isActive() && !borrowedVehicle.isActive()) {
           const tp = truckController.getBody().position;
           if (Math.hypot(tp.x - pos.x, tp.z - pos.z) < 8.5) {
             truckController.takeDamage(14, 'Fuel Pump Explosion');
@@ -2899,9 +2914,9 @@ function bootstrap(): void {
     );
 
     if (!isPaused) {
-      // Gradual sobering up over time (~3.5 minutes from 10 drinks)
+      // Gradual sobering up over time (~9 minutes from 10 drinks so drunk effects last much longer)
       if (drunkLevel > 0) {
-        drunkLevel = Math.max(0, drunkLevel - 0.045 * dt);
+        drunkLevel = Math.max(0, drunkLevel - 0.018 * dt);
       }
       if (vomitTimer > 0) {
         vomitTimer = Math.max(0, vomitTimer - dt);
@@ -2984,7 +2999,7 @@ function bootstrap(): void {
       localsManager.update(
         dt,
         activeTelemetry.worldPosition,
-        onFootTelemetry.active
+        onFootTelemetry.active && !insideBuilding
           ? {
               pos: onFootTelemetry.worldPosition,
               active: true,

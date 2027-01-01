@@ -994,6 +994,8 @@ export class BipedalMechController {
 
   // Reusable scratch vectors (zero per-frame allocations)
   private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpInvQuat = new THREE.Quaternion();
+  private readonly tmpLocalPos = new THREE.Vector3();
   private readonly tmpForward = new THREE.Vector3();
   private readonly tmpRight = new THREE.Vector3();
   private readonly tmpFootPos = new THREE.Vector3();
@@ -1060,6 +1062,95 @@ export class BipedalMechController {
     const water = layout?.getWaterDepthAt?.(x, z);
     if (water && water.inWater) return water.floorY;
     return layout?.getTerrainHeightAt?.(x, z) ?? 0;
+  }
+
+  private getRoofSupportY(truckBody: CANNON.Body, terrainFloorY: number): number {
+    let supportY = terrainFloorY;
+    const px = truckBody.position.x;
+    const pz = truckBody.position.z;
+    const mechFeetY = truckBody.position.y - BODY_CENTER_Y;
+
+    // 1. Live upward Cannon static contacts supporting truckBody (e.g. house/building roofs)
+    if (!this.isJetpacking) {
+      const contacts = this.world.contacts;
+      for (let i = 0; i < contacts.length; i++) {
+        const c = contacts[i];
+        let other: CANNON.Body | null = null;
+        let normalY = 0;
+        let otherContactRelY = 0;
+        if (c.bi === truckBody) {
+          other = c.bj;
+          normalY = -c.ni.y;
+          otherContactRelY = c.rj.y;
+        } else if (c.bj === truckBody) {
+          other = c.bi;
+          normalY = c.ni.y;
+          otherContactRelY = c.ri.y;
+        }
+        if (
+          !other ||
+          other.type !== CANNON.Body.STATIC ||
+          !other.collisionResponse ||
+          other.collisionFilterGroup === COLLISION_GROUPS.GROUND ||
+          normalY <= 0.55
+        ) {
+          continue;
+        }
+        const shape0 = other.shapes[0];
+        const surfaceY =
+          other.collisionFilterGroup === COLLISION_GROUPS.STATIC &&
+          shape0 instanceof CANNON.Box &&
+          Math.abs(other.quaternion.x) < 0.05 &&
+          Math.abs(other.quaternion.z) < 0.05
+            ? other.position.y + shape0.halfExtents.y
+            : other.position.y + otherContactRelY;
+        if (surfaceY > supportY && mechFeetY >= surfaceY - 0.75) {
+          supportY = surfaceY;
+        }
+      }
+    }
+
+    // 2. Upright static building/house roof footprint directly beneath the Mech's feet
+    const bodies = this.world.bodies;
+    for (let i = 0; i < bodies.length; i++) {
+      const b = bodies[i];
+      if (
+        b.type !== CANNON.Body.STATIC ||
+        !b.collisionResponse ||
+        b.collisionFilterGroup !== COLLISION_GROUPS.STATIC ||
+        b.shapes.length === 0
+      ) {
+        continue;
+      }
+      const shape = b.shapes[0];
+      if (!(shape instanceof CANNON.Box)) continue;
+      if (Math.abs(b.quaternion.x) > 0.05 || Math.abs(b.quaternion.z) > 0.05) continue;
+      const he = shape.halfExtents;
+      if (he.x < 1.0 || he.z < 1.0 || he.x > 45 || he.z > 45) continue;
+
+      const roofTopY = b.position.y + he.y;
+      if (roofTopY <= supportY) continue;
+
+      // Only treat the roof as support when the Mech is at/above roof height (never pull up from ground beside a wall!)
+      const catchBelow = Math.min(0.85, Math.max(0.25, (roofTopY - terrainFloorY) * 0.35));
+      if (mechFeetY < roofTopY - catchBelow) continue;
+
+      const dx = px - b.position.x;
+      const dz = pz - b.position.z;
+      const maxR = Math.hypot(he.x, he.z) + 1.6;
+      if (dx * dx + dz * dz > maxR * maxR) continue;
+
+      this.tmpInvQuat.set(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w).invert();
+      this.tmpLocalPos.set(dx, 0, dz).applyQuaternion(this.tmpInvQuat);
+      if (
+        Math.abs(this.tmpLocalPos.x) <= he.x + 0.95 &&
+        Math.abs(this.tmpLocalPos.z) <= he.z + 0.95
+      ) {
+        supportY = roofTopY;
+      }
+    }
+
+    return supportY;
   }
 
   public enterMech(
@@ -1231,12 +1322,13 @@ export class BipedalMechController {
     truckBody.position.x = THREE.MathUtils.clamp(truckBody.position.x, bounds.minX, bounds.maxX);
     truckBody.position.z = THREE.MathUtils.clamp(truckBody.position.z, bounds.minZ, bounds.maxZ);
 
-    // Query water & mountain terrain elevation height
+    // Query water, mountain terrain elevation, and any solid static roof directly supporting the Mech
     const water = activeLayout?.getWaterDepthAt?.(truckBody.position.x, truckBody.position.z);
-    const floorY =
+    const terrainFloorY =
       water && water.inWater
         ? water.floorY
         : activeLayout?.getTerrainHeightAt?.(truckBody.position.x, truckBody.position.z) ?? 0;
+    const floorY = this.getRoofSupportY(truckBody, terrainFloorY);
     const groundedBodyY = floorY + BODY_CENTER_Y;
     const maxBodyY = Math.max(BODY_CENTER_Y, groundedBodyY) + JETPACK_MAX_ALTITUDE;
 
@@ -1788,7 +1880,7 @@ export class BipedalMechController {
       const dx = body.position.x - mechX;
       const dz = body.position.z - mechZ;
       const distXZ = Math.hypot(dx, dz);
-      if (distXZ > seismicRadius || body.position.y > 7.5) continue;
+      if (distXZ > seismicRadius || Math.abs(body.position.y - floorY) > 7.5) continue;
 
       this.tmpBlastDelta.set(dx, 0, dz);
       if (this.tmpBlastDelta.lengthSq() > 1e-4) {

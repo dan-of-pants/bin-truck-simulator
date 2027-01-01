@@ -96,7 +96,7 @@ const SWIM_SPRINT_SPEED = 7.4;
 const WADE_SPEED_MULT = 0.72;
 const JUMP_VELOCITY = 7.6;
 const COYOTE_TIME = 0.12;
-const EXIT_CAM_PULL_DURATION = 0.9;
+const EXIT_CAM_PULL_DURATION = 1.1;
 const VOMIT_DURATION = 2.2;
 const VOMIT_POOL_SIZE = 32;
 
@@ -464,6 +464,8 @@ export class OnFootPlayerController {
   private yaw = 0;
   private walkPhase = 0;
   private swimPhase = 0;
+  private baseTorsoPitch = 0;
+  private baseTorsoRoll = 0;
   private crouchBlend = 0;
   private isCrouching = false;
   private swimming = false;
@@ -536,6 +538,9 @@ export class OnFootPlayerController {
   private readonly tmpDesiredCamPos = new THREE.Vector3();
   private readonly tmpDesiredLook = new THREE.Vector3();
   private readonly tmpWorldPos = new THREE.Vector3();
+  private readonly tmpInvQuat = new THREE.Quaternion();
+  private readonly tmpLocalStart = new THREE.Vector3();
+  private readonly tmpLocalEnd = new THREE.Vector3();
   private readonly tmpImpulse = new CANNON.Vec3();
 
   // Bound event listeners
@@ -650,11 +655,11 @@ export class OnFootPlayerController {
     this.world.addBody(this.body);
 
     this.onCollideBound = (ev: CollideEventLike) => {
-      if (!this.active) return;
+      if (!this.active || this.jumpLockTimer > 0) return;
       const ni = ev.contact.ni;
       const normalY = ev.contact.bi === this.body ? -ni.y : ni.y;
       if (normalY > 0.42) {
-        this.contactGroundTimer = 0.12;
+        this.contactGroundTimer = 0.14;
       }
     };
     this.body.addEventListener('collide', this.onCollideBound);
@@ -803,6 +808,8 @@ export class OnFootPlayerController {
     this.isRecenteringCam = false;
     this.walkPhase = 0;
     this.swimPhase = 0;
+    this.baseTorsoPitch = 0;
+    this.baseTorsoRoll = 0;
     this.crouchBlend = 0;
     this.isCrouching = false;
     this.swimming = false;
@@ -866,6 +873,8 @@ export class OnFootPlayerController {
     this.activePointerId = null;
     this.walkPhase = 0;
     this.swimPhase = 0;
+    this.baseTorsoPitch = 0;
+    this.baseTorsoRoll = 0;
     this.crouchBlend = 0;
     this.isCrouching = false;
     this.swimming = false;
@@ -1114,6 +1123,8 @@ export class OnFootPlayerController {
     this.activityLabel = null;
     this.activityTimer = 0;
     this.forcedCrouch = false;
+    this.baseTorsoPitch = 0;
+    this.baseTorsoRoll = 0;
     this.rig.stancePivot.position.set(0, -PLAYER_HALF_HEIGHT, 0);
     this.rig.stancePivot.rotation.set(0, 0, 0);
   }
@@ -1157,18 +1168,18 @@ export class OnFootPlayerController {
       const wrappedYaw = wrapAngleRad(yaw);
       this.yaw = wrappedYaw;
       this.camYaw = wrappedYaw;
-      this.camPitch = snapCameraClearOfWall ? 0.34 : 0.28;
+      this.camPitch = 0.28;
       this.isRecenteringCam = false;
       this.timeSinceCamInput = 0;
     } else if (snapCameraClearOfWall) {
       this.camYaw = this.yaw;
-      this.camPitch = 0.34;
+      this.camPitch = 0.28;
       this.isRecenteringCam = false;
       this.timeSinceCamInput = 0;
     }
 
-    // When exiting a building doorway, pull the camera in right behind the player's shoulders
-    // (clearly outside the facade!) and ease smoothly back out to full follow distance while
+    // When exiting a building doorway, snap the camera close in front/beside the player's
+    // shoulders (0.85m behind, 0.45m side, 1.95m up) and ease smoothly out over 1.1s while
     // keeping camYaw aligned with exitYaw so W walks straight away from the doorway.
     this.exitCamPullTimer = snapCameraClearOfWall ? EXIT_CAM_PULL_DURATION : 0;
 
@@ -1190,6 +1201,23 @@ export class OnFootPlayerController {
 
     this.rig.root.position.set(tx, ty, tz);
     this.rig.root.rotation.set(0, this.yaw, 0);
+    if (snapCameraClearOfWall && !isSubterranean) {
+      const fwdX = Math.sin(this.camYaw);
+      const fwdZ = Math.cos(this.camYaw);
+      const rightX = -fwdZ;
+      const rightZ = fwdX;
+      const feetY = ty - PLAYER_HALF_HEIGHT;
+      this.camPos.set(
+        tx - fwdX * 0.85 + rightX * 0.45,
+        feetY + 1.95,
+        tz - fwdZ * 0.85 + rightZ * 0.45,
+      );
+      this.camLookTarget.set(
+        tx + fwdX * 1.6 + rightX * (0.45 * 0.55),
+        feetY + CAM_PIVOT_Y,
+        tz + fwdZ * 1.6 + rightZ * (0.45 * 0.55),
+      );
+    }
     this.cameraInitialized = false;
   }
 
@@ -1328,6 +1356,24 @@ export class OnFootPlayerController {
     if (this.jumpLockTimer > 0) {
       this.jumpLockTimer = Math.max(0, this.jumpLockTimer - safeDt);
     }
+    // Check live Cannon contacts directly so standing on static house roofs stays rock-solid
+    if (!interiorBounds && !this.swimming && this.jumpLockTimer <= 0) {
+      const contacts = this.world.contacts;
+      for (let i = 0; i < contacts.length; i++) {
+        const c = contacts[i];
+        if (c.bi === this.body) {
+          if (-c.ni.y > 0.42) {
+            this.contactGroundTimer = Math.max(this.contactGroundTimer, 0.14);
+            break;
+          }
+        } else if (c.bj === this.body) {
+          if (c.ni.y > 0.42) {
+            this.contactGroundTimer = Math.max(this.contactGroundTimer, 0.14);
+            break;
+          }
+        }
+      }
+    }
     const terrainY = interiorBounds
       ? interiorBounds.floorY
       : (this.layout.getTerrainHeightAt?.(this.body.position.x, this.body.position.z) ?? 0);
@@ -1340,14 +1386,23 @@ export class OnFootPlayerController {
           ? water.floorY
           : Math.max(terrainY, water.floorY)
         : terrainY;
+    const feetY = this.body.position.y - PLAYER_HALF_HEIGHT;
+    const roofSupportY =
+      !interiorBounds && !this.swimming
+        ? this.getStaticRoofSupportY(this.body.position.x, this.body.position.z, feetY)
+        : null;
+    const groundSupportY =
+      roofSupportY !== null ? Math.max(effectiveFloorY, roofSupportY) : effectiveFloorY;
     const nearFloor =
       !this.swimming &&
-      this.body.position.y <= effectiveFloorY + PLAYER_HALF_HEIGHT + 0.22 &&
+      this.body.position.y <= groundSupportY + PLAYER_HALF_HEIGHT + 0.22 &&
       this.body.velocity.y <= 3.5;
     const isGrounded =
-      !this.swimming && this.jumpLockTimer <= 0 && (this.contactGroundTimer > 0 || nearFloor);
+      !this.swimming &&
+      this.jumpLockTimer <= 0 &&
+      this.body.velocity.y <= 3.5 &&
+      (this.contactGroundTimer > 0 || nearFloor);
 
-    const feetY = this.body.position.y - PLAYER_HALF_HEIGHT;
     if (isGrounded) {
       if (!this.wasGrounded && !inWater) {
         this.spawnBurstDust(this.body.position.x, feetY + 0.05, this.body.position.z, 4, 1.5);
@@ -1580,15 +1635,20 @@ export class OnFootPlayerController {
       this.performPunch();
     }
 
+    // Re-evaluate active interior bounds AFTER performPunch() because punching a cracked
+    // jail cell wall can teleport the player outdoors mid-frame (flipping this.isIndoors -> false)!
+    const activeInteriorBounds = this.isIndoors ? interiorBounds : null;
+    const exitedInteriorMidFrame = interiorBounds !== null && activeInteriorBounds === null;
+
     // --- Playable World / Interior Bounds & Furniture Collisions ---
-    if (interiorBounds) {
+    if (activeInteriorBounds) {
       // 1. Resolve 2D circle-vs-AABB collisions against furniture, counters, beds, shelves & partition walls
       //    (2 iterations so corners resolve cleanly; skipped while seated/napping/exercising in an activity pose!)
-      if (!this.activityPose && interiorBounds.colliders && interiorBounds.colliders.length > 0) {
+      if (!this.activityPose && activeInteriorBounds.colliders && activeInteriorBounds.colliders.length > 0) {
         const rSq = PLAYER_RADIUS * PLAYER_RADIUS;
         for (let iter = 0; iter < 2; iter++) {
-          for (let i = 0; i < interiorBounds.colliders.length; i++) {
-            const col = interiorBounds.colliders[i];
+          for (let i = 0; i < activeInteriorBounds.colliders.length; i++) {
+            const col = activeInteriorBounds.colliders[i];
             const px = this.body.position.x;
             const pz = this.body.position.z;
             const cx = THREE.MathUtils.clamp(px, col.minX, col.maxX);
@@ -1635,28 +1695,28 @@ export class OnFootPlayerController {
       }
 
       // 2. Clamp to outer interior walls
-      if (this.body.position.x > interiorBounds.maxX) {
-        this.body.position.x = interiorBounds.maxX;
+      if (this.body.position.x > activeInteriorBounds.maxX) {
+        this.body.position.x = activeInteriorBounds.maxX;
         if (this.body.velocity.x > 0) this.body.velocity.x = 0;
-      } else if (this.body.position.x < interiorBounds.minX) {
-        this.body.position.x = interiorBounds.minX;
+      } else if (this.body.position.x < activeInteriorBounds.minX) {
+        this.body.position.x = activeInteriorBounds.minX;
         if (this.body.velocity.x < 0) this.body.velocity.x = 0;
       }
-      if (this.body.position.z > interiorBounds.maxZ) {
-        this.body.position.z = interiorBounds.maxZ;
+      if (this.body.position.z > activeInteriorBounds.maxZ) {
+        this.body.position.z = activeInteriorBounds.maxZ;
         if (this.body.velocity.z > 0) this.body.velocity.z = 0;
-      } else if (this.body.position.z < interiorBounds.minZ) {
-        this.body.position.z = interiorBounds.minZ;
+      } else if (this.body.position.z < activeInteriorBounds.minZ) {
+        this.body.position.z = activeInteriorBounds.minZ;
         if (this.body.velocity.z < 0) this.body.velocity.z = 0;
       }
 
       // 3. Firm interior floor & ceiling support (works even without a cannon-es floor plane at floorY)
-      const minFloorY = interiorBounds.floorY + PLAYER_HALF_HEIGHT;
+      const minFloorY = activeInteriorBounds.floorY + PLAYER_HALF_HEIGHT;
       if (this.body.position.y <= minFloorY) {
         this.body.position.y = minFloorY;
         this.body.velocity.y = Math.max(0, this.body.velocity.y);
       }
-      const maxCeilingY = interiorBounds.ceilingY - PLAYER_HALF_HEIGHT - 0.1;
+      const maxCeilingY = activeInteriorBounds.ceilingY - PLAYER_HALF_HEIGHT - 0.1;
       if (maxCeilingY > minFloorY && this.body.position.y > maxCeilingY) {
         this.body.position.y = maxCeilingY;
         if (this.body.velocity.y > 0) this.body.velocity.y = 0;
@@ -1680,9 +1740,12 @@ export class OnFootPlayerController {
 
       // Safety floor recovery relative to effective ground/seabed height (skipped while floating on surface)
       if (!this.swimming) {
-        const minSafeY = effectiveFloorY + PLAYER_HALF_HEIGHT - 0.15;
+        const outdoorFloorY = exitedInteriorMidFrame
+          ? (this.layout.getTerrainHeightAt?.(this.body.position.x, this.body.position.z) ?? 0)
+          : effectiveFloorY;
+        const minSafeY = outdoorFloorY + PLAYER_HALF_HEIGHT - 0.15;
         if (this.body.position.y < minSafeY) {
-          this.body.position.y = effectiveFloorY + PLAYER_HALF_HEIGHT;
+          this.body.position.y = outdoorFloorY + PLAYER_HALF_HEIGHT;
           if (this.body.velocity.y < 0) this.body.velocity.y = 0;
         }
       }
@@ -1691,7 +1754,7 @@ export class OnFootPlayerController {
     // --- Facing Yaw & Gentle Camera Trail ---
     if (this.activityPose) {
       this.yaw = this.activityAnchorYaw;
-    } else if (moveMag > 0.08) {
+    } else if (!exitedInteriorMidFrame && moveMag > 0.08) {
       const desiredYaw = Math.atan2(this.tmpMoveDir.x, this.tmpMoveDir.z);
       const turnAlpha = 1 - Math.exp(-12.5 * safeDt);
       this.yaw = wrapAngleRad(this.yaw + shortestAngleDiff(this.yaw, desiredYaw) * turnAlpha);
@@ -1760,9 +1823,14 @@ export class OnFootPlayerController {
       const fwdZ = Math.cos(this.yaw);
       const rightX = -fwdZ;
       const rightZ = fwdX;
-      const vomitFloorY = interiorBounds
-        ? interiorBounds.floorY
-        : (this.layout.getTerrainHeightAt?.(this.tmpWorldPos.x, this.tmpWorldPos.z) ?? 0);
+      const vomitFloorY = activeInteriorBounds
+        ? activeInteriorBounds.floorY
+        : roofSupportY !== null
+          ? Math.max(
+              this.layout.getTerrainHeightAt?.(this.tmpWorldPos.x, this.tmpWorldPos.z) ?? 0,
+              roofSupportY,
+            )
+          : (this.layout.getTerrainHeightAt?.(this.tmpWorldPos.x, this.tmpWorldPos.z) ?? 0);
       while (this.vomitSpawnAccum >= 1) {
         this.vomitSpawnAccum -= 1;
         const spread = (Math.random() - 0.5) * 0.9;
@@ -1792,20 +1860,20 @@ export class OnFootPlayerController {
     this.updateHurtFeedback();
 
     // --- Smooth Over-the-Shoulder Camera ---
-    this.updateCamera(safeDt, camera, isActivelySprinting, interiorBounds);
+    this.updateCamera(safeDt, camera, isActivelySprinting, activeInteriorBounds);
 
     // --- Stealth / Hiding & Zone Detection ---
     this.isHidden =
       this.activityPose === 'crouch_cover'
         ? true
-        : interiorBounds
+        : activeInteriorBounds
           ? false
           : this.computeIsHidden(this.tmpWorldPos);
-    const canEnterTruck = interiorBounds
+    const canEnterTruck = activeInteriorBounds
       ? false
       : Math.hypot(this.tmpWorldPos.x - truckWorldPos.x, this.tmpWorldPos.z - truckWorldPos.z) <
         ENTER_TRUCK_RADIUS;
-    const inServoZone = interiorBounds
+    const inServoZone = activeInteriorBounds
       ? false
       : this.layout.isInServoZone(this.tmpWorldPos.x, this.tmpWorldPos.z);
 
@@ -2229,6 +2297,8 @@ export class OnFootPlayerController {
         this.rig.headGroup.rotation.x = -0.12 * pump;
         this.rig.headGroup.rotation.y = 0;
       }
+      this.baseTorsoPitch = this.rig.torsoGroup.rotation.x;
+      this.baseTorsoRoll = this.rig.torsoGroup.rotation.z;
       return;
     }
 
@@ -2254,13 +2324,9 @@ export class OnFootPlayerController {
         const strokeFreq = wantsSprint || actualSpeed > SWIM_SPEED + 0.35 ? 10.5 : 7.8;
         this.swimPhase += dt * strokeFreq;
 
-        this.rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(
-          this.rig.torsoGroup.rotation.x,
-          0.65,
-          swimAlpha,
-        );
-        this.rig.torsoGroup.rotation.z = THREE.MathUtils.lerp(
-          this.rig.torsoGroup.rotation.z,
+        this.baseTorsoPitch = THREE.MathUtils.lerp(this.baseTorsoPitch, 0.65, swimAlpha);
+        this.baseTorsoRoll = THREE.MathUtils.lerp(
+          this.baseTorsoRoll,
           Math.sin(this.swimPhase) * 0.14,
           swimAlpha,
         );
@@ -2307,16 +2373,8 @@ export class OnFootPlayerController {
       } else {
         // Gentle treading water while stationary
         this.swimPhase += dt * 3.8;
-        this.rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(
-          this.rig.torsoGroup.rotation.x,
-          0.16,
-          swimAlpha,
-        );
-        this.rig.torsoGroup.rotation.z = THREE.MathUtils.lerp(
-          this.rig.torsoGroup.rotation.z,
-          0,
-          swimAlpha,
-        );
+        this.baseTorsoPitch = THREE.MathUtils.lerp(this.baseTorsoPitch, 0.16, swimAlpha);
+        this.baseTorsoRoll = THREE.MathUtils.lerp(this.baseTorsoRoll, 0, swimAlpha);
         this.rig.torsoGroup.position.y = 0.6 + Math.sin(this.elapsedTime * 2.8) * 0.03;
 
         // Sculling arms out to the sides
@@ -2395,16 +2453,12 @@ export class OnFootPlayerController {
         isRising ? -0.44 : -0.5,
         airAlpha,
       );
-      this.rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(
-        this.rig.torsoGroup.rotation.x,
+      this.baseTorsoPitch = THREE.MathUtils.lerp(
+        this.baseTorsoPitch,
         isRising ? 0.14 : 0.06,
         airAlpha,
       );
-      this.rig.torsoGroup.rotation.z = THREE.MathUtils.lerp(
-        this.rig.torsoGroup.rotation.z,
-        0,
-        airAlpha,
-      );
+      this.baseTorsoRoll = THREE.MathUtils.lerp(this.baseTorsoRoll, 0, airAlpha);
       this.rig.headGroup.rotation.x = THREE.MathUtils.lerp(
         this.rig.headGroup.rotation.x,
         0,
@@ -2440,16 +2494,8 @@ export class OnFootPlayerController {
           ? 0.26 + speedNorm * 0.06
           : 0.05 + speedNorm * 0.08;
       const moveAlpha = 1 - Math.exp(-13.0 * dt);
-      this.rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(
-        this.rig.torsoGroup.rotation.x,
-        forwardLean,
-        moveAlpha,
-      );
-      this.rig.torsoGroup.rotation.z = THREE.MathUtils.lerp(
-        this.rig.torsoGroup.rotation.z,
-        0,
-        moveAlpha,
-      );
+      this.baseTorsoPitch = THREE.MathUtils.lerp(this.baseTorsoPitch, forwardLean, moveAlpha);
+      this.baseTorsoRoll = THREE.MathUtils.lerp(this.baseTorsoRoll, 0, moveAlpha);
       this.rig.torsoGroup.position.y = 0.6 + bob;
       this.rig.headGroup.rotation.x = THREE.MathUtils.lerp(
         this.rig.headGroup.rotation.x,
@@ -2490,16 +2536,8 @@ export class OnFootPlayerController {
       );
 
       const idleLean = this.isCrouching ? 0.26 : 0;
-      this.rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(
-        this.rig.torsoGroup.rotation.x,
-        idleLean,
-        idleAlpha,
-      );
-      this.rig.torsoGroup.rotation.z = THREE.MathUtils.lerp(
-        this.rig.torsoGroup.rotation.z,
-        0,
-        idleAlpha,
-      );
+      this.baseTorsoPitch = THREE.MathUtils.lerp(this.baseTorsoPitch, idleLean, idleAlpha);
+      this.baseTorsoRoll = THREE.MathUtils.lerp(this.baseTorsoRoll, 0, idleAlpha);
       this.rig.torsoGroup.position.y = 0.6 + Math.sin(this.elapsedTime * 2.4) * 0.008;
       this.rig.headGroup.rotation.x = THREE.MathUtils.lerp(
         this.rig.headGroup.rotation.x,
@@ -2508,6 +2546,10 @@ export class OnFootPlayerController {
       );
       this.rig.headGroup.rotation.y = Math.sin(this.elapsedTime * 1.1) * 0.14;
     }
+
+    // Compose torso pitch & roll cleanly from non-accumulating base angles + bounded overlays
+    let torsoPitch = this.baseTorsoPitch;
+    let torsoRoll = this.baseTorsoRoll;
 
     // --- Alternating Hook Punch & Torso Twist Overlay ---
     if (this.punchTimer > 0) {
@@ -2538,7 +2580,7 @@ export class OnFootPlayerController {
       guardArm.rotation.y = 0;
 
       this.rig.torsoGroup.rotation.y = -this.punchSide * 0.55 * thrust;
-      this.rig.torsoGroup.rotation.x += 0.14 * thrust;
+      torsoPitch += 0.14 * thrust;
     } else {
       const resetAlpha = 1 - Math.exp(-16.0 * dt);
       this.rig.torsoGroup.rotation.y = THREE.MathUtils.lerp(
@@ -2558,13 +2600,32 @@ export class OnFootPlayerController {
       );
     }
 
-    // --- Tipsy Drunk Torso Tilt & Head Wobble Overlay ---
+    // --- Tipsy Drunk Torso Sway & Head Wobble Overlay (strictly bounded, never accumulates!) ---
     if (this.drunkLevel > 0.3) {
-      const dNorm = Math.min(1, (this.drunkLevel - 0.3) / 7.5);
+      const dNorm = THREE.MathUtils.clamp((this.drunkLevel - 0.3) / 8.7, 0, 1);
       const t = this.elapsedTime;
-      this.rig.torsoGroup.rotation.z += Math.sin(t * 2.2) * (0.08 + dNorm * 0.18);
-      this.rig.torsoGroup.rotation.x += Math.sin(t * 1.6 + 0.7) * (0.04 + dNorm * 0.09);
-      this.rig.headGroup.rotation.z = Math.sin(t * 2.8 + 0.9) * (0.1 + dNorm * 0.22);
+      const drunkRoll = THREE.MathUtils.clamp(
+        Math.sin(t * 2.2) * (0.04 + dNorm * 0.13),
+        -0.17,
+        0.17,
+      );
+      const drunkPitch = THREE.MathUtils.clamp(
+        Math.sin(t * 1.6 + 0.7) * (0.02 + dNorm * 0.08),
+        -0.1,
+        0.1,
+      );
+      const drunkHeadRoll = THREE.MathUtils.clamp(
+        Math.sin(t * 2.8 + 0.9) * (0.04 + dNorm * 0.12),
+        -0.16,
+        0.16,
+      );
+      torsoRoll += drunkRoll;
+      torsoPitch += drunkPitch;
+      this.rig.headGroup.rotation.z = THREE.MathUtils.lerp(
+        this.rig.headGroup.rotation.z,
+        drunkHeadRoll,
+        1 - Math.exp(-12.0 * dt),
+      );
     } else {
       this.rig.headGroup.rotation.z = THREE.MathUtils.lerp(
         this.rig.headGroup.rotation.z,
@@ -2572,6 +2633,9 @@ export class OnFootPlayerController {
         1 - Math.exp(-10.0 * dt),
       );
     }
+
+    this.rig.torsoGroup.rotation.x = torsoPitch;
+    this.rig.torsoGroup.rotation.z = torsoRoll;
 
     // --- Hunched-Over Vomiting / Retching Animation Overlay (2.2s) ---
     if (this.vomitTimer > 0) {
@@ -2643,6 +2707,175 @@ export class OnFootPlayerController {
     }
   }
 
+  private getStaticRoofSupportY(x: number, z: number, feetY: number): number | null {
+    let bestTopY: number | null = null;
+    const bodies = this.world.bodies;
+    for (let i = 0; i < bodies.length; i++) {
+      const b = bodies[i];
+      if (
+        b.type !== CANNON.Body.STATIC ||
+        !b.collisionResponse ||
+        b.collisionFilterGroup !== COLLISION_GROUPS.STATIC ||
+        b.shapes.length === 0
+      ) {
+        continue;
+      }
+      const shape = b.shapes[0];
+      if (!(shape instanceof CANNON.Box)) continue;
+      // Only upright flat-topped roofs / decks (skip tilted ramps or thin poles / outer world walls)
+      if (Math.abs(b.quaternion.x) > 0.05 || Math.abs(b.quaternion.z) > 0.05) continue;
+      const he = shape.halfExtents;
+      if (he.x < 1.0 || he.z < 1.0 || he.x > 45 || he.z > 45) continue;
+
+      const roofTopY = b.position.y + he.y;
+      if (roofTopY > feetY + 0.22 || roofTopY < feetY - 0.45) continue;
+      if (bestTopY !== null && roofTopY <= bestTopY) continue;
+
+      const dx = x - b.position.x;
+      const dz = z - b.position.z;
+      const maxR = Math.hypot(he.x, he.z) + PLAYER_RADIUS + 0.2;
+      if (dx * dx + dz * dz > maxR * maxR) continue;
+
+      this.tmpInvQuat.set(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w).invert();
+      this.tmpLocalStart.set(dx, 0, dz).applyQuaternion(this.tmpInvQuat);
+      if (
+        Math.abs(this.tmpLocalStart.x) <= he.x + PLAYER_RADIUS * 0.75 &&
+        Math.abs(this.tmpLocalStart.z) <= he.z + PLAYER_RADIUS * 0.75
+      ) {
+        bestTopY = roofTopY;
+      }
+    }
+    return bestTopY;
+  }
+
+  private clampCameraAgainstExteriorWalls(origin: THREE.Vector3, targetPos: THREE.Vector3): void {
+    const segDx = targetPos.x - origin.x;
+    const segDy = targetPos.y - origin.y;
+    const segDz = targetPos.z - origin.z;
+    const segLen = Math.hypot(segDx, segDy, segDz);
+    if (segLen < 0.1) return;
+
+    let bestT = 1.0;
+    let hitAny = false;
+    const bodies = this.world.bodies;
+
+    for (let i = 0; i < bodies.length; i++) {
+      const b = bodies[i];
+      if (
+        b.type !== CANNON.Body.STATIC ||
+        !b.collisionResponse ||
+        b.collisionFilterGroup !== COLLISION_GROUPS.STATIC ||
+        b.shapes.length === 0
+      ) {
+        continue;
+      }
+      const shape = b.shapes[0];
+      if (!(shape instanceof CANNON.Box)) continue;
+      const he = shape.halfExtents;
+      // Large solid buildings (height >= 2.2m, horizontal half-extents >= 1.5m; exclude huge world perimeter walls)
+      if (he.y < 1.1 || he.x < 1.5 || he.z < 1.5 || he.x > 45 || he.z > 45) continue;
+
+      const bx = b.position.x;
+      const by = b.position.y;
+      const bz = b.position.z;
+      const maxRange = Math.max(22, Math.hypot(he.x, he.z) + 12);
+      const bdx = bx - origin.x;
+      const bdz = bz - origin.z;
+      if (bdx * bdx + bdz * bdz > maxRange * maxRange) continue;
+
+      this.tmpInvQuat.set(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w).invert();
+      this.tmpLocalStart.set(origin.x - bx, origin.y - by, origin.z - bz).applyQuaternion(this.tmpInvQuat);
+      this.tmpLocalEnd.set(targetPos.x - bx, targetPos.y - by, targetPos.z - bz).applyQuaternion(this.tmpInvQuat);
+
+      const offset = b.shapeOffsets[0];
+      if (offset && (offset.x !== 0 || offset.y !== 0 || offset.z !== 0)) {
+        this.tmpLocalStart.x -= offset.x;
+        this.tmpLocalStart.y -= offset.y;
+        this.tmpLocalStart.z -= offset.z;
+        this.tmpLocalEnd.x -= offset.x;
+        this.tmpLocalEnd.y -= offset.y;
+        this.tmpLocalEnd.z -= offset.z;
+      }
+
+      // Fast slab ray-vs-AABB intersection for segment t in [0..1]
+      const ldx = this.tmpLocalEnd.x - this.tmpLocalStart.x;
+      const ldy = this.tmpLocalEnd.y - this.tmpLocalStart.y;
+      const ldz = this.tmpLocalEnd.z - this.tmpLocalStart.z;
+
+      let tMin = 0.0;
+      let tMax = 1.0;
+
+      // X slab
+      if (Math.abs(ldx) < 1e-6) {
+        if (this.tmpLocalStart.x < -he.x || this.tmpLocalStart.x > he.x) continue;
+      } else {
+        const inv = 1 / ldx;
+        let t1 = (-he.x - this.tmpLocalStart.x) * inv;
+        let t2 = (he.x - this.tmpLocalStart.x) * inv;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+        }
+        if (t1 > tMin) tMin = t1;
+        if (t2 < tMax) tMax = t2;
+        if (tMin > tMax) continue;
+      }
+
+      // Y slab
+      if (Math.abs(ldy) < 1e-6) {
+        if (this.tmpLocalStart.y < -he.y || this.tmpLocalStart.y > he.y) continue;
+      } else {
+        const inv = 1 / ldy;
+        let t1 = (-he.y - this.tmpLocalStart.y) * inv;
+        let t2 = (he.y - this.tmpLocalStart.y) * inv;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+        }
+        if (t1 > tMin) tMin = t1;
+        if (t2 < tMax) tMax = t2;
+        if (tMin > tMax) continue;
+      }
+
+      // Z slab
+      if (Math.abs(ldz) < 1e-6) {
+        if (this.tmpLocalStart.z < -he.z || this.tmpLocalStart.z > he.z) continue;
+      } else {
+        const inv = 1 / ldz;
+        let t1 = (-he.z - this.tmpLocalStart.z) * inv;
+        let t2 = (he.z - this.tmpLocalStart.z) * inv;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+        }
+        if (t1 > tMin) tMin = t1;
+        if (t2 < tMax) tMax = t2;
+        if (tMin > tMax) continue;
+      }
+
+      if (tMin >= 0.01 && tMin <= 1.0) {
+        const hitDist = tMin * segLen;
+        const clearT = Math.max(0.02, (hitDist - 0.35) / segLen);
+        const safeT = Math.min(tMin * 0.88, clearT);
+        if (safeT < bestT) {
+          bestT = safeT;
+          hitAny = true;
+        }
+      }
+    }
+
+    if (hitAny) {
+      targetPos.set(
+        origin.x + segDx * bestT,
+        origin.y + segDy * bestT,
+        origin.z + segDz * bestT,
+      );
+    }
+  }
+
   private updateCamera(
     dt: number,
     camera: THREE.PerspectiveCamera,
@@ -2659,12 +2892,8 @@ export class OnFootPlayerController {
 
     const basePivotY = interiorBounds ? INDOOR_CAM_PIVOT_Y : CAM_PIVOT_Y;
     const pivotY = this.isCrouching ? basePivotY - 0.34 : basePivotY;
-    const camDistance = interiorBounds
-      ? INDOOR_CAM_DISTANCE
-      : THREE.MathUtils.lerp(CAM_DISTANCE, 1.25, exitPull);
-    const camHeight = interiorBounds
-      ? INDOOR_CAM_HEIGHT
-      : THREE.MathUtils.lerp(CAM_HEIGHT, 2.05, exitPull);
+    const camDistance = interiorBounds ? INDOOR_CAM_DISTANCE : CAM_DISTANCE;
+    const camHeight = interiorBounds ? INDOOR_CAM_HEIGHT : CAM_HEIGHT;
     const baseHeightAbovePivot = Math.max(0.45, camHeight - basePivotY);
     const baseRadius = Math.hypot(camDistance, baseHeightAbovePivot);
     const basePitch = Math.atan2(baseHeightAbovePivot, camDistance);
@@ -2687,15 +2916,19 @@ export class OnFootPlayerController {
       this.tmpWorldPos.z,
     );
 
-    // Subtle over-the-shoulder right offset (tighter indoors, slightly offset on exit clear of wall)
+    // Subtle over-the-shoulder right offset; on building exit snap close (0.85m back, 0.45m side, 1.95m up) and ease out over 1.1s
     const shoulderOffset = interiorBounds
       ? 0.28
-      : THREE.MathUtils.lerp(0.42, 0.72, exitPull);
+      : THREE.MathUtils.lerp(0.42, 0.45, exitPull);
     this.tmpCamFwd.set(Math.sin(this.camYaw), 0, Math.cos(this.camYaw));
     this.tmpCamRight.set(-Math.cos(this.camYaw), 0, Math.sin(this.camYaw));
 
-    const horizDist = Math.cos(pitch) * radius;
-    const vertDist = Math.sin(pitch) * radius;
+    const horizDist = interiorBounds
+      ? Math.cos(pitch) * radius
+      : THREE.MathUtils.lerp(Math.cos(pitch) * radius, 0.85, exitPull);
+    const vertDist = interiorBounds
+      ? Math.sin(pitch) * radius
+      : THREE.MathUtils.lerp(Math.sin(pitch) * radius, 1.95 - pivotY, exitPull);
 
     this.tmpDesiredCamPos
       .copy(this.tmpPivot)
@@ -2728,6 +2961,7 @@ export class OnFootPlayerController {
       const camTerrainY =
         this.layout.getTerrainHeightAt?.(this.tmpDesiredCamPos.x, this.tmpDesiredCamPos.z) ?? 0;
       this.tmpDesiredCamPos.y = Math.max(camTerrainY + 0.65, this.tmpDesiredCamPos.y);
+      this.clampCameraAgainstExteriorWalls(this.tmpPivot, this.tmpDesiredCamPos);
     }
 
     this.tmpDesiredLook
@@ -2748,6 +2982,11 @@ export class OnFootPlayerController {
 
     if (interiorBounds) {
       clampCameraToInterior(this.camPos);
+    } else {
+      this.clampCameraAgainstExteriorWalls(this.tmpPivot, this.camPos);
+      const activeCamTerrainY =
+        this.layout.getTerrainHeightAt?.(this.camPos.x, this.camPos.z) ?? 0;
+      this.camPos.y = Math.max(activeCamTerrainY + 0.55, this.camPos.y);
     }
 
     // Smoothly widen FOV while sprinting for exhilarating speed feel, or settle back to 60 deg
