@@ -7739,8 +7739,9 @@ function createAlpineSkiMountainAndHazards(
   mergeStaticChildren(gateGroup, { castShadow: false, receiveShadow: true, freezeMatrix: true });
   mtnGround.add(gateGroup);
 
-  // --- 2b. 4 Snowy Ski Jump Kickers along the Downhill Pistes (x = 122..196) ---
-  // Smooth entry apron -> upward-angled launch deck facing downhill (-X) for HUGE truck airtime!
+  // --- 2b. 4 Sculpted Snowy Ski Jump Kickers along the Downhill Pistes (x = 122..196) ---
+  // Uses pure mountain slope height (never double-counting kicker height!) and embeds a solid
+  // snowpark kicker mound seamlessly into the mountain piste with zero floating edges.
   const kickerGroup = new THREE.Group();
   const kickerSpecs: Array<[number, number]> = [
     [196, -34],
@@ -7749,28 +7750,37 @@ function createAlpineSkiMountainAndHazards(
     [122, 32],
   ];
   const kickerW = 9.4;
+  const getPureSlopeY = (x: number): number => {
+    if (x <= slopeStartX) return 0;
+    if (x >= summitStartX) return summitY;
+    return ((x - slopeStartX) / (summitStartX - slopeStartX)) * summitY;
+  };
 
   for (let i = 0; i < kickerSpecs.length; i++) {
     const [kx, kz] = kickerSpecs[i];
-    const xIn = kx + 7.6;
-    const xMid = kx + 4.4;
-    const xLip = kx - 4.4;
+    const xIn = kx + 7.2;
+    const xMid = kx + 1.8;
+    const xLip = kx - 4.0;
+    const xFoot = kx - 6.2;
 
-    const ySlopeIn = getTerrainHeightAt(xIn, kz);
-    const ySlopeMid = getTerrainHeightAt(xMid, kz);
-    const ySlopeLip = getTerrainHeightAt(xLip, kz);
+    const ySlopeIn = getPureSlopeY(xIn);
+    const ySlopeMid = getPureSlopeY(xMid);
+    const ySlopeLip = getPureSlopeY(xLip);
+    const ySlopeFoot = getPureSlopeY(xFoot);
 
     const yIn = ySlopeIn - 0.04;
-    const yMid = ySlopeMid + 0.42;
-    const yLip = yMid + 0.96; // +6.22 deg upward launch in world space (~23.9 deg above downhill slope!)
+    const yMid = ySlopeMid + 0.55;
+    const yLip = ySlopeLip + 1.85; // Natural 1.85m sculpted snowpark kicker lip above the downhill piste!
+    const yFoot = ySlopeFoot - 0.15;
 
-    // Sculpted solid snow-ramp wedge mesh sunk beneath the mountain slope (zero floating edges!)
+    // Sculpted solid snowpark kicker mound sunk deep into the mountain slope (zero floating gaps!)
     const wedgeShape = new THREE.Shape();
     wedgeShape.moveTo(xIn, yIn);
     wedgeShape.lineTo(xMid, yMid);
     wedgeShape.lineTo(xLip, yLip);
-    wedgeShape.lineTo(xLip, ySlopeLip - 1.6);
-    wedgeShape.lineTo(xIn, ySlopeIn - 1.6);
+    wedgeShape.lineTo(xFoot, yFoot);
+    wedgeShape.lineTo(xFoot, ySlopeFoot - 1.8);
+    wedgeShape.lineTo(xIn, ySlopeIn - 1.8);
     wedgeShape.closePath();
 
     const wedgeGeo = new THREE.ExtrudeGeometry(wedgeShape, {
@@ -7784,24 +7794,24 @@ function createAlpineSkiMountainAndHazards(
     wedgeMesh.receiveShadow = true;
     kickerGroup.add(wedgeMesh);
 
-    // Bright orange-and-white checkered takeoff lip strips flush along the launch edge!
-    const deckDx = xMid - xLip; // 8.8
-    const deckDy = yMid - yLip; // -0.96
-    const deckTheta = Math.atan2(deckDy, deckDx); // -0.1087 rad around +Z
+    // Bright orange-and-white checkered takeoff lip strips flush along the launch deck!
+    const deckDx = xMid - xLip; // 5.8
+    const deckDy = yMid - yLip;
+    const deckTheta = Math.atan2(deckDy, deckDx);
     const deckNormalX = -Math.sin(deckTheta);
     const deckNormalY = Math.cos(deckTheta);
     const checkerCount = 8;
     const tileW = kickerW / checkerCount;
-    const stripX = xLip + 0.62;
+    const stripX = xLip + 0.55;
 
     for (let c = 0; c < checkerCount; c++) {
       const tileZ = kz - kickerW / 2 + (c + 0.5) * tileW;
       for (let row = 0; row < 2; row++) {
         const isOrange = (c + row) % 2 === 0;
-        const rx = stripX + row * 0.58;
+        const rx = stripX + row * 0.56;
         const ry = yLip + (rx - xLip) * (deckDy / deckDx);
         const tile = new THREE.Mesh(
-          new THREE.BoxGeometry(0.56, 0.06, tileW - 0.04),
+          new THREE.BoxGeometry(0.54, 0.06, tileW - 0.04),
           isOrange ? orangeSafetyMat : snowCapMat
         );
         tile.position.set(rx + deckNormalX * 0.03, ry + deckNormalY * 0.03, tileZ);
@@ -8989,27 +8999,26 @@ export function createSuburb(
       const [kx, kz] = alpineKickerSpecs[i];
       const dz = Math.abs(z - kz);
       if (dz > halfW + edgeBevel) continue;
-      const xIn = kx + 7.6;
-      const xMid = kx + 4.4;
-      const xLip = kx - 4.4;
-      const xBack = xLip - 2.4;
-      if (x < xBack || x > xIn) continue;
+      const xIn = kx + 7.2;
+      const xMid = kx + 1.8;
+      const xLip = kx - 4.0;
+      const xFoot = kx - 6.2;
+      if (x < xFoot || x > xIn) continue;
 
-      const ySlopeMid = getBaseSlopeHeight(xMid);
-      const yMid = ySlopeMid + 0.42;
-      const yLip = yMid + 0.96;
+      const yMid = getBaseSlopeHeight(xMid) + 0.55;
+      const yLip = getBaseSlopeHeight(xLip) + 1.85;
 
       let targetY = baseY;
       if (x >= xMid) {
         const t = (xIn - x) / (xIn - xMid);
-        targetY = baseY + (yMid - getBaseSlopeHeight(x)) * Math.max(0, Math.min(1, t));
+        targetY = getBaseSlopeHeight(xIn) + (yMid - getBaseSlopeHeight(xIn)) * Math.max(0, Math.min(1, t));
       } else if (x >= xLip) {
         const t = (xMid - x) / (xMid - xLip);
         targetY = yMid + (yLip - yMid) * Math.max(0, Math.min(1, t));
       } else {
-        // Gentle downhill back-taper so driving uphill onto a kicker glides smoothly too
-        const t = (x - xBack) / (xLip - xBack);
-        targetY = baseY + (yLip - baseY) * Math.max(0, Math.min(1, t));
+        // Smooth compacted snow front face matching visual kicker mound
+        const t = (x - xFoot) / (xLip - xFoot);
+        targetY = getBaseSlopeHeight(xFoot) + (yLip - getBaseSlopeHeight(xFoot)) * Math.max(0, Math.min(1, t));
       }
 
       const zBlend = dz <= halfW ? 1 : Math.max(0, 1 - (dz - halfW) / edgeBevel);

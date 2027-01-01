@@ -1897,9 +1897,10 @@ export class AlpineResortManager {
     for (let i = 0; i < kickerSpecs.length; i++) {
       const [kx, kz] = kickerSpecs[i];
       if (Math.abs(tz - kz) > halfW) continue;
-      const xIn = kx + 7.6;
-      const xLip = kx - 4.4;
-      if (tx < xLip - 1.5 || tx > xIn) continue;
+      const xIn = kx + 7.2;
+      const xLip = kx - 4.0;
+      const xFoot = kx - 6.2;
+      if (tx < xFoot || tx > xIn) continue;
 
       const rampY = this.layout.getTerrainHeightAt?.(tx, tz) ?? getBaseSlopeY(tx);
       const minChassisY = rampY + 1.05;
