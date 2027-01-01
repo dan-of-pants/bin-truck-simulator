@@ -204,6 +204,15 @@ export class ProceduralAudioSynth implements AudioSynth {
   private menuMusicStep = 0;
   private menuMusicPhrase = 0;
 
+  // Tavern Jukebox Surf-Rock / Aussie Pub-Rock 12-Bar Shuffle Sequencer
+  private jukeboxMusicGain: GainNode | null = null;
+  private jukeboxMusicDesired = false;
+  private jukeboxMusicPlaying = false;
+  private jukeboxMusicTimer: number | null = null;
+  private jukeboxMusicNextTime = 0;
+  private jukeboxMusicStep = 0;
+  private jukeboxMusicChorus = 0;
+
   private initialized = false;
   private muted = false;
 
@@ -273,6 +282,25 @@ export class ProceduralAudioSynth implements AudioSynth {
       menuMusicFilter.connect(compressor);
       this.menuMusicGain = menuMusicGain;
 
+      // Dedicated vintage warm bus for Tavern Jukebox Surf/Pub-Rock Music
+      const jukeboxWarmEq = ctx.createBiquadFilter();
+      jukeboxWarmEq.type = 'peaking';
+      jukeboxWarmEq.frequency.setValueAtTime(1150, ctx.currentTime);
+      jukeboxWarmEq.Q.setValueAtTime(0.85, ctx.currentTime);
+      jukeboxWarmEq.gain.setValueAtTime(2.6, ctx.currentTime);
+
+      const jukeboxLowpass = ctx.createBiquadFilter();
+      jukeboxLowpass.type = 'lowpass';
+      jukeboxLowpass.frequency.setValueAtTime(4650, ctx.currentTime);
+      jukeboxLowpass.Q.setValueAtTime(0.8, ctx.currentTime);
+
+      const jukeboxMusicGain = ctx.createGain();
+      jukeboxMusicGain.gain.setValueAtTime(0, ctx.currentTime);
+      jukeboxMusicGain.connect(jukeboxWarmEq);
+      jukeboxWarmEq.connect(jukeboxLowpass);
+      jukeboxLowpass.connect(compressor);
+      this.jukeboxMusicGain = jukeboxMusicGain;
+
       this.initialized = true;
 
       if (ctx.state === 'suspended') {
@@ -281,12 +309,15 @@ export class ProceduralAudioSynth implements AudioSynth {
         });
       }
 
-      // If continuous beds or menu music were requested before init, start cleanly now
+      // If continuous beds or music were requested before init, start cleanly now
       if (this.reverseBeepActive) {
         this.startReverseBeepLoop();
       }
       if (this.menuMusicDesired) {
         this.setMenuMusic(true);
+      }
+      if (this.jukeboxMusicDesired) {
+        this.setJukeboxMusic(true);
       }
       if (this.sirenActive) {
         this.updatePoliceSiren(true, this.sirenLastDistance, this.sirenLastPan);
@@ -326,6 +357,10 @@ export class ProceduralAudioSynth implements AudioSynth {
         ? 0
         : 0.035 + Math.pow(this.blackHoleIntensity, 1.15) * 0.24;
       this.blackHoleGain.gain.setTargetAtTime(bhTarget, now, 0.04);
+    }
+    if (this.jukeboxMusicGain) {
+      const jbTarget = muted || !this.jukeboxMusicDesired ? 0 : 0.56;
+      this.jukeboxMusicGain.gain.setTargetAtTime(jbTarget, now, 0.04);
     }
   }
 
@@ -3610,6 +3645,509 @@ export class ProceduralAudioSynth implements AudioSynth {
     }
   }
 
+  public setJukeboxMusic(active: boolean): void {
+    this.jukeboxMusicDesired = active;
+
+    if (!active) {
+      this.stopJukeboxMusicLoop();
+      this.jukeboxMusicPlaying = false;
+      if (this.ctx && this.jukeboxMusicGain) {
+        const now = this.ctx.currentTime;
+        this.jukeboxMusicGain.gain.cancelScheduledValues(now);
+        this.jukeboxMusicGain.gain.setValueAtTime(this.jukeboxMusicGain.gain.value, now);
+        this.jukeboxMusicGain.gain.linearRampToValueAtTime(0.0, now + 0.28);
+      }
+      return;
+    }
+
+    if (!this.initialized || !this.ctx || !this.jukeboxMusicGain) {
+      return;
+    }
+
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => undefined);
+    }
+
+    const now = this.ctx.currentTime;
+    const targetGain = this.muted ? 0.0 : 0.56;
+    this.jukeboxMusicGain.gain.cancelScheduledValues(now);
+    this.jukeboxMusicGain.gain.setValueAtTime(this.jukeboxMusicGain.gain.value, now);
+    this.jukeboxMusicGain.gain.linearRampToValueAtTime(targetGain, now + 0.3);
+
+    if (!this.jukeboxMusicPlaying) {
+      this.jukeboxMusicPlaying = true;
+      this.jukeboxMusicStep = 0;
+      this.jukeboxMusicChorus = 0;
+      this.startJukeboxMusicLoop();
+    }
+  }
+
+  public playDrinkGulp(): void {
+    if (!this.canPlay() || !this.ctx || !this.compressor) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const dest = this.compressor;
+    const now = ctx.currentTime;
+
+    // 1. Three bubbly liquid "glug-glug-glug" swallows
+    const glugs: ReadonlyArray<{ delay: number; startHz: number; peakHz: number; endHz: number; dur: number }> = [
+      { delay: 0.0, startHz: 185, peakHz: 455, endHz: 245, dur: 0.12 },
+      { delay: 0.145, startHz: 215, peakHz: 530, endHz: 285, dur: 0.125 },
+      { delay: 0.295, startHz: 240, peakHz: 595, endHz: 315, dur: 0.12 },
+    ];
+
+    for (let i = 0; i < glugs.length; i++) {
+      const g = glugs[i];
+      const t = now + g.delay;
+
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(g.startHz, t);
+      osc.frequency.exponentialRampToValueAtTime(g.peakHz, t + g.dur * 0.58);
+      osc.frequency.exponentialRampToValueAtTime(g.endHz, t + g.dur);
+
+      const overtone = ctx.createOscillator();
+      overtone.type = 'triangle';
+      overtone.frequency.setValueAtTime(g.startHz * 1.5, t);
+      overtone.frequency.exponentialRampToValueAtTime(g.peakHz * 1.5, t + g.dur * 0.58);
+      overtone.frequency.exponentialRampToValueAtTime(g.endHz * 1.5, t + g.dur);
+
+      const overtoneGain = ctx.createGain();
+      overtoneGain.gain.setValueAtTime(0.24, t);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0, t);
+      env.gain.linearRampToValueAtTime(0.24, t + 0.018);
+      env.gain.linearRampToValueAtTime(0.18, t + g.dur * 0.65);
+      env.gain.exponentialRampToValueAtTime(0.001, t + g.dur);
+      env.gain.linearRampToValueAtTime(0.0, t + g.dur + 0.008);
+
+      osc.connect(env);
+      overtone.connect(overtoneGain);
+      overtoneGain.connect(env);
+      env.connect(dest);
+
+      osc.start(t);
+      overtone.start(t);
+      osc.stop(t + g.dur + 0.02);
+      overtone.stop(t + g.dur + 0.02);
+
+      // Tiny rising liquid bubble pop right after each swallow
+      const popT = t + g.dur * 0.52;
+      const popOsc = ctx.createOscillator();
+      popOsc.type = 'sine';
+      popOsc.frequency.setValueAtTime(620 + i * 110, popT);
+      popOsc.frequency.exponentialRampToValueAtTime(1320 + i * 160, popT + 0.042);
+
+      const popEnv = ctx.createGain();
+      popEnv.gain.setValueAtTime(0.0, popT);
+      popEnv.gain.linearRampToValueAtTime(0.085, popT + 0.006);
+      popEnv.gain.exponentialRampToValueAtTime(0.001, popT + 0.046);
+      popEnv.gain.linearRampToValueAtTime(0.0, popT + 0.054);
+
+      popOsc.connect(popEnv);
+      popEnv.connect(dest);
+      popOsc.start(popT);
+      popOsc.stop(popT + 0.064);
+    }
+
+    // 2. Refreshing fizzy carbonation + satisfying "ahhh!" exhale sigh
+    const ahhTime = now + 0.43;
+    if (this.whiteNoiseBuffer) {
+      const fizz = ctx.createBufferSource();
+      fizz.buffer = this.whiteNoiseBuffer;
+
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(4600, ahhTime);
+
+      const fizzEnv = ctx.createGain();
+      fizzEnv.gain.setValueAtTime(0.0, ahhTime);
+      fizzEnv.gain.linearRampToValueAtTime(0.085, ahhTime + 0.025);
+      fizzEnv.gain.exponentialRampToValueAtTime(0.001, ahhTime + 0.28);
+      fizzEnv.gain.linearRampToValueAtTime(0.0, ahhTime + 0.3);
+
+      fizz.connect(hp);
+      hp.connect(fizzEnv);
+      fizzEnv.connect(dest);
+      fizz.start(ahhTime, Math.random() * 1.0, 0.32);
+    }
+
+    if (this.pinkNoiseBuffer || this.whiteNoiseBuffer) {
+      // Open vowel "ahhh" dual-formant breathy sigh (730 Hz + 1150 Hz)
+      const breath = ctx.createBufferSource();
+      breath.buffer = this.pinkNoiseBuffer ?? this.whiteNoiseBuffer;
+
+      const f1 = ctx.createBiquadFilter();
+      f1.type = 'bandpass';
+      f1.frequency.setValueAtTime(730, ahhTime);
+      f1.frequency.exponentialRampToValueAtTime(640, ahhTime + 0.34);
+      f1.Q.setValueAtTime(4.2, ahhTime);
+
+      const f2 = ctx.createBiquadFilter();
+      f2.type = 'bandpass';
+      f2.frequency.setValueAtTime(1180, ahhTime);
+      f2.frequency.exponentialRampToValueAtTime(980, ahhTime + 0.34);
+      f2.Q.setValueAtTime(4.8, ahhTime);
+
+      const f2Mix = ctx.createGain();
+      f2Mix.gain.setValueAtTime(0.65, ahhTime);
+
+      const breathEnv = ctx.createGain();
+      breathEnv.gain.setValueAtTime(0.0, ahhTime);
+      breathEnv.gain.linearRampToValueAtTime(0.16, ahhTime + 0.055);
+      breathEnv.gain.linearRampToValueAtTime(0.11, ahhTime + 0.19);
+      breathEnv.gain.exponentialRampToValueAtTime(0.001, ahhTime + 0.36);
+      breathEnv.gain.linearRampToValueAtTime(0.0, ahhTime + 0.38);
+
+      breath.connect(f1);
+      breath.connect(f2);
+      f1.connect(breathEnv);
+      f2.connect(f2Mix);
+      f2Mix.connect(breathEnv);
+      breathEnv.connect(dest);
+
+      breath.start(ahhTime, Math.random() * 0.9, 0.4);
+    }
+  }
+
+  public playVomit(): void {
+    if (!this.canPlay() || !this.ctx || !this.compressor) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const dest = this.compressor;
+    const now = ctx.currentTime;
+
+    // 1. Comical cartoon retch / gagging "huuurk-BLEURGH!" vocal sweep
+    const retchDur = 0.56;
+    const retchOsc = ctx.createOscillator();
+    retchOsc.type = 'sawtooth';
+    retchOsc.frequency.setValueAtTime(215, now);
+    retchOsc.frequency.exponentialRampToValueAtTime(285, now + 0.1);
+    retchOsc.frequency.exponentialRampToValueAtTime(145, now + 0.3);
+    retchOsc.frequency.exponentialRampToValueAtTime(84, now + retchDur);
+
+    const gargleLfo = ctx.createOscillator();
+    gargleLfo.type = 'triangle';
+    gargleLfo.frequency.setValueAtTime(27, now);
+    gargleLfo.frequency.linearRampToValueAtTime(16, now + retchDur);
+
+    const gargleDepth = ctx.createGain();
+    gargleDepth.gain.setValueAtTime(34, now);
+    gargleLfo.connect(gargleDepth);
+    gargleDepth.connect(retchOsc.frequency);
+
+    const shaper = ctx.createWaveShaper();
+    if (this.crunchCurve) {
+      shaper.curve = this.crunchCurve;
+    }
+
+    const formant = ctx.createBiquadFilter();
+    formant.type = 'bandpass';
+    formant.Q.setValueAtTime(3.2, now);
+    formant.frequency.setValueAtTime(790, now);
+    formant.frequency.exponentialRampToValueAtTime(310, now + retchDur);
+
+    const retchEnv = ctx.createGain();
+    retchEnv.gain.setValueAtTime(0.0, now);
+    retchEnv.gain.linearRampToValueAtTime(0.21, now + 0.045);
+    retchEnv.gain.linearRampToValueAtTime(0.17, now + 0.28);
+    retchEnv.gain.exponentialRampToValueAtTime(0.001, now + retchDur);
+    retchEnv.gain.linearRampToValueAtTime(0.0, now + retchDur + 0.01);
+
+    retchOsc.connect(shaper);
+    shaper.connect(formant);
+    formant.connect(retchEnv);
+    retchEnv.connect(dest);
+
+    gargleLfo.start(now);
+    retchOsc.start(now);
+    gargleLfo.stop(now + retchDur + 0.025);
+    retchOsc.stop(now + retchDur + 0.025);
+
+    // 2. Wet descending filtered-noise splat cascade
+    const splatStart = now + 0.12;
+    const splatDur = 0.56;
+    if (this.pinkNoiseBuffer || this.whiteNoiseBuffer) {
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.pinkNoiseBuffer ?? this.whiteNoiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(2.5, splatStart);
+      bp.frequency.setValueAtTime(1480, splatStart);
+      bp.frequency.exponentialRampToValueAtTime(280, splatStart + splatDur);
+
+      const nEnv = ctx.createGain();
+      nEnv.gain.setValueAtTime(0.0, splatStart);
+      nEnv.gain.linearRampToValueAtTime(0.28, splatStart + 0.04);
+      nEnv.gain.linearRampToValueAtTime(0.2, splatStart + 0.28);
+      nEnv.gain.exponentialRampToValueAtTime(0.001, splatStart + splatDur);
+      nEnv.gain.linearRampToValueAtTime(0.0, splatStart + splatDur + 0.01);
+
+      noise.connect(bp);
+      bp.connect(nEnv);
+      nEnv.connect(dest);
+      noise.start(splatStart, Math.random() * 0.8, splatDur + 0.03);
+    }
+
+    // 3. Descending comical liquid squelch bloops
+    const squelches: ReadonlyArray<{ delay: number; startHz: number; endHz: number; dur: number }> = [
+      { delay: 0.15, startHz: 470, endHz: 135, dur: 0.12 },
+      { delay: 0.27, startHz: 390, endHz: 112, dur: 0.13 },
+      { delay: 0.4, startHz: 510, endHz: 155, dur: 0.11 },
+      { delay: 0.53, startHz: 305, endHz: 92, dur: 0.14 },
+    ];
+
+    for (const sq of squelches) {
+      const t = now + sq.delay;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(sq.startHz, t);
+      osc.frequency.exponentialRampToValueAtTime(sq.endHz, t + sq.dur);
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.Q.setValueAtTime(4.5, t);
+      lp.frequency.setValueAtTime(sq.startHz * 2.1, t);
+      lp.frequency.exponentialRampToValueAtTime(sq.endHz * 1.4, t + sq.dur);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0, t);
+      env.gain.linearRampToValueAtTime(0.16, t + 0.012);
+      env.gain.exponentialRampToValueAtTime(0.001, t + sq.dur);
+      env.gain.linearRampToValueAtTime(0.0, t + sq.dur + 0.008);
+
+      osc.connect(lp);
+      lp.connect(env);
+      env.connect(dest);
+      osc.start(t);
+      osc.stop(t + sq.dur + 0.02);
+    }
+  }
+
+  public playToiletFlush(): void {
+    if (!this.canPlay() || !this.ctx || !this.compressor) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const dest = this.compressor;
+    const now = ctx.currentTime;
+
+    // 1. Ceramic lever handle clunk
+    const clunk = ctx.createOscillator();
+    clunk.type = 'triangle';
+    clunk.frequency.setValueAtTime(360, now);
+    clunk.frequency.exponentialRampToValueAtTime(130, now + 0.055);
+
+    const clunkEnv = ctx.createGain();
+    clunkEnv.gain.setValueAtTime(0.0, now);
+    clunkEnv.gain.linearRampToValueAtTime(0.17, now + 0.006);
+    clunkEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    clunkEnv.gain.linearRampToValueAtTime(0.0, now + 0.068);
+
+    clunk.connect(clunkEnv);
+    clunkEnv.connect(dest);
+    clunk.start(now);
+    clunk.stop(now + 0.075);
+
+    // 2. Swirling vortex rushing bandpass-noise water whoosh
+    const rushStart = now + 0.045;
+    const rushDur = 1.32;
+    if (this.pinkNoiseBuffer || this.whiteNoiseBuffer) {
+      const water = ctx.createBufferSource();
+      water.buffer = this.pinkNoiseBuffer ?? this.whiteNoiseBuffer;
+      water.loop = true;
+
+      const swirlBp = ctx.createBiquadFilter();
+      swirlBp.type = 'bandpass';
+      swirlBp.Q.setValueAtTime(2.3, rushStart);
+      swirlBp.frequency.setValueAtTime(390, rushStart);
+      swirlBp.frequency.exponentialRampToValueAtTime(1180, rushStart + 0.42);
+      swirlBp.frequency.exponentialRampToValueAtTime(760, rushStart + 0.88);
+      swirlBp.frequency.exponentialRampToValueAtTime(250, rushStart + rushDur);
+
+      // Vortex swirl LFO modulating bandpass center frequency
+      const swirlLfo = ctx.createOscillator();
+      swirlLfo.type = 'sine';
+      swirlLfo.frequency.setValueAtTime(3.1, rushStart);
+      swirlLfo.frequency.linearRampToValueAtTime(4.8, rushStart + 0.85);
+      swirlLfo.frequency.linearRampToValueAtTime(2.2, rushStart + rushDur);
+
+      const swirlDepth = ctx.createGain();
+      swirlDepth.gain.setValueAtTime(185, rushStart);
+      swirlDepth.gain.linearRampToValueAtTime(70, rushStart + rushDur);
+      swirlLfo.connect(swirlDepth);
+      swirlDepth.connect(swirlBp.frequency);
+
+      const rushEnv = ctx.createGain();
+      rushEnv.gain.setValueAtTime(0.0, rushStart);
+      rushEnv.gain.linearRampToValueAtTime(0.32, rushStart + 0.14);
+      rushEnv.gain.linearRampToValueAtTime(0.28, rushStart + 0.82);
+      rushEnv.gain.exponentialRampToValueAtTime(0.001, rushStart + rushDur);
+      rushEnv.gain.linearRampToValueAtTime(0.0, rushStart + rushDur + 0.015);
+
+      water.connect(swirlBp);
+      swirlBp.connect(rushEnv);
+      rushEnv.connect(dest);
+
+      swirlLfo.start(rushStart);
+      water.start(rushStart, Math.random() * 0.5);
+      swirlLfo.stop(rushStart + rushDur + 0.03);
+      water.stop(rushStart + rushDur + 0.03);
+    }
+
+    // 3. Final bowl suction drain glugs ("glug-glug-glork!")
+    const drainGlugs: ReadonlyArray<{ delay: number; startHz: number; endHz: number }> = [
+      { delay: 0.92, startHz: 320, endHz: 150 },
+      { delay: 1.05, startHz: 280, endHz: 125 },
+      { delay: 1.18, startHz: 235, endHz: 96 },
+    ];
+    for (const dg of drainGlugs) {
+      const t = now + dg.delay;
+      const gOsc = ctx.createOscillator();
+      gOsc.type = 'sine';
+      gOsc.frequency.setValueAtTime(dg.startHz, t);
+      gOsc.frequency.exponentialRampToValueAtTime(dg.endHz, t + 0.095);
+
+      const gEnv = ctx.createGain();
+      gEnv.gain.setValueAtTime(0.0, t);
+      gEnv.gain.linearRampToValueAtTime(0.14, t + 0.012);
+      gEnv.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+      gEnv.gain.linearRampToValueAtTime(0.0, t + 0.108);
+
+      gOsc.connect(gEnv);
+      gEnv.connect(dest);
+      gOsc.start(t);
+      gOsc.stop(t + 0.12);
+    }
+
+    // 4. Cistern tank refill hiss fading out gently
+    const refillStart = now + 1.12;
+    const refillDur = 1.05;
+    if (this.whiteNoiseBuffer) {
+      const hiss = ctx.createBufferSource();
+      hiss.buffer = this.whiteNoiseBuffer;
+      hiss.loop = true;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(1.4, refillStart);
+      bp.frequency.setValueAtTime(3200, refillStart);
+      bp.frequency.exponentialRampToValueAtTime(4500, refillStart + refillDur);
+
+      const hEnv = ctx.createGain();
+      hEnv.gain.setValueAtTime(0.0, refillStart);
+      hEnv.gain.linearRampToValueAtTime(0.072, refillStart + 0.12);
+      hEnv.gain.linearRampToValueAtTime(0.058, refillStart + 0.72);
+      hEnv.gain.exponentialRampToValueAtTime(0.001, refillStart + refillDur);
+      hEnv.gain.linearRampToValueAtTime(0.0, refillStart + refillDur + 0.015);
+
+      hiss.connect(bp);
+      bp.connect(hEnv);
+      hEnv.connect(dest);
+      hiss.start(refillStart, Math.random() * 0.7);
+      hiss.stop(refillStart + refillDur + 0.03);
+    }
+  }
+
+  public playShowerSplash(): void {
+    if (!this.canPlay() || !this.ctx || !this.compressor) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const dest = this.compressor;
+    const now = ctx.currentTime;
+    const dur = 0.86;
+
+    // 1. Bright shimmering water-spray white-noise burst with droplet patter modulation
+    if (this.whiteNoiseBuffer) {
+      const spray = ctx.createBufferSource();
+      spray.buffer = this.whiteNoiseBuffer;
+      spray.loop = true;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(0.95, now);
+      bp.frequency.setValueAtTime(3200, now);
+      bp.frequency.exponentialRampToValueAtTime(4850, now + 0.24);
+      bp.frequency.exponentialRampToValueAtTime(2950, now + dur);
+
+      const mistHp = ctx.createBiquadFilter();
+      mistHp.type = 'highpass';
+      mistHp.frequency.setValueAtTime(6100, now);
+
+      const mistMix = ctx.createGain();
+      mistMix.gain.setValueAtTime(0.45, now);
+
+      // Gentle 9.5 Hz shower-head droplet patter flutter
+      const flutterGain = ctx.createGain();
+      flutterGain.gain.setValueAtTime(0.86, now);
+
+      const flutterLfo = ctx.createOscillator();
+      flutterLfo.type = 'sine';
+      flutterLfo.frequency.setValueAtTime(9.5, now);
+
+      const flutterDepth = ctx.createGain();
+      flutterDepth.gain.setValueAtTime(0.14, now);
+      flutterLfo.connect(flutterDepth);
+      flutterDepth.connect(flutterGain.gain);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0, now);
+      env.gain.linearRampToValueAtTime(0.22, now + 0.035);
+      env.gain.linearRampToValueAtTime(0.18, now + 0.48);
+      env.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      env.gain.linearRampToValueAtTime(0.0, now + dur + 0.015);
+
+      spray.connect(bp);
+      spray.connect(mistHp);
+      bp.connect(flutterGain);
+      mistHp.connect(mistMix);
+      mistMix.connect(flutterGain);
+      flutterGain.connect(env);
+      env.connect(dest);
+
+      flutterLfo.start(now);
+      spray.start(now, Math.random() * 0.8);
+      flutterLfo.stop(now + dur + 0.03);
+      spray.stop(now + dur + 0.03);
+    }
+
+    // 2. Sparkling clean water droplet pings
+    const droplets: ReadonlyArray<{ delay: number; freq: number }> = [
+      { delay: 0.07, freq: 1420 },
+      { delay: 0.19, freq: 1890 },
+      { delay: 0.31, freq: 1620 },
+      { delay: 0.44, freq: 2280 },
+      { delay: 0.58, freq: 1960 },
+    ];
+    for (const drop of droplets) {
+      const t = now + drop.delay;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(drop.freq, t);
+      osc.frequency.exponentialRampToValueAtTime(drop.freq * 1.32, t + 0.045);
+
+      const dEnv = ctx.createGain();
+      dEnv.gain.setValueAtTime(0.0, t);
+      dEnv.gain.linearRampToValueAtTime(0.05, t + 0.006);
+      dEnv.gain.exponentialRampToValueAtTime(0.001, t + 0.052);
+      dEnv.gain.linearRampToValueAtTime(0.0, t + 0.06);
+
+      osc.connect(dEnv);
+      dEnv.connect(dest);
+      osc.start(t);
+      osc.stop(t + 0.07);
+    }
+  }
+
   public playCashRegister(): void {
     if (!this.canPlay() || !this.ctx || !this.compressor) {
       return;
@@ -3701,10 +4239,16 @@ export class ProceduralAudioSynth implements AudioSynth {
   public dispose(): void {
     this.stopReverseBeepLoop();
     this.stopMenuMusicLoop();
+    this.stopJukeboxMusicLoop();
     if (this.ctx && this.menuMusicGain) {
       const now = this.ctx.currentTime;
       this.menuMusicGain.gain.cancelScheduledValues(now);
       this.menuMusicGain.gain.setValueAtTime(0, now);
+    }
+    if (this.ctx && this.jukeboxMusicGain) {
+      const now = this.ctx.currentTime;
+      this.jukeboxMusicGain.gain.cancelScheduledValues(now);
+      this.jukeboxMusicGain.gain.setValueAtTime(0, now);
     }
     if (this.ctx && this.blackHoleGain) {
       const now = this.ctx.currentTime;
@@ -3736,6 +4280,12 @@ export class ProceduralAudioSynth implements AudioSynth {
     this.menuMusicNextTime = 0;
     this.menuMusicStep = 0;
     this.menuMusicPhrase = 0;
+    this.jukeboxMusicGain = null;
+    this.jukeboxMusicDesired = false;
+    this.jukeboxMusicPlaying = false;
+    this.jukeboxMusicNextTime = 0;
+    this.jukeboxMusicStep = 0;
+    this.jukeboxMusicChorus = 0;
     this.sirenLowpass = null;
     this.sirenPanner = null;
     this.sirenGain = null;
@@ -5076,6 +5626,550 @@ export class ProceduralAudioSynth implements AudioSynth {
     const env = ctx.createGain();
     env.gain.setValueAtTime(0.0, time);
     env.gain.linearRampToValueAtTime(0.036 * accent, time + 0.006);
+    env.gain.exponentialRampToValueAtTime(0.001, time + dur);
+    env.gain.linearRampToValueAtTime(0.0, time + dur + 0.008);
+
+    hat.connect(hp);
+    hp.connect(env);
+    env.connect(dest);
+    hat.start(time, Math.random() * 1.2, dur + 0.02);
+  }
+
+  private startJukeboxMusicLoop(): void {
+    this.stopJukeboxMusicLoop();
+    if (!this.ctx) {
+      return;
+    }
+    // Lookahead Web Audio scheduler for 124 BPM swung Aussie pub-rock / surf-rock 12-bar shuffle in E7
+    this.jukeboxMusicNextTime = this.ctx.currentTime + 0.04;
+    this.pumpJukeboxMusicScheduler();
+    this.jukeboxMusicTimer = window.setInterval(() => {
+      this.pumpJukeboxMusicScheduler();
+    }, 25);
+  }
+
+  private stopJukeboxMusicLoop(): void {
+    if (this.jukeboxMusicTimer !== null) {
+      window.clearInterval(this.jukeboxMusicTimer);
+      this.jukeboxMusicTimer = null;
+    }
+  }
+
+  private pumpJukeboxMusicScheduler(): void {
+    if (
+      !this.initialized ||
+      !this.ctx ||
+      !this.jukeboxMusicGain ||
+      !this.jukeboxMusicPlaying ||
+      !this.jukeboxMusicDesired
+    ) {
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    if (this.muted || this.menuMusicDesired || this.ctx.state !== 'running') {
+      this.jukeboxMusicNextTime = now + 0.04;
+      return;
+    }
+
+    // Clamp forward if tab was backgrounded so notes never burst-replay
+    if (this.jukeboxMusicNextTime < now - 0.12) {
+      this.jukeboxMusicNextTime = now + 0.04;
+    }
+
+    const LOOKAHEAD_S = 0.095;
+    // 124 BPM quarter beat = 0.48387s split into authentic 62% / 38% blues-rock shuffle 8th pairs
+    const QUARTER_S = 60 / 124;
+    const LONG_EIGHTH_S = QUARTER_S * 0.62;
+    const SHORT_EIGHTH_S = QUARTER_S * 0.38;
+
+    while (this.jukeboxMusicNextTime < now + LOOKAHEAD_S) {
+      const scheduleTime = Math.max(this.jukeboxMusicNextTime, now + 0.005);
+      const isSwungOffbeat = this.jukeboxMusicStep % 2 === 1;
+      const stepSec = isSwungOffbeat ? SHORT_EIGHTH_S : LONG_EIGHTH_S;
+      this.scheduleJukeboxMusicStep(scheduleTime, stepSec);
+      this.jukeboxMusicNextTime += stepSec;
+    }
+  }
+
+  private scheduleJukeboxMusicStep(time: number, stepSec: number): void {
+    if (!this.ctx || !this.jukeboxMusicGain) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const bus = this.jukeboxMusicGain;
+    // 12-bar blues-rock form in E7: 12 bars x 8 swung 8th-notes = 96 steps
+    const step = this.jukeboxMusicStep;
+    const bar = Math.floor(step / 8); // 0..11
+    const inBar = step % 8; // 0..7
+    const altChorus = this.jukeboxMusicChorus % 2 === 1;
+
+    // 12-bar progression: E7(4) - A7(2) - E7(2) - B7(1) - A7(1) - E7(1) - B7(1)
+    type ChordKey = 'E7' | 'A7' | 'B7';
+    const progression: readonly ChordKey[] = [
+      'E7', 'E7', 'E7', 'E7',
+      'A7', 'A7', 'E7', 'E7',
+      'B7', 'A7', 'E7', 'B7',
+    ];
+    const chord = progression[bar] ?? 'E7';
+
+    // 1. Chunky Muted Pub-Rock Boogie Bassline (driving 8th-note shuffle riff)
+    const boogieRiffs: Record<ChordKey, readonly number[]> = {
+      // E2, E2, G#2, G#2, B2, C#3, D3, C#3
+      E7: [82.41, 82.41, 103.83, 103.83, 123.47, 138.59, 146.83, 138.59],
+      // A2, A2, C#3, C#3, E3, F#3, G3, F#3
+      A7: [110.0, 110.0, 138.59, 138.59, 164.81, 185.0, 196.0, 185.0],
+      // B2, B2, D#3, D#3, F#3, G#3, A3, G#3
+      B7: [123.47, 123.47, 155.56, 155.56, 185.0, 207.65, 220.0, 207.65],
+    };
+    // Classic ascending blues-rock turnaround walk in bar 11 (B7 -> E7)
+    const turnaroundBass: readonly number[] = [
+      123.47, 123.47, 110.0, 103.83, 98.0, 103.83, 110.0, 116.54,
+    ];
+    const bassFreq = bar === 11 ? turnaroundBass[inBar] : boogieRiffs[chord][inBar];
+    if (bassFreq !== undefined) {
+      const bassDur = inBar % 2 === 0 ? stepSec * 0.88 : stepSec * 0.78;
+      this.playJukeboxBass(ctx, bus, time, bassFreq, bassDur, inBar === 0 || inBar === 4 ? 1.08 : 0.92);
+    }
+
+    // 2. Warm Hammond B3 Organ Stabs on syncopated pub-rock hits (beats 1, 2&, 4)
+    if (inBar === 0 || inBar === 3 || inBar === 6) {
+      const organVoicings: Record<ChordKey, readonly number[]> = {
+        E7: [329.63, 415.3, 493.88, 587.33], // E4, G#4, B4, D5
+        A7: [220.0, 277.18, 329.63, 392.0], // A3, C#4, E4, G4
+        B7: [246.94, 311.13, 369.99, 440.0], // B3, D#4, F#4, A4
+      };
+      const stabDur = inBar === 3 ? stepSec * 1.65 : stepSec * 0.95;
+      const accent = inBar === 3 ? 1.12 : 0.88;
+      this.playJukeboxOrganStab(ctx, bus, time, organVoicings[chord], stabDur, accent);
+    }
+
+    // 3. Twangy Surf-Rock Guitar Melody & Arpeggios (E major / Mixolydian blues-rock licks!)
+    const guitarBarA: Record<number, Record<number, { freq: number; durMult: number }>> = {
+      // Bar 0 (E7): Iconic surf-rock arpeggio rise E4 -> G#4 -> B4 -> C#5 -> E5!
+      0: {
+        0: { freq: 329.63, durMult: 0.95 }, // E4
+        1: { freq: 415.3, durMult: 0.95 }, // G#4
+        2: { freq: 493.88, durMult: 0.95 }, // B4
+        3: { freq: 554.37, durMult: 1.05 }, // C#5
+        4: { freq: 659.25, durMult: 1.75 }, // E5
+        6: { freq: 587.33, durMult: 0.95 }, // D5
+        7: { freq: 493.88, durMult: 0.95 }, // B4
+      },
+      // Bar 1 (E7): Twangy answer hook
+      1: {
+        0: { freq: 554.37, durMult: 1.1 }, // C#5
+        2: { freq: 493.88, durMult: 0.95 }, // B4
+        3: { freq: 415.3, durMult: 0.95 }, // G#4
+        4: { freq: 329.63, durMult: 1.85 }, // E4
+      },
+      // Bar 2 (E7): High surf double-pick climb
+      2: {
+        0: { freq: 659.25, durMult: 0.9 }, // E5
+        1: { freq: 659.25, durMult: 0.85 }, // E5
+        2: { freq: 739.99, durMult: 0.95 }, // F#5
+        3: { freq: 830.61, durMult: 1.05 }, // G#5
+        4: { freq: 987.77, durMult: 1.7 }, // B5
+        6: { freq: 830.61, durMult: 0.95 }, // G#5
+        7: { freq: 739.99, durMult: 0.95 }, // F#5
+      },
+      // Bar 3 (E7): Bluesy slide-down setting up IV (A7)
+      3: {
+        0: { freq: 659.25, durMult: 1.25 }, // E5
+        2: { freq: 587.33, durMult: 1.0 }, // D5
+        4: { freq: 554.37, durMult: 1.0 }, // C#5
+        6: { freq: 493.88, durMult: 1.15 }, // B4
+      },
+      // Bar 4 (A7): Chunky A7 surf arpeggio
+      4: {
+        0: { freq: 440.0, durMult: 0.95 }, // A4
+        1: { freq: 554.37, durMult: 0.95 }, // C#5
+        2: { freq: 659.25, durMult: 0.95 }, // E5
+        3: { freq: 739.99, durMult: 1.05 }, // F#5
+        4: { freq: 880.0, durMult: 1.75 }, // A5
+        6: { freq: 783.99, durMult: 0.95 }, // G5
+        7: { freq: 659.25, durMult: 0.95 }, // E5
+      },
+      // Bar 5 (A7): Answer lick
+      5: {
+        0: { freq: 739.99, durMult: 1.1 }, // F#5
+        2: { freq: 659.25, durMult: 0.95 }, // E5
+        3: { freq: 554.37, durMult: 0.95 }, // C#5
+        4: { freq: 440.0, durMult: 1.85 }, // A4
+      },
+      // Bar 6 (E7): Return to home pub-rock riff
+      6: {
+        0: { freq: 659.25, durMult: 0.95 }, // E5
+        1: { freq: 587.33, durMult: 0.9 }, // D5
+        2: { freq: 493.88, durMult: 0.95 }, // B4
+        3: { freq: 587.33, durMult: 0.95 }, // D5
+        4: { freq: 659.25, durMult: 1.65 }, // E5
+        7: { freq: 739.99, durMult: 0.9 }, // F#5
+      },
+      // Bar 7 (E7): Anticipation lick into V7
+      7: {
+        0: { freq: 830.61, durMult: 1.2 }, // G#5
+        2: { freq: 739.99, durMult: 0.95 }, // F#5
+        4: { freq: 659.25, durMult: 1.15 }, // E5
+        6: { freq: 587.33, durMult: 1.15 }, // D5
+      },
+      // Bar 8 (B7): Dramatic pub-rock V7 peak!
+      8: {
+        0: { freq: 987.77, durMult: 1.25 }, // B5
+        2: { freq: 880.0, durMult: 0.95 }, // A5
+        3: { freq: 739.99, durMult: 0.95 }, // F#5
+        4: { freq: 622.25, durMult: 1.45 }, // D#5
+        6: { freq: 739.99, durMult: 1.1 }, // F#5
+      },
+      // Bar 9 (A7): Descending blues-rock IV7 response
+      9: {
+        0: { freq: 880.0, durMult: 1.2 }, // A5
+        2: { freq: 783.99, durMult: 0.95 }, // G5
+        3: { freq: 659.25, durMult: 0.95 }, // E5
+        4: { freq: 554.37, durMult: 1.4 }, // C#5
+        6: { freq: 659.25, durMult: 1.1 }, // E5
+      },
+      // Bar 10 (E7): Classic surf turnaround shimmer
+      10: {
+        0: { freq: 659.25, durMult: 0.95 }, // E5
+        1: { freq: 587.33, durMult: 0.9 }, // D5
+        2: { freq: 554.37, durMult: 0.95 }, // C#5
+        3: { freq: 493.88, durMult: 0.95 }, // B4
+        4: { freq: 415.3, durMult: 1.1 }, // G#4
+        6: { freq: 329.63, durMult: 1.25 }, // E4
+      },
+      // Bar 11 (B7 turnaround): Cheeky climb back to the top!
+      11: {
+        0: { freq: 493.88, durMult: 0.95 }, // B4
+        2: { freq: 622.25, durMult: 0.95 }, // D#5
+        4: { freq: 739.99, durMult: 1.0 }, // F#5
+        6: { freq: 880.0, durMult: 0.95 }, // A5
+        7: { freq: 987.77, durMult: 1.15 }, // B5
+      },
+    };
+
+    let guitarHit = guitarBarA[bar]?.[inBar];
+    if (altChorus && (bar === 1 || bar === 5 || bar === 10)) {
+      // Extra spicy surf-tremolo octave variation on alternating choruses!
+      const altLicks: Record<number, Record<number, { freq: number; durMult: number }>> = {
+        1: {
+          0: { freq: 830.61, durMult: 0.9 }, // G#5
+          1: { freq: 739.99, durMult: 0.9 }, // F#5
+          2: { freq: 659.25, durMult: 0.95 }, // E5
+          3: { freq: 587.33, durMult: 0.9 }, // D5
+          4: { freq: 659.25, durMult: 1.8 }, // E5
+        },
+        5: {
+          0: { freq: 880.0, durMult: 0.9 }, // A5
+          1: { freq: 783.99, durMult: 0.9 }, // G5
+          2: { freq: 739.99, durMult: 0.95 }, // F#5
+          3: { freq: 659.25, durMult: 0.9 }, // E5
+          4: { freq: 554.37, durMult: 1.75 }, // C#5
+        },
+        10: {
+          0: { freq: 987.77, durMult: 0.9 }, // B5
+          1: { freq: 830.61, durMult: 0.9 }, // G#5
+          2: { freq: 739.99, durMult: 0.95 }, // F#5
+          3: { freq: 659.25, durMult: 0.95 }, // E5
+          4: { freq: 493.88, durMult: 1.15 }, // B4
+          6: { freq: 659.25, durMult: 1.25 }, // E5
+        },
+      };
+      guitarHit = altLicks[bar]?.[inBar];
+    }
+
+    if (guitarHit) {
+      this.playJukeboxSurfGuitar(ctx, bus, time, guitarHit.freq, stepSec * guitarHit.durMult);
+    }
+
+    // 4. Crisp Pub-Rock Shuffle Drum Kit (kick, crack-snare backbeat, swung ride/hi-hat)
+    if (inBar === 0 || inBar === 4 || inBar === 5) {
+      this.playJukeboxKick(ctx, bus, time, inBar === 0 ? 1.05 : inBar === 4 ? 0.92 : 0.72);
+    }
+    if (inBar === 2 || inBar === 6) {
+      this.playJukeboxSnare(ctx, bus, time, 1.0);
+    } else if (bar === 11 && (inBar === 5 || inBar === 7)) {
+      // Classic turnaround snare roll pickup
+      this.playJukeboxSnare(ctx, bus, time, inBar === 7 ? 0.85 : 0.6);
+    }
+    // Swung shuffle ride/hi-hat on beats 1, 2, 2&, 3, 4, 4& ("ting, ting-a-ting, ting-a-ting!")
+    if (inBar === 0 || inBar === 2 || inBar === 3 || inBar === 4 || inBar === 6 || inBar === 7) {
+      const isAccent = inBar === 2 || inBar === 6;
+      const isOpenRide = inBar === 0 && (bar === 0 || bar === 4 || bar === 8);
+      this.playJukeboxRideHat(ctx, bus, time, isAccent ? 0.95 : 0.62, isOpenRide);
+    }
+
+    this.jukeboxMusicStep = (this.jukeboxMusicStep + 1) % 96;
+    if (this.jukeboxMusicStep === 0) {
+      this.jukeboxMusicChorus = (this.jukeboxMusicChorus + 1) % 4;
+    }
+  }
+
+  private playJukeboxBass(
+    ctx: AudioContext,
+    dest: AudioNode,
+    time: number,
+    freq: number,
+    dur: number,
+    accent: number,
+  ): void {
+    const saw = ctx.createOscillator();
+    saw.type = 'sawtooth';
+    saw.frequency.setValueAtTime(freq, time);
+
+    const sub = ctx.createOscillator();
+    sub.type = 'triangle';
+    sub.frequency.setValueAtTime(freq, time);
+
+    const sawMix = ctx.createGain();
+    sawMix.gain.setValueAtTime(0.45, time);
+    const subMix = ctx.createGain();
+    subMix.gain.setValueAtTime(0.62, time);
+
+    // Palm-muted P-bass punchy lowpass pluck
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.Q.setValueAtTime(1.6, time);
+    lp.frequency.setValueAtTime(freq * 5.2, time);
+    lp.frequency.exponentialRampToValueAtTime(Math.max(125, freq * 1.75), time + dur);
+
+    const attackEnd = time + 0.01;
+    const sustainMid = Math.max(attackEnd + 0.01, time + Math.min(dur * 0.5, 0.075));
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0, time);
+    env.gain.linearRampToValueAtTime(0.145 * accent, attackEnd);
+    env.gain.linearRampToValueAtTime(0.095 * accent, sustainMid);
+    env.gain.exponentialRampToValueAtTime(0.001, time + dur);
+    env.gain.linearRampToValueAtTime(0.0, time + dur + 0.008);
+
+    saw.connect(sawMix);
+    sub.connect(subMix);
+    sawMix.connect(lp);
+    subMix.connect(lp);
+    lp.connect(env);
+    env.connect(dest);
+
+    saw.start(time);
+    sub.start(time);
+    saw.stop(time + dur + 0.02);
+    sub.stop(time + dur + 0.02);
+  }
+
+  private playJukeboxSurfGuitar(
+    ctx: AudioContext,
+    dest: AudioNode,
+    time: number,
+    freq: number,
+    dur: number,
+  ): void {
+    // Primary twangy surf-guitar strike + subtle 92ms slapback spring echo
+    const echoes: ReadonlyArray<{ delay: number; gainMult: number; durMult: number }> = [
+      { delay: 0.0, gainMult: 1.0, durMult: 1.0 },
+      { delay: 0.092, gainMult: 0.27, durMult: 0.72 },
+    ];
+
+    for (const echo of echoes) {
+      const t = time + echo.delay;
+      const d = Math.max(0.06, dur * echo.durMult);
+
+      const mainOsc = ctx.createOscillator();
+      mainOsc.type = 'sawtooth';
+      // Slight surf twang pick-attack bend
+      mainOsc.frequency.setValueAtTime(freq * 1.008, t);
+      mainOsc.frequency.exponentialRampToValueAtTime(freq, t + 0.022);
+
+      const twangOsc = ctx.createOscillator();
+      twangOsc.type = 'square';
+      twangOsc.frequency.setValueAtTime(freq * 1.002, t);
+
+      const twangMix = ctx.createGain();
+      twangMix.gain.setValueAtTime(0.28, t);
+
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(240, t);
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.Q.setValueAtTime(2.6, t);
+      lp.frequency.setValueAtTime(Math.min(4400, freq * 5.8), t);
+      lp.frequency.exponentialRampToValueAtTime(Math.max(950, freq * 2.1), t + d);
+
+      const attackEnd = t + 0.008;
+      const midPoint = Math.max(attackEnd + 0.01, t + Math.min(d * 0.45, 0.065));
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0, t);
+      env.gain.linearRampToValueAtTime(0.088 * echo.gainMult, attackEnd);
+      env.gain.linearRampToValueAtTime(0.056 * echo.gainMult, midPoint);
+      env.gain.exponentialRampToValueAtTime(0.001, t + d);
+      env.gain.linearRampToValueAtTime(0.0, t + d + 0.008);
+
+      mainOsc.connect(hp);
+      twangOsc.connect(twangMix);
+      twangMix.connect(hp);
+      hp.connect(lp);
+      lp.connect(env);
+      env.connect(dest);
+
+      mainOsc.start(t);
+      twangOsc.start(t);
+      mainOsc.stop(t + d + 0.02);
+      twangOsc.stop(t + d + 0.02);
+    }
+  }
+
+  private playJukeboxOrganStab(
+    ctx: AudioContext,
+    dest: AudioNode,
+    time: number,
+    freqs: readonly number[],
+    dur: number,
+    accent: number,
+  ): void {
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(2350, time);
+    lp.Q.setValueAtTime(0.9, time);
+
+    // Subtle Leslie rotary speaker amplitude shimmer
+    const rotaryGain = ctx.createGain();
+    rotaryGain.gain.setValueAtTime(0.88, time);
+
+    const rotaryLfo = ctx.createOscillator();
+    rotaryLfo.type = 'sine';
+    rotaryLfo.frequency.setValueAtTime(6.2, time);
+
+    const rotaryDepth = ctx.createGain();
+    rotaryDepth.gain.setValueAtTime(0.12, time);
+    rotaryLfo.connect(rotaryDepth);
+    rotaryDepth.connect(rotaryGain.gain);
+
+    const attackEnd = time + 0.012;
+    const sustainEnd = Math.max(attackEnd + 0.01, time + dur * 0.72);
+
+    const env = ctx.createGain();
+    const peak = 0.03 * accent;
+    env.gain.setValueAtTime(0.0, time);
+    env.gain.linearRampToValueAtTime(peak, attackEnd);
+    env.gain.linearRampToValueAtTime(peak * 0.85, sustainEnd);
+    env.gain.exponentialRampToValueAtTime(0.001, time + dur);
+    env.gain.linearRampToValueAtTime(0.0, time + dur + 0.008);
+
+    lp.connect(rotaryGain);
+    rotaryGain.connect(env);
+    env.connect(dest);
+
+    rotaryLfo.start(time);
+    rotaryLfo.stop(time + dur + 0.02);
+
+    for (let i = 0; i < freqs.length; i++) {
+      const f = freqs[i];
+      // Hammond drawbar pair: 8' fundamental + 4' octave overtone
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, time);
+      osc.connect(lp);
+      osc.start(time);
+      osc.stop(time + dur + 0.02);
+
+      if (i < 2) {
+        const drawbar = ctx.createOscillator();
+        drawbar.type = 'triangle';
+        drawbar.frequency.setValueAtTime(f * 2, time);
+        const dbGain = ctx.createGain();
+        dbGain.gain.setValueAtTime(0.32, time);
+        drawbar.connect(dbGain);
+        dbGain.connect(lp);
+        drawbar.start(time);
+        drawbar.stop(time + dur + 0.02);
+      }
+    }
+  }
+
+  private playJukeboxKick(ctx: AudioContext, dest: AudioNode, time: number, accent: number): void {
+    const dur = 0.145;
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(124, time);
+    osc.frequency.exponentialRampToValueAtTime(40, time + 0.11);
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0, time);
+    env.gain.linearRampToValueAtTime(0.17 * accent, time + 0.007);
+    env.gain.exponentialRampToValueAtTime(0.001, time + dur);
+    env.gain.linearRampToValueAtTime(0.0, time + dur + 0.008);
+
+    osc.connect(env);
+    env.connect(dest);
+    osc.start(time);
+    osc.stop(time + dur + 0.02);
+  }
+
+  private playJukeboxSnare(ctx: AudioContext, dest: AudioNode, time: number, accent: number): void {
+    if (this.whiteNoiseBuffer) {
+      const noiseDur = 0.13;
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.whiteNoiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1850, time);
+      bp.Q.setValueAtTime(0.95, time);
+
+      const nEnv = ctx.createGain();
+      nEnv.gain.setValueAtTime(0.0, time);
+      nEnv.gain.linearRampToValueAtTime(0.115 * accent, time + 0.006);
+      nEnv.gain.exponentialRampToValueAtTime(0.001, time + noiseDur);
+      nEnv.gain.linearRampToValueAtTime(0.0, time + noiseDur + 0.008);
+
+      noise.connect(bp);
+      bp.connect(nEnv);
+      nEnv.connect(dest);
+      noise.start(time, Math.random() * 1.1, noiseDur + 0.02);
+    }
+
+    const bodyDur = 0.075;
+    const body = ctx.createOscillator();
+    body.type = 'triangle';
+    body.frequency.setValueAtTime(215, time);
+    body.frequency.exponentialRampToValueAtTime(120, time + 0.06);
+
+    const bEnv = ctx.createGain();
+    bEnv.gain.setValueAtTime(0.0, time);
+    bEnv.gain.linearRampToValueAtTime(0.072 * accent, time + 0.006);
+    bEnv.gain.exponentialRampToValueAtTime(0.001, time + bodyDur);
+    bEnv.gain.linearRampToValueAtTime(0.0, time + bodyDur + 0.008);
+
+    body.connect(bEnv);
+    bEnv.connect(dest);
+    body.start(time);
+    body.stop(time + bodyDur + 0.02);
+  }
+
+  private playJukeboxRideHat(
+    ctx: AudioContext,
+    dest: AudioNode,
+    time: number,
+    accent: number,
+    isOpen: boolean,
+  ): void {
+    if (!this.whiteNoiseBuffer) {
+      return;
+    }
+    const dur = isOpen ? 0.14 : 0.042;
+    const hat = ctx.createBufferSource();
+    hat.buffer = this.whiteNoiseBuffer;
+
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(isOpen ? 5800 : 7200, time);
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0, time);
+    env.gain.linearRampToValueAtTime((isOpen ? 0.042 : 0.035) * accent, time + 0.006);
     env.gain.exponentialRampToValueAtTime(0.001, time + dur);
     env.gain.linearRampToValueAtTime(0.0, time + dur + 0.008);
 

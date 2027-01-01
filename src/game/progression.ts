@@ -97,7 +97,9 @@ export interface UpgradeDefinition {
   description: string;
 }
 
-export const APP_VERSION = '0.3.0';
+export const APP_VERSION = '0.4.0';
+export const GAME_VERSION = APP_VERSION;
+export const JAIL_ARREST_FINE = 200;
 
 const SAVE_STORAGE_KEY = 'bts_save_v1';
 const SETTINGS_STORAGE_KEY = 'bts_settings_v1';
@@ -292,6 +294,7 @@ function createFreshSave(): SaveProgressData {
   return {
     version: SAVE_VERSION,
     bankCash: 0,
+    debt: 0,
     shiftNumber: 1,
     totalBinsAllTime: 0,
     upgrades: { ...DEFAULT_UPGRADES },
@@ -349,12 +352,82 @@ function sanitizeSaveData(raw: unknown): SaveProgressData {
   return {
     version: SAVE_VERSION,
     bankCash: clampInt(obj.bankCash, 0, Number.MAX_SAFE_INTEGER, 0),
+    debt: clampInt(obj.debt, 0, Number.MAX_SAFE_INTEGER, 0),
     shiftNumber: clampInt(obj.shiftNumber, 1, Number.MAX_SAFE_INTEGER, 1),
     totalBinsAllTime: clampInt(obj.totalBinsAllTime, 0, Number.MAX_SAFE_INTEGER, 0),
     upgrades: sanitizeUpgrades(obj.upgrades),
     unlockedNeighborhoods,
     selectedNeighborhood,
     startInJailNextShift: Boolean(obj.startInJailNextShift),
+  };
+}
+
+export interface FineResult {
+  requested: number;
+  paidFromCash: number;
+  addedToDebt: number;
+  remainingCash: number;
+  totalDebt: number;
+}
+
+export function applyFineOrDebt(save: SaveProgressData, amount: number): FineResult {
+  const fine = Math.max(0, Math.round(Number.isFinite(amount) ? amount : 0));
+  const currentCash = Math.max(
+    0,
+    Math.floor(Number.isFinite(save.bankCash) ? save.bankCash : 0),
+  );
+  const currentDebt = Math.max(
+    0,
+    Math.floor(Number.isFinite(save.debt) ? save.debt : 0),
+  );
+
+  const paidFromCash = Math.min(currentCash, fine);
+  const addedToDebt = fine - paidFromCash;
+
+  save.bankCash = currentCash - paidFromCash;
+  save.debt = currentDebt + addedToDebt;
+
+  return {
+    requested: fine,
+    paidFromCash,
+    addedToDebt,
+    remainingCash: save.bankCash,
+    totalDebt: save.debt,
+  };
+}
+
+export interface DebtPayoffResult {
+  grossEarnings: number;
+  debtPaid: number;
+  netBanked: number;
+  remainingDebt: number;
+}
+
+export function applyShiftEarningsWithDebt(
+  save: SaveProgressData,
+  grossEarnings: number,
+): DebtPayoffResult {
+  const gross = Math.max(0, Math.round(Number.isFinite(grossEarnings) ? grossEarnings : 0));
+  const currentCash = Math.max(
+    0,
+    Math.floor(Number.isFinite(save.bankCash) ? save.bankCash : 0),
+  );
+  const currentDebt = Math.max(
+    0,
+    Math.floor(Number.isFinite(save.debt) ? save.debt : 0),
+  );
+
+  const debtPaid = Math.min(currentDebt, gross);
+  const netBanked = gross - debtPaid;
+
+  save.debt = currentDebt - debtPaid;
+  save.bankCash = currentCash + netBanked;
+
+  return {
+    grossEarnings: gross,
+    debtPaid,
+    netBanked,
+    remainingDebt: save.debt,
   };
 }
 

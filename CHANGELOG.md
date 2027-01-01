@@ -3,6 +3,25 @@
 All notable changes to **Bin Truck Simulator** are documented here.
 Each version bumped in `package.json` is automatically packaged with the standalone `bin-truck-simulator-offline.html` file and published to GitHub Releases on push to `main`.
 
+## [0.4.0] - 2027-01-01
+
+### Pocket Interiors Overhaul
+- **Solid Furniture Collisions & Persistent Shift State**: Added 2D AABB colliders to all indoor walls, counters, tables, couches, beds, shelves, and gym gear so the driver no longer walks through furniture. Leaving and re-entering any building during a shift now preserves knocked-over props, knocked-out NPCs, looted fridges/cabinets/donuts, TV channels, jukebox toggle state, and jail cell state.
+- **Framed Scenic Windows, Auto-Fit Signage & Balanced Lighting**: Added framed windows with time-of-day tinted neighbourhood views outside, auto-scaled high-contrast signage so text never clips or washes out, and replaced blown-out glossy white tile floors with matte, venue-specific flooring and balanced low-bloom lighting.
+- **Exit Camera Fix**: Exiting a building now pulls the camera cleanly outside the building facade instead of spawning inside the wall.
+- **Multi-Room Neighbourhood-Themed Houses**: Houses now feature distinct Sunnyvale (Aussie suburbia), Bayside (coastal villa), and Alpine (timber ski chalet) interiors with 3 design variations per neighbourhood, residential wooden front doors, and 4 real rooms — Lounge (sittable couch, watchable channel-cycling TV, working crouch-cover behind the couch), Kitchen/Dining (sittable chairs, raidable fridge), Bedroom (nap on the bed to heal & refill stamina), and Bathroom (usable toilet, refreshing shower, and lootable medicine cabinet).
+- **Enterable Council Depot Workshop**: Added an enterable Council Depot Workshop & Office doorway in all 3 neighbourhoods featuring Foreman Gazza, free coffee thermos, and an interactive Upgrade & Shift Desk.
+- **Police Station Indoor Holding Cell**: Replaced the outdoor jail cell wing with an integrated Holding Cell wing inside the Police Station interior with 3 escape routes (smash cracked cell wall, pry air vent, snatch cell keys / pick lock, or bribe the desk officer for `$80`).
+- **Sunset Beach Tavern Overhaul, Jukebox & Drinking**: Unified exterior and interior signage as **Sunset Beach Tavern**, rebuilt the exterior cleanly without roof/sign clipping, added a catchy procedural surf/pub-rock jukebox track toggled by smacking the jukebox, and added repeatable bar drinks causing progressive drunk visuals, wobbly on-foot & driving physics, gradual sobering over time, and vomiting at 10 drinks!
+- **Beachside Cafe & Iron Bin Gym**: Added seated café customers at tables, upgraded Gym treadmills with detailed decks/handrails/consoles, made treadmills and weight racks usable, and populated the Gym with animated working-out gym-goers.
+
+### World, Vehicle & Gameplay Changes
+- **Servo Exterior & Destructible Fuel Pumps**: Moved the Servo promo board clear of the entrance doorway and added a full fuel forecourt island with 3 destructible, chain-exploding fuel pumps in every neighbourhood.
+- **Procedural Bin Truck Damage & Dirt Textures**: Upgraded truck damage visuals with 4 tiers of procedurally generated mud, grime, scratches, rust, scorch marks, spiderweb cracked windshield glass, and crooked bumper/exhaust/mirror deformation — cleanly restored on Depot repair.
+- **Debt System & Jail Fine**: Unaffordable fines (illegal dumping, hospital bills, tow fees, and a new `$200` Jail Processing Fine on arrest) now accrue into a persistent Council Debt shown in the HUD and automatically paid off first from end-of-shift earnings.
+- **Wood Chipper / Compactor Interlock**: The Wood Chipper (`[X]`) must now be switched OFF before activating the Compactor (`[R]`).
+- **Bug Fixes**: Fixed stiff airborne-gliding when walking through the Sunnyvale duck pond (now wades smoothly with solid ground contact) and added physical crunch/knockback collisions to Alpine ski slope safety fences, slalom gates, and fallen timber logs.
+
 ## [0.3.0] - 2027-01-01
 
 ### New Features

@@ -15,6 +15,7 @@ export interface AlpineCallbacks {
   onSnowbankSlow?: () => void;
   onSkiLiftSummitReached?: (pos: THREE.Vector3) => void;
   onSkiLiftReleased?: (pos: THREE.Vector3, midSlope: boolean) => void;
+  onSlopePropSmashed?: (kind: 'fence' | 'slalom_gate' | 'log', pos: THREE.Vector3) => void;
 }
 
 interface CollideEventLike {
@@ -140,6 +141,57 @@ interface SnowPuff {
   gravity: number;
 }
 
+interface SlopeFenceRecord {
+  mesh: THREE.Group;
+  body: CANNON.Body;
+  midX: number;
+  midY: number;
+  z: number;
+  halfLenX: number;
+  segTheta: number;
+  basePos: THREE.Vector3;
+  wobbleTimer: number;
+  bounceCooldown: number;
+  smashed: boolean;
+  flyingAge: number;
+  vel: THREE.Vector3;
+  rotVel: THREE.Vector3;
+  pendingHitVel: THREE.Vector3 | null;
+}
+
+interface SlalomGateRecord {
+  mesh: THREE.Group;
+  body: CANNON.Body;
+  x: number;
+  y: number;
+  z: number;
+  smashed: boolean;
+  flyingAge: number;
+  vel: THREE.Vector3;
+  rotVel: THREE.Vector3;
+  pendingHitVel: THREE.Vector3 | null;
+}
+
+interface SlopeLogRecord {
+  entity: GrabbableEntity;
+  root: THREE.Group;
+  hitCooldown: number;
+  wasHoppered: boolean;
+  pendingHitPos: THREE.Vector3 | null;
+}
+
+interface SlopeDebrisShard {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshStandardMaterial;
+  active: boolean;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  rotVel: THREE.Vector3;
+  age: number;
+  maxAge: number;
+}
+
+const SLOPE_SHARD_POOL_SIZE = 28;
 const SNOW_PUFF_POOL_SIZE = 84;
 const SNOWFLAKE_COUNT = 220;
 const SNOW_BOX_HALF = 28; // 56m box around focusPos
@@ -397,9 +449,14 @@ export class AlpineResortManager {
   private attachedChairIndex = -1;
   private rideElapsed = 0;
 
-  // Snowmen & Skiers
+  // Snowmen, Skiers & Interactive Slope Obstacles (Safety Fences, Slalom Gates, Knockable Logs)
   private readonly snowmen: SnowmanRecord[] = [];
   private readonly skiers: SkierRecord[] = [];
+  private readonly slopeFences: SlopeFenceRecord[] = [];
+  private readonly slalomGates: SlalomGateRecord[] = [];
+  private readonly slopeLogs: SlopeLogRecord[] = [];
+  private readonly slopeShards: SlopeDebrisShard[] = [];
+  private nextSlopeShardIndex = 0;
 
   // Pooled white snow spray puffs
   private readonly snowPuffs: SnowPuff[] = [];
@@ -467,6 +524,7 @@ export class AlpineResortManager {
     this.buildSkiLift();
     this.spawnSnowmen();
     this.spawnSkiers();
+    this.buildSlopeObstacles();
   }
 
   public getGrabbables(): GrabbableEntity[] {
@@ -1863,11 +1921,681 @@ export class AlpineResortManager {
 
     this.updateSkiLift(stepDt, truckBody);
     this.updateSkiJumpKickers(stepDt, truckBody);
+    this.updateSlopeObstacles(stepDt, truckBody, focusPos, cullDistSq);
     this.updateSnowmen(focusPos, cullDistSq);
     this.updateSkiers(stepDt, truckBody, focusPos, cullDistSq);
     this.updateSnowbankBogging(stepDt, truckBody);
     this.updateSnowPuffs(stepDt);
     this.updateSnowfall(stepDt, focusPos);
+  }
+
+  // ============================================================================
+  // E. Interactive Ski Slope Safety Fences, Slalom Gates & Knockable Timber Logs
+  // ============================================================================
+
+  private buildSlopeObstacles(): void {
+    // 1. Pooled flying orange-netting & dark-pole debris shards (zero GC!)
+    const shardGeos = [
+      new THREE.BoxGeometry(1.15, 0.18, 0.1),
+      new THREE.CylinderGeometry(0.055, 0.065, 1.35, 5),
+      new THREE.BoxGeometry(0.65, 0.45, 0.08),
+    ];
+    for (let i = 0; i < SLOPE_SHARD_POOL_SIZE; i++) {
+      const mat = flatMat(0xff5a1f, 0.62, 0.08);
+      const mesh = new THREE.Mesh(shardGeos[i % shardGeos.length], mat);
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.slopeShards.push({
+        mesh,
+        mat,
+        active: false,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        rotVel: new THREE.Vector3(),
+        age: 0,
+        maxAge: 2.8,
+      });
+    }
+
+    const orangeSafetyMat = flatMat(0xff5a1f, 0.52, 0.08);
+    const darkSteelMat = flatMat(0x1e293b, 0.52, 0.08);
+    const redGateMat = flatMat(0xdc2626, 0.6, 0.08);
+    const blueGateMat = flatMat(0x2563eb, 0.6, 0.08);
+    const timberMat = flatMat(0x6b4423, 0.85, 0.05);
+    const snowCapMat = flatMat(0xf8fafc, 0.82, 0.05);
+
+    // 2. Smashable / Bouncy Orange Ski-Course Safety Net Fences along the 3 slope flanks
+    const fenceLines: ReadonlyArray<{ z: number; startX: number; endX: number; step: number }> = [
+      { z: -90.5, startX: 108, endX: 220, step: 14 },
+      { z: -43.5, startX: 124, endX: 218, step: 15.5 },
+      { z: 41.5, startX: 108, endX: 220, step: 14 },
+    ];
+
+    for (const line of fenceLines) {
+      for (let fx = line.startX; fx < line.endX; fx += line.step) {
+        const nextX = Math.min(line.endX, fx + line.step);
+        const midX = (fx + nextX) * 0.5;
+        const segDx = nextX - fx;
+        const yA = this.getTerrainY(fx, line.z);
+        const yB = this.getTerrainY(nextX, line.z);
+        const midY = (yA + yB) * 0.5;
+        const segLen = Math.hypot(segDx, yB - yA);
+        const segTheta = Math.atan2(yB - yA, segDx);
+
+        const segGroup = new THREE.Group();
+        segGroup.position.set(midX, midY, line.z);
+
+        // Left & right flex poles in local coordinates around (midX, midY)
+        const poleLeft = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.055, 0.065, 1.65, 5),
+          darkSteelMat
+        );
+        poleLeft.position.set(-segDx * 0.5, yA - midY + 0.78, 0);
+        segGroup.add(poleLeft);
+
+        const poleRight = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.055, 0.065, 1.65, 5),
+          darkSteelMat
+        );
+        poleRight.position.set(segDx * 0.5, yB - midY + 0.78, 0);
+        segGroup.add(poleRight);
+
+        // 3 Orange safety net horizontal bands following exact slope angle
+        for (const bandY of [0.55, 0.96, 1.36]) {
+          const band = new THREE.Mesh(new THREE.BoxGeometry(segLen, 0.16, 0.08), orangeSafetyMat);
+          band.position.set(0, bandY, 0);
+          band.rotation.z = segTheta;
+          segGroup.add(band);
+        }
+
+        // 3 Vertical orange netting slats
+        const slats = 3;
+        for (let s = 1; s <= slats; s++) {
+          const f = s / (slats + 1) - 0.5;
+          const sx = f * segDx;
+          const sy = f * (yB - yA);
+          const slat = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.95, 0.07), orangeSafetyMat);
+          slat.position.set(sx, sy + 0.95, 0);
+          segGroup.add(slat);
+        }
+
+        mergeStaticChildren(segGroup, { castShadow: false, receiveShadow: true });
+        this.scene.add(segGroup);
+
+        // Sensor collider aligned with slope so cars/props ALSO trigger fence smashes cleanly!
+        const body = new CANNON.Body({
+          mass: 0,
+          shape: new CANNON.Box(new CANNON.Vec3(segLen * 0.5, 0.88, 0.28)),
+          position: new CANNON.Vec3(midX, midY + 0.88, line.z),
+          collisionFilterGroup: COLLISION_GROUPS.STATIC,
+          collisionFilterMask:
+            COLLISION_GROUPS.TRUCK | COLLISION_GROUPS.VEHICLE | COLLISION_GROUPS.PROP,
+          collisionResponse: false,
+        });
+        body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 0, 1), segTheta);
+        this.world.addBody(body);
+
+        const rec: SlopeFenceRecord = {
+          mesh: segGroup,
+          body,
+          midX,
+          midY,
+          z: line.z,
+          halfLenX: segDx * 0.5,
+          segTheta,
+          basePos: new THREE.Vector3(midX, midY, line.z),
+          wobbleTimer: 0,
+          bounceCooldown: 0,
+          smashed: false,
+          flyingAge: 0,
+          vel: new THREE.Vector3(),
+          rotVel: new THREE.Vector3(),
+          pendingHitVel: null,
+        };
+
+        body.addEventListener('collide', (ev: CollideEventLike) => {
+          if (rec.smashed || rec.pendingHitVel) return;
+          const other = ev.body;
+          const spd = Math.hypot(other.velocity.x, other.velocity.z);
+          if (spd > 4.4) {
+            rec.pendingHitVel = new THREE.Vector3(
+              other.velocity.x,
+              other.velocity.y,
+              other.velocity.z
+            );
+          }
+        });
+
+        this.slopeFences.push(rec);
+      }
+    }
+
+    // 3. Smashable Red / Blue Slalom Race Gates zigzagging down the pistes
+    const slalomCourses: ReadonlyArray<{ baseZ: number; swing: number }> = [
+      { baseZ: 26, swing: 6.4 },
+      { baseZ: -76, swing: 5.8 },
+    ];
+    for (const course of slalomCourses) {
+      for (let g = 0; g < 9; g++) {
+        const gx = 108 + g * 13.0;
+        const gz = course.baseZ + (g % 2 === 0 ? -course.swing : course.swing);
+        const gy = this.getTerrainY(gx, gz);
+        const isRed = g % 2 === 0;
+        const gateMat = isRed ? redGateMat : blueGateMat;
+
+        const gateGroup = new THREE.Group();
+        gateGroup.position.set(gx, gy, gz);
+        for (const pz of [-1.4, 1.4]) {
+          const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 2.2, 6), gateMat);
+          pole.position.set(0, 1.1, pz);
+          gateGroup.add(pole);
+        }
+        const flag = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.52, 2.7), gateMat);
+        flag.position.set(0, 1.85, 0);
+        gateGroup.add(flag);
+
+        mergeStaticChildren(gateGroup, { castShadow: false, receiveShadow: true });
+        this.scene.add(gateGroup);
+
+        const body = new CANNON.Body({
+          mass: 0,
+          shape: new CANNON.Box(new CANNON.Vec3(0.28, 1.1, 1.5)),
+          position: new CANNON.Vec3(gx, gy + 1.1, gz),
+          collisionFilterGroup: COLLISION_GROUPS.STATIC,
+          collisionFilterMask:
+            COLLISION_GROUPS.TRUCK | COLLISION_GROUPS.VEHICLE | COLLISION_GROUPS.PROP,
+          collisionResponse: false,
+        });
+        this.world.addBody(body);
+
+        const gateRec: SlalomGateRecord = {
+          mesh: gateGroup,
+          body,
+          x: gx,
+          y: gy,
+          z: gz,
+          smashed: false,
+          flyingAge: 0,
+          vel: new THREE.Vector3(),
+          rotVel: new THREE.Vector3(),
+          pendingHitVel: null,
+        };
+
+        body.addEventListener('collide', (ev: CollideEventLike) => {
+          if (gateRec.smashed || gateRec.pendingHitVel) return;
+          const other = ev.body;
+          const spd = Math.hypot(other.velocity.x, other.velocity.z);
+          if (spd > 2.0) {
+            gateRec.pendingHitVel = new THREE.Vector3(
+              other.velocity.x,
+              other.velocity.y,
+              other.velocity.z
+            );
+          }
+        });
+
+        this.slalomGates.push(gateRec);
+      }
+    }
+
+    // 4. Heavy Knockable & Grabbable Fallen-Log Chicane Obstacles on the Pistes
+    const logSpecs: ReadonlyArray<{ x: number; z: number; yaw: number }> = [
+      { x: 184, z: -78, yaw: 0.28 },
+      { x: 208, z: 24, yaw: -0.32 },
+      { x: 150, z: 30, yaw: 0.25 },
+    ];
+
+    for (let i = 0; i < logSpecs.length; i++) {
+      const spec = logSpecs[i];
+      const gy = this.getTerrainY(spec.x, spec.z);
+
+      const logRoot = new THREE.Group();
+      const logMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.48, 5.2, 7), timberMat);
+      logMesh.rotation.x = Math.PI / 2;
+      logRoot.add(logMesh);
+
+      const logSnow = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.22, 4.7), snowCapMat);
+      logSnow.position.set(0.06, 0.36, 0);
+      logRoot.add(logSnow);
+
+      mergeStaticChildren(logRoot, { castShadow: false, receiveShadow: true });
+      logRoot.userData.chipperMaterial = 'wood';
+      logRoot.position.set(spec.x, gy + 0.46, spec.z);
+      logRoot.rotation.y = -spec.yaw;
+      this.scene.add(logRoot);
+
+      const logBody = new CANNON.Body({
+        mass: 58,
+        material: this.propMaterial,
+        shape: new CANNON.Box(new CANNON.Vec3(0.46, 0.44, 2.55)),
+        position: new CANNON.Vec3(spec.x, gy + 0.46, spec.z),
+        linearDamping: 0.3,
+        angularDamping: 0.35,
+        allowSleep: true,
+        sleepSpeedLimit: 0.24,
+        sleepTimeLimit: 0.85,
+        collisionFilterGroup: COLLISION_GROUPS.PROP,
+        collisionFilterMask: DYNAMIC_COLLISION_MASK,
+      });
+      logBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), -spec.yaw);
+      logBody.sleep();
+      this.world.addBody(logBody);
+
+      const logEntity: GrabbableEntity = {
+        id: `alpine_log_${i}`,
+        kind: 'debris',
+        label: 'Alpine Timber Log',
+        body: logBody,
+        mesh: logRoot,
+        mass: 58,
+        hopperFillValue: 18,
+        cashValue: 0,
+        menaceValue: 6,
+        isBin: false,
+        isEmptied: false,
+        isTipped: false,
+        isInHopper: false,
+        isGrabbed: false,
+        homeHouseIndex: -1,
+        grabOffsetY: 0,
+        onGrabStart: () => {
+          logEntity.isGrabbed = true;
+          logBody.wakeUp();
+        },
+        onGrabEnd: () => {
+          logEntity.isGrabbed = false;
+          logBody.wakeUp();
+        },
+        onHoppered: () => {
+          logEntity.isInHopper = true;
+        },
+      };
+
+      const logRec: SlopeLogRecord = {
+        entity: logEntity,
+        root: logRoot,
+        hitCooldown: 0,
+        wasHoppered: false,
+        pendingHitPos: null,
+      };
+
+      logBody.addEventListener('collide', (ev: CollideEventLike) => {
+        if (logRec.hitCooldown > 0 || logRec.pendingHitPos) return;
+        const other = ev.body;
+        if ((other.collisionFilterGroup & (COLLISION_GROUPS.TRUCK | COLLISION_GROUPS.VEHICLE)) === 0) {
+          return;
+        }
+        const impactSpd = Math.abs(ev.contact.getImpactVelocityAlongNormal());
+        if (impactSpd > 2.2) {
+          logRec.pendingHitPos = new THREE.Vector3(
+            logBody.position.x,
+            logBody.position.y + 0.4,
+            logBody.position.z
+          );
+        }
+      });
+
+      this.grabbables.push(logEntity);
+      this.slopeLogs.push(logRec);
+    }
+  }
+
+  private spawnSlopeShard(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    color: number
+  ): void {
+    const s = this.slopeShards[this.nextSlopeShardIndex];
+    this.nextSlopeShardIndex = (this.nextSlopeShardIndex + 1) % SLOPE_SHARD_POOL_SIZE;
+    s.active = true;
+    s.age = 0;
+    s.maxAge = 2.4 + Math.random() * 1.1;
+    s.mat.color.setHex(color);
+    s.pos.set(x, y, z);
+    s.vel.set(vx, vy, vz);
+    s.rotVel.set(
+      (Math.random() - 0.5) * 11,
+      (Math.random() - 0.5) * 11,
+      (Math.random() - 0.5) * 11
+    );
+    s.mesh.position.copy(s.pos);
+    s.mesh.scale.setScalar(1);
+    s.mesh.visible = true;
+  }
+
+  private smashSlopeFence(rec: SlopeFenceRecord, impactVel: THREE.Vector3): void {
+    if (rec.smashed) return;
+    rec.smashed = true;
+    rec.pendingHitVel = null;
+    rec.flyingAge = 0;
+    this.world.removeBody(rec.body);
+
+    const spd = Math.max(5.5, Math.min(18, Math.hypot(impactVel.x, impactVel.z)));
+    const inv = spd > 0.01 ? 1 / Math.max(0.01, Math.hypot(impactVel.x, impactVel.z)) : 0;
+    const dirX = inv > 0 ? impactVel.x * inv : -1;
+    const dirZ = inv > 0 ? impactVel.z * inv : 0;
+
+    rec.vel.set(
+      dirX * spd * 0.65 + (Math.random() - 0.5) * 3.0,
+      3.8 + Math.random() * 2.6,
+      dirZ * spd * 0.72 + (Math.random() - 0.5) * 3.5
+    );
+    rec.rotVel.set(
+      (Math.random() - 0.5) * 5.2,
+      (Math.random() - 0.5) * 4.5,
+      (Math.random() - 0.5) * 5.2
+    );
+
+    // Burst flying orange netting slats & dark steel pole splinters!
+    for (let k = 0; k < 4; k++) {
+      const ox = (Math.random() - 0.5) * rec.halfLenX * 1.4;
+      this.spawnSlopeShard(
+        rec.midX + ox,
+        rec.midY + 0.8 + Math.random() * 0.6,
+        rec.z + (Math.random() - 0.5) * 0.5,
+        dirX * spd * 0.8 + (Math.random() - 0.5) * 5.5,
+        4.2 + Math.random() * 4.2,
+        dirZ * spd * 0.8 + (Math.random() - 0.5) * 5.5,
+        k === 0 ? 0x1e293b : 0xff5a1f
+      );
+    }
+
+    // Crisp burst of white Alpine snow puffs!
+    for (let k = 0; k < 10; k++) {
+      const ox = (Math.random() - 0.5) * rec.halfLenX * 1.5;
+      this.spawnSnowPuff(
+        rec.midX + ox,
+        rec.midY + 0.6 + Math.random() * 0.8,
+        rec.z + (Math.random() - 0.5) * 0.8,
+        dirX * 3.5 + (Math.random() - 0.5) * 5.2,
+        2.5 + Math.random() * 4.2,
+        dirZ * 3.5 + (Math.random() - 0.5) * 5.2,
+        0.42,
+        1.15,
+        0.65 + Math.random() * 0.35,
+        10.5
+      );
+    }
+
+    this.callbacks.onSlopePropSmashed?.('fence', new THREE.Vector3(rec.midX, rec.midY + 0.9, rec.z));
+  }
+
+  private smashSlalomGate(gate: SlalomGateRecord, impactVel: THREE.Vector3): void {
+    if (gate.smashed) return;
+    gate.smashed = true;
+    gate.pendingHitVel = null;
+    gate.flyingAge = 0;
+    this.world.removeBody(gate.body);
+
+    const spd = Math.max(6.0, Math.min(20, Math.hypot(impactVel.x, impactVel.z)));
+    const inv = Math.hypot(impactVel.x, impactVel.z) > 0.01 ? 1 / Math.hypot(impactVel.x, impactVel.z) : 0;
+    const dirX = inv > 0 ? impactVel.x * inv : -1;
+    const dirZ = inv > 0 ? impactVel.z * inv : 0;
+
+    gate.vel.set(
+      dirX * spd * 0.78 + (Math.random() - 0.5) * 3.2,
+      4.5 + Math.random() * 3.2,
+      dirZ * spd * 0.78 + (Math.random() - 0.5) * 3.2
+    );
+    gate.rotVel.set(
+      (Math.random() - 0.5) * 8.5,
+      (Math.random() - 0.5) * 7.5,
+      (Math.random() - 0.5) * 8.5
+    );
+
+    for (let k = 0; k < 6; k++) {
+      this.spawnSnowPuff(
+        gate.x + (Math.random() - 0.5) * 0.8,
+        gate.y + 0.5 + Math.random() * 1.1,
+        gate.z + (Math.random() - 0.5) * 2.2,
+        dirX * 3.0 + (Math.random() - 0.5) * 4.5,
+        2.2 + Math.random() * 3.8,
+        dirZ * 3.0 + (Math.random() - 0.5) * 4.5,
+        0.35,
+        0.95,
+        0.55 + Math.random() * 0.3,
+        10.0
+      );
+    }
+
+    this.callbacks.onSlopePropSmashed?.(
+      'slalom_gate',
+      new THREE.Vector3(gate.x, gate.y + 1.1, gate.z)
+    );
+  }
+
+  private updateSlopeObstacles(
+    dt: number,
+    truckBody: CANNON.Body,
+    focusPos: THREE.Vector3,
+    cullDistSq: number
+  ): void {
+    const tx = truckBody.position.x;
+    const ty = truckBody.position.y;
+    const tz = truckBody.position.z;
+    const truckSpd = Math.hypot(truckBody.velocity.x, truckBody.velocity.z);
+    const truckOnSlope = this.attachedChairIndex === -1 && tx >= 98 && tx <= 232;
+
+    // 1. Update Orange Safety Net Fences (bouncy pushback at low speed, crunchy smash at medium/high speed!)
+    for (let i = 0; i < this.slopeFences.length; i++) {
+      const f = this.slopeFences[i];
+      if (f.bounceCooldown > 0) f.bounceCooldown = Math.max(0, f.bounceCooldown - dt);
+
+      if (!f.smashed) {
+        if (f.pendingHitVel) {
+          this.smashSlopeFence(f, f.pendingHitVel);
+          continue;
+        }
+
+        // Distance-cull far intact fence segments
+        const dxF = f.midX - focusPos.x;
+        const dzF = f.z - focusPos.z;
+        f.mesh.visible = dxF * dxF + dzF * dzF <= cullDistSq;
+
+        if (f.wobbleTimer > 0) {
+          f.wobbleTimer = Math.max(0, f.wobbleTimer - dt);
+          const wobble = Math.sin(f.wobbleTimer * 38) * 0.14 * (f.wobbleTimer / 0.35);
+          f.mesh.rotation.x = wobble;
+          if (f.wobbleTimer === 0) f.mesh.rotation.x = 0;
+        }
+
+        // Direct swept-box check against truckBody so fast downhill runs NEVER tunnel through fences!
+        if (
+          truckOnSlope &&
+          Math.abs(tx - f.midX) <= f.halfLenX + 1.55 &&
+          Math.abs(tz - f.z) <= 1.95 &&
+          Math.abs(ty - (f.midY + 1.1)) <= 3.2
+        ) {
+          if (truckSpd >= 4.8) {
+            // Crunchy smash through the orange netting!
+            this.tmpVecA.set(truckBody.velocity.x, truckBody.velocity.y, truckBody.velocity.z);
+            this.smashSlopeFence(f, this.tmpVecA);
+            // Physical crunch resistance + slight hop so the player really feels breaking the fence
+            truckBody.velocity.x *= 0.88;
+            truckBody.velocity.z *= 0.82;
+            truckBody.velocity.y = Math.max(truckBody.velocity.y, 0.85);
+          } else if (f.bounceCooldown <= 0) {
+            // Taut safety-net elastic pushback at gentle speed!
+            f.bounceCooldown = 0.28;
+            f.wobbleTimer = 0.35;
+            const pushSign = tz >= f.z ? 1 : -1;
+            truckBody.velocity.z = pushSign * Math.max(2.6, Math.abs(truckBody.velocity.z) * 0.75);
+            truckBody.velocity.x *= 0.82;
+            for (let k = 0; k < 4; k++) {
+              this.spawnSnowPuff(
+                tx,
+                f.midY + 0.65,
+                f.z,
+                (Math.random() - 0.5) * 3.0,
+                1.8 + Math.random() * 2.0,
+                pushSign * (1.8 + Math.random() * 2.0),
+                0.3,
+                0.85,
+                0.45,
+                9.5
+              );
+            }
+          }
+        }
+      } else if (f.mesh.visible) {
+        f.flyingAge += dt;
+        if (f.flyingAge < 2.2) {
+          f.vel.y -= 13.5 * dt;
+          f.mesh.position.addScaledVector(f.vel, dt);
+          f.mesh.rotation.x += f.rotVel.x * dt;
+          f.mesh.rotation.y += f.rotVel.y * dt;
+          f.mesh.rotation.z += f.rotVel.z * dt;
+          const floorY = this.getTerrainY(f.mesh.position.x, f.mesh.position.z) + 0.2;
+          if (f.mesh.position.y < floorY) {
+            f.mesh.position.y = floorY;
+            f.vel.y = Math.abs(f.vel.y) * 0.28;
+            f.vel.x *= 0.68;
+            f.vel.z *= 0.68;
+            f.rotVel.multiplyScalar(0.65);
+          }
+        } else if (f.flyingAge < 3.0) {
+          const shrink = Math.max(0.02, 1 - (f.flyingAge - 2.2) / 0.8);
+          f.mesh.scale.setScalar(shrink);
+        } else {
+          f.mesh.visible = false;
+        }
+      }
+    }
+
+    // 2. Update Smashable Red / Blue Slalom Race Gates
+    for (let i = 0; i < this.slalomGates.length; i++) {
+      const gate = this.slalomGates[i];
+      if (!gate.smashed) {
+        if (gate.pendingHitVel) {
+          this.smashSlalomGate(gate, gate.pendingHitVel);
+          continue;
+        }
+
+        const dxG = gate.x - focusPos.x;
+        const dzG = gate.z - focusPos.z;
+        gate.mesh.visible = dxG * dxG + dzG * dzG <= cullDistSq;
+
+        if (
+          truckOnSlope &&
+          Math.abs(tx - gate.x) <= 2.05 &&
+          Math.abs(tz - gate.z) <= 2.45 &&
+          Math.abs(ty - (gate.y + 1.1)) <= 3.0
+        ) {
+          this.tmpVecA.set(truckBody.velocity.x, truckBody.velocity.y, truckBody.velocity.z);
+          this.smashSlalomGate(gate, this.tmpVecA);
+        }
+      } else if (gate.mesh.visible) {
+        gate.flyingAge += dt;
+        if (gate.flyingAge < 2.1) {
+          gate.vel.y -= 13.8 * dt;
+          gate.mesh.position.addScaledVector(gate.vel, dt);
+          gate.mesh.rotation.x += gate.rotVel.x * dt;
+          gate.mesh.rotation.y += gate.rotVel.y * dt;
+          gate.mesh.rotation.z += gate.rotVel.z * dt;
+          const floorY = this.getTerrainY(gate.mesh.position.x, gate.mesh.position.z) + 0.18;
+          if (gate.mesh.position.y < floorY) {
+            gate.mesh.position.y = floorY;
+            gate.vel.y = Math.abs(gate.vel.y) * 0.25;
+            gate.vel.x *= 0.65;
+            gate.vel.z *= 0.65;
+            gate.rotVel.multiplyScalar(0.6);
+          }
+        } else if (gate.flyingAge < 2.8) {
+          const shrink = Math.max(0.02, 1 - (gate.flyingAge - 2.1) / 0.7);
+          gate.mesh.scale.setScalar(shrink);
+        } else {
+          gate.mesh.visible = false;
+        }
+      }
+    }
+
+    // 3. Sync & Update Dynamic Knockable Fallen-Log Chicane Obstacles
+    for (let i = 0; i < this.slopeLogs.length; i++) {
+      const log = this.slopeLogs[i];
+      if (log.hitCooldown > 0) log.hitCooldown = Math.max(0, log.hitCooldown - dt);
+
+      if (log.pendingHitPos) {
+        const hitPos = log.pendingHitPos;
+        log.pendingHitPos = null;
+        log.hitCooldown = 0.55;
+        for (let k = 0; k < 10; k++) {
+          this.spawnSnowPuff(
+            hitPos.x + (Math.random() - 0.5) * 1.6,
+            hitPos.y + Math.random() * 0.4,
+            hitPos.z + (Math.random() - 0.5) * 2.2,
+            (Math.random() - 0.5) * 5.2,
+            2.4 + Math.random() * 3.8,
+            (Math.random() - 0.5) * 5.2,
+            0.38,
+            1.05,
+            0.6 + Math.random() * 0.3,
+            10.5
+          );
+        }
+        this.callbacks.onSlopePropSmashed?.('log', hitPos);
+      }
+
+      if (log.root.userData.blackHoleAbsorbed) continue;
+      if (log.wasHoppered && !log.entity.isInHopper) {
+        log.wasHoppered = false;
+        log.entity.body.wakeUp();
+      }
+      if (!log.entity.isInHopper) {
+        const b = log.entity.body;
+        // Keep knocked logs cleanly resting above the sloped mountain terrain
+        const floorY = this.getTerrainY(b.position.x, b.position.z) + 0.42;
+        if (!log.entity.isGrabbed && b.position.y < floorY) {
+          b.position.y = floorY;
+          if (b.velocity.y < 0) b.velocity.y = -b.velocity.y * 0.25;
+        }
+        const dxL = b.position.x - focusPos.x;
+        const dyL = b.position.y - focusPos.y;
+        const dzL = b.position.z - focusPos.z;
+        const visible = log.entity.isGrabbed || dxL * dxL + dyL * dyL + dzL * dzL <= cullDistSq;
+        log.root.visible = visible;
+        if (visible) {
+          log.root.position.set(b.position.x, b.position.y, b.position.z);
+          log.root.quaternion.set(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w);
+        }
+      } else {
+        log.wasHoppered = true;
+      }
+    }
+
+    // 4. Update Pooled Flying Slope Debris Shards
+    for (let i = 0; i < this.slopeShards.length; i++) {
+      const s = this.slopeShards[i];
+      if (!s.active) continue;
+      s.age += dt;
+      if (s.age >= s.maxAge) {
+        s.active = false;
+        s.mesh.visible = false;
+        continue;
+      }
+      s.vel.y -= 13.8 * dt;
+      s.pos.addScaledVector(s.vel, dt);
+      const floorY = this.getTerrainY(s.pos.x, s.pos.z) + 0.1;
+      if (s.pos.y < floorY) {
+        s.pos.y = floorY;
+        s.vel.y = Math.abs(s.vel.y) * 0.3;
+        s.vel.x *= 0.72;
+        s.vel.z *= 0.72;
+      }
+      s.mesh.position.copy(s.pos);
+      s.mesh.rotation.x += s.rotVel.x * dt;
+      s.mesh.rotation.y += s.rotVel.y * dt;
+      s.mesh.rotation.z += s.rotVel.z * dt;
+      const lifeLeft = s.maxAge - s.age;
+      if (lifeLeft < 0.7) {
+        s.mesh.scale.setScalar(Math.max(0.02, lifeLeft / 0.7));
+      }
+    }
   }
 
   private updateSkiJumpKickers(dt: number, truckBody: CANNON.Body): void {

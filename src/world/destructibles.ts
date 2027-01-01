@@ -10,9 +10,15 @@ import {
 
 export interface DestructiblesCallbacks {
   onDestroyed?: (
-    kind: 'tree' | 'lamp' | 'fence' | 'house',
+    kind: 'tree' | 'lamp' | 'fence' | 'house' | 'fuel_pump',
     pos: THREE.Vector3,
     houseIndex?: number,
+    causedByPlayer?: boolean
+  ) => void;
+  onExplosion?: (pos: THREE.Vector3, causedByPlayer?: boolean) => void;
+  onStructureDestroyed?: (
+    kind: 'tree' | 'lamp' | 'fence' | 'house' | 'fuel_pump',
+    pos: THREE.Vector3,
     causedByPlayer?: boolean
   ) => void;
   onHouseDamaged?: (
@@ -150,7 +156,34 @@ interface TowerRecord {
   basePos: THREE.Vector3;
 }
 
-type DestructibleRecord = FenceRecord | LampRecord | TreeRecord | HouseRecord | TowerRecord;
+interface FuelPumpRecord {
+  kind: 'fuel_pump';
+  spawn: DestructibleSpawn;
+  accentColor: number;
+  root: THREE.Group;
+  stumpMesh: THREE.Mesh;
+  blastMesh: THREE.Mesh;
+  blastMat: THREE.MeshBasicMaterial;
+  blastAge: number;
+  body: CANNON.Body;
+  destroyed: boolean;
+  uprooted: boolean;
+  chunkThrown: boolean;
+  chunkPendingExplode: boolean;
+  chainTimer: number;
+  chainCausedByPlayer: boolean;
+  proxyBody: CANNON.Body;
+  chunkMesh: THREE.Group;
+  grabbableEntity: GrabbableEntity;
+}
+
+type DestructibleRecord =
+  | FenceRecord
+  | LampRecord
+  | TreeRecord
+  | HouseRecord
+  | TowerRecord
+  | FuelPumpRecord;
 
 interface PendingImpact {
   record: DestructibleRecord;
@@ -297,6 +330,7 @@ export class DestructiblesManager {
   private readonly trees: TreeRecord[] = [];
   private readonly houses: HouseRecord[] = [];
   private readonly towers: TowerRecord[] = [];
+  private readonly fuelPumps: FuelPumpRecord[] = [];
 
   private readonly pendingImpacts: PendingImpact[] = [];
   private readonly grabbableDebris: GrabbableEntity[] = [];
@@ -391,6 +425,9 @@ export class DestructiblesManager {
           break;
         case 'tower':
           this.spawnTower(spawn, i);
+          break;
+        case 'fuel_pump':
+          this.spawnFuelPump(spawn, i);
           break;
       }
     }
@@ -2674,6 +2711,285 @@ export class DestructiblesManager {
     this.towers.push(record);
   }
 
+  // --- 6. Destructible & Explosive Servo Fuel Pumps ---
+  private buildFuelPumpVisualGroup(
+    accentColor: number,
+    yOffset = 0,
+    freezeMatrix = true
+  ): THREE.Group {
+    const g = new THREE.Group();
+    const plinthMat = flatMat(0x2b2f36, 0.72, 0.25);
+    const bodyMat = flatMat(accentColor, 0.52, 0.14);
+    const trimWhiteMat = flatMat(0xf8fafc, 0.65, 0.08);
+    const darkHousingMat = flatMat(0x1e242c, 0.58, 0.22);
+    const hoseMat = flatMat(0x181a1f, 0.85, 0.08);
+    const nozzleMat = flatMat(0xcbd5e1, 0.32, 0.62);
+    const screenBezelMat = flatMat(0x0f172a, 0.45, 0.2);
+    const screenGlowMat = new THREE.MeshStandardMaterial({
+      color: 0x34d399,
+      emissive: 0x10b981,
+      emissiveIntensity: 1.35,
+      roughness: 0.22,
+      flatShading: true,
+    });
+    const priceGlowMat = new THREE.MeshStandardMaterial({
+      color: 0xfef08a,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 1.25,
+      roughness: 0.22,
+      flatShading: true,
+    });
+    const topperLightMat = new THREE.MeshStandardMaterial({
+      color: 0xfff8dc,
+      emissive: 0xffe8a3,
+      emissiveIntensity: 1.15,
+      roughness: 0.25,
+      flatShading: true,
+    });
+
+    // Heavy dark steel base plinth (sits seamlessly flush on the concrete pump island!)
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.04, 0.26, 0.74), plinthMat);
+    plinth.position.y = 0.13 + yOffset;
+    g.add(plinth);
+
+    // Main colored lower fuel bowser cabinet + white accent band
+    const lowerBody = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.94, 0.56), bodyMat);
+    lowerBody.position.y = 0.73 + yOffset;
+    g.add(lowerBody);
+
+    const whiteBand = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.12, 0.59), trimWhiteMat);
+    whiteBand.position.y = 1.08 + yOffset;
+    g.add(whiteBand);
+
+    // Upper meter & backlit price display housing
+    const upperHousing = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.62, 0.54), darkHousingMat);
+    upperHousing.position.y = 1.51 + yOffset;
+    g.add(upperHousing);
+
+    // Backlit price/litre displays on BOTH front (+Z) and back (-Z) faces
+    for (const sideZ of [-1, 1]) {
+      const bezel = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.44, 0.06), screenBezelMat);
+      bezel.position.set(0, 1.51 + yOffset, sideZ * 0.27);
+      g.add(bezel);
+
+      const priceBar = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.14, 0.04), screenGlowMat);
+      priceBar.position.set(0, 1.59 + yOffset, sideZ * 0.295);
+      priceBar.userData.noMerge = true;
+      g.add(priceBar);
+
+      const litreBar = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.1, 0.04), priceGlowMat);
+      litreBar.position.set(0, 1.41 + yOffset, sideZ * 0.295);
+      litreBar.userData.noMerge = true;
+      g.add(litreBar);
+    }
+
+    // Branded top canopy topper + backlit top light bar
+    const topper = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.28, 0.62), bodyMat);
+    topper.position.y = 1.96 + yOffset;
+    g.add(topper);
+
+    const topperBar = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.1, 0.65), topperLightMat);
+    topperBar.position.y = 1.96 + yOffset;
+    topperBar.userData.noMerge = true;
+    g.add(topperBar);
+
+    // Side black fuel hose loop + metallic nozzle holstered on +X flank
+    const hoseTop = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.56, 6), hoseMat);
+    hoseTop.position.set(0.54, 1.38 + yOffset, 0.08);
+    hoseTop.rotation.z = -0.34;
+    const hoseMid = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.68, 6), hoseMat);
+    hoseMid.position.set(0.62, 0.86 + yOffset, 0.08);
+    hoseMid.rotation.z = 0.12;
+    const hoseBot = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.44, 6), hoseMat);
+    hoseBot.position.set(0.5, 0.68 + yOffset, 0.08);
+    hoseBot.rotation.z = 0.78;
+
+    const nozzleHandle = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.28, 0.12), nozzleMat);
+    nozzleHandle.position.set(0.47, 1.24 + yOffset, 0.1);
+    const nozzleSpout = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.03, 0.24, 6), nozzleMat);
+    nozzleSpout.position.set(0.47, 1.44 + yOffset, 0.1);
+    nozzleSpout.rotation.z = 0.28;
+    const holster = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.34, 0.2), darkHousingMat);
+    holster.position.set(0.44, 1.24 + yOffset, 0.08);
+    g.add(hoseTop, hoseMid, hoseBot, nozzleHandle, nozzleSpout, holster);
+
+    mergeStaticChildren(g, {
+      castShadow: true,
+      receiveShadow: true,
+      freezeMatrix,
+      skip: (o) => Boolean(o.userData.noMerge),
+    });
+    g.userData.chipperMaterial = 'metal';
+    return g;
+  }
+
+  private spawnFuelPump(spawn: DestructibleSpawn, seedIndex: number): void {
+    const accentColor = spawn.color ?? 0xe63946;
+    const groundY = this.getTerrainHeightAt(spawn.x, spawn.z);
+
+    const root = this.buildFuelPumpVisualGroup(accentColor, 0, true);
+    root.position.set(spawn.x, groundY + 0.02, spawn.z);
+    root.rotation.y = spawn.yaw;
+    this.scene.add(root);
+
+    // Scorched charred metal base stump revealed after explosion
+    const stumpMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.96, 0.28, 0.66),
+      flatMat(0x1f1c1a, 0.96, 0.15)
+    );
+    stumpMesh.position.set(spawn.x, groundY + 0.15, spawn.z);
+    stumpMesh.rotation.y = spawn.yaw;
+    stumpMesh.visible = false;
+    this.scene.add(stumpMesh);
+
+    // Expanding fiery fireball flash sphere (hidden until detonated!)
+    const blastMat = new THREE.MeshBasicMaterial({
+      color: 0xff8c00,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const blastMesh = new THREE.Mesh(new THREE.IcosahedronGeometry(1.0, 1), blastMat);
+    blastMesh.position.set(spawn.x, groundY + 1.2, spawn.z);
+    blastMesh.visible = false;
+    this.scene.add(blastMesh);
+
+    // Real solid static physics body so cars, trucks, and on-foot players collide cleanly!
+    const body = new CANNON.Body({
+      mass: 0,
+      shape: new CANNON.Box(new CANNON.Vec3(0.54, 1.06, 0.42)),
+      position: new CANNON.Vec3(spawn.x, groundY + 1.06, spawn.z),
+      collisionFilterGroup: COLLISION_GROUPS.STATIC,
+      collisionFilterMask: -1,
+    });
+    body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), spawn.yaw);
+    this.world.addBody(body);
+
+    // Grabbable by high-tier arm (Doc-Ock arm rips bowser off the island & yeets it as a bomb!)
+    const chunkMesh = this.buildFuelPumpVisualGroup(accentColor, -1.06, false);
+    chunkMesh.visible = false;
+
+    const proxyBody = new CANNON.Body({
+      mass: 48,
+      material: this.propMaterial,
+      shape: new CANNON.Box(new CANNON.Vec3(0.48, 0.96, 0.36)),
+      position: new CANNON.Vec3(spawn.x, groundY + 1.1, spawn.z),
+      linearDamping: 0.14,
+      angularDamping: 0.2,
+      allowSleep: true,
+      sleepSpeedLimit: 0.25,
+      sleepTimeLimit: 0.8,
+      collisionFilterGroup: COLLISION_GROUPS.DEBRIS,
+      collisionFilterMask: 0,
+      collisionResponse: false,
+    });
+    proxyBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), spawn.yaw);
+    proxyBody.sleep();
+
+    const grabbableEntity: GrabbableEntity = {
+      id: `fuel_pump_${seedIndex}`,
+      kind: 'house_chunk',
+      label: 'Fuel Pump',
+      body: proxyBody,
+      mesh: chunkMesh,
+      mass: 520,
+      hopperFillValue: 0,
+      cashValue: 0,
+      menaceValue: 18,
+      isBin: false,
+      isEmptied: false,
+      isTipped: false,
+      isInHopper: false,
+      isGrabbed: false,
+      homeHouseIndex: -1,
+      grabOffsetY: -0.25,
+    };
+
+    const record: FuelPumpRecord = {
+      kind: 'fuel_pump',
+      spawn,
+      accentColor,
+      root,
+      stumpMesh,
+      blastMesh,
+      blastMat,
+      blastAge: -1,
+      body,
+      destroyed: false,
+      uprooted: false,
+      chunkThrown: false,
+      chunkPendingExplode: false,
+      chainTimer: -1,
+      chainCausedByPlayer: true,
+      proxyBody,
+      chunkMesh,
+      grabbableEntity,
+    };
+
+    grabbableEntity.onGrabStart = () => {
+      if (record.uprooted || record.destroyed) return;
+      record.uprooted = true;
+      grabbableEntity.isGrabbed = true;
+      grabbableEntity.isInHopper = true;
+
+      // Rip off the concrete island cleanly with fuel spray sparks!
+      this.world.removeBody(record.body);
+      record.root.visible = false;
+      record.stumpMesh.visible = true;
+
+      this.world.addBody(proxyBody);
+      chunkMesh.position.set(proxyBody.position.x, proxyBody.position.y, proxyBody.position.z);
+      chunkMesh.quaternion.set(
+        proxyBody.quaternion.x,
+        proxyBody.quaternion.y,
+        proxyBody.quaternion.z,
+        proxyBody.quaternion.w
+      );
+      chunkMesh.visible = true;
+      this.scene.add(chunkMesh);
+
+      const ripPos = new THREE.Vector3(spawn.x, groundY + 0.6, spawn.z);
+      this.spawnParticles(ripPos, 10, 0xffea70, 6.2, 4.8, 0.7, 0.8, -14, 0xff8800);
+      this.callbacks.onCrashImpact?.('metal', 0.8);
+    };
+
+    grabbableEntity.onGrabEnd = () => {
+      grabbableEntity.isGrabbed = false;
+      grabbableEntity.isInHopper = true;
+      record.chunkThrown = true;
+
+      proxyBody.collisionFilterGroup = COLLISION_GROUPS.DEBRIS;
+      proxyBody.collisionFilterMask = DEBRIS_COLLISION_MASK;
+      proxyBody.collisionResponse = true;
+      proxyBody.wakeUp();
+    };
+
+    proxyBody.addEventListener('collide', (ev: CollideEventLike) => {
+      if (!record.chunkThrown || record.destroyed || record.chunkPendingExplode) return;
+      const impact = Math.abs(ev.contact.getImpactVelocityAlongNormal());
+      if (impact > 2.4) {
+        record.chunkPendingExplode = true;
+      }
+    });
+
+    body.addEventListener('collide', (ev: CollideEventLike) => {
+      if (record.destroyed || record.uprooted) return;
+      const impactSpeed = computeImpactSpeed(ev);
+      if (impactSpeed > 4.2) {
+        this.pendingImpacts.push({
+          record,
+          impactSpeed,
+          impactDir: computeImpactDir(ev.body, spawn.x, spawn.z),
+          otherBody: ev.body,
+          otherGroup: ev.body.collisionFilterGroup,
+        });
+      }
+    });
+
+    this.fuelPumps.push(record);
+  }
+
   private buildHouseInteriorGroup(
     width: number,
     depth: number,
@@ -3076,6 +3392,11 @@ export class DestructiblesManager {
 
     if (record.kind === 'tower') {
       this.damageTower(record, impactSpeed, impactDir, otherBody, causedByPlayer);
+      return;
+    }
+
+    if (record.kind === 'fuel_pump') {
+      this.explodeFuelPump(record, impactSpeed, impactDir, otherBody, causedByPlayer);
     }
   }
 
@@ -3472,6 +3793,117 @@ export class DestructiblesManager {
     this.callbacks.onDestroyed?.('house', pos, undefined, causedByPlayer);
   }
 
+  private explodeFuelPump(
+    record: FuelPumpRecord,
+    impactSpeed: number,
+    impactDir: THREE.Vector3,
+    otherBody: CANNON.Body | null,
+    causedByPlayer: boolean,
+    customPos?: THREE.Vector3
+  ): void {
+    if (record.destroyed) return;
+    record.destroyed = true;
+    record.chainTimer = -1;
+    record.grabbableEntity.isInHopper = true;
+    this.destroyedCount++;
+
+    if (!record.uprooted) {
+      this.world.removeBody(record.body);
+      record.root.visible = false;
+      record.stumpMesh.visible = true;
+    } else {
+      record.chunkMesh.visible = false;
+      this.world.removeBody(record.proxyBody);
+      record.chunkThrown = false;
+    }
+
+    if (otherBody) {
+      this.applyBreakFollowThrough(otherBody, impactDir, impactSpeed, 0.72);
+    }
+
+    const groundY = this.getTerrainHeightAt(record.spawn.x, record.spawn.z);
+    const boomPos =
+      customPos ?? new THREE.Vector3(record.spawn.x, groundY + 1.15, record.spawn.z);
+
+    // Expanding fiery fireball flash sphere
+    record.blastMesh.position.copy(boomPos);
+    record.blastMesh.scale.setScalar(0.65);
+    record.blastMat.opacity = 0.94;
+    record.blastMat.color.setHex(0xffe066);
+    record.blastMesh.visible = true;
+    record.blastAge = 0;
+
+    // 1. Blazing fiery orange/yellow/white explosion core particles
+    this.spawnParticles(boomPos, 10, 0xfff3b0, 9.2, 7.8, 1.45, 0.72, -6.5, 0xffaa00);
+    this.spawnParticles(boomPos, 12, 0xff6b1a, 10.5, 8.6, 1.75, 0.95, -5.5, 0xff3d00);
+
+    // 2. Billowing dark smoke & crisp white fire-suppression foam clouds
+    this.spawnParticles(
+      new THREE.Vector3(boomPos.x, boomPos.y + 0.5, boomPos.z),
+      9,
+      0x2b2f36,
+      5.8,
+      6.4,
+      2.15,
+      1.65,
+      -1.8
+    );
+    this.spawnParticles(
+      new THREE.Vector3(boomPos.x, boomPos.y + 0.2, boomPos.z),
+      9,
+      0xf8fafc,
+      6.6,
+      5.2,
+      1.55,
+      1.4,
+      -3.2
+    );
+
+    // 3. Flying metallic bowser panels, charred scraps & nozzle debris chunks
+    const metalPalette = [record.accentColor, 0x1e242c, 0xf8fafc, 0xff6b1a, 0x94a3b8];
+    const launchBoost = Math.min(13, Math.max(5.5, impactSpeed * 0.7));
+    for (let i = 0; i < 7; i++) {
+      const angle = (i / 7) * Math.PI * 2 + Math.random() * 0.5;
+      const outSpd = 4.5 + Math.random() * 6.5;
+      const cPos = new THREE.Vector3(
+        boomPos.x + Math.cos(angle) * 0.55,
+        boomPos.y + (Math.random() - 0.2) * 0.8,
+        boomPos.z + Math.sin(angle) * 0.55
+      );
+      const cVel = new THREE.Vector3(
+        Math.cos(angle) * outSpd + impactDir.x * (launchBoost * 0.45),
+        5.5 + Math.random() * 6.5,
+        Math.sin(angle) * outSpd + impactDir.z * (launchBoost * 0.45)
+      );
+      this.spawnDebrisChunk(
+        cPos,
+        cVel,
+        metalPalette[i % metalPalette.length],
+        0.95 + Math.random() * 0.4,
+        0.7 + Math.random() * 0.4,
+        0.8 + Math.random() * 0.35,
+        14,
+        'metal'
+      );
+    }
+
+    // 4. Trigger dramatic staggered chain-reaction detonation on neighboring Servo fuel pumps!
+    for (let i = 0; i < this.fuelPumps.length; i++) {
+      const other = this.fuelPumps[i];
+      if (other === record || other.destroyed || other.uprooted || other.chainTimer >= 0) continue;
+      const dist = Math.hypot(other.spawn.x - boomPos.x, other.spawn.z - boomPos.z);
+      if (dist <= 4.8) {
+        other.chainTimer = 0.16 + Math.random() * 0.08;
+        other.chainCausedByPlayer = causedByPlayer;
+      }
+    }
+
+    this.callbacks.onCrashImpact?.('house', 1.0);
+    this.callbacks.onExplosion?.(boomPos, causedByPlayer);
+    this.callbacks.onStructureDestroyed?.('fuel_pump', boomPos, causedByPlayer);
+    this.callbacks.onDestroyed?.('fuel_pump', boomPos, undefined, causedByPlayer);
+  }
+
   private spawnTowerDebris(
     record: TowerRecord,
     impactDir: THREE.Vector3,
@@ -3668,6 +4100,19 @@ export class DestructiblesManager {
         if (dSq <= towerRadiusSq) {
           const d = Math.max(0.01, Math.sqrt(dSq));
           this.damageTower(tower, 11.0, new THREE.Vector3(dx / d, 0, dz / d), null, true);
+        }
+      }
+
+      // Detonate intact Servo Fuel Pumps sucked into the singularity!
+      for (let i = 0; i < this.fuelPumps.length; i++) {
+        const pump = this.fuelPumps[i];
+        if (pump.destroyed || pump.uprooted) continue;
+        const dx = hole.pos.x - pump.spawn.x;
+        const dz = hole.pos.z - pump.spawn.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq <= structRadiusSq) {
+          const d = Math.max(0.01, Math.sqrt(dSq));
+          this.explodeFuelPump(pump, 13.0, new THREE.Vector3(dx / d, 0, dz / d), null, true);
         }
       }
     }
@@ -3935,6 +4380,63 @@ export class DestructiblesManager {
       }
     }
 
+    // 4c. Update Fuel Pumps (chain-reaction timers, thrown bomb sync, expanding fireball flash)
+    for (let i = 0; i < this.fuelPumps.length; i++) {
+      const pump = this.fuelPumps[i];
+      if (!pump.destroyed && pump.chainTimer >= 0) {
+        pump.chainTimer -= clampedDt;
+        if (pump.chainTimer <= 0) {
+          this.explodeFuelPump(
+            pump,
+            11.0,
+            new THREE.Vector3(0, 1, 0),
+            null,
+            pump.chainCausedByPlayer
+          );
+        }
+      }
+
+      if (pump.chunkThrown && !pump.destroyed) {
+        pump.chunkMesh.position.set(
+          pump.proxyBody.position.x,
+          pump.proxyBody.position.y,
+          pump.proxyBody.position.z
+        );
+        pump.chunkMesh.quaternion.set(
+          pump.proxyBody.quaternion.x,
+          pump.proxyBody.quaternion.y,
+          pump.proxyBody.quaternion.z,
+          pump.proxyBody.quaternion.w
+        );
+        if (pump.chunkPendingExplode) {
+          pump.chunkPendingExplode = false;
+          const impactPos = new THREE.Vector3(
+            pump.proxyBody.position.x,
+            Math.max(0.6, pump.proxyBody.position.y),
+            pump.proxyBody.position.z
+          );
+          this.explodeFuelPump(pump, 12.0, new THREE.Vector3(0, 1, 0), null, true, impactPos);
+        }
+      }
+
+      if (pump.blastAge >= 0) {
+        pump.blastAge += clampedDt;
+        const duration = 0.42;
+        if (pump.blastAge >= duration) {
+          pump.blastAge = -1;
+          pump.blastMesh.visible = false;
+        } else {
+          const t = pump.blastAge / duration;
+          const radius = 0.65 + (1 - (1 - t) * (1 - t)) * 3.45;
+          pump.blastMesh.scale.setScalar(radius);
+          pump.blastMat.opacity = Math.max(0, (1 - t) * 0.92);
+          if (t > 0.35) {
+            pump.blastMat.color.setHex(0xff5500);
+          }
+        }
+      }
+    }
+
     // 5. Sync & recycle pooled physics debris chunks
     for (let i = 0; i < this.debrisPool.length; i++) {
       const chunk = this.debrisPool[i];
@@ -4062,6 +4564,12 @@ export class DestructiblesManager {
       const tw = this.towers[i];
       if (!tw.destroyed && !tw.uprooted && !tw.grabbableEntity.isInHopper) {
         list.push(tw.grabbableEntity);
+      }
+    }
+    for (let i = 0; i < this.fuelPumps.length; i++) {
+      const pump = this.fuelPumps[i];
+      if (!pump.destroyed && !pump.uprooted && !pump.grabbableEntity.isInHopper) {
+        list.push(pump.grabbableEntity);
       }
     }
     return list;

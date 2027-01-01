@@ -25,7 +25,10 @@ import { BorrowedVehicleController } from './player/hijack';
 import { MenuBackdropDiorama } from './player/menuBackdrop';
 import {
   GRAPHICS_PRESETS,
+  JAIL_ARREST_FINE,
   UPGRADE_CATALOG,
+  applyFineOrDebt,
+  applyShiftEarningsWithDebt,
   computeShiftPayout,
   deleteSavedProgress,
   exportSaveCode,
@@ -50,7 +53,7 @@ import { TipWorkersManager } from './world/tipWorkers';
 import { WaypointBeacon } from './world/waypoint';
 import { WoodChipperSystem } from './world/chipper';
 import { InteriorManager, type InteriorActionContext } from './world/interiors';
-import { JailbreakController, RadioSkyDropController } from './world/jail';
+import { RadioSkyDropController } from './world/jail';
 import { BlackHoleManager } from './world/blackhole';
 import { GoreEffectsManager } from './world/gore';
 import { AtmosphereController } from './world/atmosphere';
@@ -275,6 +278,8 @@ function bootstrap(): void {
   let carDamageToastCooldown = 0;
   let recentPlayerActionTimer = 0;
   let woodChipperActive = false;
+  let drunkLevel = 0;
+  let vomitTimer = 0;
   let chipperLoadTimer = 0;
   let chipperWitnessCooldown = 0;
   let chipperMulchToastCooldown = 0;
@@ -294,7 +299,10 @@ function bootstrap(): void {
   const waypointBeacon = new WaypointBeacon(scene);
   const truckRig = createTruckModel();
   const woodChipper = new WoodChipperSystem(scene, truckRig, layout);
-  const interiorManager = new InteriorManager(scene);
+  const interiorManager = new InteriorManager(scene, layout.neighborhoodId);
+  interiorManager.setJukeboxCallback((playing) => {
+    audio.setJukeboxMusic(playing && !isPaused);
+  });
   const initialTruckPos = startedInJail
     ? layout.policeStation.truckOutsidePos.clone()
     : new THREE.Vector3(layout.truckSpawnPos.x, 0.05, layout.truckSpawnPos.z);
@@ -333,6 +341,7 @@ function bootstrap(): void {
     upgradeShopModal = {
       ...upgradeShopModal,
       bankCash: saveData.bankCash,
+      debt: saveData.debt,
       shiftNumber: saveData.shiftNumber,
       upgrades: { ...saveData.upgrades },
       unlockedNeighborhoods: [...saveData.unlockedNeighborhoods],
@@ -345,6 +354,7 @@ function bootstrap(): void {
     const payCalc = computeShiftPayout(binsEmptied, totalTownBins);
     return {
       bankCash: saveData.bankCash,
+      debt: saveData.debt,
       upgrades: { ...saveData.upgrades },
       truckHp: truckController.getTruckHp(),
       truckMaxHp: truckController.getTruckMaxHp(),
@@ -382,12 +392,26 @@ function bootstrap(): void {
     penaltyReason: string | null = null
   ): void {
     interiorManager.forceExitImmediate();
+    audio.setJukeboxMusic(false);
+    onFootPlayer.clearActivityPose();
+    drunkLevel = 0;
+    vomitTimer = 0;
+    onFootPlayer.setDrunkLevel(0);
+    truckController.setDrunkLevel(0);
     depotModal = null;
     isPaused = false;
     const { payout } = computeShiftPayout(binsEmptied, totalTownBins);
     const grossPayout = wasArrested ? Math.round(payout * 0.5) : payout;
     const appliedPenalty = Math.max(0, Math.round(penaltyFee));
-    saveData.bankCash = Math.max(0, saveData.bankCash + grossPayout - appliedPenalty);
+    const jailFine = wasArrested ? JAIL_ARREST_FINE : 0;
+
+    // 1. Charge any shift penalties & jail fine first (unaffordable remainder adds to debt)
+    if (appliedPenalty + jailFine > 0) {
+      applyFineOrDebt(saveData, appliedPenalty + jailFine);
+    }
+
+    // 2. Shift earnings automatically pay down any existing debt first before banking cash
+    const payoff = applyShiftEarningsWithDebt(saveData, grossPayout);
     saveData.totalBinsAllTime += binsEmptied;
 
     let newlyUnlocked: NeighborhoodId | null = null;
@@ -412,14 +436,19 @@ function bootstrap(): void {
     }
 
     saveProgress(saveData);
-    if (grossPayout > appliedPenalty && !wasArrested) {
+    if (payoff.netBanked > 0 && !wasArrested) {
       audio.playCashRegister();
     }
 
     upgradeShopModal = {
       bankCash: saveData.bankCash,
+      debt: saveData.debt,
       shiftNumber: saveData.shiftNumber,
-      lastShiftEarnings: grossPayout,
+      lastShiftEarnings: payoff.netBanked,
+      grossShiftEarnings: payoff.grossEarnings,
+      debtPaid: payoff.debtPaid,
+      remainingDebt: payoff.remainingDebt,
+      jailFine,
       lastShiftBins: binsEmptied,
       lastShiftTotalBins: totalTownBins,
       upgrades: { ...saveData.upgrades },
@@ -663,6 +692,53 @@ function bootstrap(): void {
     return false;
   }
 
+  function teleportFromInterior(pos: THREE.Vector3, yaw?: number): void {
+    onFootPlayer.clearActivityPose();
+    const exitingOutdoors = pos.y > -20;
+    onFootPlayer.teleportTo(pos, yaw, exitingOutdoors);
+  }
+
+  function chargeFine(amount: number, reason: string, popupPos?: THREE.Vector3): void {
+    const res = applyFineOrDebt(saveData, amount);
+    saveProgress(saveData);
+    audio.playCompactorMaxed();
+    if (popupPos) {
+      spawnWorldPopup(
+        res.addedToDebt > 0 ? `FINE -$${res.requested} (+DEBT!)` : `FINE -$${res.requested}!`,
+        popupPos,
+        'red'
+      );
+    }
+    if (res.addedToDebt > 0) {
+      hud.showToast(
+        `🚨 ${reason}: -$${res.paidFromCash} cash + $${res.addedToDebt} DEBT (Total Debt: $${res.totalDebt})!`,
+        'menace'
+      );
+    } else {
+      hud.showToast(`🚨 ${reason}: -$${res.paidFromCash}!`, 'menace');
+    }
+  }
+
+  function addDrunk(amount: number): void {
+    if (amount <= 0) return;
+    drunkLevel = Math.min(11, drunkLevel + amount);
+    if (drunkLevel >= 10) {
+      drunkLevel = 6.5;
+      vomitTimer = 2.4;
+      audio.playVomit();
+      onFootPlayer.clearActivityPose();
+      onFootPlayer.triggerVomit();
+      spawnWorldPopup('🤮 BLEURGH!!', onFootPlayer.getWorldPosition(), 'green');
+      hud.showToast('🤮 TOO MANY SCHOONERS!! You threw up everywhere!', 'menace');
+    } else if (drunkLevel >= 7) {
+      hud.showToast(`🍺 HAMMERED! (${Math.round(drunkLevel)}/10 drinks) — Careful not to spew!`, 'menace');
+    } else if (drunkLevel >= 3) {
+      hud.showToast(`🍺 Feeling tipsy... (${Math.round(drunkLevel)}/10 drinks)`, 'info');
+    }
+    onFootPlayer.setDrunkLevel(drunkLevel);
+    truckController.setDrunkLevel(drunkLevel);
+  }
+
   function buildInteriorActionContext(): InteriorActionContext {
     return {
       bankCash: saveData.bankCash,
@@ -674,6 +750,11 @@ function bootstrap(): void {
         saveProgress(saveData);
         return true;
       },
+      addCash: (amount: number) => {
+        if (amount <= 0) return;
+        saveData.bankCash += Math.round(amount);
+        saveProgress(saveData);
+      },
       healPlayer: (amount: number) => onFootPlayer.heal(amount),
       refillStamina: (amount: number) => onFootPlayer.refillStamina(amount),
       adjustMenace: (delta: number) => adjustMenace(delta),
@@ -681,6 +762,26 @@ function bootstrap(): void {
         menace = 0;
         trafficManager.clearPolice();
         trafficManager.resetArrestTimers();
+      },
+      addDrunk: (amount: number) => addDrunk(amount),
+      setJukeboxPlaying: (playing: boolean) => {
+        audio.setJukeboxMusic(playing && !isPaused);
+      },
+      setActivityPose: (pose, anchorPos, anchorYaw, label) => {
+        onFootPlayer.setActivityPose(pose, anchorPos, anchorYaw, label);
+      },
+      openDepotMenu: () => {
+        depotModal = buildDepotModalData();
+      },
+      onEscapedJail: (method) => {
+        audio.playCashRegister();
+        const msg =
+          method === 'keys'
+            ? '🔑 SNATCHED THE KEYS! Holding cell unlocked — dash outside to your Bin Truck!'
+            : method === 'vent'
+              ? '🔩 ESCAPED THROUGH THE AIR VENT! Your Bin Truck is parked out front!'
+              : '🧱 SMASHED THROUGH THE HOLDING CELL WALL! Run to your Bin Truck!';
+        hud.showToast(msg, 'cash');
       },
       showToast: (text, variant = 'info') => hud.showToast(text, variant),
       spawnPopup: (text, pos, color = 'gold') => spawnWorldPopup(text, pos, color),
@@ -693,6 +794,9 @@ function bootstrap(): void {
         else if (sfx === 'gibberish') audio.playAngryGibberish(true);
         else if (sfx === 'arcade') audio.playComboChime(4);
         else if (sfx === 'jukebox') audio.playComboChime(6);
+        else if (sfx === 'drink') audio.playDrinkGulp();
+        else if (sfx === 'toilet') audio.playToiletFlush();
+        else if (sfx === 'shower') audio.playShowerSplash();
       },
     };
   }
@@ -701,24 +805,7 @@ function bootstrap(): void {
   const goreFx = new GoreEffectsManager(scene);
   goreFx.setEnabled(userSettings.bloodAndGore);
 
-  // --- Jailbreak & Radio Truck Sky-Drop Controllers ---
-  const jailbreak = new JailbreakController(scene, world, layout, {
-    onEscapedJail: (method) => {
-      audio.playCashRegister();
-      const msg =
-        method === 'keys'
-          ? '🔑 SNATCHED THE KEYS! Jail door unlocked — grab your Bin Truck outside!'
-          : method === 'vent'
-            ? '🔩 ESCAPED THROUGH THE AIR VENT! Your Bin Truck is out front!'
-            : '🧱 SMASHED THROUGH THE JAIL WALL! Run to your Bin Truck!';
-      hud.showToast(msg, 'cash');
-    },
-    onWallHit: (hitsLeft, pos) => {
-      audio.playCrash('house', 0.55);
-      truckController.triggerCameraShake(0.22, 0.16);
-      spawnWorldPopup(hitsLeft > 0 ? `CRACK! (${hitsLeft} left)` : 'SMASHED!', pos, 'gold');
-    },
-  });
+  // --- Radio Truck Sky-Drop Controller (Jail holding cell now lives inside Police Station interior!) ---
 
   const radioSkyDrop = new RadioSkyDropController(scene, world, {
     onDropCalled: (targetPos) => {
@@ -812,17 +899,24 @@ function bootstrap(): void {
     },
     onPlayerHospitalized: () => {
       interiorManager.forceExitImmediate();
-      const bill = Math.min(saveData.bankCash, 50);
-      saveData.bankCash -= bill;
+      audio.setJukeboxMusic(false);
+      onFootPlayer.clearActivityPose();
+      drunkLevel = 0;
+      vomitTimer = 0;
+      onFootPlayer.setDrunkLevel(0);
+      truckController.setDrunkLevel(0);
+      const billRes = applyFineOrDebt(saveData, 50);
       saveProgress(saveData);
       menace = Math.min(menace, 20);
+      const billNote =
+        billRes.addedToDebt > 0
+          ? `-$${billRes.paidFromCash} + $${billRes.addedToDebt} DEBT`
+          : `-$${billRes.paidFromCash}`;
       if (layout.hasHospital) {
         onFootPlayer.teleportTo(new THREE.Vector3(38, 0.2, -83));
         truckController.resetTruck(new THREE.Vector3(31, 0.05, -79), -Math.PI / 2);
         hud.showToast(
-          bill > 0
-            ? `🏥 HOSPITALIZED! -$${bill} ER Bill — Restored at Suburb General!`
-            : '🏥 HOSPITALIZED! Woke up outside Suburb General!',
+          `🏥 HOSPITALIZED! ${billNote} ER Bill — Restored at Suburb General!`,
           'menace'
         );
       } else {
@@ -831,9 +925,7 @@ function bootstrap(): void {
         onFootPlayer.teleportTo(new THREE.Vector3(respawnX, 0.2, respawnZ));
         truckController.resetTruck(new THREE.Vector3(respawnX - 5, 0.05, respawnZ), 0);
         hud.showToast(
-          bill > 0
-            ? `🩹 PATCHED UP! -$${bill} First Aid Bill — Restored at Bayside Servo!`
-            : '🩹 PATCHED UP! Woke up outside Bayside Servo!',
+          `🩹 PATCHED UP! ${billNote} First Aid Bill — Restored at Servo!`,
           'menace'
         );
       }
@@ -853,7 +945,6 @@ function bootstrap(): void {
         }
         return;
       }
-      jailbreak.handlePlayerPunch(hitPos, (p) => onFootPlayer.teleportTo(p));
       const tipPunchRes = tipWorkers.applyPlayerPunch(hitPos, forwardDir, damage, knockback);
       if (tipPunchRes.hitCount > 0) {
         audio.playPunchHit();
@@ -984,15 +1075,7 @@ function bootstrap(): void {
       );
     },
     onCouncilReportCompleted: (fineAmount, witnessLabel, pos) => {
-      const deducted = Math.min(saveData.bankCash, fineAmount);
-      saveData.bankCash = Math.max(0, saveData.bankCash - fineAmount);
-      saveProgress(saveData);
-      audio.playCompactorMaxed();
-      spawnWorldPopup(`COUNCIL FINE -$${fineAmount}!`, pos, 'red');
-      hud.showToast(
-        `📞 ${witnessLabel} reported your illegal dump! COUNCIL FINE: -$${deducted > 0 ? deducted : fineAmount}!`,
-        'menace'
-      );
+      chargeFine(fineAmount, `${witnessLabel} reported your illegal dump! COUNCIL FINE`, pos);
     },
     onCouncilReportCancelled: (reason, witnessLabel) => {
       hud.showToast(
@@ -1057,6 +1140,14 @@ function bootstrap(): void {
       bumpChaosCombo();
       adjustMenace(3);
       spawnWorldPopup('SNOWMAN SMASH! ☃️', pos, 'cyan');
+    },
+    onSlopePropSmashed: (kind, pos) => {
+      audio.playCrash(kind === 'log' ? 'wood' : 'metal', kind === 'fence' ? 0.72 : 0.55);
+      truckController.triggerCameraShake(kind === 'log' ? 0.34 : 0.2, 0.18);
+      if (isPlayerResponsibleAt(pos, true) && kind === 'fence') {
+        bumpChaosCombo();
+        spawnWorldPopup('FENCE CRASH! ⛷️', pos, 'gold');
+      }
     },
     onSkierSpeak: (_bubble, isPanic) => {
       audio.playAngryGibberish(isPanic);
@@ -1294,6 +1385,11 @@ function bootstrap(): void {
           truckController.triggerCameraShake(0.85, 0.52);
           spawnWorldPopup('HOUSE DEMOLISHED!', pos, 'red');
           hud.showToast('HOUSE DEMOLISHED! +15 MENACE', 'menace');
+        } else if (kind === 'fuel_pump') {
+          adjustMenace(12);
+          truckController.triggerCameraShake(0.95, 0.55);
+          spawnWorldPopup('⛽ FUEL PUMP BOOM!!', pos, 'red');
+          hud.showToast('💥 SERVO FUEL PUMP EXPLODED! +12 MENACE!', 'menace');
         }
         if (houseIndex !== undefined) {
           const p = truckController.getBody().position;
@@ -1332,6 +1428,17 @@ function bootstrap(): void {
       },
       onCrashImpact: (kind, intensity) => {
         audio.playCrash(kind, intensity);
+      },
+      onExplosion: (pos, causedByPlayer = true) => {
+        audio.playExplosion();
+        truckController.triggerCameraShake(0.9, 0.5);
+        truckController.triggerHopperBounce(1.3);
+        if (causedByPlayer && !onFootPlayer.isActive() && !mechController.isActive() && !borrowedVehicle.isActive()) {
+          const tp = truckController.getBody().position;
+          if (Math.hypot(tp.x - pos.x, tp.z - pos.z) < 8.5) {
+            truckController.takeDamage(14, 'Fuel Pump Explosion');
+          }
+        }
       },
     }
   );
@@ -1437,18 +1544,17 @@ function bootstrap(): void {
         trafficManager.clearPolice();
         trafficManager.resetArrestTimers();
         audio.playCompactorMaxed();
-        hud.showToast(`🚓 BUSTED! ${reason} — Off to the Police Station Jail!`, 'menace');
+        hud.showToast(
+          `🚓 BUSTED! ${reason} — Off to the Police Station Holding Cell! (-$${JAIL_ARREST_FINE} Jail Fine)`,
+          'menace'
+        );
         openEndOfShiftGarage(true);
       },
       onCouncilFine: (amount, reason) => {
-        const deduct = Math.min(saveData.bankCash, amount);
-        saveData.bankCash -= deduct;
-        saveProgress(saveData);
         menace = Math.max(32, menace - 25);
         comboCount = 0;
         comboTimer = 0;
-        hud.showToast(`🚨 ${reason}: -$${deduct}!`, 'menace');
-        audio.playCompactorMaxed();
+        chargeFine(amount, reason);
       },
     }
   );
@@ -1764,6 +1870,10 @@ function bootstrap(): void {
         audio.playCompactorMaxed();
         hud.showToast('PACKED SOLID! Drive to the TIP to dump!', 'info');
       },
+      onCompactorBlockedByChipper: () => {
+        audio.playCompactorMaxed();
+        hud.showToast('⚙️ Turn OFF the Wood Chipper [X] before using the Compactor!', 'menace');
+      },
       onBlackHoleFormed: () => {
         blackHole.spawnInHopper();
         audio.playBlackHoleSpawn();
@@ -1797,10 +1907,15 @@ function bootstrap(): void {
   function activateJailIfNeeded(): void {
     if (!startedInJail || jailActivated) return;
     jailActivated = true;
-    jailbreak.activateJail();
-    onFootPlayer.enterInJail(layout.policeStation.cellSpawnPos);
+    const policeDoorway = layout.doorways?.find((d) => d.kind === 'police_lobby');
+    onFootPlayer.enterOnFoot(layout.policeStation.truckOutsidePos, new THREE.Vector3(1, 0, 0));
+    if (policeDoorway) {
+      interiorManager.enterJailCell(policeDoorway, teleportFromInterior);
+    } else {
+      onFootPlayer.enterInJail(layout.policeStation.cellSpawnPos);
+    }
     hud.showToast(
-      '🚓 YOU STARTED IN JAIL! Escape via the Keys, Air Vent, or Cracked Wall — your Truck is right outside!',
+      '🚓 YOU STARTED IN THE POLICE HOLDING CELL! Smash the cracked wall, pry the vent, snatch the keys, or bribe the cop ($80)!',
       'menace'
     );
   }
@@ -2172,8 +2287,9 @@ function bootstrap(): void {
     }
 
     // Check nearby hijacked/driveable neighbourhood car while on foot
+    const jailedInside = interiorManager.isPlayerJailedInside();
     const nearbyDriveableVehicle =
-      onFootPlayer.isActive() && !jailbreak.isPlayerInJail()
+      onFootPlayer.isActive() && !jailedInside
         ? trafficManager.findNearestDriveableVehicle(onFootPlayer.getWorldPosition(), 4.8)
         : null;
     const distOnFootToTruck = onFootPlayer.isActive()
@@ -2202,7 +2318,7 @@ function bootstrap(): void {
       onFootPlayer.isActive() &&
       !insideBuilding &&
       !interiorTransitioning &&
-      !jailbreak.isPlayerInJail() &&
+      !jailedInside &&
       layout.doorways
         ? interiorManager.getNearestDoorway(
             onFootPlayer.getWorldPosition(),
@@ -2701,14 +2817,6 @@ function bootstrap(): void {
       }
     }
 
-    // --- Jail Cell Interact ([E] / [Space], works both while jailed AND in free roam!) ---
-    if (!modalOpen && !insideBuilding && onFootPlayer.isActive() && input.armActionPressed) {
-      if (jailbreak.tryInteract(onFootPlayer.getWorldPosition(), (p) => onFootPlayer.teleportTo(p))) {
-        suppressOnFootJump = true;
-        armInput = { ...armInput, armActionPressed: false };
-      }
-    }
-
     // --- Suburb Servo Pie & Iced Coffee Healing ($15, +60 HP) ---
     if (!modalOpen && !insideBuilding && inServoZone && armInput.armActionPressed && servoBuyCooldown <= 0) {
       servoBuyCooldown = 1.0;
@@ -2791,17 +2899,24 @@ function bootstrap(): void {
     );
 
     if (!isPaused) {
+      // Gradual sobering up over time (~3.5 minutes from 10 drinks)
+      if (drunkLevel > 0) {
+        drunkLevel = Math.max(0, drunkLevel - 0.045 * dt);
+      }
+      if (vomitTimer > 0) {
+        vomitTimer = Math.max(0, vomitTimer - dt);
+      }
+      onFootPlayer.setDrunkLevel(drunkLevel);
+      truckController.setDrunkLevel(drunkLevel);
+
+      interiorManager.setTimeOfDay(atmosphere.getMode());
       interiorManager.update(
         dt,
         onFootTelemetry.worldPosition,
         onFootTelemetry.active && onFootTelemetry.isHidden,
-        (pos, yaw) => onFootPlayer.teleportTo(pos, yaw),
+        teleportFromInterior,
         (delta) => adjustMenace(delta)
       );
-    }
-
-    if (onFootTelemetry.active && !insideBuilding) {
-      jailbreak.update(dt, onFootTelemetry.worldPosition);
     }
 
     const activeBody = borrowedVehicle.isActive() && borrowedVehicle.getBody()
@@ -2897,13 +3012,13 @@ function bootstrap(): void {
         truckVelTmp,
         onFootTelemetry.active ? onFootTelemetry.speedKmh : activeTelemetry.speedKmh,
         menace,
-        mechController.isActive() || modalOpen || jailbreak.isPlayerInJail() || insideBuilding,
+        mechController.isActive() || modalOpen || jailedInside || insideBuilding,
         onFootTelemetry.active,
         cullActors + 18
       );
 
       // Police On-Foot Pursuit Tackle Check (player can run, punch, swim or hide after being pulled from truck!)
-      if (onFootTelemetry.active && !modalOpen && !jailbreak.isPlayerInJail() && !insideBuilding) {
+      if (onFootTelemetry.active && !modalOpen && !jailedInside && !insideBuilding) {
         const officerPositions: THREE.Vector3[] = [];
         for (let i = 0; i < dynamicGrabbables.length; i++) {
           const g = dynamicGrabbables[i];
@@ -3322,6 +3437,7 @@ function bootstrap(): void {
       audio.updatePoliceSiren(!isPaused && !insideBuilding && sirenState.active, sirenState.distance, sirenState.pan);
     }
     audio.setBlackHoleHum(isPaused || insideBuilding ? 0 : blackHole.getHumIntensity(focusPos));
+    audio.setJukeboxMusic(interiorManager.isJukeboxPlaying() && !isPaused);
 
     // 11. Exhaust smoke puffs
     updateExhaust(
@@ -3362,6 +3478,10 @@ function bootstrap(): void {
       blackHoleCountdown: blackHole.getHopperCountdown(),
       hopperManifest: manifest,
       cash: saveData.bankCash,
+      debt: saveData.debt,
+      drunkLevel,
+      isVomiting: vomitTimer > 0,
+      indoorActivityLabel: onFootTelemetry.active ? onFootPlayer.getActivityLabel() : null,
       menace,
       speedKmh: onFootTelemetry.active ? onFootTelemetry.speedKmh : activeTelemetry.speedKmh,
       isReversing: !onFootTelemetry.active && activeTelemetry.isReversing,
@@ -3419,8 +3539,8 @@ function bootstrap(): void {
       isSubmerged: isDrivingBinTruck && truckSubmersionRatio > 0.5,
       amphibiousUnlocked: saveData.upgrades.amphibiousUnlocked >= 1,
       isHidden: onFootTelemetry.isHidden,
-      inJail: jailbreak.isPlayerInJail(),
-      jailPrompt: onFootTelemetry.active && !insideBuilding ? jailbreak.getActivePrompt(onFootTelemetry.worldPosition) : null,
+      inJail: jailedInside,
+      jailPrompt: null,
       isInsideBuilding: insideBuilding,
       interiorLabel: interiorManager.getCurrentLabel(),
       doorwayPrompt: nearbyDoorway ? `🚪 [E] Enter ${nearbyDoorway.label}` : null,

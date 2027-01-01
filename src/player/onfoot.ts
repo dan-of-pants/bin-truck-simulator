@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import {
   COLLISION_GROUPS,
+  type InteriorCollider,
+  type OnFootActivityPose,
   type SuburbLayout,
   type TruckInputState,
 } from '../types.ts';
@@ -19,6 +21,7 @@ export interface InteriorBounds {
   maxZ: number;
   floorY: number;
   ceilingY: number;
+  colliders?: InteriorCollider[];
 }
 
 export interface OnFootTelemetry {
@@ -72,15 +75,30 @@ interface DustPuff {
   baseScale: number;
 }
 
+interface VomitDroplet {
+  mesh: THREE.Mesh;
+  active: boolean;
+  splatted: boolean;
+  vel: THREE.Vector3;
+  floorY: number;
+  age: number;
+  maxAge: number;
+  baseScale: number;
+}
+
 const PLAYER_HALF_HEIGHT = 0.84;
+const PLAYER_RADIUS = 0.34;
 const WALK_SPEED = 4.6;
 const SPRINT_SPEED = 12.6;
 const CROUCH_SPEED = 3.0;
 const SWIM_SPEED = 4.2;
 const SWIM_SPRINT_SPEED = 7.4;
-const WADE_SPEED_MULT = 0.78;
+const WADE_SPEED_MULT = 0.72;
 const JUMP_VELOCITY = 7.6;
 const COYOTE_TIME = 0.12;
+const EXIT_CAM_PULL_DURATION = 0.9;
+const VOMIT_DURATION = 2.2;
+const VOMIT_POOL_SIZE = 32;
 
 const PUNCH_DURATION = 0.34;
 const PUNCH_COOLDOWN = 0.42;
@@ -462,6 +480,28 @@ export class OnFootPlayerController {
   private punchCooldown = 0;
   private punchSide: 1 | -1 = 1;
 
+  // Indoor activity poses & forced crouch cover
+  private activityPose: OnFootActivityPose = null;
+  private activityLabel: string | null = null;
+  private readonly activityAnchorPos = new THREE.Vector3();
+  private activityAnchorYaw = 0;
+  private activityTimer = 0;
+  private forcedCrouch = false;
+  private lastInteriorFloorY: number | null = null;
+
+  // Drunk sway & vomiting animation + particle pool
+  private drunkLevel = 0;
+  private vomitTimer = 0;
+  private vomitSpawnAccum = 0;
+  private readonly vomitGeo: THREE.BufferGeometry;
+  private readonly vomitLimeMat: THREE.MeshStandardMaterial;
+  private readonly vomitOliveMat: THREE.MeshStandardMaterial;
+  private readonly vomitDroplets: VomitDroplet[] = [];
+  private vomitCursor = 0;
+
+  // Exit camera clear-of-wall pull-in timer
+  private exitCamPullTimer = 0;
+
   // Pooled dust / footstep puffs for sprint & jumps
   private readonly dustGeo: THREE.BufferGeometry;
   private readonly dustMat: THREE.MeshStandardMaterial;
@@ -545,6 +585,43 @@ export class OnFootPlayerController {
         vel: new THREE.Vector3(),
         age: 0,
         maxAge: 0.4,
+        baseScale: 1,
+      });
+    }
+
+    // Comical lime & olive-green low-poly vomit droplet pool
+    this.vomitGeo = new THREE.IcosahedronGeometry(0.065, 0);
+    this.vomitLimeMat = new THREE.MeshStandardMaterial({
+      color: 0x84cc16,
+      emissive: 0x365314,
+      emissiveIntensity: 0.25,
+      roughness: 0.35,
+      metalness: 0.05,
+      flatShading: true,
+    });
+    this.vomitOliveMat = new THREE.MeshStandardMaterial({
+      color: 0x65a30d,
+      emissive: 0x1a2e05,
+      emissiveIntensity: 0.2,
+      roughness: 0.42,
+      metalness: 0.04,
+      flatShading: true,
+    });
+    for (let i = 0; i < VOMIT_POOL_SIZE; i++) {
+      const mesh = new THREE.Mesh(
+        this.vomitGeo,
+        i % 2 === 0 ? this.vomitLimeMat : this.vomitOliveMat,
+      );
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.vomitDroplets.push({
+        mesh,
+        active: false,
+        splatted: false,
+        vel: new THREE.Vector3(),
+        floorY: 0,
+        age: 0,
+        maxAge: 2.0,
         baseScale: 1,
       });
     }
@@ -737,6 +814,9 @@ export class OnFootPlayerController {
     this.punchCooldown = 0;
     this.sprintDustTimer = 0;
     this.isSprinting = false;
+    this.exitCamPullTimer = 0;
+    this.vomitTimer = 0;
+    this.clearActivityPose();
     this.staminaRegenDelay = 0;
     if (this.stamina >= STAMINA_EXHAUSTED_UNLOCK) {
       this.staminaExhausted = false;
@@ -797,6 +877,9 @@ export class OnFootPlayerController {
     this.punchTimer = 0;
     this.punchCooldown = 0;
     this.sprintDustTimer = 0;
+    this.exitCamPullTimer = 0;
+    this.vomitTimer = 0;
+    this.clearActivityPose();
     this.invulnTimer = 0;
     this.hurtFlashTimer = 0;
     this.isSprinting = false;
@@ -839,10 +922,15 @@ export class OnFootPlayerController {
     this.punchTimer = 0;
     this.punchCooldown = 0;
     this.isSprinting = false;
+    this.exitCamPullTimer = 0;
+    this.vomitTimer = 0;
+    this.lastInteriorFloorY = null;
+    this.clearActivityPose();
 
     this.rig.root.visible = false;
     this.resetHurtTint();
     this.hideAllDustPuffs();
+    this.hideAllVomitDroplets();
 
     this.body.collisionFilterMask = 0;
     this.body.position.set(0, -40, 0);
@@ -951,7 +1039,97 @@ export class OnFootPlayerController {
     return this.body;
   }
 
-  public teleportTo(pos: THREE.Vector3, yaw?: number): void {
+  public setActivityPose(
+    pose: OnFootActivityPose,
+    anchorPos?: THREE.Vector3,
+    anchorYaw?: number,
+    label?: string,
+  ): void {
+    if (!pose) {
+      this.clearActivityPose();
+      return;
+    }
+
+    this.activityPose = pose;
+    this.activityLabel = label ?? null;
+    this.activityTimer = 0;
+    this.forcedCrouch = pose === 'crouch_cover';
+
+    if (anchorPos) {
+      const tx = anchorPos.x;
+      const tz = anchorPos.z;
+      let ty: number;
+      if (this.isIndoors && this.lastInteriorFloorY !== null) {
+        const relY = anchorPos.y - this.lastInteriorFloorY;
+        if (pose === 'sit' || pose === 'nap') {
+          ty =
+            relY > PLAYER_HALF_HEIGHT + 0.15
+              ? anchorPos.y
+              : this.lastInteriorFloorY + PLAYER_HALF_HEIGHT;
+        } else if (relY < 0.35) {
+          ty = this.lastInteriorFloorY + PLAYER_HALF_HEIGHT;
+        } else {
+          ty = this.lastInteriorFloorY + Math.max(PLAYER_HALF_HEIGHT, relY);
+        }
+      } else {
+        const floorRef = this.isIndoors
+          ? Math.round(anchorPos.y)
+          : (this.layout.getTerrainHeightAt?.(tx, tz) ?? 0);
+        const relY = anchorPos.y - floorRef;
+        ty =
+          relY < 0.35
+            ? floorRef + PLAYER_HALF_HEIGHT + 0.02
+            : anchorPos.y;
+      }
+
+      this.activityAnchorPos.set(tx, ty, tz);
+      this.body.position.set(tx, ty, tz);
+      this.body.velocity.set(0, 0, 0);
+      this.body.angularVelocity.set(0, 0, 0);
+      this.body.force.set(0, 0, 0);
+      this.body.torque.set(0, 0, 0);
+    } else {
+      this.activityAnchorPos.set(this.body.position.x, this.body.position.y, this.body.position.z);
+      this.body.velocity.set(0, 0, 0);
+    }
+
+    if (anchorYaw !== undefined && Number.isFinite(anchorYaw)) {
+      this.activityAnchorYaw = wrapAngleRad(anchorYaw);
+      this.yaw = this.activityAnchorYaw;
+    } else {
+      this.activityAnchorYaw = this.yaw;
+    }
+
+    this.body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), this.yaw);
+    this.rig.root.position.set(this.body.position.x, this.body.position.y, this.body.position.z);
+    this.rig.root.rotation.set(0, this.yaw, 0);
+  }
+
+  public getActivityLabel(): string | null {
+    return this.activityPose ? this.activityLabel : null;
+  }
+
+  public clearActivityPose(): void {
+    this.activityPose = null;
+    this.activityLabel = null;
+    this.activityTimer = 0;
+    this.forcedCrouch = false;
+    this.rig.stancePivot.position.set(0, -PLAYER_HALF_HEIGHT, 0);
+    this.rig.stancePivot.rotation.set(0, 0, 0);
+  }
+
+  public setDrunkLevel(level: number): void {
+    this.drunkLevel = Math.max(0, Number.isFinite(level) ? level : 0);
+  }
+
+  public triggerVomit(): void {
+    this.vomitTimer = VOMIT_DURATION;
+    this.vomitSpawnAccum = 0;
+  }
+
+  public teleportTo(pos: THREE.Vector3, yaw?: number, snapCameraClearOfWall?: boolean): void {
+    this.clearActivityPose();
+
     const isSubterranean = pos.y < -20;
     const maxCoord = Math.max(20, this.layout.worldHalfExtent - 3);
     const tx = isSubterranean ? pos.x : THREE.MathUtils.clamp(pos.x, -maxCoord, maxCoord);
@@ -960,11 +1138,14 @@ export class OnFootPlayerController {
     let ty: number;
     if (isSubterranean) {
       // Pocket interiors may pass exact floorY (e.g. -180 or -179.9) or body-center Y (floorY + ~0.85)
+      const roundedFloor = Math.round(pos.y);
+      this.lastInteriorFloorY = Math.abs(pos.y - roundedFloor) < 0.2 ? roundedFloor : Math.floor(pos.y);
       ty =
-        Math.abs(pos.y - Math.round(pos.y)) < 0.2
-          ? Math.round(pos.y) + PLAYER_HALF_HEIGHT + 0.04
+        Math.abs(pos.y - roundedFloor) < 0.2
+          ? roundedFloor + PLAYER_HALF_HEIGHT + 0.04
           : pos.y;
     } else {
+      this.lastInteriorFloorY = null;
       const terrainY = this.layout.getTerrainHeightAt?.(tx, tz) ?? 0;
       ty =
         pos.y < terrainY + PLAYER_HALF_HEIGHT
@@ -976,10 +1157,20 @@ export class OnFootPlayerController {
       const wrappedYaw = wrapAngleRad(yaw);
       this.yaw = wrappedYaw;
       this.camYaw = wrappedYaw;
-      this.camPitch = 0.28;
+      this.camPitch = snapCameraClearOfWall ? 0.34 : 0.28;
+      this.isRecenteringCam = false;
+      this.timeSinceCamInput = 0;
+    } else if (snapCameraClearOfWall) {
+      this.camYaw = this.yaw;
+      this.camPitch = 0.34;
       this.isRecenteringCam = false;
       this.timeSinceCamInput = 0;
     }
+
+    // When exiting a building doorway, pull the camera in right behind the player's shoulders
+    // (clearly outside the facade!) and ease smoothly back out to full follow distance while
+    // keeping camYaw aligned with exitYaw so W walks straight away from the doorway.
+    this.exitCamPullTimer = snapCameraClearOfWall ? EXIT_CAM_PULL_DURATION : 0;
 
     // Disable outdoor physics collisions while inside a subterranean pocket interior
     // so the overworld CANNON.Plane at y=0 never pushes the player upward into the ceiling!
@@ -1026,8 +1217,12 @@ export class OnFootPlayerController {
     if (this.punchCooldown > 0) {
       this.punchCooldown = Math.max(0, this.punchCooldown - safeDt);
     }
+    if (this.vomitTimer > 0) {
+      this.vomitTimer = Math.max(0, this.vomitTimer - safeDt);
+    }
 
     this.updateDustPuffs(safeDt);
+    this.updateVomitDroplets(safeDt);
 
     if (!this.active) {
       // Passively recover stamina while riding in the truck or mech
@@ -1107,16 +1302,22 @@ export class OnFootPlayerController {
 
     // --- Water Depth, Shallow Wading & Surface Swimming Check (disabled indoors) ---
     this.isIndoors = interiorBounds !== null;
+    if (interiorBounds) {
+      this.lastInteriorFloorY = interiorBounds.floorY;
+    } else {
+      this.lastInteriorFloorY = null;
+    }
     this.body.collisionFilterMask = interiorBounds ? 0 : PLAYER_COLLISION_MASK;
     const water = interiorBounds
       ? undefined
       : this.layout.getWaterDepthAt?.(this.body.position.x, this.body.position.z);
     const inWater = interiorBounds ? false : water ? water.inWater : inPondWater;
-    const isSurfaceSwimming = !interiorBounds && Boolean(water && water.inWater && water.depth > 0.85);
+    const isSurfaceSwimming =
+      !interiorBounds && Boolean(water && water.inWater && water.isOcean && water.depth > 0.85);
     const isShallowWading = interiorBounds
       ? false
       : water
-        ? water.inWater && water.depth > 0.25 && water.depth <= 0.85
+        ? water.inWater && !isSurfaceSwimming && (!water.isOcean || water.depth > 0.25)
         : inPondWater;
     this.swimming = isSurfaceSwimming;
 
@@ -1130,10 +1331,14 @@ export class OnFootPlayerController {
     const terrainY = interiorBounds
       ? interiorBounds.floorY
       : (this.layout.getTerrainHeightAt?.(this.body.position.x, this.body.position.z) ?? 0);
+    // For non-ocean pond water (!water.isOcean), clamp to Math.max(terrainY, water.floorY)
+    // so the player stays firmly grounded on the pond bed (y = 0) with full animated wading stride!
     const effectiveFloorY = interiorBounds
       ? interiorBounds.floorY
       : water && water.inWater
-        ? water.floorY
+        ? water.isOcean
+          ? water.floorY
+          : Math.max(terrainY, water.floorY)
         : terrainY;
     const nearFloor =
       !this.swimming &&
@@ -1155,13 +1360,7 @@ export class OnFootPlayerController {
     }
     this.wasGrounded = isGrounded;
 
-    // --- Crouch & Camera-Relative Movement ---
-    this.isCrouching =
-      !this.swimming &&
-      (this.keysDown.has('KeyC') ||
-        this.keysDown.has('ControlLeft') ||
-        this.keysDown.has('ControlRight'));
-
+    // --- Camera-Relative Movement Input ---
     // Camera looks horizontally along (sin(camYaw), 0, cos(camYaw)); right is (-cos(camYaw), 0, sin(camYaw))
     this.tmpCamFwd.set(Math.sin(this.camYaw), 0, Math.cos(this.camYaw));
     this.tmpCamRight.set(-Math.cos(this.camYaw), 0, Math.sin(this.camYaw));
@@ -1181,6 +1380,35 @@ export class OnFootPlayerController {
     } else {
       this.tmpMoveDir.set(0, 0, 0);
     }
+
+    // --- Active Activity Pose Handling (Sit / Nap / Treadmill / Lift / Crouch Cover) ---
+    let exitedPoseByJump = false;
+    if (this.activityPose) {
+      this.activityTimer += safeDt;
+      const wantsJumpExit =
+        this.activityTimer > 0.16 &&
+        (this.keysDown.has('Space') || (input.armActionPressed && !suppressJump));
+      if (moveMag > 0.25 || wantsJumpExit) {
+        const prevYaw = this.activityAnchorYaw;
+        this.clearActivityPose();
+        // Step slightly clear of the furniture so collider push-out doesn't snag
+        const stepX = moveMag > 0.25 ? this.tmpMoveDir.x : Math.sin(prevYaw);
+        const stepZ = moveMag > 0.25 ? this.tmpMoveDir.z : Math.cos(prevYaw);
+        this.body.position.x += stepX * 0.52;
+        this.body.position.z += stepZ * 0.52;
+        if (wantsJumpExit) {
+          exitedPoseByJump = true;
+        }
+      }
+    }
+
+    // --- Crouch (manual KeyC/Ctrl OR forcedCrouch while in crouch_cover) ---
+    this.isCrouching =
+      !this.swimming &&
+      (this.forcedCrouch ||
+        this.keysDown.has('KeyC') ||
+        this.keysDown.has('ControlLeft') ||
+        this.keysDown.has('ControlRight'));
 
     // --- Stamina-Gated Sprinting (Works Like Truck Boost!) ---
     if (this.staminaExhausted && this.stamina >= STAMINA_EXHAUSTED_UNLOCK) {
@@ -1216,7 +1444,9 @@ export class OnFootPlayerController {
     }
 
     let targetSpeed: number;
-    if (this.swimming) {
+    if (this.activityPose) {
+      targetSpeed = 0;
+    } else if (this.swimming) {
       const swimBaseSpeed = this.isSprinting ? SWIM_SPRINT_SPEED : SWIM_SPEED;
       targetSpeed = swimBaseSpeed * moveMag;
     } else {
@@ -1225,11 +1455,33 @@ export class OnFootPlayerController {
         : this.isSprinting
           ? SPRINT_SPEED
           : WALK_SPEED;
-      targetSpeed = baseMaxSpeed * (isShallowWading ? WADE_SPEED_MULT : 1.0) * moveMag;
+      const vomitSpeedMult = this.vomitTimer > 0 ? 0.28 : 1.0;
+      targetSpeed =
+        baseMaxSpeed * (isShallowWading ? WADE_SPEED_MULT : 1.0) * vomitSpeedMult * moveMag;
     }
 
-    const targetVx = this.tmpMoveDir.x * targetSpeed;
-    const targetVz = this.tmpMoveDir.z * targetSpeed;
+    let targetVx = this.tmpMoveDir.x * targetSpeed;
+    let targetVz = this.tmpMoveDir.z * targetSpeed;
+
+    // Wandering lateral drunk sway when tipsy/hammered
+    if (!this.activityPose && this.drunkLevel > 0.3) {
+      const drunkNorm = Math.min(1, (this.drunkLevel - 0.3) / 7.5);
+      const swayWave =
+        Math.sin(this.elapsedTime * 2.1) * 0.65 +
+        Math.sin(this.elapsedTime * 3.7 + 1.3) * 0.35;
+      const dirX = moveMag > 0.04 ? this.tmpMoveDir.x : Math.sin(this.yaw);
+      const dirZ = moveMag > 0.04 ? this.tmpMoveDir.z : Math.cos(this.yaw);
+      const swayRightX = -dirZ;
+      const swayRightZ = dirX;
+      const swayAmp =
+        moveMag > 0.04
+          ? swayWave * (1.15 + drunkNorm * 2.55)
+          : this.drunkLevel > 2.2
+            ? swayWave * drunkNorm * 0.55
+            : 0;
+      targetVx += swayRightX * swayAmp;
+      targetVz += swayRightZ * swayAmp;
+    }
 
     const onIce =
       !interiorBounds &&
@@ -1258,8 +1510,18 @@ export class OnFootPlayerController {
     this.body.velocity.x += (targetVx - this.body.velocity.x) * velBlend;
     this.body.velocity.z += (targetVz - this.body.velocity.z) * velBlend;
 
-    // Snap very tiny drift to zero when standing still
-    if (moveMag <= 0.04 && isGrounded) {
+    // Lock body cleanly onto furniture anchor while actively in an activity pose
+    if (this.activityPose) {
+      this.body.position.set(
+        this.activityAnchorPos.x,
+        this.activityAnchorPos.y,
+        this.activityAnchorPos.z,
+      );
+      this.body.velocity.set(0, 0, 0);
+    }
+
+    // Snap very tiny drift to zero when standing still (and sober)
+    if (!this.activityPose && moveMag <= 0.04 && isGrounded && this.drunkLevel <= 2.2) {
       const horizSq =
         this.body.velocity.x * this.body.velocity.x +
         this.body.velocity.z * this.body.velocity.z;
@@ -1286,8 +1548,12 @@ export class OnFootPlayerController {
       }
     }
 
-    // --- Jumping (Space / armActionPressed, with 0.12s coyote-time; disabled while surface swimming) ---
-    const jumpAllowed = !this.swimming && (!suppressJump || this.keysDown.has('Space'));
+    // --- Jumping (Space / armActionPressed, with 0.12s coyote-time; disabled while surface swimming or posed) ---
+    const jumpAllowed =
+      !this.activityPose &&
+      !exitedPoseByJump &&
+      !this.swimming &&
+      (!suppressJump || this.keysDown.has('Space'));
     if (input.armActionPressed && jumpAllowed && this.coyoteTimer > 0) {
       this.body.velocity.y = JUMP_VELOCITY;
       this.coyoteTimer = 0;
@@ -1300,7 +1566,12 @@ export class OnFootPlayerController {
     }
 
     // --- On-Foot Punch / Shove (F / Left-Click / Gamepad X) ---
-    if (input.punchPressed && this.punchCooldown <= 0 && this.stamina >= this.punchStaminaCost * 0.5) {
+    if (
+      !this.activityPose &&
+      input.punchPressed &&
+      this.punchCooldown <= 0 &&
+      this.stamina >= this.punchStaminaCost * 0.5
+    ) {
       this.stamina = Math.max(0, this.stamina - Math.min(this.stamina, this.punchStaminaCost));
       this.staminaRegenDelay = Math.max(this.staminaRegenDelay, STAMINA_PUNCH_REGEN_DELAY);
       if (this.stamina <= 0) {
@@ -1309,8 +1580,61 @@ export class OnFootPlayerController {
       this.performPunch();
     }
 
-    // --- Playable World / Interior Bounds Clamp ---
+    // --- Playable World / Interior Bounds & Furniture Collisions ---
     if (interiorBounds) {
+      // 1. Resolve 2D circle-vs-AABB collisions against furniture, counters, beds, shelves & partition walls
+      //    (2 iterations so corners resolve cleanly; skipped while seated/napping/exercising in an activity pose!)
+      if (!this.activityPose && interiorBounds.colliders && interiorBounds.colliders.length > 0) {
+        const rSq = PLAYER_RADIUS * PLAYER_RADIUS;
+        for (let iter = 0; iter < 2; iter++) {
+          for (let i = 0; i < interiorBounds.colliders.length; i++) {
+            const col = interiorBounds.colliders[i];
+            const px = this.body.position.x;
+            const pz = this.body.position.z;
+            const cx = THREE.MathUtils.clamp(px, col.minX, col.maxX);
+            const cz = THREE.MathUtils.clamp(pz, col.minZ, col.maxZ);
+            const dx = px - cx;
+            const dz = pz - cz;
+            const distSq = dx * dx + dz * dz;
+            if (distSq < rSq) {
+              if (distSq > 1e-8) {
+                const dist = Math.sqrt(distSq);
+                const nx = dx / dist;
+                const nz = dz / dist;
+                const push = PLAYER_RADIUS - dist;
+                this.body.position.x += nx * push;
+                this.body.position.z += nz * push;
+                const vn = this.body.velocity.x * nx + this.body.velocity.z * nz;
+                if (vn < 0) {
+                  this.body.velocity.x -= vn * nx;
+                  this.body.velocity.z -= vn * nz;
+                }
+              } else {
+                const dLeft = px - col.minX;
+                const dRight = col.maxX - px;
+                const dTop = pz - col.minZ;
+                const dBottom = col.maxZ - pz;
+                const minD = Math.min(dLeft, dRight, dTop, dBottom);
+                if (minD === dLeft) {
+                  this.body.position.x = col.minX - PLAYER_RADIUS;
+                  if (this.body.velocity.x > 0) this.body.velocity.x = 0;
+                } else if (minD === dRight) {
+                  this.body.position.x = col.maxX + PLAYER_RADIUS;
+                  if (this.body.velocity.x < 0) this.body.velocity.x = 0;
+                } else if (minD === dTop) {
+                  this.body.position.z = col.minZ - PLAYER_RADIUS;
+                  if (this.body.velocity.z > 0) this.body.velocity.z = 0;
+                } else {
+                  this.body.position.z = col.maxZ + PLAYER_RADIUS;
+                  if (this.body.velocity.z < 0) this.body.velocity.z = 0;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // 2. Clamp to outer interior walls
       if (this.body.position.x > interiorBounds.maxX) {
         this.body.position.x = interiorBounds.maxX;
         if (this.body.velocity.x > 0) this.body.velocity.x = 0;
@@ -1326,7 +1650,7 @@ export class OnFootPlayerController {
         if (this.body.velocity.z < 0) this.body.velocity.z = 0;
       }
 
-      // Firm interior floor & ceiling support (works even without a cannon-es floor plane at floorY)
+      // 3. Firm interior floor & ceiling support (works even without a cannon-es floor plane at floorY)
       const minFloorY = interiorBounds.floorY + PLAYER_HALF_HEIGHT;
       if (this.body.position.y <= minFloorY) {
         this.body.position.y = minFloorY;
@@ -1365,7 +1689,9 @@ export class OnFootPlayerController {
     }
 
     // --- Facing Yaw & Gentle Camera Trail ---
-    if (moveMag > 0.08) {
+    if (this.activityPose) {
+      this.yaw = this.activityAnchorYaw;
+    } else if (moveMag > 0.08) {
       const desiredYaw = Math.atan2(this.tmpMoveDir.x, this.tmpMoveDir.z);
       const turnAlpha = 1 - Math.exp(-12.5 * safeDt);
       this.yaw = wrapAngleRad(this.yaw + shortestAngleDiff(this.yaw, desiredYaw) * turnAlpha);
@@ -1427,6 +1753,33 @@ export class OnFootPlayerController {
       this.sprintDustTimer = 0;
     }
 
+    // Spawn bright lime/olive-green vomit droplets during active retching window
+    if (this.vomitTimer > 0.25) {
+      this.vomitSpawnAccum += safeDt * 28;
+      const fwdX = Math.sin(this.yaw);
+      const fwdZ = Math.cos(this.yaw);
+      const rightX = -fwdZ;
+      const rightZ = fwdX;
+      const vomitFloorY = interiorBounds
+        ? interiorBounds.floorY
+        : (this.layout.getTerrainHeightAt?.(this.tmpWorldPos.x, this.tmpWorldPos.z) ?? 0);
+      while (this.vomitSpawnAccum >= 1) {
+        this.vomitSpawnAccum -= 1;
+        const spread = (Math.random() - 0.5) * 0.9;
+        const fwdSpeed = 1.85 + Math.random() * 1.45;
+        this.spawnVomitDroplet(
+          this.tmpWorldPos.x + fwdX * 0.42 + rightX * ((Math.random() - 0.5) * 0.08),
+          this.tmpWorldPos.y - PLAYER_HALF_HEIGHT + 1.12,
+          this.tmpWorldPos.z + fwdZ * 0.42 + rightZ * ((Math.random() - 0.5) * 0.08),
+          fwdX * fwdSpeed + rightX * spread,
+          0.35 + Math.random() * 0.95,
+          fwdZ * fwdSpeed + rightZ * spread,
+          vomitFloorY,
+          0.85 + Math.random() * 0.65,
+        );
+      }
+    }
+
     this.updateCharacterAnimation(
       safeDt,
       actualSpeed,
@@ -1442,7 +1795,12 @@ export class OnFootPlayerController {
     this.updateCamera(safeDt, camera, isActivelySprinting, interiorBounds);
 
     // --- Stealth / Hiding & Zone Detection ---
-    this.isHidden = interiorBounds ? false : this.computeIsHidden(this.tmpWorldPos);
+    this.isHidden =
+      this.activityPose === 'crouch_cover'
+        ? true
+        : interiorBounds
+          ? false
+          : this.computeIsHidden(this.tmpWorldPos);
     const canEnterTruck = interiorBounds
       ? false
       : Math.hypot(this.tmpWorldPos.x - truckWorldPos.x, this.tmpWorldPos.z - truckWorldPos.z) <
@@ -1673,6 +2031,81 @@ export class OnFootPlayerController {
     }
   }
 
+  private spawnVomitDroplet(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    floorY: number,
+    baseScale: number,
+  ): void {
+    const drop = this.vomitDroplets[this.vomitCursor];
+    this.vomitCursor = (this.vomitCursor + 1) % this.vomitDroplets.length;
+    drop.active = true;
+    drop.splatted = false;
+    drop.age = 0;
+    drop.maxAge = 2.4 + Math.random() * 0.9;
+    drop.floorY = floorY;
+    drop.baseScale = baseScale;
+    drop.vel.set(vx, vy, vz);
+    drop.mesh.position.set(x, y, z);
+    drop.mesh.scale.setScalar(baseScale);
+    drop.mesh.rotation.set(
+      Math.random() * Math.PI,
+      Math.random() * Math.PI,
+      Math.random() * Math.PI,
+    );
+    drop.mesh.visible = true;
+  }
+
+  private updateVomitDroplets(dt: number): void {
+    for (let i = 0; i < this.vomitDroplets.length; i++) {
+      const drop = this.vomitDroplets[i];
+      if (!drop.active) continue;
+      drop.age += dt;
+      if (drop.age >= drop.maxAge) {
+        drop.active = false;
+        drop.mesh.visible = false;
+        continue;
+      }
+
+      if (!drop.splatted) {
+        drop.vel.y -= 12.5 * dt;
+        drop.mesh.position.addScaledVector(drop.vel, dt);
+        drop.mesh.rotation.x += dt * 7.5;
+        drop.mesh.rotation.z += dt * 5.2;
+        if (drop.mesh.position.y <= drop.floorY + 0.035) {
+          drop.mesh.position.y = drop.floorY + 0.02;
+          drop.vel.set(0, 0, 0);
+          drop.splatted = true;
+          drop.mesh.rotation.set(0, Math.random() * Math.PI * 2, 0);
+          drop.mesh.scale.set(drop.baseScale * 1.65, drop.baseScale * 0.24, drop.baseScale * 1.65);
+        }
+      } else {
+        const t = drop.age / drop.maxAge;
+        if (t > 0.72) {
+          const shrink = Math.max(0.01, 1 - (t - 0.72) / 0.28);
+          drop.mesh.scale.set(
+            drop.baseScale * 1.65 * shrink,
+            drop.baseScale * 0.24 * shrink,
+            drop.baseScale * 1.65 * shrink,
+          );
+        }
+      }
+    }
+  }
+
+  private hideAllVomitDroplets(): void {
+    for (let i = 0; i < this.vomitDroplets.length; i++) {
+      const drop = this.vomitDroplets[i];
+      drop.active = false;
+      drop.splatted = false;
+      drop.mesh.visible = false;
+    }
+  }
+
   private updateCharacterAnimation(
     dt: number,
     actualSpeed: number,
@@ -1682,6 +2115,127 @@ export class OnFootPlayerController {
     isSwimming: boolean,
     wantsSprint: boolean,
   ): void {
+    // --- Indoor Activity Poses (Sit / Nap / Treadmill / Lift) ---
+    if (
+      this.activityPose === 'sit' ||
+      this.activityPose === 'nap' ||
+      this.activityPose === 'treadmill' ||
+      this.activityPose === 'lift'
+    ) {
+      const t = this.elapsedTime;
+      const poseAlpha = 1 - Math.exp(-12.0 * dt);
+      this.crouchBlend = THREE.MathUtils.lerp(this.crouchBlend, 0, poseAlpha);
+      this.rig.stancePivot.scale.set(1, 1, 1);
+      this.rig.torsoGroup.rotation.y = THREE.MathUtils.lerp(
+        this.rig.torsoGroup.rotation.y,
+        0,
+        poseAlpha,
+      );
+      this.rig.leftArmPivot.rotation.y = 0;
+      this.rig.rightArmPivot.rotation.y = 0;
+      this.rig.headGroup.rotation.z = THREE.MathUtils.lerp(
+        this.rig.headGroup.rotation.z,
+        0,
+        poseAlpha,
+      );
+
+      if (this.activityPose === 'sit') {
+        this.rig.stancePivot.position.set(0, -PLAYER_HALF_HEIGHT - 0.08, 0);
+        this.rig.stancePivot.rotation.set(0, 0, 0);
+        this.rig.leftLegPivot.rotation.x = THREE.MathUtils.lerp(
+          this.rig.leftLegPivot.rotation.x,
+          -1.42,
+          poseAlpha,
+        );
+        this.rig.rightLegPivot.rotation.x = THREE.MathUtils.lerp(
+          this.rig.rightLegPivot.rotation.x,
+          -1.42,
+          poseAlpha,
+        );
+        this.rig.torsoGroup.position.y = 0.58 + Math.sin(t * 2.0) * 0.01;
+        this.rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(
+          this.rig.torsoGroup.rotation.x,
+          -0.1,
+          poseAlpha,
+        );
+        this.rig.torsoGroup.rotation.z = Math.sin(t * 0.9) * 0.03;
+        this.rig.leftArmPivot.rotation.x = THREE.MathUtils.lerp(
+          this.rig.leftArmPivot.rotation.x,
+          -0.62,
+          poseAlpha,
+        );
+        this.rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(
+          this.rig.rightArmPivot.rotation.x,
+          -0.62,
+          poseAlpha,
+        );
+        this.rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(
+          this.rig.leftArmPivot.rotation.z,
+          0.18,
+          poseAlpha,
+        );
+        this.rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(
+          this.rig.rightArmPivot.rotation.z,
+          -0.18,
+          poseAlpha,
+        );
+        this.rig.headGroup.rotation.x = Math.sin(t * 1.4) * 0.04;
+        this.rig.headGroup.rotation.y = Math.sin(t * 0.85) * 0.22;
+      } else if (this.activityPose === 'nap') {
+        const breath = Math.sin(t * 1.8) * 0.018;
+        this.rig.stancePivot.position.set(0, -PLAYER_HALF_HEIGHT + 0.66 + breath, 0);
+        this.rig.stancePivot.rotation.set(-Math.PI * 0.5, 0, 0);
+        this.rig.leftLegPivot.rotation.x = 0.08;
+        this.rig.rightLegPivot.rotation.x = -0.05;
+        this.rig.torsoGroup.position.y = 0.6 + breath * 0.8;
+        this.rig.torsoGroup.rotation.set(0, 0, 0);
+        this.rig.leftArmPivot.rotation.x = -0.24;
+        this.rig.rightArmPivot.rotation.x = -0.24;
+        this.rig.leftArmPivot.rotation.z = 0.22;
+        this.rig.rightArmPivot.rotation.z = -0.22;
+        this.rig.headGroup.rotation.x = 0.06;
+        this.rig.headGroup.rotation.y = Math.sin(t * 0.55) * 0.12;
+      } else if (this.activityPose === 'treadmill') {
+        this.rig.stancePivot.position.set(0, -PLAYER_HALF_HEIGHT + 0.16, 0);
+        this.rig.stancePivot.rotation.set(0, 0, 0);
+        this.walkPhase += dt * 13.5;
+        const swing = Math.sin(this.walkPhase) * 0.88;
+        const bob = Math.abs(Math.sin(this.walkPhase)) * 0.065;
+        this.rig.leftLegPivot.rotation.x = swing;
+        this.rig.rightLegPivot.rotation.x = -swing;
+        this.rig.leftArmPivot.rotation.x = -swing * 0.95 - 0.35;
+        this.rig.rightArmPivot.rotation.x = swing * 0.95 - 0.35;
+        this.rig.leftArmPivot.rotation.z = 0.14;
+        this.rig.rightArmPivot.rotation.z = -0.14;
+        this.rig.torsoGroup.rotation.x = 0.2;
+        this.rig.torsoGroup.rotation.z = Math.sin(this.walkPhase) * 0.05;
+        this.rig.torsoGroup.position.y = 0.6 + bob;
+        this.rig.headGroup.rotation.x = -0.06;
+        this.rig.headGroup.rotation.y = 0;
+      } else if (this.activityPose === 'lift') {
+        this.rig.stancePivot.position.set(0, -PLAYER_HALF_HEIGHT, 0);
+        this.rig.stancePivot.rotation.set(0, 0, 0);
+        const pump = (Math.sin(t * 3.8) + 1) * 0.5;
+        const armAngle = THREE.MathUtils.lerp(-1.35, -2.82, pump);
+        this.rig.leftArmPivot.rotation.x = armAngle;
+        this.rig.rightArmPivot.rotation.x = armAngle;
+        this.rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(0.28, 0.12, pump);
+        this.rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(-0.28, -0.12, pump);
+        this.rig.leftLegPivot.rotation.x = -0.08 * (1 - pump);
+        this.rig.rightLegPivot.rotation.x = 0.08 * (1 - pump);
+        this.rig.torsoGroup.position.y = 0.58 + pump * 0.045;
+        this.rig.torsoGroup.rotation.x = -0.08 * pump;
+        this.rig.torsoGroup.rotation.z = 0;
+        this.rig.headGroup.rotation.x = -0.12 * pump;
+        this.rig.headGroup.rotation.y = 0;
+      }
+      return;
+    }
+
+    // Standard stance pivot reset when not in a furniture pose
+    this.rig.stancePivot.position.set(0, -PLAYER_HALF_HEIGHT, 0);
+    this.rig.stancePivot.rotation.set(0, 0, 0);
+
     // Smooth crouch squat (keeps feet planted via stancePivot at y = -PLAYER_HALF_HEIGHT)
     const targetCrouch = !isSwimming && this.isCrouching ? 1 : 0;
     this.crouchBlend += (targetCrouch - this.crouchBlend) * (1 - Math.exp(-14.0 * dt));
@@ -2003,6 +2557,61 @@ export class OnFootPlayerController {
         resetAlpha,
       );
     }
+
+    // --- Tipsy Drunk Torso Tilt & Head Wobble Overlay ---
+    if (this.drunkLevel > 0.3) {
+      const dNorm = Math.min(1, (this.drunkLevel - 0.3) / 7.5);
+      const t = this.elapsedTime;
+      this.rig.torsoGroup.rotation.z += Math.sin(t * 2.2) * (0.08 + dNorm * 0.18);
+      this.rig.torsoGroup.rotation.x += Math.sin(t * 1.6 + 0.7) * (0.04 + dNorm * 0.09);
+      this.rig.headGroup.rotation.z = Math.sin(t * 2.8 + 0.9) * (0.1 + dNorm * 0.22);
+    } else {
+      this.rig.headGroup.rotation.z = THREE.MathUtils.lerp(
+        this.rig.headGroup.rotation.z,
+        0,
+        1 - Math.exp(-10.0 * dt),
+      );
+    }
+
+    // --- Hunched-Over Vomiting / Retching Animation Overlay (2.2s) ---
+    if (this.vomitTimer > 0) {
+      const vProgress = 1 - this.vomitTimer / VOMIT_DURATION;
+      const heave = Math.sin(vProgress * Math.PI * 6) * 0.5 + 0.5;
+      const fadeIn = Math.min(1, vProgress * 5);
+      const fadeOut = Math.min(1, (1 - vProgress) * 4);
+      const env = Math.sin(fadeIn * Math.PI * 0.5) * Math.sin(fadeOut * Math.PI * 0.5);
+
+      this.rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(
+        this.rig.torsoGroup.rotation.x,
+        0.78 + heave * 0.22,
+        env,
+      );
+      this.rig.headGroup.rotation.x = THREE.MathUtils.lerp(
+        this.rig.headGroup.rotation.x,
+        0.38 + heave * 0.18,
+        env,
+      );
+      this.rig.leftArmPivot.rotation.x = THREE.MathUtils.lerp(
+        this.rig.leftArmPivot.rotation.x,
+        -0.78,
+        env,
+      );
+      this.rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(
+        this.rig.rightArmPivot.rotation.x,
+        -0.78,
+        env,
+      );
+      this.rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(
+        this.rig.leftArmPivot.rotation.z,
+        -0.2,
+        env,
+      );
+      this.rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(
+        this.rig.rightArmPivot.rotation.z,
+        0.2,
+        env,
+      );
+    }
   }
 
   private updateHurtFeedback(): void {
@@ -2040,17 +2649,31 @@ export class OnFootPlayerController {
     isSprinting: boolean,
     interiorBounds: InteriorBounds | null = null,
   ): void {
+    if (this.exitCamPullTimer > 0) {
+      this.exitCamPullTimer = Math.max(0, this.exitCamPullTimer - dt);
+    }
+    const exitPull =
+      !interiorBounds && this.exitCamPullTimer > 0
+        ? Math.pow(this.exitCamPullTimer / EXIT_CAM_PULL_DURATION, 1.45)
+        : 0;
+
     const basePivotY = interiorBounds ? INDOOR_CAM_PIVOT_Y : CAM_PIVOT_Y;
     const pivotY = this.isCrouching ? basePivotY - 0.34 : basePivotY;
-    const camDistance = interiorBounds ? INDOOR_CAM_DISTANCE : CAM_DISTANCE;
-    const camHeight = interiorBounds ? INDOOR_CAM_HEIGHT : CAM_HEIGHT;
+    const camDistance = interiorBounds
+      ? INDOOR_CAM_DISTANCE
+      : THREE.MathUtils.lerp(CAM_DISTANCE, 1.25, exitPull);
+    const camHeight = interiorBounds
+      ? INDOOR_CAM_HEIGHT
+      : THREE.MathUtils.lerp(CAM_HEIGHT, 2.05, exitPull);
     const baseHeightAbovePivot = Math.max(0.45, camHeight - basePivotY);
     const baseRadius = Math.hypot(camDistance, baseHeightAbovePivot);
     const basePitch = Math.atan2(baseHeightAbovePivot, camDistance);
 
     const effectiveZoom = interiorBounds
       ? THREE.MathUtils.clamp(this.camZoom, CAM_ZOOM_MIN, 1.15)
-      : this.camZoom;
+      : exitPull > 0
+        ? THREE.MathUtils.lerp(this.camZoom, 1.0, exitPull)
+        : this.camZoom;
     const radius = baseRadius * effectiveZoom;
     const pitch = THREE.MathUtils.clamp(
       basePitch + (this.camPitch - 0.28),
@@ -2064,8 +2687,10 @@ export class OnFootPlayerController {
       this.tmpWorldPos.z,
     );
 
-    // Subtle over-the-shoulder right offset (tighter indoors so walls don't block view)
-    const shoulderOffset = interiorBounds ? 0.28 : 0.42;
+    // Subtle over-the-shoulder right offset (tighter indoors, slightly offset on exit clear of wall)
+    const shoulderOffset = interiorBounds
+      ? 0.28
+      : THREE.MathUtils.lerp(0.42, 0.72, exitPull);
     this.tmpCamFwd.set(Math.sin(this.camYaw), 0, Math.cos(this.camYaw));
     this.tmpCamRight.set(-Math.cos(this.camYaw), 0, Math.sin(this.camYaw));
 
@@ -2134,7 +2759,21 @@ export class OnFootPlayerController {
     }
 
     camera.position.copy(this.camPos);
-    camera.lookAt(this.camLookTarget);
+    if (this.drunkLevel > 0.3) {
+      const dNorm = Math.min(1, (this.drunkLevel - 0.3) / 8.0);
+      const t = this.elapsedTime;
+      const swayX = Math.sin(t * 1.65) * (0.04 + dNorm * 0.14);
+      const swayY = Math.cos(t * 2.15) * (0.025 + dNorm * 0.08);
+      camera.position.addScaledVector(this.tmpCamRight, swayX);
+      camera.position.y += swayY;
+      camera.lookAt(this.camLookTarget);
+      const drunkRoll =
+        Math.sin(t * 1.45) * (0.018 + dNorm * 0.068) +
+        Math.sin(t * 2.6) * (0.008 + dNorm * 0.024);
+      camera.rotateZ(drunkRoll);
+    } else {
+      camera.lookAt(this.camLookTarget);
+    }
   }
 
   public dispose(): void {
@@ -2157,6 +2796,13 @@ export class OnFootPlayerController {
     }
     this.dustGeo.dispose();
     this.dustMat.dispose();
+
+    for (let i = 0; i < this.vomitDroplets.length; i++) {
+      this.scene.remove(this.vomitDroplets[i].mesh);
+    }
+    this.vomitGeo.dispose();
+    this.vomitLimeMat.dispose();
+    this.vomitOliveMat.dispose();
 
     for (let i = 0; i < this.rig.disposables.geometries.length; i++) {
       this.rig.disposables.geometries[i].dispose();

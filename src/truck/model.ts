@@ -4,6 +4,764 @@ import { mergeStaticChildren } from '../utils/optimize.ts';
 
 let cachedContactShadowTex: THREE.CanvasTexture | null = null;
 
+export type TruckDamageTier = 0 | 1 | 2 | 3;
+
+type PaintChannel = 'lime' | 'white' | 'orange';
+
+interface TruckDamageTextureSet {
+  lime: THREE.CanvasTexture;
+  white: THREE.CanvasTexture;
+  orange: THREE.CanvasTexture;
+  windshield: THREE.CanvasTexture;
+}
+
+interface TruckDamageVisualState {
+  currentTier: TruckDamageTier | -1;
+  councilLimeMat: THREE.MeshStandardMaterial;
+  cabWhiteMat: THREE.MeshStandardMaterial;
+  safetyOrangeMat: THREE.MeshStandardMaterial;
+  windshieldMat: THREE.MeshStandardMaterial;
+  damageStage1: THREE.Group;
+  damageStage2: THREE.Group;
+  frontBumperGroup: THREE.Group;
+  exhaustGroup: THREE.Group;
+  droopMirrorGroup: THREE.Group;
+}
+
+const BASE_PAINT_HEX: Record<PaintChannel | 'windshield', number> = {
+  lime: 0xc4e028,
+  white: 0xf4f6f0,
+  orange: 0xff6b1a,
+  windshield: 0x1a2c3d,
+};
+
+const BASE_PAINT_CSS: Record<PaintChannel, { top: string; mid: string; bot: string }> = {
+  lime: { top: '#d2ec38', mid: '#c4e028', bot: '#aac61c' },
+  white: { top: '#fafcf7', mid: '#f4f6f0', bot: '#dfe4db' },
+  orange: { top: '#ff7e30', mid: '#ff6b1a', bot: '#e05510' },
+};
+
+const FALLBACK_TIER_TINT: Record<TruckDamageTier, number> = {
+  0: 1.0,
+  1: 0.93,
+  2: 0.84,
+  3: 0.72,
+};
+
+const damageTextureCache: Partial<Record<TruckDamageTier, TruckDamageTextureSet>> = {};
+const truckDamageStateMap = new WeakMap<TruckVisualRig, TruckDamageVisualState>();
+
+function createSeededRng(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function drawMudBlotch(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+  rng: () => number,
+  color: string,
+): void {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  const lobes = 7 + Math.floor(rng() * 5);
+  for (let i = 0; i <= lobes; i++) {
+    const a = (i / lobes) * Math.PI * 2;
+    const r = radius * (0.62 + rng() * 0.65);
+    const x = cx + Math.cos(a) * r;
+    const y = cy + Math.sin(a) * r * (0.65 + rng() * 0.45);
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawBareMetalScratch(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  width: number,
+  rng: () => number,
+  includeRustRim: boolean,
+): void {
+  const steps = 6;
+  const pts: Array<[number, number]> = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const jitter = i === 0 || i === steps ? 0 : (rng() - 0.5) * width * 3.2;
+    pts.push([x0 + (x1 - x0) * t + jitter * 0.4, y0 + (y1 - y0) * t + jitter]);
+  }
+
+  const trace = (ox: number, oy: number): void => {
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0] + ox, pts[0][1] + oy);
+    for (let i = 1; i < pts.length; i++) {
+      ctx.lineTo(pts[i][0] + ox, pts[i][1] + oy);
+    }
+    ctx.stroke();
+  };
+
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (includeRustRim) {
+    ctx.strokeStyle = 'rgba(128, 52, 20, 0.52)';
+    ctx.lineWidth = width * 2.5;
+    trace(0.6, 0.9);
+  }
+
+  // Dark chipped-paint edge shadow
+  ctx.strokeStyle = 'rgba(26, 30, 36, 0.72)';
+  ctx.lineWidth = width * 1.45;
+  trace(0.8, 1.1);
+
+  // Bright exposed steel core
+  ctx.strokeStyle = 'rgba(214, 224, 234, 0.92)';
+  ctx.lineWidth = Math.max(0.9, width * 0.85);
+  trace(0, 0);
+}
+
+function drawRustPatch(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+  rng: () => number,
+  intensity: number,
+): void {
+  const grad = ctx.createRadialGradient(cx, cy, radius * 0.12, cx, cy, radius);
+  grad.addColorStop(0, `rgba(116, 42, 16, ${(0.78 * intensity).toFixed(2)})`);
+  grad.addColorStop(0.55, `rgba(156, 68, 26, ${(0.56 * intensity).toFixed(2)})`);
+  grad.addColorStop(1, 'rgba(120, 48, 18, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.fill();
+
+  const specks = 10 + Math.floor(rng() * 10);
+  for (let i = 0; i < specks; i++) {
+    const a = rng() * Math.PI * 2;
+    const dist = rng() * radius * 0.9;
+    const r = 1.2 + rng() * (radius * 0.16);
+    ctx.fillStyle =
+      rng() < 0.55
+        ? `rgba(102, 36, 14, ${(0.65 * intensity).toFixed(2)})`
+        : `rgba(176, 86, 32, ${(0.52 * intensity).toFixed(2)})`;
+    ctx.beginPath();
+    ctx.arc(cx + Math.cos(a) * dist, cy + Math.sin(a) * dist, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function createPaintPanelTexture(
+  channel: PaintChannel,
+  tier: TruckDamageTier,
+): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  if (ctx) {
+    const seedBase = channel === 'lime' ? 101 : channel === 'white' ? 307 : 709;
+    const rng = createSeededRng(seedBase * 31 + tier * 977);
+    const palette = BASE_PAINT_CSS[channel];
+
+    // 1. Crisp painted council base coat with subtle top-to-bottom paint sheen
+    const baseGrad = ctx.createLinearGradient(0, 0, 0, size);
+    baseGrad.addColorStop(0.0, palette.top);
+    baseGrad.addColorStop(0.55, palette.mid);
+    baseGrad.addColorStop(1.0, palette.bot);
+    ctx.fillStyle = baseGrad;
+    ctx.fillRect(0, 0, size, size);
+
+    // Subtle micro-grain paint texture so large panels feel painted rather than flat plastic
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.035)';
+    for (let i = 0; i < 45; i++) {
+      ctx.fillRect(rng() * size, rng() * size, 3 + rng() * 14, 1.5);
+    }
+
+    // 2. Crisp panel seam lines & rivet detail (present on all tiers, weathered on higher tiers)
+    const seamPositionsX = [64, 128, 192];
+    const seamPositionsY = [46, 198];
+    const seamAlpha = tier === 0 ? 0.22 : 0.3;
+
+    ctx.lineWidth = 1.5;
+    for (let i = 0; i < seamPositionsX.length; i++) {
+      const sx = seamPositionsX[i];
+      ctx.strokeStyle = `rgba(18, 24, 28, ${seamAlpha.toFixed(2)})`;
+      ctx.beginPath();
+      ctx.moveTo(sx, 0);
+      ctx.lineTo(sx, size);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+      ctx.beginPath();
+      ctx.moveTo(sx + 1.5, 0);
+      ctx.lineTo(sx + 1.5, size);
+      ctx.stroke();
+    }
+    for (let i = 0; i < seamPositionsY.length; i++) {
+      const sy = seamPositionsY[i];
+      ctx.strokeStyle = `rgba(18, 24, 28, ${(seamAlpha * 0.9).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.moveTo(0, sy);
+      ctx.lineTo(size, sy);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+      ctx.beginPath();
+      ctx.moveTo(0, sy + 1.5);
+      ctx.lineTo(size, sy + 1.5);
+      ctx.stroke();
+    }
+
+    // Small industrial rivets along panel borders & seams
+    const rivetXs = [10, 56, 72, 120, 136, 184, 200, 246];
+    const rivetYs = [12, 38, 54, 124, 190, 206, 244];
+    for (let ix = 0; ix < rivetXs.length; ix++) {
+      for (let iy = 0; iy < rivetYs.length; iy++) {
+        const rx = rivetXs[ix];
+        const ry = rivetYs[iy];
+        // Keep rivets neatly along seams/edges rather than an overly busy grid
+        if (iy === 3 && ix !== 0 && ix !== 7 && ix !== 3 && ix !== 4) continue;
+        ctx.fillStyle = 'rgba(20, 26, 32, 0.28)';
+        ctx.beginPath();
+        ctx.arc(rx + 0.7, ry + 0.8, 1.9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+        ctx.beginPath();
+        ctx.arc(rx, ry, 1.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 3. Tier 1+: Lower-body road grime, mud splatters, wheel-arch streaks & light kerb scrapes
+    if (tier >= 1) {
+      const mudHeight = tier === 1 ? 0.34 : tier === 2 ? 0.48 : 0.62;
+      const mudTop = size * (1 - mudHeight);
+      const grimeGrad = ctx.createLinearGradient(0, mudTop, 0, size);
+      grimeGrad.addColorStop(0.0, 'rgba(78, 56, 34, 0.0)');
+      grimeGrad.addColorStop(
+        0.52,
+        `rgba(76, 54, 32, ${(tier === 1 ? 0.28 : tier === 2 ? 0.44 : 0.62).toFixed(2)})`,
+      );
+      grimeGrad.addColorStop(
+        1.0,
+        `rgba(54, 38, 22, ${(tier === 1 ? 0.58 : tier === 2 ? 0.76 : 0.9).toFixed(2)})`,
+      );
+      ctx.fillStyle = grimeGrad;
+      ctx.fillRect(0, mudTop, size, size - mudTop);
+
+      // Upward wheel-arch dirt spray streaks near lower flanks
+      const streakCount = tier === 1 ? 14 : tier === 2 ? 22 : 30;
+      for (let i = 0; i < streakCount; i++) {
+        const sx = rng() * size;
+        const sy = size - rng() * (size * (0.14 + tier * 0.08));
+        const len = 14 + rng() * (22 + tier * 10);
+        const angle = -Math.PI * 0.5 + (rng() - 0.5) * 0.95;
+        ctx.strokeStyle =
+          rng() < 0.5
+            ? `rgba(68, 48, 28, ${(0.24 + tier * 0.1).toFixed(2)})`
+            : `rgba(92, 68, 40, ${(0.22 + tier * 0.09).toFixed(2)})`;
+        ctx.lineWidth = 1.6 + rng() * 3.0;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(sx + Math.cos(angle) * len, sy + Math.sin(angle) * len);
+        ctx.stroke();
+      }
+
+      // Organic mud splatter droplets
+      const splatCount = tier === 1 ? 30 : tier === 2 ? 56 : 82;
+      for (let i = 0; i < splatCount; i++) {
+        const bias = Math.pow(rng(), tier === 1 ? 0.55 : tier === 2 ? 0.7 : 0.85);
+        const cx = rng() * size;
+        const cy = size * (1 - (1 - bias) * (0.42 + tier * 0.18));
+        const r = 2.2 + rng() * (tier === 1 ? 6.5 : tier === 2 ? 10.5 : 13.5);
+        const mudCol =
+          rng() < 0.45
+            ? `rgba(72, 50, 28, ${(0.45 + rng() * 0.35).toFixed(2)})`
+            : rng() < 0.8
+              ? `rgba(98, 72, 42, ${(0.4 + rng() * 0.35).toFixed(2)})`
+              : `rgba(48, 34, 20, ${(0.5 + rng() * 0.35).toFixed(2)})`;
+        drawMudBlotch(ctx, cx, cy, r, rng, mudCol);
+      }
+
+      // Light kerb scrape scratches along lower flanks & bumper edge
+      const lightScrapes = tier === 1 ? 6 : 9;
+      for (let i = 0; i < lightScrapes; i++) {
+        const x0 = rng() * (size * 0.72);
+        const y0 = size * (0.72 + rng() * 0.24);
+        const dx = 24 + rng() * 58;
+        const dy = (rng() - 0.5) * 14;
+        drawBareMetalScratch(ctx, x0, y0, x0 + dx, y0 + dy, 1.1 + rng() * 0.8, rng, false);
+      }
+    }
+
+    // 4. Tier 2+: Heavy bare-metal gouges, rust blooms & dark impact dents/smudges
+    if (tier >= 2) {
+      // Impact dent shadow/highlight smudges
+      const dentCount = tier === 2 ? 5 : 9;
+      for (let i = 0; i < dentCount; i++) {
+        const dx = 20 + rng() * (size - 40);
+        const dy = 26 + rng() * (size - 52);
+        const dr = 14 + rng() * 20;
+        const dentGrad = ctx.createRadialGradient(dx - dr * 0.2, dy - dr * 0.2, 2, dx, dy, dr);
+        dentGrad.addColorStop(0, `rgba(18, 22, 26, ${(tier === 2 ? 0.34 : 0.48).toFixed(2)})`);
+        dentGrad.addColorStop(0.65, `rgba(24, 28, 32, ${(tier === 2 ? 0.16 : 0.26).toFixed(2)})`);
+        dentGrad.addColorStop(1, 'rgba(24, 28, 32, 0.0)');
+        ctx.fillStyle = dentGrad;
+        ctx.beginPath();
+        ctx.arc(dx, dy, dr, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Dent crease highlight on opposite rim
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(dx + dr * 0.1, dy + dr * 0.1, dr * 0.55, 0.2, 1.6);
+        ctx.stroke();
+      }
+
+      // Rust patches around seams & lower panels
+      const rustCount = tier === 2 ? 8 : 15;
+      for (let i = 0; i < rustCount; i++) {
+        const rx = i < 4 ? seamPositionsX[i % seamPositionsX.length] + (rng() - 0.5) * 14 : rng() * size;
+        const ry = size * (0.25 + rng() * 0.72);
+        const rr = 10 + rng() * (tier === 2 ? 16 : 24);
+        drawRustPatch(ctx, rx, ry, rr, rng, tier === 2 ? 0.8 : 1.0);
+      }
+
+      // Long bare-metal silver gouges across cab & hopper panels
+      const gougeCount = tier === 2 ? 8 : 14;
+      for (let i = 0; i < gougeCount; i++) {
+        const x0 = rng() * (size * 0.65);
+        const y0 = size * (0.14 + rng() * 0.74);
+        const dx = 42 + rng() * 88;
+        const dy = (rng() - 0.5) * 44;
+        drawBareMetalScratch(
+          ctx,
+          x0,
+          y0,
+          Math.min(size - 4, x0 + dx),
+          THREE.MathUtils.clamp(y0 + dy, 6, size - 6),
+          tier === 2 ? 1.8 + rng() * 1.4 : 2.4 + rng() * 2.1,
+          rng,
+          true,
+        );
+      }
+    }
+
+    // 5. Tier 3: Heavy soot/scorch gradients near grille/edges & deep bare-metal tears
+    if (tier >= 3) {
+      // Heavy engine-grille & panel-edge soot/scorch gradients
+      const scorchCenters: Array<[number, number, number]> = [
+        [size * 0.5, size * 0.88, 96],
+        [size * 0.18, size * 0.28, 72],
+        [size * 0.82, size * 0.42, 76],
+        [size * 0.48, size * 0.16, 62],
+      ];
+      for (let i = 0; i < scorchCenters.length; i++) {
+        const [sx, sy, sr] = scorchCenters[i];
+        const scorchGrad = ctx.createRadialGradient(sx, sy, sr * 0.08, sx, sy, sr);
+        scorchGrad.addColorStop(0.0, 'rgba(14, 15, 18, 0.84)');
+        scorchGrad.addColorStop(0.45, 'rgba(42, 24, 16, 0.54)');
+        scorchGrad.addColorStop(0.78, 'rgba(68, 36, 18, 0.22)');
+        scorchGrad.addColorStop(1.0, 'rgba(20, 18, 16, 0.0)');
+        ctx.fillStyle = scorchGrad;
+        ctx.beginPath();
+        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Deep torn-paint steel gashes with jagged exposed metal patches
+      for (let i = 0; i < 6; i++) {
+        const cx = 24 + rng() * (size - 48);
+        const cy = 28 + rng() * (size - 56);
+        const w = 18 + rng() * 34;
+        const h = 5 + rng() * 11;
+        const ang = (rng() - 0.5) * 0.9;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(ang);
+        ctx.fillStyle = 'rgba(28, 22, 18, 0.82)';
+        ctx.fillRect(-w * 0.54, -h * 0.58, w * 1.08, h * 1.16);
+        ctx.fillStyle = 'rgba(176, 190, 204, 0.9)';
+        ctx.fillRect(-w * 0.45, -h * 0.35, w * 0.9, h * 0.7);
+        ctx.strokeStyle = 'rgba(242, 248, 255, 0.85)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(-w * 0.4, 0);
+        ctx.lineTo(w * 0.4, 0);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function drawSpiderwebCrack(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  maxRadius: number,
+  rayCount: number,
+  ringCount: number,
+  rng: () => number,
+  shattered: boolean,
+): void {
+  const rayAngles: number[] = [];
+  const rayLengths: number[] = [];
+  for (let i = 0; i < rayCount; i++) {
+    const baseAngle = (i / rayCount) * Math.PI * 2;
+    rayAngles.push(baseAngle + (rng() - 0.5) * (Math.PI / rayCount) * 0.75);
+    rayLengths.push(maxRadius * (0.58 + rng() * 0.55));
+  }
+
+  // Frosted white/cyan impact stress halo
+  const stressGrad = ctx.createRadialGradient(cx, cy, 1, cx, cy, maxRadius * (shattered ? 0.55 : 0.36));
+  stressGrad.addColorStop(0.0, shattered ? 'rgba(235, 248, 255, 0.82)' : 'rgba(220, 242, 255, 0.62)');
+  stressGrad.addColorStop(0.45, shattered ? 'rgba(186, 222, 245, 0.38)' : 'rgba(176, 214, 240, 0.2)');
+  stressGrad.addColorStop(1.0, 'rgba(176, 214, 240, 0.0)');
+  ctx.fillStyle = stressGrad;
+  ctx.beginPath();
+  ctx.arc(cx, cy, maxRadius * (shattered ? 0.55 : 0.36), 0, Math.PI * 2);
+  ctx.fill();
+
+  // Frosted shattered glass shard facets near core in Tier 3
+  if (shattered) {
+    for (let i = 0; i < rayCount; i++) {
+      if (rng() > 0.58) continue;
+      const a0 = rayAngles[i];
+      const a1 = rayAngles[(i + 1) % rayCount];
+      const rInner = maxRadius * (0.08 + rng() * 0.12);
+      const rOuter = maxRadius * (0.24 + rng() * 0.28);
+      ctx.fillStyle = `rgba(218, 240, 255, ${(0.18 + rng() * 0.26).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a0) * rInner, cy + Math.sin(a0) * rInner);
+      ctx.lineTo(cx + Math.cos(a0) * rOuter, cy + Math.sin(a0) * rOuter);
+      ctx.lineTo(cx + Math.cos(a1) * rOuter * 0.92, cy + Math.sin(a1) * rOuter * 0.92);
+      ctx.lineTo(cx + Math.cos(a1) * rInner, cy + Math.sin(a1) * rInner);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  // Concentric spiderweb rings linking adjacent radial fractures
+  for (let ring = 1; ring <= ringCount; ring++) {
+    const ringFrac = (ring / (ringCount + 0.5)) * (0.75 + rng() * 0.14);
+    for (let i = 0; i < rayCount; i++) {
+      if (ring > 2 && rng() < (shattered ? 0.12 : 0.26)) continue;
+      const next = (i + 1) % rayCount;
+      const r0 = Math.min(rayLengths[i], maxRadius * ringFrac * (0.86 + rng() * 0.26));
+      const r1 = Math.min(rayLengths[next], maxRadius * ringFrac * (0.86 + rng() * 0.26));
+      const x0 = cx + Math.cos(rayAngles[i]) * r0;
+      const y0 = cy + Math.sin(rayAngles[i]) * r0;
+      const x1 = cx + Math.cos(rayAngles[next]) * r1;
+      const y1 = cy + Math.sin(rayAngles[next]) * r1;
+
+      ctx.strokeStyle = 'rgba(10, 18, 28, 0.72)';
+      ctx.lineWidth = shattered ? 2.1 : 1.7;
+      ctx.beginPath();
+      ctx.moveTo(x0 + 0.7, y0 + 0.7);
+      ctx.lineTo(x1 + 0.7, y1 + 0.7);
+      ctx.stroke();
+
+      ctx.strokeStyle = shattered ? 'rgba(232, 248, 255, 0.92)' : 'rgba(216, 240, 255, 0.84)';
+      ctx.lineWidth = shattered ? 1.25 : 1.0;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.stroke();
+    }
+  }
+
+  // Jagged branching radial crack rays
+  for (let i = 0; i < rayCount; i++) {
+    const angle = rayAngles[i];
+    const len = rayLengths[i];
+    const segs = 5;
+    const pts: Array<[number, number]> = [[cx, cy]];
+    for (let s = 1; s <= segs; s++) {
+      const f = s / segs;
+      const wobble = (rng() - 0.5) * 0.14;
+      pts.push([
+        cx + Math.cos(angle + wobble) * len * f,
+        cy + Math.sin(angle + wobble) * len * f,
+      ]);
+    }
+
+    ctx.strokeStyle = 'rgba(8, 16, 26, 0.82)';
+    ctx.lineWidth = shattered ? 2.8 : 2.3;
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0] + 0.8, pts[0][1] + 0.8);
+    for (let s = 1; s < pts.length; s++) ctx.lineTo(pts[s][0] + 0.8, pts[s][1] + 0.8);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(236, 250, 255, 0.96)';
+    ctx.lineWidth = shattered ? 1.55 : 1.25;
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let s = 1; s < pts.length; s++) ctx.lineTo(pts[s][0], pts[s][1]);
+    ctx.stroke();
+
+    // Secondary fork split off longer rays
+    if (rng() < (shattered ? 0.65 : 0.38)) {
+      const branchIdx = 2 + Math.floor(rng() * 2);
+      const [bx, by] = pts[branchIdx];
+      const forkAng = angle + (rng() < 0.5 ? 1 : -1) * (0.28 + rng() * 0.35);
+      const forkLen = len * (0.25 + rng() * 0.25);
+      ctx.strokeStyle = 'rgba(220, 244, 255, 0.86)';
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.moveTo(bx, by);
+      ctx.lineTo(bx + Math.cos(forkAng) * forkLen, by + Math.sin(forkAng) * forkLen);
+      ctx.stroke();
+    }
+  }
+
+  // Dark chipped impact bullseye center
+  ctx.fillStyle = shattered ? 'rgba(10, 14, 20, 0.92)' : 'rgba(220, 244, 255, 0.95)';
+  ctx.beginPath();
+  ctx.arc(cx, cy, shattered ? 5.2 : 3.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(240, 252, 255, 0.95)';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+}
+
+function createWindshieldTexture(tier: TruckDamageTier): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  if (ctx) {
+    const rng = createSeededRng(4201 + tier * 613);
+
+    // Glossy dark tinted windshield sky gradient
+    const glassGrad = ctx.createLinearGradient(0, 0, 0, size);
+    glassGrad.addColorStop(0.0, '#2a4762');
+    glassGrad.addColorStop(0.42, '#1d3246');
+    glassGrad.addColorStop(1.0, '#12202e');
+    ctx.fillStyle = glassGrad;
+    ctx.fillRect(0, 0, size, size);
+
+    // Crisp diagonal glass reflection sheen bands
+    ctx.fillStyle = tier >= 3 ? 'rgba(180, 215, 240, 0.08)' : 'rgba(195, 232, 255, 0.16)';
+    ctx.beginPath();
+    ctx.moveTo(28, 0);
+    ctx.lineTo(74, 0);
+    ctx.lineTo(18, size);
+    ctx.lineTo(-10, size);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(154, 0);
+    ctx.lineTo(182, 0);
+    ctx.lineTo(126, size);
+    ctx.lineTo(98, size);
+    ctx.closePath();
+    ctx.fill();
+
+    // Tier 1+: Road dust film & wiper-blade arc + lower mud specks
+    if (tier >= 1) {
+      const dustAlpha = tier === 1 ? 0.2 : tier === 2 ? 0.34 : 0.48;
+      ctx.fillStyle = `rgba(112, 92, 68, ${dustAlpha.toFixed(2)})`;
+      ctx.fillRect(0, 0, size, size);
+
+      // Wiper-cleared arcs (cleaner dark glass sweep inside wiper paths)
+      ctx.save();
+      ctx.strokeStyle = 'rgba(22, 38, 54, 0.55)';
+      ctx.lineWidth = 44;
+      ctx.beginPath();
+      ctx.arc(size * 0.3, size * 1.04, size * 0.58, Math.PI * 1.14, Math.PI * 1.82);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(size * 0.74, size * 1.04, size * 0.56, Math.PI * 1.16, Math.PI * 1.84);
+      ctx.stroke();
+      ctx.restore();
+
+      // Lower corner mud specks
+      const specks = tier === 1 ? 20 : tier === 2 ? 34 : 52;
+      for (let i = 0; i < specks; i++) {
+        const sx = rng() * size;
+        const sy = size * (0.62 + rng() * 0.38);
+        const sr = 1.8 + rng() * (tier === 1 ? 4.5 : 7.5);
+        drawMudBlotch(ctx, sx, sy, sr, rng, 'rgba(78, 56, 34, 0.62)');
+      }
+    }
+
+    // Tier 2: Procedurally drawn spiderweb cracked glass
+    if (tier === 2) {
+      drawSpiderwebCrack(ctx, size * 0.33, size * 0.56, 78, 12, 4, rng, false);
+      drawSpiderwebCrack(ctx, size * 0.76, size * 0.4, 42, 8, 2, rng, false);
+    }
+
+    // Tier 3: Dense multi-impact shattered glass + soot grime along edges
+    if (tier >= 3) {
+      const sootGrad = ctx.createLinearGradient(0, size * 0.55, 0, size);
+      sootGrad.addColorStop(0.0, 'rgba(18, 18, 20, 0.0)');
+      sootGrad.addColorStop(1.0, 'rgba(14, 14, 16, 0.72)');
+      ctx.fillStyle = sootGrad;
+      ctx.fillRect(0, size * 0.55, size, size * 0.45);
+
+      drawSpiderwebCrack(ctx, size * 0.3, size * 0.54, 108, 15, 6, rng, true);
+      drawSpiderwebCrack(ctx, size * 0.72, size * 0.44, 92, 13, 5, rng, true);
+      drawSpiderwebCrack(ctx, size * 0.52, size * 0.76, 68, 10, 4, rng, true);
+    }
+
+    // Rubber windshield gasket frame border
+    ctx.strokeStyle = '#0d131a';
+    ctx.lineWidth = 10;
+    ctx.strokeRect(0, 0, size, size);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function getDamageTextureSet(tier: TruckDamageTier): TruckDamageTextureSet | null {
+  const cached = damageTextureCache[tier];
+  if (cached) return cached;
+  if (typeof document === 'undefined') return null;
+
+  const built: TruckDamageTextureSet = {
+    lime: createPaintPanelTexture('lime', tier),
+    white: createPaintPanelTexture('white', tier),
+    orange: createPaintPanelTexture('orange', tier),
+    windshield: createWindshieldTexture(tier),
+  };
+  damageTextureCache[tier] = built;
+  return built;
+}
+
+export function getTruckDamageTier(hpRatio: number): TruckDamageTier {
+  const ratio = Number.isFinite(hpRatio) ? THREE.MathUtils.clamp(hpRatio, 0, 1) : 1;
+  if (ratio >= 0.8) return 0;
+  if (ratio >= 0.55) return 1;
+  if (ratio >= 0.25) return 2;
+  return 3;
+}
+
+function applyMaterialTextureTier(
+  mat: THREE.MeshStandardMaterial,
+  baseHex: number,
+  baseRoughness: number,
+  tier: TruckDamageTier,
+  tex: THREE.CanvasTexture | null,
+  roughnessDeltaPerTier: number,
+): void {
+  const prevHadMap = mat.map !== null;
+  const nextHasMap = tex !== null;
+  mat.map = tex;
+
+  if (nextHasMap) {
+    mat.color.setHex(0xffffff);
+  } else {
+    // Headless fallback: subtly darken & weather flat colors without requiring DOM Canvas
+    mat.color.setHex(baseHex).multiplyScalar(FALLBACK_TIER_TINT[tier]);
+  }
+  mat.roughness = THREE.MathUtils.clamp(baseRoughness + tier * roughnessDeltaPerTier, 0.08, 0.96);
+
+  if (prevHadMap !== nextHasMap) {
+    mat.needsUpdate = true;
+  }
+}
+
+export function updateTruckVisualDamage(rig: TruckVisualRig, hpRatio: number): void {
+  const state = truckDamageStateMap.get(rig);
+  if (!state) return;
+
+  const tier = getTruckDamageTier(hpRatio);
+  if (state.currentTier === tier) return;
+  state.currentTier = tier;
+
+  const texSet = getDamageTextureSet(tier);
+
+  applyMaterialTextureTier(
+    state.councilLimeMat,
+    BASE_PAINT_HEX.lime,
+    0.45,
+    tier,
+    texSet ? texSet.lime : null,
+    0.11,
+  );
+  applyMaterialTextureTier(
+    state.cabWhiteMat,
+    BASE_PAINT_HEX.white,
+    0.45,
+    tier,
+    texSet ? texSet.white : null,
+    0.11,
+  );
+  applyMaterialTextureTier(
+    state.safetyOrangeMat,
+    BASE_PAINT_HEX.orange,
+    0.45,
+    tier,
+    texSet ? texSet.orange : null,
+    0.11,
+  );
+  applyMaterialTextureTier(
+    state.windshieldMat,
+    BASE_PAINT_HEX.windshield,
+    0.12,
+    tier,
+    texSet ? texSet.windshield : null,
+    0.12,
+  );
+
+  // Cleaner upgraded 3D damage overlays: hidden on Tier 0/1 so procedural mud & scratches shine
+  state.damageStage1.visible = tier >= 2;
+  state.damageStage2.visible = tier >= 3;
+
+  // Subtle physical mesh deformation at heavy damage, cleanly restored to straight on Depot repair (Tier 0)
+  if (tier === 0 || tier === 1) {
+    state.frontBumperGroup.position.set(0, 0.72, -3.14);
+    state.frontBumperGroup.rotation.set(0, 0, 0);
+    state.exhaustGroup.rotation.set(0, 0, 0);
+    state.droopMirrorGroup.rotation.set(0, 0, 0);
+  } else if (tier === 2) {
+    state.frontBumperGroup.position.set(0.01, 0.71, -3.13);
+    state.frontBumperGroup.rotation.set(0.015, 0.02, -0.028);
+    state.exhaustGroup.rotation.set(0.025, 0, -0.045);
+    state.droopMirrorGroup.rotation.set(0, 0, 0);
+  } else {
+    // Tier 3: crooked front bumper, tilted exhaust stack, drooping right side mirror
+    state.frontBumperGroup.position.set(0.03, 0.66, -3.09);
+    state.frontBumperGroup.rotation.set(0.065, 0.055, -0.095);
+    state.exhaustGroup.rotation.set(0.09, 0.04, -0.15);
+    state.droopMirrorGroup.rotation.set(0.14, 0.12, -0.28);
+  }
+}
+
 function getContactShadowTexture(): THREE.CanvasTexture | null {
   if (cachedContactShadowTex) return cachedContactShadowTex;
   if (typeof document === 'undefined') return null;
@@ -285,20 +1043,24 @@ export function createTruckModel(): TruckVisualRig {
     bodyGroup.add(step);
   }
 
-  // Front Bumper (z ~ -3.2)
+  // Front Bumper Assembly (z ~ -3.14) — kept as deformable group for heavy-damage crooked tilt
+  const frontBumperGroup = new THREE.Group();
+  frontBumperGroup.name = 'FrontBumperGroup';
+  frontBumperGroup.position.set(0, 0.72, -3.14);
+  bodyGroup.add(frontBumperGroup);
+
   const frontBumper = new THREE.Mesh(new THREE.BoxGeometry(2.38, 0.36, 0.32), chassisDarkMat);
-  frontBumper.position.set(0, 0.72, -3.14);
-  bodyGroup.add(frontBumper);
+  frontBumperGroup.add(frontBumper);
 
   for (const side of [-1, 1] as const) {
     const bumperCorner = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.32, 0.36), safetyOrangeMat);
-    bumperCorner.position.set(side * 1.06, 0.72, -3.14);
-    bodyGroup.add(bumperCorner);
+    bumperCorner.position.set(side * 1.06, 0, 0);
+    frontBumperGroup.add(bumperCorner);
 
     // Front tow hooks
     const towHook = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.16), hazardYellowMat);
-    towHook.position.set(side * 0.58, 0.62, -3.32);
-    bodyGroup.add(towHook);
+    towHook.position.set(side * 0.58, -0.1, -0.18);
+    frontBumperGroup.add(towHook);
   }
 
   // Rear Hazard-Stripe Bumper (z ~ +3.2)
@@ -377,6 +1139,8 @@ export function createTruckModel(): TruckVisualRig {
   windshieldFront.rotation.x = -0.06;
   bodyGroup.add(windshieldFront);
 
+  let droopMirrorGroup!: THREE.Group;
+
   for (const side of [-1, 1] as const) {
     // Side door window
     const sideWin = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.62, 1.24), windshieldMat);
@@ -388,25 +1152,31 @@ export function createTruckModel(): TruckVisualRig {
     handle.position.set(side * 1.15, 1.56, -1.66);
     bodyGroup.add(handle);
 
-    // Side mirrors on stalks
+    // Side mirrors on stalks (pivoted at cab mount so Tier-3 damage can droop right mirror cleanly)
     const mirrorGroup = new THREE.Group();
+    mirrorGroup.name = side === 1 ? 'RightSideMirrorGroup' : 'LeftSideMirrorGroup';
+    mirrorGroup.position.set(side * 1.06, 2.23, -2.74);
+
     const stalkTop = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.04, 0.04), chromeMat);
-    stalkTop.position.set(side * 1.2, 2.48, -2.74);
+    stalkTop.position.set(side * 0.14, 0.25, 0);
     mirrorGroup.add(stalkTop);
 
     const stalkBot = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.04, 0.04), chromeMat);
-    stalkBot.position.set(side * 1.2, 1.98, -2.74);
+    stalkBot.position.set(side * 0.14, -0.25, 0);
     mirrorGroup.add(stalkBot);
 
     const mirrorHousing = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.52, 0.22), chassisDarkMat);
-    mirrorHousing.position.set(side * 1.34, 2.23, -2.76);
+    mirrorHousing.position.set(side * 0.28, 0, -0.02);
     mirrorGroup.add(mirrorHousing);
 
     const mirrorGlass = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.44, 0.16), chromeMat);
-    mirrorGlass.position.set(side * 1.34, 2.23, -2.66);
+    mirrorGlass.position.set(side * 0.28, 0, 0.08);
     mirrorGroup.add(mirrorGlass);
 
     bodyGroup.add(mirrorGroup);
+    if (side === 1) {
+      droopMirrorGroup = mirrorGroup;
+    }
   }
 
   // Front Grille, Badge, Headlights & Indicators
@@ -459,24 +1229,29 @@ export function createTruckModel(): TruckVisualRig {
     bodyGroup.add(indicator);
   }
 
-  // Chrome Vertical Exhaust Stack behind cab (driver side +X)
+  // Chrome Vertical Exhaust Stack behind cab (driver side +X) — pivoted at base for Tier-3 tilt
   const exhaustBaseX = 1.06;
   const exhaustBaseZ = -0.94;
+  const exhaustGroup = new THREE.Group();
+  exhaustGroup.name = 'ExhaustStackGroup';
+  exhaustGroup.position.set(exhaustBaseX, 1.05, exhaustBaseZ);
+  bodyGroup.add(exhaustGroup);
+
   const exhaustPipe = new THREE.Mesh(
     new THREE.CylinderGeometry(0.075, 0.085, 2.15, 8),
     chromeMat,
   );
-  exhaustPipe.position.set(exhaustBaseX, 2.04, exhaustBaseZ);
-  bodyGroup.add(exhaustPipe);
+  exhaustPipe.position.set(0, 0.99, 0);
+  exhaustGroup.add(exhaustPipe);
 
   const heatShield = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.95, 8), steelMat);
-  heatShield.position.set(exhaustBaseX, 1.85, exhaustBaseZ);
-  bodyGroup.add(heatShield);
+  heatShield.position.set(0, 0.8, 0);
+  exhaustGroup.add(heatShield);
 
   const exhaustTip = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.075, 0.24, 8), chromeMat);
-  exhaustTip.position.set(exhaustBaseX, 3.14, exhaustBaseZ + 0.04);
+  exhaustTip.position.set(0, 2.09, 0.04);
   exhaustTip.rotation.x = 0.42;
-  bodyGroup.add(exhaustTip);
+  exhaustGroup.add(exhaustTip);
 
   const exhaustLocal = new THREE.Vector3(exhaustBaseX, 3.22, exhaustBaseZ + 0.08);
 
@@ -778,13 +1553,17 @@ export function createTruckModel(): TruckVisualRig {
   // Merge static sub-meshes of compactorPaddle into minimal draw calls
   mergeStaticChildren(compactorPaddle, { castShadow: false, receiveShadow: true });
 
-  // Merge static solid body parts while keeping dynamic subtrees and animated light lenses intact
+  // Merge static solid body parts while keeping dynamic subtrees, animated light lenses,
+  // physically deformable damage parts, and procedurally textured paint/windshield meshes intact
   const dynamicSkipObjects = new Set<THREE.Object3D>([
     armMount,
     compactorPaddle,
     hopperFillMesh,
     beaconPivot,
     woodChipperGroup,
+    frontBumperGroup,
+    exhaustGroup,
+    droopMirrorGroup,
     ...boostFlameMeshes,
   ]);
   for (let i = 0; i < headlightSpots.length; i++) {
@@ -798,6 +1577,12 @@ export function createTruckModel(): TruckVisualRig {
     ...brakeLightMats,
     ...headlightMats,
   ]);
+  const proceduralPaintMats = new Set<THREE.Material>([
+    councilLimeMat,
+    cabWhiteMat,
+    safetyOrangeMat,
+    windshieldMat,
+  ]);
 
   mergeStaticChildren(bodyGroup, {
     castShadow: true,
@@ -807,7 +1592,7 @@ export function createTruckModel(): TruckVisualRig {
       if (
         obj instanceof THREE.Mesh &&
         !Array.isArray(obj.material) &&
-        dynamicLightMats.has(obj.material)
+        (dynamicLightMats.has(obj.material) || proceduralPaintMats.has(obj.material))
       ) {
         return true;
       }
@@ -816,22 +1601,17 @@ export function createTruckModel(): TruckVisualRig {
   });
 
   // =========================================================
-  // 3B. STAGED VISUAL DAMAGE DECALS (SCUFFS, DENTS, SCORCH & CRACKS)
+  // 3B. UPGRADED 3D DAMAGE HARDWARE OVERLAYS (BENT TRIM, SNAPPED GRILLE, BUCKLED PLATES)
   // =========================================================
   const damageSmokeAnchor = new THREE.Object3D();
   damageSmokeAnchor.name = 'TruckDamageSmokeAnchor';
   damageSmokeAnchor.position.set(0, 1.45, -2.55);
   bodyGroup.add(damageSmokeAnchor);
 
-  const scuffCharcoalMat = makeFlatMat(0x1f2329, { roughness: 0.94, metalness: 0.08 });
-  const scrapeMetalMat = makeFlatMat(0x6e7782, { roughness: 0.48, metalness: 0.62 });
-  const scorchBlackMat = makeFlatMat(0x111317, { roughness: 0.98, metalness: 0.04 });
-  const crackGlassMat = makeFlatMat(0xd6ecff, {
-    roughness: 0.25,
-    metalness: 0.15,
-    emissive: 0x89b4d8,
-    emissiveIntensity: 0.35,
-  });
+  const scuffCharcoalMat = makeFlatMat(0x23272e, { roughness: 0.92, metalness: 0.14 });
+  const scrapeMetalMat = makeFlatMat(0x8894a2, { roughness: 0.42, metalness: 0.72 });
+  const scorchBlackMat = makeFlatMat(0x14161a, { roughness: 0.96, metalness: 0.08 });
+  const rustedBracketMat = makeFlatMat(0x703418, { roughness: 0.88, metalness: 0.32 });
 
   const addDamagePatch = (
     parent: THREE.Group,
@@ -848,112 +1628,53 @@ export function createTruckModel(): TruckVisualRig {
     parent.add(m);
   };
 
-  // Stage 1 (HP < 75%): dark charcoal scuff strips, bent bumper scrape plates & side-panel dents
+  // Stage 1 (Tier 2, HP < 55%): sleek bent bare-metal bumper lip, rocker scrape guards & buckled tailgate edge
   const damageStage1 = new THREE.Group();
   damageStage1.name = 'TruckDamageStage1';
   damageStage1.visible = false;
 
-  // Front bumper scrape plates & tilted bumper scuff
-  addDamagePatch(damageStage1, new THREE.BoxGeometry(0.68, 0.16, 0.05), scrapeMetalMat, [-0.62, 0.75, -3.31], [0.05, 0.08, -0.14]);
-  addDamagePatch(damageStage1, new THREE.BoxGeometry(0.56, 0.13, 0.05), scuffCharcoalMat, [0.58, 0.69, -3.31], [-0.04, -0.06, 0.12]);
-  addDamagePatch(damageStage1, new THREE.BoxGeometry(0.82, 0.09, 0.04), scuffCharcoalMat, [-0.15, 1.02, -3.12], [0, 0, 0.07]);
-  addDamagePatch(damageStage1, new THREE.BoxGeometry(0.44, 0.07, 0.04), scrapeMetalMat, [0.46, 1.62, -3.12], [0, 0, -0.18]);
-
-  // Cab door scuffs & dents (both flanks)
+  addDamagePatch(damageStage1, new THREE.BoxGeometry(0.62, 0.08, 0.05), scrapeMetalMat, [-0.58, 0.88, -3.28], [0.08, 0.09, -0.14]);
+  addDamagePatch(damageStage1, new THREE.BoxGeometry(0.46, 0.07, 0.045), rustedBracketMat, [0.54, 0.59, -3.28], [-0.06, -0.07, 0.12]);
+  // Lower rocker trim bent metal strips on flanks
   for (const side of [-1, 1] as const) {
     addDamagePatch(
       damageStage1,
-      new THREE.BoxGeometry(0.04, 0.14, 0.86),
-      scuffCharcoalMat,
-      [side * 1.15, 1.32, -2.18],
-      [0.12 * side, 0, 0],
-    );
-    addDamagePatch(
-      damageStage1,
-      new THREE.BoxGeometry(0.04, 0.22, 0.42),
+      new THREE.BoxGeometry(0.035, 0.08, 0.72),
       scrapeMetalMat,
-      [side * 1.155, 1.54, -2.62],
-      [-0.18 * side, 0, 0],
-    );
-    // Hopper flank dents & scuff streaks (positioned cleanly between vertical ribs)
-    addDamagePatch(
-      damageStage1,
-      new THREE.BoxGeometry(0.04, 0.18, 0.62),
-      scuffCharcoalMat,
-      [side * 1.205, 1.68, 0.0],
-      [0.2 * side, 0, 0],
+      [side * 1.155, 1.02, -2.14],
+      [0.09 * side, 0, 0.06 * side],
     );
     addDamagePatch(
       damageStage1,
-      new THREE.BoxGeometry(0.04, 0.14, 0.58),
-      scrapeMetalMat,
-      [side * 1.205, 2.04, 1.62],
-      [-0.16 * side, 0, 0],
-    );
-    addDamagePatch(
-      damageStage1,
-      new THREE.BoxGeometry(0.04, 0.16, 0.54),
-      scuffCharcoalMat,
-      [side * 1.205, 1.48, 2.42],
-      [0.14 * side, 0, 0],
+      new THREE.BoxGeometry(0.035, 0.09, 0.56),
+      rustedBracketMat,
+      [side * 1.195, 1.14, 0.92],
+      [-0.12 * side, 0, -0.05 * side],
     );
   }
-  // Rear tailgate scuff visible from follow camera
-  addDamagePatch(damageStage1, new THREE.BoxGeometry(0.76, 0.14, 0.04), scuffCharcoalMat, [-0.42, 1.66, 3.12], [0, 0, 0.12]);
-  addDamagePatch(damageStage1, new THREE.BoxGeometry(0.48, 0.1, 0.04), scrapeMetalMat, [0.54, 1.42, 3.12], [0, 0, -0.15]);
+  // Slightly bent rear bumper scuff trim visible from chase camera
+  addDamagePatch(damageStage1, new THREE.BoxGeometry(0.74, 0.08, 0.045), scrapeMetalMat, [-0.46, 1.04, 3.12], [0.04, 0, 0.1]);
 
   mergeStaticChildren(damageStage1, { castShadow: false, receiveShadow: false });
   bodyGroup.add(damageStage1);
 
-  // Stage 2 (HP < 45%): heavier dark burn/scorch marks, crooked grille crack bars & cracked windshield streaks
+  // Stage 2 (Tier 3, HP < 25%): snapped crooked grille slats, popped hood seam plate & scorched nose/tailgate crumple
   const damageStage2 = new THREE.Group();
   damageStage2.name = 'TruckDamageStage2';
   damageStage2.visible = false;
 
-  // Heavy hood/nose burn & scorch marks
-  addDamagePatch(damageStage2, new THREE.BoxGeometry(1.18, 0.34, 0.045), scorchBlackMat, [-0.08, 1.68, -3.125], [0, 0, -0.05]);
-  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.72, 0.26, 0.05), scorchBlackMat, [0.45, 1.15, -3.13], [0, 0, 0.18]);
-  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.86, 0.22, 0.06), scorchBlackMat, [0.05, 0.74, -3.315], [0.08, 0.04, -0.09]);
+  // Snapped & bent chrome/steel grille slats protruding unevenly from front nose
+  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.96, 0.055, 0.075), scrapeMetalMat, [-0.1, 1.32, -3.165], [0.05, 0.09, -0.24]);
+  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.78, 0.05, 0.075), scuffCharcoalMat, [0.2, 1.2, -3.17], [-0.04, -0.08, 0.31]);
+  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.52, 0.045, 0.065), rustedBracketMat, [-0.34, 1.44, -3.155], [0, 0.06, 0.38]);
 
-  // Crooked grille crack bars
-  addDamagePatch(damageStage2, new THREE.BoxGeometry(1.18, 0.065, 0.07), scuffCharcoalMat, [-0.06, 1.32, -3.16], [0, 0.06, -0.26]);
-  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.84, 0.055, 0.07), scrapeMetalMat, [0.18, 1.21, -3.165], [0, -0.05, 0.34]);
-  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.54, 0.05, 0.065), scorchBlackMat, [-0.32, 1.44, -3.155], [0, 0, 0.42]);
+  // Buckled engine-grille scorch baffle & cracked hood seam plate near smoke anchor
+  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.84, 0.09, 0.14), scorchBlackMat, [0.04, 1.84, -3.09], [0.22, 0.04, -0.08]);
+  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.54, 0.16, 0.05), scorchBlackMat, [0.42, 1.12, -3.13], [0, 0, 0.16]);
 
-  // Cracked windshield streaks across front glass
-  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.68, 0.028, 0.03), crackGlassMat, [-0.36, 2.26, -3.005], [-0.06, 0, 0.54]);
-  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.52, 0.024, 0.03), crackGlassMat, [-0.18, 2.34, -3.01], [-0.06, 0, -0.46]);
-  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.44, 0.022, 0.03), crackGlassMat, [-0.52, 2.15, -3.00], [-0.06, 0, -0.24]);
-  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.58, 0.026, 0.03), crackGlassMat, [0.42, 2.22, -3.005], [-0.06, 0, -0.62]);
-  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.36, 0.022, 0.03), crackGlassMat, [0.56, 2.34, -3.01], [-0.06, 0, 0.32]);
-
-  // Side cab & hopper heavy scorch patches
-  for (const side of [-1, 1] as const) {
-    addDamagePatch(
-      damageStage2,
-      new THREE.BoxGeometry(0.045, 0.32, 0.72),
-      scorchBlackMat,
-      [side * 1.158, 1.46, -1.86],
-      [-0.08 * side, 0, 0],
-    );
-    addDamagePatch(
-      damageStage2,
-      new THREE.BoxGeometry(0.045, 0.36, 0.74),
-      scorchBlackMat,
-      [side * 1.21, 1.84, 0.78],
-      [0.14 * side, 0, 0],
-    );
-    addDamagePatch(
-      damageStage2,
-      new THREE.BoxGeometry(0.045, 0.28, 0.64),
-      scorchBlackMat,
-      [side * 1.21, 2.18, 2.38],
-      [-0.18 * side, 0, 0],
-    );
-  }
-  // Rear heavy scorch & bent dent plate visible from chase cam
-  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.92, 0.32, 0.045), scorchBlackMat, [0.18, 1.88, 3.125], [0, 0, -0.09]);
-  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.64, 0.16, 0.05), scuffCharcoalMat, [-0.56, 1.32, 3.13], [0, 0, 0.22]);
+  // Twisted rear tailgate dent trim visible from follow camera
+  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.82, 0.11, 0.055), scorchBlackMat, [0.24, 2.48, 3.125], [-0.1, 0.06, -0.14]);
+  addDamagePatch(damageStage2, new THREE.BoxGeometry(0.58, 0.09, 0.055), rustedBracketMat, [-0.52, 1.26, 3.135], [0, -0.05, 0.19]);
 
   mergeStaticChildren(damageStage2, { castShadow: false, receiveShadow: false });
   bodyGroup.add(damageStage2);
@@ -1017,7 +1738,7 @@ export function createTruckModel(): TruckVisualRig {
   contactShadowMesh.receiveShadow = false;
   root.add(contactShadowMesh);
 
-  return {
+  const rig: TruckVisualRig = {
     root,
     bodyGroup,
     armMount,
@@ -1037,4 +1758,22 @@ export function createTruckModel(): TruckVisualRig {
     chipperLeftDrum,
     chipperRightDrum,
   };
+
+  truckDamageStateMap.set(rig, {
+    currentTier: -1,
+    councilLimeMat,
+    cabWhiteMat,
+    safetyOrangeMat,
+    windshieldMat,
+    damageStage1,
+    damageStage2,
+    frontBumperGroup,
+    exhaustGroup,
+    droopMirrorGroup,
+  });
+
+  // Apply crisp Tier-0 procedural council paint & clean windshield immediately
+  updateTruckVisualDamage(rig, 1.0);
+
+  return rig;
 }

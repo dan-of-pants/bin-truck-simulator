@@ -1,5 +1,13 @@
 import * as THREE from 'three';
-import type { BuildingDoorway, InteriorKind, SpeechBubbleSource } from '../types';
+import type {
+  BuildingDoorway,
+  InteriorCollider,
+  InteriorKind,
+  NeighborhoodId,
+  OnFootActivityPose,
+  SpeechBubbleSource,
+  TimeOfDayMode,
+} from '../types';
 import { mergeStaticChildren } from '../utils/optimize';
 
 export const INTERIOR_FLOOR_Y = -180;
@@ -8,9 +16,9 @@ export const ROOM_HALF_D = 6.0;
 export const ROOM_HEIGHT = 4.4;
 
 const FADE_DURATION = 0.22;
-const EXIT_DOOR_Z = 3.8;
-const EXIT_DOOR_HALF_X = 2.2;
-const STATION_INTERACT_RANGE = 2.4;
+const EXIT_DOOR_Z = 3.85;
+const EXIT_DOOR_HALF_X = 2.1;
+const STATION_INTERACT_RANGE = 2.45;
 const PUNCH_HIT_RANGE = 2.6;
 const MENACE_COOL_RATE = 9.0;
 
@@ -21,6 +29,7 @@ export interface InteriorBounds {
   maxZ: number;
   floorY: number;
   ceilingY: number;
+  colliders: InteriorCollider[];
 }
 
 export interface InteriorActionContext {
@@ -28,21 +37,52 @@ export interface InteriorActionContext {
   playerHp: number;
   playerMaxHp: number;
   spendCash: (amount: number) => boolean;
+  addCash?: (amount: number) => void;
   healPlayer: (amount: number) => number;
   refillStamina: (amount: number) => void;
   adjustMenace: (delta: number) => void;
   clearPoliceAndMenace: () => void;
   showToast: (text: string, variant?: 'cash' | 'menace' | 'info') => void;
   spawnPopup: (text: string, pos: THREE.Vector3, color?: 'gold' | 'red' | 'cyan' | 'green') => void;
-  playSound: (sfx: 'cash' | 'heal' | 'bell' | 'crash' | 'punch' | 'gibberish' | 'arcade' | 'jukebox') => void;
+  playSound: (
+    sfx:
+      | 'cash'
+      | 'heal'
+      | 'bell'
+      | 'crash'
+      | 'punch'
+      | 'gibberish'
+      | 'arcade'
+      | 'jukebox'
+      | 'drink'
+      | 'toilet'
+      | 'shower'
+  ) => void;
+  addDrunk?: (amount: number) => void;
+  setJukeboxPlaying?: (playing: boolean) => void;
+  setActivityPose?: (
+    pose: OnFootActivityPose,
+    anchorPos?: THREE.Vector3,
+    anchorYaw?: number,
+    label?: string
+  ) => void;
+  openDepotMenu?: () => void;
+  onEscapedJail?: (method: 'keys' | 'vent' | 'wall') => void;
 }
 
 type InteriorPhase = 'outside' | 'fading_in_enter' | 'inside' | 'fading_in_exit';
+type NpcActivityRole = 'standing' | 'seated' | 'treadmill' | 'lifting' | 'stretching';
+
+interface RegisteredCollider extends InteriorCollider {
+  id?: string;
+}
 
 interface InteractiveStation {
   id: string;
   localPos: THREE.Vector3;
   prompt: string;
+  getPrompt?: () => string;
+  condition?: (playerPos: THREE.Vector3) => boolean;
   cooldown: number;
   cooldownTimer: number;
   onInteract: (ctx: InteriorActionContext) => void;
@@ -58,7 +98,6 @@ interface InteriorProp {
   restOffsetY: number;
   radius: number;
   settled: boolean;
-  /** For pendulum punching bag */
   swingX: number;
   swingZ: number;
   swingVelX: number;
@@ -89,8 +128,8 @@ interface InteriorNpc {
   hp: number;
   maxHp: number;
   state: 'idle' | 'panicking' | 'ko';
+  activityRole: NpcActivityRole;
   panicTimer: number;
-  koTimer: number;
   hitFlashTimer: number;
   waveTimer: number;
   animTime: number;
@@ -102,13 +141,51 @@ interface InteriorNpc {
 }
 
 interface AnimatedGlowTarget {
-  kind: 'fire' | 'tv' | 'arcade' | 'jukebox' | 'bell';
+  kind: 'fire' | 'tv' | 'arcade' | 'jukebox' | 'bell' | 'treadmill_belt';
   light?: THREE.PointLight;
   mesh?: THREE.Object3D;
   mat?: THREE.MeshStandardMaterial;
   baseIntensity: number;
   baseY: number;
   pulseBoost: number;
+  stripes?: THREE.Object3D[];
+}
+
+interface ScenicWindowBinding {
+  mat: THREE.MeshStandardMaterial;
+  canvas: HTMLCanvasElement;
+  tex: THREE.CanvasTexture;
+  frosted: boolean;
+}
+
+interface SavedPropState {
+  x: number;
+  y: number;
+  z: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  settled: boolean;
+}
+
+interface SavedNpcState {
+  x: number;
+  z: number;
+  yaw: number;
+  hp: number;
+  state: 'idle' | 'panicking' | 'ko';
+}
+
+interface BuildingInteriorState {
+  props: Record<string, SavedPropState>;
+  npcs: Record<string, SavedNpcState>;
+  consumedStations: Record<string, boolean>;
+  tvOn?: boolean;
+  tvChannel?: number;
+  jukeboxPlaying?: boolean;
+  jailCellUnlocked?: boolean;
+  jailWallCracks?: number;
+  jailEscaped?: boolean;
 }
 
 interface RoomResourceTracker {
@@ -130,12 +207,125 @@ function pick<T>(arr: readonly T[], rng: () => number): T {
   return arr[Math.floor(rng() * arr.length) % arr.length];
 }
 
-function createSignTexture(
+function isHexLight(hexStr: string): boolean {
+  const clean = hexStr.replace('#', '');
+  if (clean.length !== 6) return false;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return lum > 0.62;
+}
+
+/**
+ * Draws a single line of text centered at (cx, cy), shrinking font size
+ * automatically via `ctx.measureText` so it NEVER clips outside `maxWidth`.
+ */
+function drawAutoFitText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  cx: number,
+  cy: number,
+  maxWidth: number,
+  maxFontPx: number,
+  minFontPx = 12,
+  fontWeight = 'bold',
+  fontFamily = 'sans-serif'
+): void {
+  let fontSize = maxFontPx;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  while (fontSize > minFontPx) {
+    ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
+    if (ctx.measureText(text).width <= maxWidth) break;
+    fontSize -= 2;
+  }
+  ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
+  ctx.fillText(text, cx, cy, maxWidth);
+}
+
+interface SignLineSpec {
+  text: string;
+  color: string;
+  maxFontPx: number;
+  weight?: string;
+  family?: string;
+}
+
+function makeSignTexture(
+  width: number,
+  height: number,
+  opts: {
+    bgColor: string;
+    borderColor: string;
+    lines: SignLineSpec[];
+    borderWidth?: number;
+    accentBarColor?: string;
+  },
+  tracker: RoomResourceTracker
+): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    return null;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  try {
+    const bw = opts.borderWidth ?? 10;
+    ctx.fillStyle = opts.bgColor;
+    ctx.fillRect(0, 0, width, height);
+
+    if (opts.accentBarColor) {
+      ctx.fillStyle = opts.accentBarColor;
+      ctx.fillRect(bw + 4, bw + 4, width - (bw + 4) * 2, 8);
+      ctx.fillRect(bw + 4, height - bw - 12, width - (bw + 4) * 2, 8);
+    }
+
+    ctx.strokeStyle = opts.borderColor;
+    ctx.lineWidth = bw;
+    ctx.strokeRect(bw * 0.5 + 2, bw * 0.5 + 2, width - bw - 4, height - bw - 4);
+
+    const safeMarginX = Math.max(28, bw * 2 + 16);
+    const maxTextWidth = width - safeMarginX * 2;
+    const activeLines = opts.lines.filter((l) => l.text.trim().length > 0);
+    const count = activeLines.length;
+
+    for (let i = 0; i < count; i++) {
+      const line = activeLines[i];
+      const frac = count === 1 ? 0.5 : (i + 0.72) / (count + 0.44);
+      ctx.fillStyle = line.color;
+      drawAutoFitText(
+        ctx,
+        line.text,
+        width * 0.5,
+        height * frac,
+        maxTextWidth,
+        line.maxFontPx,
+        12,
+        line.weight ?? 'bold',
+        line.family ?? 'sans-serif'
+      );
+    }
+  } catch {
+    return null;
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  tracker.textures.push(tex);
+  return tex;
+}
+
+function createCanvasTexture(
   width: number,
   height: number,
   painter: (ctx: CanvasRenderingContext2D, w: number, h: number) => void,
   tracker: RoomResourceTracker
-): THREE.CanvasTexture | null {
+): { canvas: HTMLCanvasElement; tex: THREE.CanvasTexture } | null {
   if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
     return null;
   }
@@ -153,14 +343,381 @@ function createSignTexture(
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   tracker.textures.push(tex);
-  return tex;
+  return { canvas, tex };
+}
+
+function paintScenicWindowCanvas(
+  canvas: HTMLCanvasElement,
+  neighborhood: NeighborhoodId,
+  tod: TimeOfDayMode,
+  frosted: boolean
+): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+
+  // Sky gradient by time of day
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, h * 0.65);
+  if (tod === 'day') {
+    skyGrad.addColorStop(0, '#5b9bd5');
+    skyGrad.addColorStop(1, '#bfe3f7');
+  } else if (tod === 'sunset') {
+    skyGrad.addColorStop(0, '#4c3b6e');
+    skyGrad.addColorStop(0.55, '#d97742');
+    skyGrad.addColorStop(1, '#f3c26b');
+  } else {
+    skyGrad.addColorStop(0, '#0f172a');
+    skyGrad.addColorStop(1, '#1e3a5f');
+  }
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Sun / Moon & Stars
+  if (tod === 'night') {
+    ctx.fillStyle = '#e2e8f0';
+    ctx.beginPath();
+    ctx.arc(w * 0.78, h * 0.22, 16, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#142642';
+    ctx.beginPath();
+    ctx.arc(w * 0.81, h * 0.2, 14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(241,245,249,0.85)';
+    for (const [sx, sy] of [
+      [0.14, 0.14],
+      [0.28, 0.25],
+      [0.44, 0.12],
+      [0.58, 0.22],
+      [0.35, 0.34],
+      [0.67, 0.13],
+      [0.9, 0.3],
+    ]) {
+      ctx.fillRect(w * sx, h * sy, 3, 3);
+    }
+  } else {
+    ctx.fillStyle = tod === 'sunset' ? '#fcd34d' : '#fef3c7';
+    ctx.beginPath();
+    ctx.arc(w * 0.76, tod === 'sunset' ? h * 0.45 : h * 0.22, 22, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const nightDarken = tod === 'night';
+  const sunsetWarm = tod === 'sunset';
+
+  if (neighborhood === 'bayside') {
+    // Distant turquoise ocean
+    ctx.fillStyle = nightDarken ? '#13314c' : sunsetWarm ? '#2d6880' : '#1ca3b8';
+    ctx.fillRect(0, h * 0.56, w, h * 0.24);
+    // Gentle wave shimmer
+    ctx.fillStyle = nightDarken ? 'rgba(148,163,184,0.22)' : sunsetWarm ? 'rgba(253,224,71,0.35)' : 'rgba(224,242,254,0.45)';
+    for (let i = 0; i < 6; i++) {
+      ctx.fillRect(22 + i * 42, h * 0.62 + (i % 2) * 10, 26, 3);
+    }
+    // Golden sandy beach
+    ctx.fillStyle = nightDarken ? '#5c5346' : sunsetWarm ? '#c9935b' : '#dfbe83';
+    ctx.fillRect(0, h * 0.78, w, h * 0.22);
+    // Palm trees silhouettes
+    for (const px of [w * 0.18, w * 0.84]) {
+      ctx.strokeStyle = nightDarken ? '#2c2520' : '#6b4423';
+      ctx.lineWidth = 8;
+      ctx.beginPath();
+      ctx.moveTo(px, h * 0.92);
+      ctx.quadraticCurveTo(px + 8, h * 0.68, px - 6, h * 0.46);
+      ctx.stroke();
+      ctx.fillStyle = nightDarken ? '#143326' : '#2f7a47';
+      for (const ang of [-2.4, -1.7, -0.9, -0.2, 0.4]) {
+        ctx.beginPath();
+        ctx.ellipse(
+          px - 6 + Math.cos(ang) * 20,
+          h * 0.46 + Math.sin(ang) * 10,
+          20,
+          6,
+          ang,
+          0,
+          Math.PI * 2
+        );
+        ctx.fill();
+      }
+    }
+  } else if (neighborhood === 'alpine') {
+    // Distant snow-capped mountain range
+    const drawPeak = (x0: number, peakX: number, x1: number, peakY: number, baseCol: string, snowCol: string) => {
+      ctx.fillStyle = baseCol;
+      ctx.beginPath();
+      ctx.moveTo(x0, h * 0.78);
+      ctx.lineTo(peakX, peakY);
+      ctx.lineTo(x1, h * 0.78);
+      ctx.closePath();
+      ctx.fill();
+      // Snow cap
+      ctx.fillStyle = snowCol;
+      ctx.beginPath();
+      ctx.moveTo(peakX, peakY);
+      ctx.lineTo(peakX - (peakX - x0) * 0.35, peakY + (h * 0.78 - peakY) * 0.35);
+      ctx.lineTo(peakX + (x1 - peakX) * 0.35, peakY + (h * 0.78 - peakY) * 0.35);
+      ctx.closePath();
+      ctx.fill();
+    };
+    const mtnBase = nightDarken ? '#28364a' : sunsetWarm ? '#625673' : '#647991';
+    const snowCol = nightDarken ? '#94a3b8' : sunsetWarm ? '#f5d6c6' : '#e8f1f8';
+    drawPeak(-20, w * 0.25, w * 0.58, h * 0.25, mtnBase, snowCol);
+    drawPeak(w * 0.35, w * 0.68, w + 20, h * 0.2, nightDarken ? '#1e2b3d' : '#53687e', snowCol);
+    // Snowy valley floor
+    ctx.fillStyle = nightDarken ? '#64748b' : sunsetWarm ? '#dec9bf' : '#dbe7f0';
+    ctx.fillRect(0, h * 0.76, w, h * 0.24);
+    // Pine trees
+    ctx.fillStyle = nightDarken ? '#0f281f' : '#1f543d';
+    for (const tx of [w * 0.12, w * 0.24, w * 0.78, w * 0.9]) {
+      ctx.beginPath();
+      ctx.moveTo(tx, h * 0.54);
+      ctx.lineTo(tx - 16, h * 0.85);
+      ctx.lineTo(tx + 16, h * 0.85);
+      ctx.closePath();
+      ctx.fill();
+    }
+  } else {
+    // Sunnyvale: rolling green hills, eucalyptus trees, suburban brick houses
+    ctx.fillStyle = nightDarken ? '#1d3b2b' : sunsetWarm ? '#4c6b42' : '#5b9c57';
+    ctx.beginPath();
+    ctx.ellipse(w * 0.28, h * 0.76, w * 0.45, h * 0.25, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = nightDarken ? '#173022' : sunsetWarm ? '#3d5935' : '#4a8748';
+    ctx.beginPath();
+    ctx.ellipse(w * 0.76, h * 0.78, w * 0.48, h * 0.26, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = nightDarken ? '#1c3323' : '#598d4b';
+    ctx.fillRect(0, h * 0.76, w, h * 0.24);
+
+    // Cute distant Aussie brick-veneer houses
+    for (const [hx, roofCol] of [
+      [w * 0.22, '#9a3412'],
+      [w * 0.66, '#7c2d12'],
+    ] as const) {
+      ctx.fillStyle = nightDarken ? '#6b5b4e' : '#d6b99c';
+      ctx.fillRect(hx, h * 0.63, 44, 28);
+      ctx.fillStyle = nightDarken ? '#472215' : roofCol;
+      ctx.beginPath();
+      ctx.moveTo(hx - 6, h * 0.64);
+      ctx.lineTo(hx + 22, h * 0.52);
+      ctx.lineTo(hx + 50, h * 0.64);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = nightDarken ? '#fcd34d' : '#7dd3fc';
+      ctx.fillRect(hx + 10, h * 0.69, 10, 10);
+      ctx.fillRect(hx + 25, h * 0.69, 10, 10);
+    }
+
+    // Gum trees
+    for (const tx of [w * 0.1, w * 0.48, w * 0.88]) {
+      ctx.fillStyle = nightDarken ? '#3a2c22' : '#78563c';
+      ctx.fillRect(tx - 3, h * 0.64, 6, 28);
+      ctx.fillStyle = nightDarken ? '#193b2a' : '#3d7a4f';
+      ctx.beginPath();
+      ctx.arc(tx, h * 0.58, 16, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Frosted privacy overlay (bathroom)
+  if (frosted) {
+    ctx.fillStyle = 'rgba(226, 238, 245, 0.56)';
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  // Subtle diagonal glass sheen
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+  ctx.beginPath();
+  ctx.moveTo(w * 0.12, 0);
+  ctx.lineTo(w * 0.28, 0);
+  ctx.lineTo(0, h * 0.48);
+  ctx.lineTo(0, h * 0.24);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function paintTvChannelCanvas(canvas: HTMLCanvasElement, channel: number, isOn: boolean): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+
+  if (!isOn || channel === 0) {
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(10, 10, w - 20, h - 20);
+    ctx.fillStyle = '#475569';
+    drawAutoFitText(ctx, 'TV OFF — [E] TURN ON', w / 2, h / 2, w - 36, 18, 11);
+    return;
+  }
+
+  if (channel === 1) {
+    // FOOTY LIVE
+    ctx.fillStyle = '#166534';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.ellipse(w / 2, h / 2 + 8, w * 0.4, h * 0.34, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(8, 8, w - 16, 28);
+    ctx.fillStyle = '#111827';
+    drawAutoFitText(ctx, 'FOOTY LIVE • BINTOWN 84 - 72', w / 2, 22, w - 24, 15, 10);
+  } else if (channel === 2) {
+    // BIN NEWS 7
+    ctx.fillStyle = '#1e3a8a';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(0, 0, w, 34);
+    ctx.fillStyle = '#ffffff';
+    drawAutoFitText(ctx, 'BIN NEWS 7 • BREAKING', w / 2, 17, w - 20, 18, 11);
+    ctx.fillStyle = '#f8fafc';
+    drawAutoFitText(ctx, 'ROGUE BIN TRUCK ON LOOSE!', w / 2, h * 0.52, w - 24, 17, 11);
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(0, h - 28, w, 28);
+    ctx.fillStyle = '#111827';
+    drawAutoFitText(ctx, 'LOCALS TOLD TO LOCK WHEELIE BINS', w / 2, h - 14, w - 18, 13, 10);
+  } else if (channel === 3) {
+    // COOKING SHOW
+    ctx.fillStyle = '#7c2d12';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#fef3c7';
+    ctx.fillRect(14, 14, w - 28, h - 28);
+    ctx.fillStyle = '#b45309';
+    drawAutoFitText(ctx, "BAZZA'S COOKING SHOW", w / 2, 46, w - 40, 20, 11);
+    ctx.fillStyle = '#292524';
+    drawAutoFitText(ctx, 'TODAY: 3-MIN SERVO PIE BAKE', w / 2, 92, w - 40, 16, 10);
+    ctx.fillStyle = '#15803d';
+    drawAutoFitText(ctx, 'STEP 1: ADD MORE TOMATO SAUCE', w / 2, 124, w - 40, 13, 10);
+  } else {
+    // WEATHER 24/7
+    ctx.fillStyle = '#0c4a6e';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(0, 0, w, 32);
+    ctx.fillStyle = '#0f172a';
+    drawAutoFitText(ctx, 'SUBURB WEATHER 24/7', w / 2, 16, w - 20, 17, 11);
+    ctx.fillStyle = '#fde047';
+    drawAutoFitText(ctx, '28°C • CHANCE OF FLYING BINS', w / 2, h * 0.56, w - 24, 16, 10);
+    ctx.fillStyle = '#bae6fd';
+    drawAutoFitText(ctx, 'TIP CLOSES AT 9:00 PM SHARP', w / 2, h * 0.8, w - 24, 14, 10);
+  }
+}
+
+function paintCrackedWallCanvas(canvas: HTMLCanvasElement, cracks: number): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+
+  ctx.fillStyle = '#737c86';
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle cinderblock mortar lines
+  ctx.strokeStyle = '#5c646d';
+  ctx.lineWidth = 3;
+  for (let row = 0; row < 6; row++) {
+    const y = row * (h / 6);
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(w, y);
+    ctx.stroke();
+    const offset = row % 2 === 0 ? 0 : 42;
+    for (let x = offset; x < w; x += 84) {
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x, y + h / 6);
+      ctx.stroke();
+    }
+  }
+
+  // Draw deepening crack spiderweb based on cracks (0, 1, 2, 3)
+  const drawCrackLine = (pts: [number, number][], widthPx: number, col: string) => {
+    ctx.strokeStyle = col;
+    ctx.lineWidth = widthPx;
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) {
+      ctx.lineTo(pts[i][0], pts[i][1]);
+    }
+    ctx.stroke();
+  };
+
+  // Base visible hairline crack so player spots the weak wall immediately
+  drawCrackLine(
+    [
+      [w * 0.5, h * 0.2],
+      [w * 0.44, h * 0.42],
+      [w * 0.54, h * 0.6],
+      [w * 0.46, h * 0.82],
+    ],
+    4 + cracks * 3,
+    '#1e293b'
+  );
+
+  if (cracks >= 1) {
+    drawCrackLine(
+      [
+        [w * 0.44, h * 0.42],
+        [w * 0.24, h * 0.34],
+        [w * 0.14, h * 0.48],
+      ],
+      6,
+      '#0f172a'
+    );
+    drawCrackLine(
+      [
+        [w * 0.54, h * 0.6],
+        [w * 0.78, h * 0.52],
+        [w * 0.88, h * 0.66],
+      ],
+      6,
+      '#0f172a'
+    );
+  }
+  if (cracks >= 2) {
+    ctx.fillStyle = '#090d16';
+    ctx.beginPath();
+    ctx.arc(w * 0.5, h * 0.5, 34, 0, Math.PI * 2);
+    ctx.fill();
+    drawCrackLine(
+      [
+        [w * 0.5, h * 0.5],
+        [w * 0.2, h * 0.78],
+      ],
+      8,
+      '#090d16'
+    );
+    drawCrackLine(
+      [
+        [w * 0.5, h * 0.5],
+        [w * 0.82, h * 0.2],
+      ],
+      8,
+      '#090d16'
+    );
+  }
+
+  // Subtle chalk label
+  ctx.fillStyle = '#fef3c7';
+  drawAutoFitText(
+    ctx,
+    cracks >= 2 ? '1 MORE HIT TO BREAK!' : `WEAK BRICK (${cracks}/3)`,
+    w / 2,
+    h - 22,
+    w - 24,
+    18,
+    12
+  );
 }
 
 function createFlatMat(
   tracker: RoomResourceTracker,
   color: number,
-  roughness = 0.82,
-  metalness = 0.05,
+  roughness = 0.86,
+  metalness = 0.04,
   emissive = 0x000000,
   emissiveIntensity = 0
 ): THREE.MeshStandardMaterial {
@@ -183,16 +740,18 @@ function createSignMat(
   emissiveHex = 0x000000,
   emissiveIntensity = 0
 ): THREE.MeshStandardMaterial {
+  // Clamp large-surface emissive cleanly so bloom never blows out signs
+  const clampedEmissive = Math.min(emissiveIntensity, 0.28);
   const params: THREE.MeshStandardMaterialParameters = {
     color: tex ? 0xffffff : fallbackColor,
-    roughness: 0.55,
-    metalness: 0.05,
+    roughness: 0.72,
+    metalness: 0.03,
     emissive: emissiveHex,
-    emissiveIntensity,
+    emissiveIntensity: clampedEmissive,
   };
   if (tex) {
     params.map = tex;
-    if (emissiveIntensity > 0) {
+    if (clampedEmissive > 0) {
       params.emissiveMap = tex;
     }
   }
@@ -207,8 +766,10 @@ interface NpcStyleOptions {
   skinColor: number;
   hairColor: number;
   apronColor?: number;
-  hatStyle?: 'none' | 'cap' | 'beanie' | 'police_cap' | 'headband' | 'bowtie';
+  hatStyle?: 'none' | 'cap' | 'beanie' | 'police_cap' | 'headband' | 'bowtie' | 'hivis';
   hatColor?: number;
+  holdDumbbells?: boolean;
+  hasBeltKeys?: boolean;
 }
 
 function buildNpcRig(style: NpcStyleOptions, tracker: RoomResourceTracker): InteriorNpcRig {
@@ -217,18 +778,18 @@ function buildNpcRig(style: NpcStyleOptions, tracker: RoomResourceTracker): Inte
   root.add(bodyPivot);
 
   const hurtMaterials: THREE.MeshStandardMaterial[] = [];
-  const makeTracked = (c: number, r = 0.8, m = 0.05): THREE.MeshStandardMaterial => {
+  const makeTracked = (c: number, r = 0.84, m = 0.04): THREE.MeshStandardMaterial => {
     const mat = createFlatMat(tracker, c, r, m);
     hurtMaterials.push(mat);
     return mat;
   };
 
-  const skinMat = makeTracked(style.skinColor, 0.78);
-  const shirtMat = makeTracked(style.shirtColor, 0.82);
-  const pantsMat = makeTracked(style.pantsColor, 0.86);
-  const shoeMat = makeTracked(0x26292e, 0.85);
-  const hairMat = makeTracked(style.hairColor, 0.88);
-  const eyeMat = createFlatMat(tracker, 0x15171a, 0.4);
+  const skinMat = makeTracked(style.skinColor, 0.82);
+  const shirtMat = makeTracked(style.shirtColor, 0.86);
+  const pantsMat = makeTracked(style.pantsColor, 0.88);
+  const shoeMat = makeTracked(0x26292e, 0.88);
+  const hairMat = makeTracked(style.hairColor, 0.9);
+  const eyeMat = createFlatMat(tracker, 0x15171a, 0.45);
 
   // Legs
   const leftLegPivot = new THREE.Group();
@@ -259,14 +820,30 @@ function buildNpcRig(style: NpcStyleOptions, tracker: RoomResourceTracker): Inte
   bodyPivot.add(torso);
 
   if (style.apronColor !== undefined) {
-    const apronMat = makeTracked(style.apronColor, 0.82);
+    const apronMat = makeTracked(style.apronColor, 0.85);
     const apron = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.56, 0.06), apronMat);
     apron.position.set(0, 0.92, 0.14);
     bodyPivot.add(apron);
   }
 
+  if (style.hatStyle === 'hivis') {
+    const stripeMat = createFlatMat(tracker, 0xe2e8f0, 0.55, 0.15);
+    const s1 = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.07, 0.3), stripeMat);
+    s1.position.set(0, 0.96, 0);
+    const s2 = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.07, 0.3), stripeMat);
+    s2.position.set(0, 1.14, 0);
+    bodyPivot.add(s1, s2);
+  }
+
+  if (style.hasBeltKeys) {
+    const keyMat = createFlatMat(tracker, 0xfacc15, 0.35, 0.75, 0xf59e0b, 0.22);
+    const keyRing = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.16, 0.08), keyMat);
+    keyRing.position.set(0.28, 0.78, 0.12);
+    bodyPivot.add(keyRing);
+  }
+
   if (style.hatStyle === 'bowtie') {
-    const tieMat = createFlatMat(tracker, style.hatColor ?? 0xb91c1c, 0.5);
+    const tieMat = createFlatMat(tracker, style.hatColor ?? 0xb91c1c, 0.55);
     const bow = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.07, 0.05), tieMat);
     bow.position.set(0, 1.3, 0.15);
     bodyPivot.add(bow);
@@ -293,6 +870,15 @@ function buildNpcRig(style: NpcStyleOptions, tracker: RoomResourceTracker): Inte
   rHand.position.y = -0.52;
   rightArmPivot.add(rArm, rHand);
 
+  if (style.holdDumbbells) {
+    const ironMat = createFlatMat(tracker, 0x1e293b, 0.5, 0.65);
+    for (const pivot of [leftArmPivot, rightArmPivot]) {
+      const db = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.11, 0.11), ironMat);
+      db.position.set(0, -0.54, 0.08);
+      pivot.add(db);
+    }
+  }
+
   bodyPivot.add(leftArmPivot, rightArmPivot);
 
   // Head
@@ -308,15 +894,13 @@ function buildNpcRig(style: NpcStyleOptions, tracker: RoomResourceTracker): Inte
   rEye.position.set(0.08, 0.03, 0.17);
   headGroup.add(lEye, rEye);
 
-  // Hair cap
   const hairTop = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.12, 0.36), hairMat);
   hairTop.position.set(0, 0.16, -0.01);
   headGroup.add(hairTop);
 
-  // Headwear
   const hatCol = style.hatColor ?? 0x2563eb;
-  if (style.hatStyle === 'cap') {
-    const capMat = makeTracked(hatCol, 0.72);
+  if (style.hatStyle === 'cap' || style.hatStyle === 'hivis') {
+    const capMat = makeTracked(hatCol, 0.78);
     const dome = new THREE.Mesh(new THREE.BoxGeometry(0.39, 0.12, 0.38), capMat);
     dome.position.set(0, 0.2, 0);
     const brim = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.04, 0.22), capMat);
@@ -326,21 +910,21 @@ function buildNpcRig(style: NpcStyleOptions, tracker: RoomResourceTracker): Inte
     const beanieMat = makeTracked(hatCol, 0.9);
     const dome = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.18, 0.38), beanieMat);
     dome.position.set(0, 0.21, 0);
-    const pom = new THREE.Mesh(new THREE.DodecahedronGeometry(0.08, 0), createFlatMat(tracker, 0xf8fafc, 0.9));
+    const pom = new THREE.Mesh(new THREE.DodecahedronGeometry(0.08, 0), createFlatMat(tracker, 0xe2e8f0, 0.9));
     pom.position.set(0, 0.34, 0);
     headGroup.add(dome, pom);
   } else if (style.hatStyle === 'police_cap') {
-    const navyMat = makeTracked(0x172554, 0.65);
-    const badgeMat = createFlatMat(tracker, 0xfacc15, 0.3, 0.75, 0xf59e0b, 0.2);
+    const navyMat = makeTracked(0x172554, 0.7);
+    const badgeMat = createFlatMat(tracker, 0xfacc15, 0.35, 0.7, 0xf59e0b, 0.18);
     const crown = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 0.4), navyMat);
     crown.position.set(0, 0.22, 0);
-    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.04, 0.22), createFlatMat(tracker, 0x0f172a, 0.3));
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.04, 0.22), createFlatMat(tracker, 0x0f172a, 0.35));
     visor.position.set(0, 0.15, 0.22);
     const badge = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.04), badgeMat);
     badge.position.set(0, 0.21, 0.2);
     headGroup.add(crown, visor, badge);
   } else if (style.hatStyle === 'headband') {
-    const bandMat = createFlatMat(tracker, hatCol, 0.75);
+    const bandMat = createFlatMat(tracker, hatCol, 0.8);
     const band = new THREE.Mesh(new THREE.BoxGeometry(0.39, 0.08, 0.37), bandMat);
     band.position.set(0, 0.1, 0);
     headGroup.add(band);
@@ -350,7 +934,7 @@ function buildNpcRig(style: NpcStyleOptions, tracker: RoomResourceTracker): Inte
   const koHaloGroup = new THREE.Group();
   koHaloGroup.position.set(0, 0.34, 0);
   koHaloGroup.visible = false;
-  const starMat = createFlatMat(tracker, 0xfde047, 0.3, 0.1, 0xfacc15, 0.85);
+  const starMat = createFlatMat(tracker, 0xfde047, 0.35, 0.1, 0xfacc15, 0.55);
   const starGeo = new THREE.OctahedronGeometry(0.075, 0);
   for (let i = 0; i < 4; i++) {
     const angle = (i * Math.PI * 2) / 4;
@@ -378,6 +962,9 @@ export class InteriorManager {
   private readonly scene: THREE.Scene;
   private readonly roomRoot = new THREE.Group();
 
+  private neighborhoodId: NeighborhoodId;
+  private timeOfDay: TimeOfDayMode = 'day';
+
   private phase: InteriorPhase = 'outside';
   private fadeAlpha = 0;
   private currentDoorway: BuildingDoorway | null = null;
@@ -387,7 +974,40 @@ export class InteriorManager {
   private props: InteriorProp[] = [];
   private npcs: InteriorNpc[] = [];
   private animatedGlows: AnimatedGlowTarget[] = [];
+  private scenicWindows: ScenicWindowBinding[] = [];
+  private colliders: RegisteredCollider[] = [];
+  private publicColliders: InteriorCollider[] = [];
   private resources: RoomResourceTracker = { materials: [], textures: [] };
+
+  /** Per-building shift persistence keyed by doorway.id */
+  private shiftStates = new Map<string, BuildingInteriorState>();
+  private currentConsumedStations: Record<string, boolean> = {};
+
+  // House TV state
+  private houseTvOn = true;
+  private houseTvChannel = 1;
+  private houseTvCanvas: HTMLCanvasElement | null = null;
+  private houseTvTex: THREE.CanvasTexture | null = null;
+  private houseTvLight: THREE.PointLight | null = null;
+  private houseTvMat: THREE.MeshStandardMaterial | null = null;
+
+  // Tavern Jukebox state
+  private activeJukeboxPlaying = false;
+  private jukeboxPos: THREE.Vector3 | null = null;
+  private jukeboxToggleFn: ((ctx: InteriorActionContext, viaPunch: boolean) => void) | null = null;
+  private jukeboxCallback: ((playing: boolean) => void) | null = null;
+
+  // Police Holding Cell state
+  private jailedInside = false;
+  private jailCellUnlocked = false;
+  private jailWallCracks = 0;
+  private jailEscaped = false;
+  private jailDoorPivot: THREE.Group | null = null;
+  private jailCrackedWallPos: THREE.Vector3 | null = null;
+  private jailCrackedWallCanvas: HTMLCanvasElement | null = null;
+  private jailCrackedWallTex: THREE.CanvasTexture | null = null;
+  private jailHitWallFn: ((ctx: InteriorActionContext) => void) | null = null;
+  private lastTeleportCallback: ((pos: THREE.Vector3, yaw: number) => void) | null = null;
 
   private elapsedTime = 0;
   private hotelBellRings = 0;
@@ -395,12 +1015,41 @@ export class InteriorManager {
   private readonly tmpWorldPos = new THREE.Vector3();
   private readonly tmpLocalHit = new THREE.Vector3();
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, neighborhoodId: NeighborhoodId = 'sunnyvale') {
     this.scene = scene;
+    this.neighborhoodId = neighborhoodId;
     this.roomRoot.name = 'PocketInteriorRoomRoot';
     this.roomRoot.position.set(0, INTERIOR_FLOOR_Y, 0);
     this.roomRoot.visible = false;
     this.scene.add(this.roomRoot);
+  }
+
+  public setNeighborhood(id: NeighborhoodId): void {
+    if (this.neighborhoodId === id) return;
+    this.neighborhoodId = id;
+    this.refreshScenicWindows();
+  }
+
+  public setTimeOfDay(tod: TimeOfDayMode): void {
+    if (this.timeOfDay === tod) return;
+    this.timeOfDay = tod;
+    this.refreshScenicWindows();
+  }
+
+  public setJukeboxCallback(cb: ((playing: boolean) => void) | null): void {
+    this.jukeboxCallback = cb;
+  }
+
+  public isJukeboxPlaying(): boolean {
+    return this.isInside() && this.currentDoorway?.kind === 'bar' && this.activeJukeboxPlaying;
+  }
+
+  public resetShiftState(): void {
+    this.shiftStates.clear();
+    this.jailedInside = false;
+    this.jailCellUnlocked = false;
+    this.jailWallCracks = 0;
+    this.jailEscaped = false;
   }
 
   public isInside(): boolean {
@@ -409,6 +1058,10 @@ export class InteriorManager {
 
   public isTransitioning(): boolean {
     return this.phase === 'fading_in_enter' || this.phase === 'fading_in_exit';
+  }
+
+  public isPlayerJailedInside(): boolean {
+    return this.isInside() && this.jailedInside && !this.jailCellUnlocked;
   }
 
   public getFadeAlpha(): number {
@@ -424,11 +1077,14 @@ export class InteriorManager {
       maxZ: 5.4,
       floorY: INTERIOR_FLOOR_Y,
       ceilingY: INTERIOR_FLOOR_Y + ROOM_HEIGHT,
+      colliders: this.publicColliders,
     };
   }
 
   public getCurrentLabel(): string | null {
-    return this.currentDoorway ? this.currentDoorway.label : null;
+    if (!this.currentDoorway) return null;
+    if (this.isPlayerJailedInside()) return 'Police Holding Cell';
+    return this.currentDoorway.label;
   }
 
   public getCurrentDoorway(): BuildingDoorway | null {
@@ -477,10 +1133,60 @@ export class InteriorManager {
     return true;
   }
 
+  /**
+   * Immediately places the player inside the Police Station's indoor Holding Cell!
+   * Cell bars & locked cell door colliders keep the player inside until they escape
+   * via cracked wall, air vent, lock-pick/key snatch, or bribing the officer ($80).
+   */
+  public enterJailCell(
+    policeDoorway: BuildingDoorway,
+    teleportPlayer: (pos: THREE.Vector3, yaw?: number) => void
+  ): void {
+    this.saveCurrentBuildingState();
+    this.stopJukeboxIfPlaying();
+    this.lastTeleportCallback = (pos, yaw) => teleportPlayer(pos, yaw);
+
+    // Ensure cell starts freshly locked for a new arrest
+    const existing = this.shiftStates.get(policeDoorway.id);
+    if (existing) {
+      existing.jailCellUnlocked = false;
+      existing.jailWallCracks = 0;
+      existing.jailEscaped = false;
+    }
+
+    this.currentDoorway = policeDoorway;
+    this.pendingEnterDoorway = null;
+    this.jailedInside = true;
+    this.jailCellUnlocked = false;
+    this.jailWallCracks = 0;
+    this.jailEscaped = false;
+
+    this.buildRoomForDoorway(policeDoorway);
+    this.roomRoot.visible = true;
+    this.phase = 'inside';
+    this.fadeAlpha = 1.0;
+
+    // Teleport right inside the Holding Cell facing the barred door & officer
+    teleportPlayer(new THREE.Vector3(-4.85, INTERIOR_FLOOR_Y + 0.1, -0.7), Math.PI * 0.5);
+
+    const guard = this.npcs.find((n) => n.id === 'npc_cell_guard') ?? this.npcs[0];
+    if (guard && guard.state !== 'ko') {
+      this.setNpcBubble(
+        guard,
+        'Enjoy the slammer, bin bandit! $80 bail or stay put!',
+        'police',
+        4.2
+      );
+    }
+  }
+
   public forceExitImmediate(): void {
+    this.saveCurrentBuildingState();
+    this.stopJukeboxIfPlaying();
     this.clearCurrentRoom();
     this.currentDoorway = null;
     this.pendingEnterDoorway = null;
+    this.jailedInside = false;
     this.phase = 'outside';
     this.fadeAlpha = 0;
   }
@@ -491,7 +1197,10 @@ export class InteriorManager {
     const lx = playerPos.x;
     const lz = playerPos.z;
 
-    if (lz > EXIT_DOOR_Z && Math.abs(lx) < EXIT_DOOR_HALF_X) {
+    if (lz > EXIT_DOOR_Z && Math.abs(lx) < EXIT_DOOR_HALF_X && !this.isPlayerJailedInside()) {
+      if (this.currentDoorway?.kind === 'house') {
+        return '🚪 [E] Front Door — Step Outside';
+      }
       return '🚪 [E] Exit to Street';
     }
 
@@ -499,6 +1208,7 @@ export class InteriorManager {
     let bestDist = STATION_INTERACT_RANGE;
     for (let i = 0; i < this.stations.length; i++) {
       const st = this.stations[i];
+      if (st.condition && !st.condition(playerPos)) continue;
       const dist = Math.hypot(lx - st.localPos.x, lz - st.localPos.z);
       if (dist <= bestDist) {
         bestDist = dist;
@@ -506,10 +1216,10 @@ export class InteriorManager {
       }
     }
     if (bestStation) {
-      return bestStation.prompt;
+      return bestStation.getPrompt ? bestStation.getPrompt() : bestStation.prompt;
     }
 
-    // Special hint near Gym Heavy Punching Bag
+    // Hint near Gym Heavy Punching Bag
     for (let i = 0; i < this.props.length; i++) {
       const prop = this.props[i];
       if (prop.kind === 'punching_bag') {
@@ -530,11 +1240,15 @@ export class InteriorManager {
   ): boolean {
     if (this.phase !== 'inside' || this.fadeAlpha > 0.15) return false;
 
+    if (ctx.setJukeboxPlaying) {
+      this.jukeboxCallback = ctx.setJukeboxPlaying;
+    }
+
     const lx = playerPos.x;
     const lz = playerPos.z;
 
-    // 1. Check Exit Door first
-    if (lz > EXIT_DOOR_Z && Math.abs(lx) < EXIT_DOOR_HALF_X) {
+    // 1. Check Exit Door first (blocked if still locked inside holding cell)
+    if (lz > EXIT_DOOR_Z && Math.abs(lx) < EXIT_DOOR_HALF_X && !this.isPlayerJailedInside()) {
       if (this.beginExit()) {
         onBeginExit();
         return true;
@@ -542,11 +1256,12 @@ export class InteriorManager {
       return false;
     }
 
-    // 2. Check nearest Interactive Station within 2.4m
+    // 2. Check nearest Interactive Station
     let bestStation: InteractiveStation | null = null;
     let bestDist = STATION_INTERACT_RANGE;
     for (let i = 0; i < this.stations.length; i++) {
       const st = this.stations[i];
+      if (st.condition && !st.condition(playerPos)) continue;
       const dist = Math.hypot(lx - st.localPos.x, lz - st.localPos.z);
       if (dist <= bestDist) {
         bestDist = dist;
@@ -578,6 +1293,10 @@ export class InteriorManager {
       return { hitProp: false, hitNpc: false };
     }
 
+    if (ctx.setJukeboxPlaying) {
+      this.jukeboxCallback = ctx.setJukeboxPlaying;
+    }
+
     this.tmpLocalHit.set(hitPos.x, hitPos.y - INTERIOR_FLOOR_Y, hitPos.z);
 
     let hitProp = false;
@@ -588,7 +1307,40 @@ export class InteriorManager {
     const fx = dirX / dirLen;
     const fz = dirZ / dirLen;
 
-    // 1. Check punchable props within 2.6m
+    // 0a. Punching the Tavern Jukebox toggles it ON/OFF!
+    if (this.currentDoorway?.kind === 'bar' && this.jukeboxPos && this.jukeboxToggleFn) {
+      const dJuke = Math.hypot(
+        this.tmpLocalHit.x - this.jukeboxPos.x,
+        this.tmpLocalHit.z - this.jukeboxPos.z
+      );
+      if (dJuke <= PUNCH_HIT_RANGE) {
+        hitProp = true;
+        ctx.playSound('punch');
+        this.jukeboxToggleFn(ctx, true);
+      }
+    }
+
+    // 0b. Punching the Cracked Holding Cell Wall chips & breaks it open!
+    if (
+      this.currentDoorway?.kind === 'police_lobby' &&
+      this.jailCrackedWallPos &&
+      this.jailHitWallFn &&
+      !this.jailEscaped
+    ) {
+      const dWall = Math.hypot(
+        this.tmpLocalHit.x - this.jailCrackedWallPos.x,
+        this.tmpLocalHit.z - this.jailCrackedWallPos.z
+      );
+      if (dWall <= PUNCH_HIT_RANGE + 0.35 && this.tmpLocalHit.x < -3.0) {
+        hitProp = true;
+        this.jailHitWallFn(ctx);
+        if (!this.isInside()) {
+          return { hitProp: true, hitNpc: false };
+        }
+      }
+    }
+
+    // 1. Check punchable props within PUNCH_HIT_RANGE
     for (let i = 0; i < this.props.length; i++) {
       const prop = this.props[i];
       const px = prop.group.position.x;
@@ -600,7 +1352,6 @@ export class InteriorManager {
 
       if (prop.kind === 'punching_bag') {
         const imp = 5.4 + knockback * 0.25;
-        // Pushing along +X swings bottom +X (+rotZ); pushing along +Z swings bottom +Z (-rotX)
         prop.swingVelZ += fx * imp;
         prop.swingVelX -= fz * imp;
         ctx.playSound('punch');
@@ -649,9 +1400,10 @@ export class InteriorManager {
       }
     }
 
-    // 2. Check indoor NPCs within 2.6m
+    // 2. Check indoor NPCs within PUNCH_HIT_RANGE
     for (let i = 0; i < this.npcs.length; i++) {
       const npc = this.npcs[i];
+      if (npc.state === 'ko') continue;
       const dist = Math.hypot(this.tmpLocalHit.x - npc.localPos.x, this.tmpLocalHit.z - npc.localPos.z);
       if (dist > PUNCH_HIT_RANGE) continue;
 
@@ -667,15 +1419,14 @@ export class InteriorManager {
 
       this.tmpWorldPos.set(npc.localPos.x, INTERIOR_FLOOR_Y + 2.05, npc.localPos.z);
 
-      if (npc.hp <= 0 && npc.state !== 'ko') {
+      if (npc.hp <= 0) {
         npc.state = 'ko';
-        npc.koTimer = 11.0;
         npc.rig.koHaloGroup.visible = true;
         const quote = npc.koQuotes[Math.floor(Math.random() * npc.koQuotes.length)];
         this.setNpcBubble(npc, quote, 'panic', 3.8);
         ctx.spawnPopup('💫 KNOCKED OUT!', this.tmpWorldPos.clone(), 'red');
         ctx.showToast(`💫 Knocked out ${npc.name}! (+8 Menace)`, 'menace');
-      } else if (npc.state !== 'ko') {
+      } else {
         npc.state = 'panicking';
         npc.panicTimer = 5.5;
         const quote = npc.panicQuotes[Math.floor(Math.random() * npc.panicQuotes.length)];
@@ -704,10 +1455,15 @@ export class InteriorManager {
     playerPos: THREE.Vector3,
     isCrouching: boolean,
     onTeleport: (pos: THREE.Vector3, yaw: number) => void,
-    onMenaceCool?: (delta: number) => void
+    onMenaceCool?: (delta: number) => void,
+    onJukeboxPlaying?: (playing: boolean) => void
   ): void {
     const safeDt = Math.min(dt, 0.05);
     this.elapsedTime += safeDt;
+    this.lastTeleportCallback = onTeleport;
+    if (onJukeboxPlaying) {
+      this.jukeboxCallback = onJukeboxPlaying;
+    }
 
     // 1. Fade Transition State Machine
     if (this.phase === 'fading_in_enter') {
@@ -716,18 +1472,30 @@ export class InteriorManager {
         const doorway = this.pendingEnterDoorway;
         this.pendingEnterDoorway = null;
         this.currentDoorway = doorway;
+        this.jailedInside = false;
         this.buildRoomForDoorway(doorway);
         this.roomRoot.visible = true;
         this.phase = 'inside';
-        // Spawn near South exit door facing -Z (into the room!)
-        onTeleport(new THREE.Vector3(0, INTERIOR_FLOOR_Y + 0.1, 4.3), Math.PI);
-        // Trigger initial greeting bubble from primary NPC
-        if (this.npcs.length > 0) {
-          const primary = this.npcs[0];
-          const greet = primary.greetQuotes[Math.floor(Math.random() * primary.greetQuotes.length)];
-          const mood = doorway.kind === 'house' ? 'panic' : doorway.kind === 'police_lobby' ? 'police' : 'cheer';
-          this.setNpcBubble(primary, greet, mood, 3.6);
-          primary.waveTimer = 1.6;
+        // Spawn near South exit door facing -Z (into the room)
+        onTeleport(new THREE.Vector3(0, INTERIOR_FLOOR_Y + 0.1, 4.35), Math.PI);
+
+        // Start tavern jukebox automatically if enabled
+        if (doorway.kind === 'bar') {
+          this.notifyJukebox(this.activeJukeboxPlaying);
+        }
+
+        // Trigger initial greeting bubble from primary awake NPC
+        const awake = this.npcs.find((n) => n.state !== 'ko');
+        if (awake) {
+          const greet = awake.greetQuotes[Math.floor(Math.random() * awake.greetQuotes.length)];
+          const mood =
+            doorway.kind === 'house'
+              ? 'panic'
+              : doorway.kind === 'police_lobby'
+              ? 'police'
+              : 'cheer';
+          this.setNpcBubble(awake, greet, mood, 3.6);
+          awake.waveTimer = 1.6;
         }
       }
     } else if (this.phase === 'inside') {
@@ -738,8 +1506,11 @@ export class InteriorManager {
       this.fadeAlpha = Math.min(1, this.fadeAlpha + safeDt / FADE_DURATION);
       if (this.fadeAlpha >= 1) {
         const doorway = this.currentDoorway;
+        this.saveCurrentBuildingState();
+        this.stopJukeboxIfPlaying();
         this.clearCurrentRoom();
         this.currentDoorway = null;
+        this.jailedInside = false;
         this.phase = 'outside';
         if (doorway) {
           onTeleport(doorway.entryPos.clone(), doorway.exitYaw);
@@ -767,13 +1538,13 @@ export class InteriorManager {
       if (this.hideSpotPos) {
         const dHide = Math.hypot(playerPos.x - this.hideSpotPos.x, playerPos.z - this.hideSpotPos.z);
         if (dHide < 2.6) {
-          coolRate = MENACE_COOL_RATE * 1.55;
+          coolRate = MENACE_COOL_RATE * 1.7;
         }
       }
       onMenaceCool(-coolRate * safeDt);
     }
 
-    // 4. Animate ambient glows (fireplaces, TV flicker, arcade screen, jukebox, hotel bell)
+    // 4. Animate ambient glows & moving belts
     this.updateAnimatedGlows(safeDt);
 
     // 5. Step lightweight kinematic indoor props & swinging punching bag
@@ -787,6 +1558,145 @@ export class InteriorManager {
     this.forceExitImmediate();
     if (this.roomRoot.parent) {
       this.roomRoot.parent.remove(this.roomRoot);
+    }
+  }
+
+  private notifyJukebox(playing: boolean): void {
+    this.jukeboxCallback?.(playing);
+  }
+
+  private stopJukeboxIfPlaying(): void {
+    if (this.currentDoorway?.kind === 'bar' && this.activeJukeboxPlaying) {
+      this.notifyJukebox(false);
+    }
+  }
+
+  private refreshScenicWindows(): void {
+    const emissiveInt = this.timeOfDay === 'day' ? 0.18 : this.timeOfDay === 'sunset' ? 0.16 : 0.08;
+    for (let i = 0; i < this.scenicWindows.length; i++) {
+      const win = this.scenicWindows[i];
+      paintScenicWindowCanvas(win.canvas, this.neighborhoodId, this.timeOfDay, win.frosted);
+      win.tex.needsUpdate = true;
+      win.mat.emissiveIntensity = emissiveInt;
+    }
+  }
+
+  private saveCurrentBuildingState(): void {
+    if (!this.currentDoorway) return;
+    const id = this.currentDoorway.id;
+    const prev = this.shiftStates.get(id);
+
+    const propsMap: Record<string, SavedPropState> = {};
+    for (let i = 0; i < this.props.length; i++) {
+      const p = this.props[i];
+      if (p.kind !== 'standard') continue;
+      propsMap[p.id] = {
+        x: p.group.position.x,
+        y: p.group.position.y,
+        z: p.group.position.z,
+        rx: p.group.rotation.x,
+        ry: p.group.rotation.y,
+        rz: p.group.rotation.z,
+        settled: p.settled,
+      };
+    }
+
+    const npcsMap: Record<string, SavedNpcState> = {};
+    for (let i = 0; i < this.npcs.length; i++) {
+      const n = this.npcs[i];
+      npcsMap[n.id] = {
+        x: n.localPos.x,
+        z: n.localPos.z,
+        yaw: n.yaw,
+        hp: n.hp,
+        state: n.state === 'ko' ? 'ko' : 'idle',
+      };
+    }
+
+    const state: BuildingInteriorState = {
+      props: propsMap,
+      npcs: npcsMap,
+      consumedStations: { ...this.currentConsumedStations },
+      tvOn: this.currentDoorway.kind === 'house' ? this.houseTvOn : prev?.tvOn,
+      tvChannel: this.currentDoorway.kind === 'house' ? this.houseTvChannel : prev?.tvChannel,
+      jukeboxPlaying:
+        this.currentDoorway.kind === 'bar' ? this.activeJukeboxPlaying : prev?.jukeboxPlaying,
+      jailCellUnlocked:
+        this.currentDoorway.kind === 'police_lobby' ? this.jailCellUnlocked : prev?.jailCellUnlocked,
+      jailWallCracks:
+        this.currentDoorway.kind === 'police_lobby' ? this.jailWallCracks : prev?.jailWallCracks,
+      jailEscaped:
+        this.currentDoorway.kind === 'police_lobby' ? this.jailEscaped : prev?.jailEscaped,
+    };
+
+    this.shiftStates.set(id, state);
+  }
+
+  private applySavedBuildingState(doorway: BuildingDoorway): void {
+    const saved = this.shiftStates.get(doorway.id);
+    if (!saved) return;
+
+    this.currentConsumedStations = { ...saved.consumedStations };
+
+    // Restore dynamic props
+    for (let i = 0; i < this.props.length; i++) {
+      const p = this.props[i];
+      if (p.kind !== 'standard') continue;
+      const sp = saved.props[p.id];
+      if (sp) {
+        p.group.position.set(sp.x, sp.y, sp.z);
+        p.group.rotation.set(sp.rx, sp.ry, sp.rz);
+        p.settled = sp.settled;
+        p.vel.set(0, 0, 0);
+        p.angVel.set(0, 0, 0);
+      }
+    }
+
+    // Restore NPCs (KO'd NPCs stay lying flat on the floor with spinning stars!)
+    for (let i = 0; i < this.npcs.length; i++) {
+      const npc = this.npcs[i];
+      const sn = saved.npcs[npc.id];
+      if (!sn) continue;
+      npc.localPos.set(sn.x, 0, sn.z);
+      npc.yaw = sn.yaw;
+      npc.hp = sn.hp;
+      npc.state = sn.state;
+      npc.rig.root.position.set(npc.localPos.x, 0, npc.localPos.z);
+      npc.rig.root.rotation.y = npc.yaw;
+      if (npc.state === 'ko') {
+        npc.rig.bodyPivot.rotation.x = -Math.PI * 0.48;
+        npc.rig.bodyPivot.position.y = 0.18;
+        npc.rig.koHaloGroup.visible = true;
+        npc.rig.leftArmPivot.rotation.x = -0.3;
+        npc.rig.rightArmPivot.rotation.x = -0.4;
+        npc.rig.leftLegPivot.rotation.x = 0;
+        npc.rig.rightLegPivot.rotation.x = 0;
+      }
+    }
+  }
+
+  private addCollider(minX: number, maxX: number, minZ: number, maxZ: number, id?: string): void {
+    this.colliders.push({ minX, maxX, minZ, maxZ, id });
+    this.syncPublicColliders();
+  }
+
+  private addBoxCollider(cx: number, cz: number, w: number, d: number, id?: string): void {
+    this.addCollider(cx - w * 0.5, cx + w * 0.5, cz - d * 0.5, cz + d * 0.5, id);
+  }
+
+  private removeColliderById(id: string): void {
+    const idx = this.colliders.findIndex((c) => c.id === id);
+    if (idx !== -1) {
+      this.colliders.splice(idx, 1);
+      this.syncPublicColliders();
+    }
+  }
+
+  private syncPublicColliders(): void {
+    this.publicColliders.length = 0;
+    for (let i = 0; i < this.colliders.length; i++) {
+      const c = this.colliders[i];
+      this.publicColliders.push({ minX: c.minX, maxX: c.maxX, minZ: c.minZ, maxZ: c.maxZ });
     }
   }
 
@@ -821,39 +1731,52 @@ export class InteriorManager {
       if (g.kind === 'fire') {
         const flicker = Math.sin(t * 14.3) * 0.14 + Math.sin(t * 23.7) * 0.09 + Math.cos(t * 8.1) * 0.06;
         if (g.light) {
-          g.light.intensity = Math.max(0.5, g.baseIntensity + flicker * 1.15);
+          g.light.intensity = Math.max(0.5, g.baseIntensity + flicker * 0.75);
         }
         if (g.mesh) {
-          const s = 1.0 + flicker * 0.28;
-          g.mesh.scale.set(1.0 + flicker * 0.12, s, 1.0 + flicker * 0.12);
-          g.mesh.rotation.y = Math.sin(t * 5.2) * 0.25;
+          const s = 1.0 + flicker * 0.25;
+          g.mesh.scale.set(1.0 + flicker * 0.1, s, 1.0 + flicker * 0.1);
+          g.mesh.rotation.y = Math.sin(t * 5.2) * 0.22;
         }
       } else if (g.kind === 'tv') {
-        const flick = Math.sin(t * 9.5) * 0.08 + Math.sin(t * 19.2) * 0.05;
-        if (g.mat) {
-          g.mat.emissiveIntensity = g.baseIntensity + flick;
-        }
-        if (g.light) {
-          g.light.intensity = 0.7 + flick * 2.0;
+        if (this.houseTvOn) {
+          const flick = Math.sin(t * 9.5) * 0.04 + Math.sin(t * 19.2) * 0.02;
+          if (g.mat) g.mat.emissiveIntensity = Math.min(0.28, g.baseIntensity + flick);
+          if (g.light) g.light.intensity = 0.45 + flick * 1.4;
+        } else {
+          if (g.mat) g.mat.emissiveIntensity = 0;
+          if (g.light) g.light.intensity = 0;
         }
       } else if (g.kind === 'arcade') {
-        const pulse = Math.sin(t * 6.0) * 0.15 + g.pulseBoost * 0.85;
+        const pulse = Math.sin(t * 6.0) * 0.06 + g.pulseBoost * 0.22;
         if (g.mat) {
-          g.mat.emissiveIntensity = g.baseIntensity + pulse;
+          g.mat.emissiveIntensity = Math.min(0.35, g.baseIntensity + pulse);
         }
       } else if (g.kind === 'jukebox') {
-        const pulse = Math.sin(t * 5.5) * 0.2 + g.pulseBoost * 1.1;
-        if (g.mat) {
-          g.mat.emissiveIntensity = g.baseIntensity + pulse;
-          if (g.pulseBoost > 0.02) {
-            g.mat.emissive.setHSL((t * 0.6) % 1, 0.9, 0.55);
+        if (this.activeJukeboxPlaying) {
+          const pulse = Math.sin(t * 5.5) * 0.08 + g.pulseBoost * 0.25;
+          if (g.mat) {
+            g.mat.emissiveIntensity = Math.min(0.36, g.baseIntensity + pulse);
+            g.mat.emissive.setHSL((t * 0.22) % 1, 0.85, 0.52);
           }
-        }
-        if (g.light) {
-          g.light.intensity = g.baseIntensity + pulse * 0.8;
+          if (g.light) {
+            g.light.intensity = 1.15 + pulse * 0.9;
+          }
+        } else {
+          if (g.mat) g.mat.emissiveIntensity = 0.04;
+          if (g.light) g.light.intensity = 0.15;
         }
       } else if (g.kind === 'bell' && g.mesh) {
         g.mesh.position.y = g.baseY + Math.sin(g.pulseBoost * Math.PI) * 0.09;
+      } else if (g.kind === 'treadmill_belt' && g.stripes) {
+        // Scroll belt stripes along local X from -0.78 to +0.78
+        for (let s = 0; s < g.stripes.length; s++) {
+          const stripe = g.stripes[s];
+          stripe.position.x += dt * 1.35;
+          if (stripe.position.x > 0.76) {
+            stripe.position.x -= 1.52;
+          }
+        }
       }
     }
   }
@@ -893,7 +1816,6 @@ export class InteriorManager {
       p.group.rotation.y += p.angVel.y * dt;
       p.group.rotation.z += p.angVel.z * dt;
 
-      // Wall bounces
       if (p.group.position.x < minX) {
         p.group.position.x = minX;
         p.vel.x = Math.abs(p.vel.x) * 0.55;
@@ -915,7 +1837,6 @@ export class InteriorManager {
         p.vel.y = -Math.abs(p.vel.y) * 0.45;
       }
 
-      // Floor bounce & friction
       if (p.group.position.y <= p.restOffsetY) {
         p.group.position.y = p.restOffsetY;
         if (Math.abs(p.vel.y) > 1.2) {
@@ -947,7 +1868,6 @@ export class InteriorManager {
       const npc = this.npcs[i];
       npc.animTime += dt;
 
-      // Update speech bubble TTL & world pos
       if (npc.bubble) {
         npc.bubble.ttl -= dt;
         npc.bubble.worldPos.set(
@@ -960,10 +1880,9 @@ export class InteriorManager {
         }
       }
 
-      // Red hurt flash
       if (npc.hitFlashTimer > 0) {
         npc.hitFlashTimer = Math.max(0, npc.hitFlashTimer - dt);
-        const flash = npc.hitFlashTimer > 0 ? 0.65 : 0;
+        const flash = npc.hitFlashTimer > 0 ? 0.5 : 0;
         for (let m = 0; m < npc.rig.hurtMaterials.length; m++) {
           const mat = npc.rig.hurtMaterials[m];
           mat.emissive.setHex(flash > 0 ? 0xff2222 : 0x000000);
@@ -971,7 +1890,6 @@ export class InteriorManager {
         }
       }
 
-      // Knockback velocity damping & wall clamp
       if (npc.vel.lengthSq() > 0.001) {
         npc.localPos.x = THREE.MathUtils.clamp(npc.localPos.x + npc.vel.x * dt, minX, maxX);
         npc.localPos.z = THREE.MathUtils.clamp(npc.localPos.z + npc.vel.z * dt, minZ, maxZ);
@@ -980,7 +1898,7 @@ export class InteriorManager {
       }
 
       if (npc.state === 'ko') {
-        npc.koTimer -= dt;
+        // KO'd NPCs stay knocked out on the floor for the rest of the shift!
         npc.rig.bodyPivot.rotation.x = THREE.MathUtils.lerp(
           npc.rig.bodyPivot.rotation.x,
           -Math.PI * 0.48,
@@ -995,24 +1913,20 @@ export class InteriorManager {
         npc.rig.koHaloGroup.rotation.y += dt * 4.5;
         npc.rig.leftArmPivot.rotation.x = -0.3;
         npc.rig.rightArmPivot.rotation.x = -0.4;
-        if (npc.koTimer <= 0) {
-          npc.state = 'idle';
-          npc.hp = npc.maxHp;
-          npc.rig.koHaloGroup.visible = false;
-          this.setNpcBubble(npc, 'Ugh... my head... what hit me?!', 'annoyed', 2.8);
-        }
+        npc.rig.leftLegPivot.rotation.x = 0;
+        npc.rig.rightLegPivot.rotation.x = 0;
       } else if (npc.state === 'panicking') {
         npc.panicTimer -= dt;
         npc.rig.bodyPivot.rotation.x = THREE.MathUtils.lerp(npc.rig.bodyPivot.rotation.x, 0, Math.min(1, dt * 10));
         npc.rig.bodyPivot.position.y = Math.abs(Math.sin(npc.animTime * 14)) * 0.09;
-        // Flail arms overhead in panic!
         npc.rig.leftArmPivot.rotation.x = -2.65 + Math.sin(npc.animTime * 18) * 0.42;
         npc.rig.rightArmPivot.rotation.x = -2.65 - Math.sin(npc.animTime * 18) * 0.42;
         npc.rig.leftArmPivot.rotation.z = 0.28;
         npc.rig.rightArmPivot.rotation.z = -0.28;
+        npc.rig.leftLegPivot.rotation.x = Math.sin(npc.animTime * 16) * 0.35;
+        npc.rig.rightLegPivot.rotation.x = -Math.sin(npc.animTime * 16) * 0.35;
         npc.rig.headGroup.rotation.y = Math.sin(npc.animTime * 15) * 0.25;
 
-        // Face player while panicking
         const dx = playerPos.x - npc.localPos.x;
         const dz = playerPos.z - npc.localPos.z;
         if (dx * dx + dz * dz > 0.04) {
@@ -1023,32 +1937,82 @@ export class InteriorManager {
           npc.state = 'idle';
         }
       } else {
-        // Idle / Friendly wave
+        // Idle animations tailored by activityRole
         npc.rig.bodyPivot.rotation.x = THREE.MathUtils.lerp(npc.rig.bodyPivot.rotation.x, 0, Math.min(1, dt * 8));
-        npc.rig.bodyPivot.position.y = Math.sin(npc.animTime * 2.6) * 0.025;
-        npc.rig.leftArmPivot.rotation.z = 0.06;
-        npc.rig.leftArmPivot.rotation.x = Math.sin(npc.animTime * 1.8) * 0.06;
 
-        if (npc.waveTimer > 0) {
-          npc.waveTimer = Math.max(0, npc.waveTimer - dt);
-          npc.rig.rightArmPivot.rotation.x = -2.45;
-          npc.rig.rightArmPivot.rotation.z = -0.35 + Math.sin(npc.animTime * 12) * 0.35;
+        if (npc.activityRole === 'seated') {
+          npc.rig.bodyPivot.position.y = -0.28;
+          npc.rig.leftLegPivot.rotation.x = -1.35;
+          npc.rig.rightLegPivot.rotation.x = -1.35;
+          npc.rig.leftArmPivot.rotation.x = -0.55;
+          npc.rig.leftArmPivot.rotation.z = 0.08;
+          // Sipping coffee periodically with right hand
+          const sipCycle = Math.max(0, Math.sin(npc.animTime * 1.35));
+          npc.rig.rightArmPivot.rotation.x = -0.55 - sipCycle * 0.72;
+          npc.rig.rightArmPivot.rotation.z = -0.15;
+          npc.yaw = npc.baseYaw;
+          npc.rig.headGroup.rotation.y = Math.sin(npc.animTime * 0.8) * 0.22;
+        } else if (npc.activityRole === 'treadmill') {
+          const runPhase = npc.animTime * 10.5;
+          npc.rig.bodyPivot.position.y = 0.22 + Math.abs(Math.sin(runPhase)) * 0.1;
+          npc.rig.leftLegPivot.rotation.x = Math.sin(runPhase) * 0.78;
+          npc.rig.rightLegPivot.rotation.x = -Math.sin(runPhase) * 0.78;
+          npc.rig.leftArmPivot.rotation.x = -Math.sin(runPhase) * 0.75 - 0.35;
+          npc.rig.rightArmPivot.rotation.x = Math.sin(runPhase) * 0.75 - 0.35;
+          npc.rig.leftArmPivot.rotation.z = 0.08;
+          npc.rig.rightArmPivot.rotation.z = -0.08;
+          npc.yaw = npc.baseYaw;
+          npc.rig.headGroup.rotation.y = 0;
+        } else if (npc.activityRole === 'lifting') {
+          const curl = (Math.sin(npc.animTime * 3.8) + 1) * 0.5;
+          npc.rig.bodyPivot.position.y = Math.sin(npc.animTime * 3.8) * 0.03;
+          npc.rig.leftLegPivot.rotation.x = 0;
+          npc.rig.rightLegPivot.rotation.x = 0;
+          npc.rig.leftArmPivot.rotation.x = -0.25 - curl * 1.85;
+          npc.rig.rightArmPivot.rotation.x = -0.25 - curl * 1.85;
+          npc.rig.leftArmPivot.rotation.z = 0.12;
+          npc.rig.rightArmPivot.rotation.z = -0.12;
+          npc.yaw = npc.baseYaw;
+          npc.rig.headGroup.rotation.y = Math.sin(npc.animTime * 1.2) * 0.15;
+        } else if (npc.activityRole === 'stretching') {
+          const st = Math.sin(npc.animTime * 2.6);
+          npc.rig.bodyPivot.position.y = -Math.abs(st) * 0.14;
+          npc.rig.leftLegPivot.rotation.x = Math.abs(st) * 0.25;
+          npc.rig.rightLegPivot.rotation.x = -Math.abs(st) * 0.25;
+          npc.rig.leftArmPivot.rotation.x = -2.3 + st * 0.45;
+          npc.rig.rightArmPivot.rotation.x = -2.3 - st * 0.45;
+          npc.rig.leftArmPivot.rotation.z = 0.25;
+          npc.rig.rightArmPivot.rotation.z = -0.25;
+          npc.yaw = npc.baseYaw;
+          npc.rig.headGroup.rotation.y = st * 0.25;
         } else {
-          npc.rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(
-            npc.rig.rightArmPivot.rotation.x,
-            -Math.sin(npc.animTime * 1.8) * 0.06,
-            Math.min(1, dt * 6)
-          );
-          npc.rig.rightArmPivot.rotation.z = -0.06;
-        }
+          // Standard standing idle / friendly wave
+          npc.rig.bodyPivot.position.y = Math.sin(npc.animTime * 2.6) * 0.022;
+          npc.rig.leftLegPivot.rotation.x = 0;
+          npc.rig.rightLegPivot.rotation.x = 0;
+          npc.rig.leftArmPivot.rotation.z = 0.06;
+          npc.rig.leftArmPivot.rotation.x = Math.sin(npc.animTime * 1.8) * 0.06;
 
-        // Gently turn head toward player
-        const dx = playerPos.x - npc.localPos.x;
-        const dz = playerPos.z - npc.localPos.z;
-        const targetYaw = Math.atan2(dx, dz);
-        const diff = Math.atan2(Math.sin(targetYaw - npc.baseYaw), Math.cos(targetYaw - npc.baseYaw));
-        npc.yaw = npc.baseYaw + THREE.MathUtils.clamp(diff, -0.55, 0.55);
-        npc.rig.headGroup.rotation.y = THREE.MathUtils.clamp(diff * 0.5, -0.55, 0.55);
+          if (npc.waveTimer > 0) {
+            npc.waveTimer = Math.max(0, npc.waveTimer - dt);
+            npc.rig.rightArmPivot.rotation.x = -2.45;
+            npc.rig.rightArmPivot.rotation.z = -0.35 + Math.sin(npc.animTime * 12) * 0.35;
+          } else {
+            npc.rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(
+              npc.rig.rightArmPivot.rotation.x,
+              -Math.sin(npc.animTime * 1.8) * 0.06,
+              Math.min(1, dt * 6)
+            );
+            npc.rig.rightArmPivot.rotation.z = -0.06;
+          }
+
+          const dx = playerPos.x - npc.localPos.x;
+          const dz = playerPos.z - npc.localPos.z;
+          const targetYaw = Math.atan2(dx, dz);
+          const diff = Math.atan2(Math.sin(targetYaw - npc.baseYaw), Math.cos(targetYaw - npc.baseYaw));
+          npc.yaw = npc.baseYaw + THREE.MathUtils.clamp(diff, -0.55, 0.55);
+          npc.rig.headGroup.rotation.y = THREE.MathUtils.clamp(diff * 0.5, -0.55, 0.55);
+        }
       }
 
       npc.rig.root.position.set(npc.localPos.x, 0, npc.localPos.z);
@@ -1059,7 +2023,6 @@ export class InteriorManager {
   private clearCurrentRoom(): void {
     this.roomRoot.visible = false;
 
-    // Dispose all geometries inside roomRoot
     this.roomRoot.traverse((obj) => {
       if (obj instanceof THREE.Mesh && obj.geometry) {
         obj.geometry.dispose();
@@ -1070,7 +2033,6 @@ export class InteriorManager {
       this.roomRoot.remove(this.roomRoot.children[0]);
     }
 
-    // Dispose room-owned materials & textures (never touch shared vertex-color cache)
     for (let i = 0; i < this.resources.materials.length; i++) {
       this.resources.materials[i].dispose();
     }
@@ -1083,12 +2045,32 @@ export class InteriorManager {
     this.props = [];
     this.npcs = [];
     this.animatedGlows = [];
+    this.scenicWindows = [];
+    this.colliders = [];
+    this.publicColliders = [];
+    this.currentConsumedStations = {};
     this.hideSpotPos = null;
     this.hotelBellRings = 0;
+    this.houseTvCanvas = null;
+    this.houseTvTex = null;
+    this.houseTvLight = null;
+    this.houseTvMat = null;
+    this.jukeboxPos = null;
+    this.jukeboxToggleFn = null;
+    this.jailDoorPivot = null;
+    this.jailCrackedWallPos = null;
+    this.jailCrackedWallCanvas = null;
+    this.jailCrackedWallTex = null;
+    this.jailHitWallFn = null;
   }
 
   private buildRoomForDoorway(doorway: BuildingDoorway): void {
     this.clearCurrentRoom();
+
+    const saved = this.shiftStates.get(doorway.id);
+    if (saved) {
+      this.currentConsumedStations = { ...saved.consumedStations };
+    }
 
     const rng = mulberry32((doorway.seed || 1) * 7919 + 1337);
     const staticGroup = new THREE.Group();
@@ -1105,26 +2087,25 @@ export class InteriorManager {
 
     const kind: InteriorKind = doorway.kind;
 
-    // Dedicated warm indoor lights (zero cost outside because roomRoot is hidden/disposed!)
+    // Balanced, low-bloom indoor lighting
     const lightPreset = this.getLightPreset(kind);
     const hemi = new THREE.HemisphereLight(lightPreset.sky, lightPreset.ground, lightPreset.hemiIntensity);
     hemi.position.set(0, ROOM_HEIGHT, 0);
     this.roomRoot.add(hemi);
 
-    const mainLight = new THREE.PointLight(lightPreset.mainColor, lightPreset.mainIntensity, 24, 1.25);
-    mainLight.position.set(0, ROOM_HEIGHT - 0.55, -0.5);
+    const mainLight = new THREE.PointLight(lightPreset.mainColor, lightPreset.mainIntensity, 22, 1.35);
+    mainLight.position.set(0, ROOM_HEIGHT - 0.65, -0.3);
     this.roomRoot.add(mainLight);
 
-    // Build template-specific shell, furniture, stations, punchable props & NPCs
     switch (kind) {
       case 'servo':
         this.buildServoRoom(staticGroup, dynamicGroup, npcGroup);
         break;
       case 'house':
-        this.buildHouseRoom(staticGroup, dynamicGroup, npcGroup, rng);
+        this.buildHouseRoom(staticGroup, dynamicGroup, npcGroup, doorway, saved, rng);
         break;
       case 'bar':
-        this.buildBarRoom(staticGroup, dynamicGroup, npcGroup);
+        this.buildBarRoom(staticGroup, dynamicGroup, npcGroup, saved);
         break;
       case 'cafe':
         this.buildCafeRoom(staticGroup, dynamicGroup, npcGroup);
@@ -1136,7 +2117,7 @@ export class InteriorManager {
         this.buildHotelRoom(staticGroup, dynamicGroup, npcGroup);
         break;
       case 'police_lobby':
-        this.buildPoliceLobbyRoom(staticGroup, dynamicGroup, npcGroup);
+        this.buildPoliceLobbyRoom(staticGroup, dynamicGroup, npcGroup, saved);
         break;
       case 'chalet':
         this.buildChaletRoom(staticGroup, dynamicGroup, npcGroup);
@@ -1144,19 +2125,28 @@ export class InteriorManager {
       case 'summit_lodge':
         this.buildSummitLodgeRoom(staticGroup, dynamicGroup, npcGroup);
         break;
+      case 'depot':
+        this.buildDepotRoom(staticGroup, dynamicGroup, npcGroup);
+        break;
     }
 
-    // Glowing Exit Door + Doormat on South Wall (inward-facing so third-person camera is never occluded!)
-    this.buildExitDoor(staticGroup);
+    // Residential wooden front door for houses; commercial exit door elsewhere
+    if (kind === 'house') {
+      this.buildResidentialFrontDoor(staticGroup);
+    } else {
+      this.buildExitDoor(staticGroup);
+    }
 
-    // Merge all eligible solid untextured static geometry into 1-3 draw calls!
+    // Restore persisted prop positions & KO'd NPCs for this building
+    this.applySavedBuildingState(doorway);
+
+    // Merge eligible static geometry into 1-3 draw calls!
     mergeStaticChildren(staticGroup, {
       castShadow: false,
       receiveShadow: true,
       freezeMatrix: true,
     });
 
-    // Also merge each standard punchable prop's sub-meshes into 1 draw call per prop!
     for (let i = 0; i < this.props.length; i++) {
       const p = this.props[i];
       if (p.kind === 'standard') {
@@ -1174,32 +2164,29 @@ export class InteriorManager {
   } {
     switch (kind) {
       case 'servo':
-        return { sky: 0xfffdf5, ground: 0xb8c4cc, hemiIntensity: 1.05, mainColor: 0xfff7e0, mainIntensity: 12 };
+        return { sky: 0xf5efe0, ground: 0x8b959e, hemiIntensity: 0.66, mainColor: 0xfff3d6, mainIntensity: 5.4 };
       case 'bar':
-        return { sky: 0xffd2a6, ground: 0x4a2e22, hemiIntensity: 0.72, mainColor: 0xffb36b, mainIntensity: 10 };
+        return { sky: 0xf0c299, ground: 0x452b1f, hemiIntensity: 0.52, mainColor: 0xffb370, mainIntensity: 4.8 };
       case 'cafe':
-        return { sky: 0xfff4e0, ground: 0x9c7b64, hemiIntensity: 0.95, mainColor: 0xffe4b8, mainIntensity: 11 };
+        return { sky: 0xf7ebd9, ground: 0x8f725e, hemiIntensity: 0.64, mainColor: 0xffe4bd, mainIntensity: 5.2 };
       case 'gym':
-        return { sky: 0xf1f5f9, ground: 0x64748b, hemiIntensity: 1.0, mainColor: 0xffffff, mainIntensity: 12 };
+        return { sky: 0xe6edf5, ground: 0x5c6878, hemiIntensity: 0.68, mainColor: 0xf8fafc, mainIntensity: 5.5 };
       case 'hotel':
-        return { sky: 0xfff0d4, ground: 0x7c3a3a, hemiIntensity: 0.88, mainColor: 0xffdfa0, mainIntensity: 12 };
+        return { sky: 0xf5e3c6, ground: 0x703434, hemiIntensity: 0.62, mainColor: 0xffdda3, mainIntensity: 5.4 };
       case 'police_lobby':
-        return { sky: 0xeaf4ff, ground: 0x7f8ea3, hemiIntensity: 1.0, mainColor: 0xf0f7ff, mainIntensity: 11.5 };
+        return { sky: 0xdce6f2, ground: 0x67758a, hemiIntensity: 0.64, mainColor: 0xe8f1fc, mainIntensity: 5.2 };
       case 'chalet':
-        return { sky: 0xffe6c4, ground: 0x6b442a, hemiIntensity: 0.82, mainColor: 0xffcc88, mainIntensity: 9.5 };
+        return { sky: 0xf5dbc0, ground: 0x664028, hemiIntensity: 0.58, mainColor: 0xffcb8c, mainIntensity: 4.6 };
       case 'summit_lodge':
-        return { sky: 0xffe8cc, ground: 0x69422b, hemiIntensity: 0.86, mainColor: 0xffd394, mainIntensity: 10.5 };
+        return { sky: 0xf5dec5, ground: 0x633e28, hemiIntensity: 0.6, mainColor: 0xffd196, mainIntensity: 4.9 };
+      case 'depot':
+        return { sky: 0xebe8dc, ground: 0x6e7378, hemiIntensity: 0.66, mainColor: 0xfaf2de, mainIntensity: 5.4 };
       case 'house':
       default:
-        return { sky: 0xfff5e4, ground: 0x8f7965, hemiIntensity: 0.94, mainColor: 0xffe8c2, mainIntensity: 11 };
+        return { sky: 0xf5ebdc, ground: 0x85715e, hemiIntensity: 0.66, mainColor: 0xffe7c2, mainIntensity: 5.2 };
     }
   }
 
-  /**
-   * Builds the 4 inward-facing room walls, ceiling, baseboards, ceiling beams, and patterned floor.
-   * Outer walls & ceiling use inward-facing single-sided PlaneGeometry so a third-person camera
-   * slightly outside the room boundary automatically sees through the back face without occlusion!
-   */
   private buildRoomShell(
     staticGroup: THREE.Group,
     opts: {
@@ -1208,7 +2195,14 @@ export class InteriorManager {
       trimColor: number;
       ceilingColor: number;
       beamColor: number;
-      floorStyle: 'checker' | 'planks' | 'rubber' | 'carpet';
+      floorStyle:
+        | 'speckled_lino'
+        | 'terracotta_tiles'
+        | 'institutional_lino'
+        | 'concrete'
+        | 'planks'
+        | 'rubber'
+        | 'carpet';
       floorColorA: number;
       floorColorB: number;
       carpetBorderColor?: number;
@@ -1218,39 +2212,88 @@ export class InteriorManager {
     const D = ROOM_HALF_D * 2;
     const H = ROOM_HEIGHT;
 
-    const wallMat = createFlatMat(this.resources, opts.wallColor, 0.88, 0.02);
-    const wainscotMat = createFlatMat(this.resources, opts.wainscotColor, 0.82, 0.04);
-    const trimMat = createFlatMat(this.resources, opts.trimColor, 0.72, 0.06);
-    const ceilMat = createFlatMat(this.resources, opts.ceilingColor, 0.92, 0.02);
-    const beamMat = createFlatMat(this.resources, opts.beamColor, 0.8, 0.05);
+    const wallMat = createFlatMat(this.resources, opts.wallColor, 0.9, 0.02);
+    const wainscotMat = createFlatMat(this.resources, opts.wainscotColor, 0.86, 0.03);
+    const trimMat = createFlatMat(this.resources, opts.trimColor, 0.8, 0.04);
+    const ceilMat = createFlatMat(this.resources, opts.ceilingColor, 0.94, 0.01);
+    const beamMat = createFlatMat(this.resources, opts.beamColor, 0.84, 0.04);
 
-    // 1. Floor
-    if (opts.floorStyle === 'checker') {
-      const matA = createFlatMat(this.resources, opts.floorColorA, 0.72, 0.06);
-      const matB = createFlatMat(this.resources, opts.floorColorB, 0.72, 0.06);
+    // 1. Matte Floors (roughness ~0.88+, no pure white glare!)
+    if (opts.floorStyle === 'speckled_lino') {
+      const base = new THREE.Mesh(
+        new THREE.BoxGeometry(W, 0.14, D),
+        createFlatMat(this.resources, opts.floorColorA, 0.88, 0.02)
+      );
+      base.position.set(0, -0.07, 0);
+      staticGroup.add(base);
+
+      // Subtle matte tile grid & speckled flecks
+      const accentMat = createFlatMat(this.resources, opts.floorColorB, 0.88, 0.02);
+      const speckMat = createFlatMat(this.resources, 0x7c838a, 0.9, 0.02);
+      const cols = 7;
+      const rows = 6;
+      const tw = W / cols;
+      const td = D / rows;
+      for (let ix = 0; ix < cols; ix++) {
+        for (let iz = 0; iz < rows; iz++) {
+          if ((ix + iz) % 2 === 0) {
+            const tile = new THREE.Mesh(new THREE.BoxGeometry(tw - 0.04, 0.012, td - 0.04), accentMat);
+            tile.position.set(-ROOM_HALF_W + (ix + 0.5) * tw, 0.004, -ROOM_HALF_D + (iz + 0.5) * td);
+            staticGroup.add(tile);
+          }
+          const speck = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.014, 0.18), speckMat);
+          speck.position.set(
+            -ROOM_HALF_W + (ix + 0.35 + ((ix * 7 + iz * 3) % 4) * 0.08) * tw,
+            0.005,
+            -ROOM_HALF_D + (iz + 0.3 + ((ix * 5 + iz * 11) % 4) * 0.09) * td
+          );
+          staticGroup.add(speck);
+        }
+      }
+    } else if (opts.floorStyle === 'terracotta_tiles' || opts.floorStyle === 'institutional_lino') {
+      const matA = createFlatMat(this.resources, opts.floorColorA, 0.88, 0.02);
+      const matB = createFlatMat(this.resources, opts.floorColorB, 0.88, 0.02);
       const cols = 7;
       const rows = 6;
       const tileW = W / cols;
       const tileD = D / rows;
-      const tileGeo = new THREE.BoxGeometry(tileW, 0.14, tileD);
+      const tileGeo = new THREE.BoxGeometry(tileW - 0.03, 0.14, tileD - 0.03);
+      const groutBase = new THREE.Mesh(
+        new THREE.BoxGeometry(W, 0.12, D),
+        createFlatMat(this.resources, opts.floorStyle === 'terracotta_tiles' ? 0x8f7763 : 0x475569, 0.92, 0.01)
+      );
+      groutBase.position.set(0, -0.075, 0);
+      staticGroup.add(groutBase);
+
       for (let ix = 0; ix < cols; ix++) {
         for (let iz = 0; iz < rows; iz++) {
           const tile = new THREE.Mesh(tileGeo, (ix + iz) % 2 === 0 ? matA : matB);
           tile.position.set(-ROOM_HALF_W + (ix + 0.5) * tileW, -0.07, -ROOM_HALF_D + (iz + 0.5) * tileD);
-          tile.receiveShadow = true;
           staticGroup.add(tile);
         }
       }
+    } else if (opts.floorStyle === 'concrete') {
+      const base = new THREE.Mesh(
+        new THREE.BoxGeometry(W, 0.14, D),
+        createFlatMat(this.resources, opts.floorColorA, 0.91, 0.02)
+      );
+      base.position.set(0, -0.07, 0);
+      staticGroup.add(base);
+      const stripeMat = createFlatMat(this.resources, opts.floorColorB, 0.85, 0.03);
+      const sN = new THREE.Mesh(new THREE.BoxGeometry(W - 2.4, 0.014, 0.15), stripeMat);
+      sN.position.set(0, 0.005, -2.5);
+      const sS = new THREE.Mesh(new THREE.BoxGeometry(W - 2.4, 0.014, 0.15), stripeMat);
+      sS.position.set(0, 0.005, 3.3);
+      staticGroup.add(sN, sS);
     } else if (opts.floorStyle === 'planks') {
-      const matA = createFlatMat(this.resources, opts.floorColorA, 0.78, 0.04);
-      const matB = createFlatMat(this.resources, opts.floorColorB, 0.8, 0.04);
+      const matA = createFlatMat(this.resources, opts.floorColorA, 0.84, 0.03);
+      const matB = createFlatMat(this.resources, opts.floorColorB, 0.86, 0.03);
       const plankCount = 10;
       const plankD = D / plankCount;
       const plankGeo = new THREE.BoxGeometry(W, 0.14, plankD - 0.02);
       for (let i = 0; i < plankCount; i++) {
         const plank = new THREE.Mesh(plankGeo, i % 2 === 0 ? matA : matB);
         plank.position.set(0, -0.07, -ROOM_HALF_D + (i + 0.5) * plankD);
-        plank.receiveShadow = true;
         staticGroup.add(plank);
       }
     } else if (opts.floorStyle === 'rubber') {
@@ -1260,17 +2303,15 @@ export class InteriorManager {
       );
       base.position.set(0, -0.07, 0);
       staticGroup.add(base);
-      // Yellow gym floor lane borders
-      const stripeMat = createFlatMat(this.resources, opts.floorColorB, 0.65, 0.05);
-      const stripeN = new THREE.Mesh(new THREE.BoxGeometry(W - 1.6, 0.02, 0.16), stripeMat);
-      stripeN.position.set(0, 0.005, -4.6);
-      const stripeS = new THREE.Mesh(new THREE.BoxGeometry(W - 1.6, 0.02, 0.16), stripeMat);
+      const stripeMat = createFlatMat(this.resources, opts.floorColorB, 0.82, 0.04);
+      const stripeN = new THREE.Mesh(new THREE.BoxGeometry(W - 1.6, 0.016, 0.14), stripeMat);
+      stripeN.position.set(0, 0.005, -4.7);
+      const stripeS = new THREE.Mesh(new THREE.BoxGeometry(W - 1.6, 0.016, 0.14), stripeMat);
       stripeS.position.set(0, 0.005, 4.4);
-      const centerRing = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.02, 2.6), createFlatMat(this.resources, 0x3b4252, 0.9));
-      centerRing.position.set(0.4, 0.004, -0.6);
+      const centerRing = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.016, 2.6), createFlatMat(this.resources, 0x374151, 0.92));
+      centerRing.position.set(0.4, 0.004, -0.5);
       staticGroup.add(stripeN, stripeS, centerRing);
     } else {
-      // Plush carpet with gold border trim
       const carpetBase = new THREE.Mesh(
         new THREE.BoxGeometry(W, 0.14, D),
         createFlatMat(this.resources, opts.floorColorA, 0.95, 0.01)
@@ -1278,31 +2319,25 @@ export class InteriorManager {
       carpetBase.position.set(0, -0.07, 0);
       staticGroup.add(carpetBase);
 
-      const borderMat = createFlatMat(this.resources, opts.carpetBorderColor ?? opts.floorColorB, 0.72, 0.12);
-      const bN = new THREE.Mesh(new THREE.BoxGeometry(W - 1.4, 0.02, 0.22), borderMat);
-      bN.position.set(0, 0.008, -ROOM_HALF_D + 0.85);
-      const bS = new THREE.Mesh(new THREE.BoxGeometry(W - 1.4, 0.02, 0.22), borderMat);
-      bS.position.set(0, 0.008, ROOM_HALF_D - 0.85);
-      const bW = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.02, D - 1.5), borderMat);
-      bW.position.set(-ROOM_HALF_W + 0.85, 0.008, 0);
-      const bE = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.02, D - 1.5), borderMat);
-      bE.position.set(ROOM_HALF_W - 0.85, 0.008, 0);
+      const borderMat = createFlatMat(this.resources, opts.carpetBorderColor ?? opts.floorColorB, 0.82, 0.06);
+      const bN = new THREE.Mesh(new THREE.BoxGeometry(W - 1.4, 0.018, 0.22), borderMat);
+      bN.position.set(0, 0.006, -ROOM_HALF_D + 0.85);
+      const bS = new THREE.Mesh(new THREE.BoxGeometry(W - 1.4, 0.018, 0.22), borderMat);
+      bS.position.set(0, 0.006, ROOM_HALF_D - 0.85);
+      const bW = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.018, D - 1.5), borderMat);
+      bW.position.set(-ROOM_HALF_W + 0.85, 0.006, 0);
+      const bE = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.018, D - 1.5), borderMat);
+      bE.position.set(ROOM_HALF_W - 0.85, 0.006, 0);
       staticGroup.add(bN, bS, bW, bE);
     }
 
-    // 2. Four Inward-Facing Walls (single-sided planes so camera never gets occluded!)
-    const addInwardWall = (
-      width: number,
-      px: number,
-      pz: number,
-      rotY: number
-    ): void => {
+    // 2. Four Inward-Facing Walls (single-sided so camera outside boundary never gets occluded)
+    const addInwardWall = (width: number, px: number, pz: number, rotY: number): void => {
       const upper = new THREE.Mesh(new THREE.PlaneGeometry(width, H), wallMat);
       upper.position.set(px, H * 0.5, pz);
       upper.rotation.y = rotY;
       staticGroup.add(upper);
 
-      // Lower wainscot band offset slightly inward (0.015m)
       const inX = Math.sin(rotY) * 0.015;
       const inZ = Math.cos(rotY) * 0.015;
       const wainscot = new THREE.Mesh(new THREE.PlaneGeometry(width, 1.12), wainscotMat);
@@ -1310,7 +2345,6 @@ export class InteriorManager {
       wainscot.rotation.y = rotY;
       staticGroup.add(wainscot);
 
-      // Baseboard & dado rail trim
       const baseStrip = new THREE.Mesh(new THREE.PlaneGeometry(width, 0.16), trimMat);
       baseStrip.position.set(px + inX * 1.8, 0.08, pz + inZ * 1.8);
       baseStrip.rotation.y = rotY;
@@ -1320,16 +2354,12 @@ export class InteriorManager {
       staticGroup.add(baseStrip, dadoStrip);
     };
 
-    // North wall (z = -6, faces +Z, rotY = 0)
     addInwardWall(W, 0, -ROOM_HALF_D, 0);
-    // South wall (z = +6, faces -Z, rotY = Math.PI)
     addInwardWall(W, 0, ROOM_HALF_D, Math.PI);
-    // West wall (x = -7, faces +X, rotY = +Math.PI/2)
     addInwardWall(D, -ROOM_HALF_W, 0, Math.PI * 0.5);
-    // East wall (x = +7, faces -X, rotY = -Math.PI/2)
     addInwardWall(D, ROOM_HALF_W, 0, -Math.PI * 0.5);
 
-    // 3. Inward-Facing Ceiling + Exposed Structural Beams
+    // 3. Inward-Facing Ceiling + Beams + Gentle Fixture
     const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(W, D), ceilMat);
     ceiling.position.set(0, H, 0);
     ceiling.rotation.x = Math.PI * 0.5;
@@ -1341,22 +2371,81 @@ export class InteriorManager {
       staticGroup.add(beam);
     }
 
-    // Ceiling fixture housing
     const lampShade = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.42, 0.62, 0.22, 8),
-      createFlatMat(this.resources, 0xfff3c4, 0.35, 0.1, 0xffe4a0, 0.65)
+      new THREE.CylinderGeometry(0.4, 0.58, 0.2, 8),
+      createFlatMat(this.resources, 0xede3cc, 0.6, 0.08, 0xffe4a0, 0.22)
     );
-    lampShade.position.set(0, H - 0.35, -0.5);
+    lampShade.position.set(0, H - 0.34, -0.3);
     staticGroup.add(lampShade);
+  }
+
+  /**
+   * Adds a framed scenic window looking out onto the active neighbourhood!
+   */
+  private buildScenicWindow(
+    staticGroup: THREE.Group,
+    width: number,
+    height: number,
+    pos: [number, number, number],
+    rotY: number,
+    frameColor = 0x5c3a21,
+    frosted = false
+  ): void {
+    const winGroup = new THREE.Group();
+    winGroup.position.set(pos[0], pos[1], pos[2]);
+    winGroup.rotation.y = rotY;
+
+    const canvasPair = createCanvasTexture(
+      256,
+      192,
+      () => {
+        /* painted right below */
+      },
+      this.resources
+    );
+
+    const emissiveInt = this.timeOfDay === 'day' ? 0.18 : this.timeOfDay === 'sunset' ? 0.16 : 0.08;
+    let paneMat: THREE.MeshStandardMaterial;
+    if (canvasPair) {
+      paintScenicWindowCanvas(canvasPair.canvas, this.neighborhoodId, this.timeOfDay, frosted);
+      canvasPair.tex.needsUpdate = true;
+      paneMat = createSignMat(this.resources, canvasPair.tex, 0x7dd3fc, 0x93c5fd, emissiveInt);
+      this.scenicWindows.push({
+        mat: paneMat,
+        canvas: canvasPair.canvas,
+        tex: canvasPair.tex,
+        frosted,
+      });
+    } else {
+      paneMat = createFlatMat(this.resources, 0x7dd3fc, 0.4, 0.05, 0x7dd3fc, 0.16);
+    }
+
+    const pane = new THREE.Mesh(new THREE.PlaneGeometry(width, height), paneMat);
+    pane.position.set(0, 0, 0.04);
+    winGroup.add(pane);
+
+    // 3D Outer Frame + Sill + Cross Mullions
+    const frameDepth = 0.1;
+    const barThick = 0.1;
+    // Top & bottom frame bars
+    winGroup.add(this.makeBox(width + barThick * 2, barThick, frameDepth, frameColor, 0, height * 0.5 + barThick * 0.4, 0.05));
+    winGroup.add(this.makeBox(width + barThick * 2.4, barThick * 1.3, frameDepth + 0.08, frameColor, 0, -height * 0.5 - barThick * 0.5, 0.07));
+    // Left & right jambs
+    winGroup.add(this.makeBox(barThick, height, frameDepth, frameColor, -width * 0.5 - barThick * 0.4, 0, 0.05));
+    winGroup.add(this.makeBox(barThick, height, frameDepth, frameColor, width * 0.5 + barThick * 0.4, 0, 0.05));
+    // Center mullions
+    winGroup.add(this.makeBox(0.055, height, 0.05, frameColor, 0, 0, 0.06));
+    winGroup.add(this.makeBox(width, 0.055, 0.05, frameColor, 0, 0.04, 0.06));
+
+    staticGroup.add(winGroup);
   }
 
   private buildExitDoor(staticGroup: THREE.Group): void {
     const zDoor = ROOM_HALF_D - 0.03;
 
-    // Inward-facing door panel & frame on South wall
-    const frameMat = createFlatMat(this.resources, 0x1e293b, 0.65, 0.2);
-    const doorMat = createFlatMat(this.resources, 0x475569, 0.72, 0.15);
-    const handleMat = createFlatMat(this.resources, 0xfacc15, 0.28, 0.8);
+    const frameMat = createFlatMat(this.resources, 0x1e293b, 0.72, 0.18);
+    const doorMat = createFlatMat(this.resources, 0x475569, 0.78, 0.12);
+    const handleMat = createFlatMat(this.resources, 0xd4a017, 0.35, 0.75);
 
     const doorFrame = new THREE.Mesh(new THREE.PlaneGeometry(2.15, 2.75), frameMat);
     doorFrame.position.set(0, 1.375, zDoor);
@@ -1370,7 +2459,7 @@ export class InteriorManager {
 
     const doorWindow = new THREE.Mesh(
       new THREE.PlaneGeometry(1.25, 0.95),
-      createFlatMat(this.resources, 0x7dd3fc, 0.2, 0.1, 0x38bdf8, 0.45)
+      createFlatMat(this.resources, 0x7dd3fc, 0.35, 0.08, 0x38bdf8, 0.18)
     );
     doorWindow.position.set(0, 1.82, zDoor - 0.035);
     doorWindow.rotation.y = Math.PI;
@@ -1380,39 +2469,84 @@ export class InteriorManager {
     pushBar.position.set(0, 1.05, zDoor - 0.05);
     staticGroup.add(pushBar);
 
-    // Glowing Green EXIT sign above the door
-    const exitTex = createSignTexture(
+    const exitTex = makeSignTexture(
       256,
       96,
-      (ctx, w, h) => {
-        ctx.fillStyle = '#065f46';
-        ctx.fillRect(0, 0, w, h);
-        ctx.strokeStyle = '#34d399';
-        ctx.lineWidth = 8;
-        ctx.strokeRect(4, 4, w - 8, h - 8);
-        ctx.fillStyle = '#ecfdf5';
-        ctx.font = 'bold 46px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText('🚪 EXIT', w / 2, h / 2 + 2);
+      {
+        bgColor: '#064e3b',
+        borderColor: '#34d399',
+        borderWidth: 8,
+        lines: [{ text: 'EXIT', color: '#ecfdf5', maxFontPx: 44 }],
       },
       this.resources
     );
     const exitSign = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.7, 0.56),
-      createSignMat(this.resources, exitTex, 0x10b981, 0x34d399, 0.75)
+      new THREE.PlaneGeometry(1.6, 0.52),
+      createSignMat(this.resources, exitTex, 0x10b981, 0x34d399, 0.25)
     );
     exitSign.position.set(0, 3.12, zDoor - 0.03);
     exitSign.rotation.y = Math.PI;
     staticGroup.add(exitSign);
 
-    // Glowing welcome/exit mat on floor
     const matMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(2.3, 0.035, 1.05),
-      createFlatMat(this.resources, 0x10b981, 0.85, 0.05, 0x059669, 0.28)
+      new THREE.BoxGeometry(2.25, 0.03, 1.0),
+      createFlatMat(this.resources, 0x1e6b52, 0.9, 0.02)
     );
-    matMesh.position.set(0, 0.018, ROOM_HALF_D - 0.72);
+    matMesh.position.set(0, 0.015, ROOM_HALF_D - 0.72);
     staticGroup.add(matMesh);
+  }
+
+  /**
+   * Warm wooden residential front door for Houses (replaces commercial EXIT door!).
+   */
+  private buildResidentialFrontDoor(staticGroup: THREE.Group): void {
+    const zDoor = ROOM_HALF_D - 0.03;
+
+    const trimMat = createFlatMat(this.resources, 0xf3ead8, 0.82, 0.03);
+    const woodMat = createFlatMat(this.resources, 0x7c4420, 0.78, 0.04);
+    const panelMat = createFlatMat(this.resources, 0x623417, 0.8, 0.04);
+    const brassMat = createFlatMat(this.resources, 0xd4a017, 0.3, 0.8);
+
+    // Timber architrave frame
+    const frame = new THREE.Mesh(new THREE.PlaneGeometry(1.92, 2.62), trimMat);
+    frame.position.set(0, 1.31, zDoor);
+    frame.rotation.y = Math.PI;
+    staticGroup.add(frame);
+
+    // Solid wooden door leaf
+    const leaf = new THREE.Mesh(new THREE.PlaneGeometry(1.62, 2.44), woodMat);
+    leaf.position.set(0, 1.22, zDoor - 0.02);
+    leaf.rotation.y = Math.PI;
+    staticGroup.add(leaf);
+
+    // 4 recessed decorative timber panels
+    for (const px of [-0.36, 0.36]) {
+      for (const py of [0.68, 1.72]) {
+        const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.76), panelMat);
+        panel.position.set(px, py, zDoor - 0.032);
+        panel.rotation.y = Math.PI;
+        staticGroup.add(panel);
+      }
+    }
+
+    // Brass doorknob & lockplate
+    const knob = new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 8), brassMat);
+    knob.position.set(-0.62, 1.12, zDoor - 0.09);
+    staticGroup.add(knob);
+
+    // Warm coir welcome mat on floor
+    const matMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1.75, 0.03, 0.92),
+      createFlatMat(this.resources, 0xa87c4f, 0.94, 0.01)
+    );
+    matMesh.position.set(0, 0.015, ROOM_HALF_D - 0.68);
+    staticGroup.add(matMesh);
+    const matBorder = new THREE.Mesh(
+      new THREE.BoxGeometry(1.55, 0.034, 0.72),
+      createFlatMat(this.resources, 0x7c4a26, 0.94, 0.01)
+    );
+    matBorder.position.set(0, 0.017, ROOM_HALF_D - 0.68);
+    staticGroup.add(matBorder);
   }
 
   private addWallBanner(
@@ -1426,27 +2560,27 @@ export class InteriorManager {
     title: string,
     subtitle: string,
     emissiveHex = 0x000000,
-    emissiveIntensity = 0
+    emissiveIntensity = 0,
+    titleColor?: string,
+    subtitleColor?: string
   ): THREE.Mesh {
-    const tex = createSignTexture(
+    const lightBg = isHexLight(bgColor);
+    const resolvedTitleColor = titleColor ?? (lightBg ? '#1c1917' : '#f8fafc');
+    const resolvedSubColor = subtitleColor ?? (lightBg ? '#7c2d12' : borderColor);
+
+    const lines: SignLineSpec[] = [{ text: title, color: resolvedTitleColor, maxFontPx: 42 }];
+    if (subtitle) {
+      lines.push({ text: subtitle, color: resolvedSubColor, maxFontPx: 24 });
+    }
+
+    const tex = makeSignTexture(
       512,
       192,
-      (ctx, w, h) => {
-        ctx.fillStyle = bgColor;
-        ctx.fillRect(0, 0, w, h);
-        ctx.strokeStyle = borderColor;
-        ctx.lineWidth = 10;
-        ctx.strokeRect(8, 8, w - 16, h - 16);
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 42px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(title, w / 2, subtitle ? h * 0.4 : h * 0.5);
-        if (subtitle) {
-          ctx.fillStyle = borderColor;
-          ctx.font = 'bold 26px sans-serif';
-          ctx.fillText(subtitle, w / 2, h * 0.74);
-        }
+      {
+        bgColor,
+        borderColor,
+        borderWidth: 10,
+        lines,
       },
       this.resources
     );
@@ -1502,6 +2636,7 @@ export class InteriorManager {
       z: number;
       yaw: number;
       style: NpcStyleOptions;
+      activityRole?: NpcActivityRole;
       greetQuotes: string[];
       panicQuotes: string[];
       koQuotes: string[];
@@ -1524,8 +2659,8 @@ export class InteriorManager {
       hp: 60,
       maxHp: 60,
       state: 'idle',
+      activityRole: config.activityRole ?? 'standing',
       panicTimer: 0,
-      koTimer: 0,
       hitFlashTimer: 0,
       waveTimer: 0,
       animTime: Math.random() * 6,
@@ -1547,8 +2682,8 @@ export class InteriorManager {
     x: number,
     y: number,
     z: number,
-    roughness = 0.78,
-    metalness = 0.06,
+    roughness = 0.84,
+    metalness = 0.04,
     emissive = 0x000000,
     emissiveIntensity = 0
   ): THREE.Mesh {
@@ -1569,8 +2704,8 @@ export class InteriorManager {
     y: number,
     z: number,
     segs = 8,
-    roughness = 0.75,
-    metalness = 0.1,
+    roughness = 0.8,
+    metalness = 0.08,
     emissive = 0x000000,
     emissiveIntensity = 0
   ): THREE.Mesh {
@@ -1589,7 +2724,15 @@ export class InteriorManager {
     const leafColors = [0x15803d, 0x16a34a, 0x22c55e];
     for (let i = 0; i < 5; i++) {
       const a = (i * Math.PI * 2) / 5;
-      const leaf = this.makeBox(0.18, 0.06, 0.58, leafColors[i % leafColors.length], Math.cos(a) * 0.24, 0.94 + (i % 2) * 0.12, Math.sin(a) * 0.24);
+      const leaf = this.makeBox(
+        0.18,
+        0.06,
+        0.58,
+        leafColors[i % leafColors.length],
+        Math.cos(a) * 0.24,
+        0.94 + (i % 2) * 0.12,
+        Math.sin(a) * 0.24
+      );
       leaf.rotation.y = -a + Math.PI * 0.5;
       leaf.rotation.x = 0.35;
       g.add(leaf);
@@ -1601,7 +2744,12 @@ export class InteriorManager {
     const g = new THREE.Group();
     g.add(this.makeBox(0.54, 0.08, 0.54, seatColor, 0, 0.46, 0));
     g.add(this.makeBox(0.54, 0.52, 0.08, woodColor, 0, 0.74, -0.23));
-    for (const [lx, lz] of [[-0.22, -0.22], [0.22, -0.22], [-0.22, 0.22], [0.22, 0.22]]) {
+    for (const [lx, lz] of [
+      [-0.22, -0.22],
+      [0.22, -0.22],
+      [-0.22, 0.22],
+      [0.22, 0.22],
+    ]) {
       g.add(this.makeBox(0.07, 0.46, 0.07, woodColor, lx, 0.23, lz));
     }
     return g;
@@ -1610,17 +2758,114 @@ export class InteriorManager {
   private buildStoolGroup(topColor: number): THREE.Group {
     const g = new THREE.Group();
     g.add(this.makeCyl(0.24, 0.24, 0.1, topColor, 0, 0.76, 0, 8));
-    g.add(this.makeCyl(0.05, 0.07, 0.72, 0x475569, 0, 0.36, 0, 6, 0.4, 0.6));
-    g.add(this.makeCyl(0.24, 0.26, 0.05, 0x334155, 0, 0.025, 0, 8, 0.4, 0.6));
+    g.add(this.makeCyl(0.05, 0.07, 0.72, 0x475569, 0, 0.36, 0, 6, 0.45, 0.55));
+    g.add(this.makeCyl(0.24, 0.26, 0.05, 0x334155, 0, 0.025, 0, 8, 0.45, 0.55));
     return g;
   }
 
   private buildLampGroup(shadeColor: number): THREE.Group {
     const g = new THREE.Group();
-    g.add(this.makeCyl(0.24, 0.28, 0.07, 0x475569, 0, 0.035, 0, 8, 0.4, 0.5));
-    g.add(this.makeCyl(0.04, 0.04, 1.45, 0x94a3b8, 0, 0.76, 0, 6, 0.4, 0.6));
-    g.add(this.makeCyl(0.2, 0.34, 0.36, shadeColor, 0, 1.56, 0, 8, 0.5, 0.05));
+    g.add(this.makeCyl(0.24, 0.28, 0.07, 0x475569, 0, 0.035, 0, 8, 0.45, 0.45));
+    g.add(this.makeCyl(0.04, 0.04, 1.45, 0x94a3b8, 0, 0.76, 0, 6, 0.45, 0.55));
+    g.add(this.makeCyl(0.2, 0.34, 0.36, shadeColor, 0, 1.56, 0, 8, 0.65, 0.04));
     return g;
+  }
+
+  /**
+   * Builds a detailed multi-part low-poly treadmill with sloped deck,
+   * animated moving belt stripes, dual handrails, upright posts, and BPM console!
+   */
+  private buildDetailedTreadmill(
+    staticGroup: THREE.Group,
+    cx: number,
+    cz: number,
+    rotY = 0
+  ): void {
+    const g = new THREE.Group();
+    g.position.set(cx, 0, cz);
+    g.rotation.y = rotY;
+
+    // Sloped rubber base deck + motor hood (front is -X in treadmill local coords)
+    const deckGroup = new THREE.Group();
+    deckGroup.position.set(0.05, 0.16, 0);
+    deckGroup.rotation.z = -0.06; // subtle uphill incline toward -X console
+    deckGroup.add(this.makeBox(1.86, 0.16, 0.94, 0x1e293b, 0, 0, 0, 0.85, 0.12));
+    deckGroup.add(this.makeBox(1.62, 0.04, 0.68, 0x111827, 0.06, 0.09, 0, 0.92, 0.02));
+    // Side foot rails
+    deckGroup.add(this.makeBox(1.72, 0.05, 0.09, 0x64748b, 0.04, 0.09, -0.41, 0.6, 0.3));
+    deckGroup.add(this.makeBox(1.72, 0.05, 0.09, 0x64748b, 0.04, 0.09, 0.41, 0.6, 0.3));
+    g.add(deckGroup);
+
+    // Front motor housing
+    g.add(this.makeBox(0.42, 0.28, 0.86, 0x334155, -0.82, 0.16, 0, 0.6, 0.25));
+    g.add(this.makeBox(0.32, 0.05, 0.72, 0xfacc15, -0.82, 0.31, 0, 0.65, 0.08));
+
+    // Dual upright console posts + curved side handrails
+    for (const side of [-0.4, 0.4]) {
+      const post = this.makeBox(0.08, 1.24, 0.08, 0x475569, -0.78, 0.74, side, 0.45, 0.55);
+      post.rotation.z = -0.14;
+      g.add(post);
+      // Handrail extending back
+      const rail = this.makeBox(0.76, 0.065, 0.065, 0x94a3b8, -0.42, 1.06, side, 0.4, 0.6);
+      rail.rotation.z = -0.08;
+      g.add(rail);
+      // Rubber grip sleeve
+      g.add(this.makeBox(0.3, 0.08, 0.08, 0x0f172a, -0.22, 1.04, side, 0.9, 0.04));
+    }
+
+    // Angled BPM Console Housing + Screen
+    const consoleHead = new THREE.Group();
+    consoleHead.position.set(-0.7, 1.32, 0);
+    consoleHead.rotation.z = -0.52;
+    consoleHead.add(this.makeBox(0.38, 0.1, 0.88, 0x1e293b, 0, 0, 0, 0.55, 0.25));
+    const bpmTex = makeSignTexture(
+      256,
+      128,
+      {
+        bgColor: '#091526',
+        borderColor: '#38bdf8',
+        borderWidth: 6,
+        lines: [
+          { text: '142 BPM • 11.4 KM/H', color: '#4ade80', maxFontPx: 26, family: 'monospace' },
+          { text: 'CARDIO MODE', color: '#38bdf8', maxFontPx: 18, family: 'monospace' },
+        ],
+      },
+      this.resources
+    );
+    const screen = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.68, 0.28),
+      createSignMat(this.resources, bpmTex, 0x0ea5e9, 0x38bdf8, 0.22)
+    );
+    screen.rotation.x = -Math.PI * 0.5;
+    screen.rotation.z = -Math.PI * 0.5;
+    screen.position.set(0, 0.055, 0);
+    consoleHead.add(screen);
+    g.add(consoleHead);
+
+    staticGroup.add(g);
+
+    // Animated moving belt stripes (added directly to roomRoot so mergeStaticChildren won't freeze them!)
+    const beltAnimGroup = new THREE.Group();
+    beltAnimGroup.position.set(cx, 0.22, cz);
+    beltAnimGroup.rotation.y = rotY;
+    beltAnimGroup.rotation.z = -0.06;
+    const stripeMat = createFlatMat(this.resources, 0x475569, 0.9, 0.02);
+    const stripeGeo = new THREE.BoxGeometry(0.08, 0.015, 0.58);
+    const stripes: THREE.Object3D[] = [];
+    for (let s = 0; s < 5; s++) {
+      const m = new THREE.Mesh(stripeGeo, stripeMat);
+      m.position.set(-0.72 + s * 0.304, 0.05, 0);
+      beltAnimGroup.add(m);
+      stripes.push(m);
+    }
+    this.roomRoot.add(beltAnimGroup);
+    this.animatedGlows.push({
+      kind: 'treadmill_belt',
+      baseIntensity: 0,
+      baseY: 0.22,
+      pulseBoost: 0,
+      stripes,
+    });
   }
 
   // =========================================================================
@@ -1632,97 +2877,105 @@ export class InteriorManager {
     npcGroup: THREE.Group
   ): void {
     this.buildRoomShell(staticGroup, {
-      wallColor: 0xf4f1e8,
-      wainscotColor: 0xf59e0b,
-      trimColor: 0xdc2626,
-      ceilingColor: 0xe2e8f0,
-      beamColor: 0x94a3b8,
-      floorStyle: 'checker',
-      floorColorA: 0xf1f5f9,
-      floorColorB: 0x3b6070,
+      wallColor: 0xe6e0d2,
+      wainscotColor: 0xd98a1c,
+      trimColor: 0xb91c1c,
+      ceilingColor: 0xd6dce3,
+      beamColor: 0x7d8896,
+      floorStyle: 'speckled_lino',
+      floorColorA: 0x9aa0a6,
+      floorColorB: 0x8d949b,
     });
 
     this.addWallBanner(
       staticGroup,
       5.2,
-      1.25,
-      [-0.6, 3.2, -ROOM_HALF_D + 0.06],
+      1.2,
+      [-0.8, 3.25, -ROOM_HALF_D + 0.06],
       0,
-      '#b91c1c',
+      '#7f1d1d',
       '#fbbf24',
       'SUBURB SERVO 24/7',
-      'HOT PIES • DARE ICED COFFEE • SNACKS',
+      'HOT PIES • ICED COFFEE • SNACKS',
       0xf59e0b,
-      0.22
+      0.16
     );
+
+    // Framed Scenic Windows on East & West walls
+    this.buildScenicWindow(staticGroup, 2.4, 1.45, [ROOM_HALF_W - 0.04, 2.25, 1.6], -Math.PI * 0.5, 0x334155);
+    this.buildScenicWindow(staticGroup, 2.2, 1.4, [-ROOM_HALF_W + 0.04, 2.35, -3.6], Math.PI * 0.5, 0x334155);
 
     // Checkout Counter
     staticGroup.add(this.makeBox(4.2, 1.04, 1.05, 0x334155, -1.6, 0.52, -3.55));
-    staticGroup.add(this.makeBox(4.36, 0.1, 1.18, 0xf8fafc, -1.6, 1.08, -3.55));
-    // Cash register
+    staticGroup.add(this.makeBox(4.36, 0.1, 1.18, 0xdbe0e6, -1.6, 1.08, -3.55));
+    this.addBoxCollider(-1.6, -3.55, 4.38, 1.2);
     staticGroup.add(this.makeBox(0.54, 0.34, 0.42, 0x1e293b, -2.5, 1.28, -3.5));
 
-    // Glowing Pie Warmer on right side of counter
-    staticGroup.add(this.makeBox(1.1, 0.72, 0.62, 0xb91c1c, -0.45, 1.48, -3.52, 0.45, 0.3));
-    const warmerGlass = this.makeBox(0.96, 0.5, 0.66, 0xfde047, -0.45, 1.48, -3.52, 0.25, 0.05, 0xf59e0b, 0.8);
-    staticGroup.add(warmerGlass);
+    // Warm Pie Warmer (low emissive so no bloom blowout!)
+    staticGroup.add(this.makeBox(1.1, 0.72, 0.62, 0x991b1b, -0.45, 1.48, -3.52, 0.55, 0.2));
+    staticGroup.add(this.makeBox(0.96, 0.5, 0.66, 0xf3d478, -0.45, 1.48, -3.52, 0.45, 0.05, 0xd97706, 0.24));
     for (let i = 0; i < 3; i++) {
-      staticGroup.add(this.makeCyl(0.11, 0.09, 0.09, 0xd97706, -0.75 + i * 0.3, 1.32, -3.45, 6));
+      staticGroup.add(this.makeCyl(0.11, 0.09, 0.09, 0xb45309, -0.75 + i * 0.3, 1.32, -3.45, 6));
     }
 
-    // Iced Coffee Fridge against North wall
-    staticGroup.add(this.makeBox(2.0, 2.35, 0.9, 0x1e3a8a, 2.4, 1.175, -5.3, 0.4, 0.2));
-    const fridgeDoor = this.makeBox(1.74, 1.85, 0.08, 0xbae6fd, 2.4, 1.25, -4.83, 0.2, 0.1, 0x38bdf8, 0.55);
-    staticGroup.add(fridgeDoor);
+    // Iced Coffee Fridge against North wall (low emissive <= 0.22)
+    staticGroup.add(this.makeBox(2.0, 2.35, 0.9, 0x1e3a8a, 2.5, 1.175, -5.35, 0.55, 0.15));
+    staticGroup.add(this.makeBox(1.74, 1.85, 0.08, 0x93c5fd, 2.5, 1.25, -4.88, 0.35, 0.08, 0x38bdf8, 0.2));
+    this.addBoxCollider(2.5, -5.35, 2.08, 1.0);
 
-    // 2 Snack Shelving Aisles on West side
-    const snackCols = [0xef4444, 0x3b82f6, 0x22c55e, 0xfacc15, 0xa855f7];
-    for (const sz of [-0.6, 2.0]) {
-      staticGroup.add(this.makeBox(3.4, 1.75, 0.72, 0x475569, -4.7, 0.875, sz));
+    // 2 Snack Shelving Aisles on West side (1.9m walkway between aisles!)
+    const snackCols = [0xdc2626, 0x2563eb, 0x16a34a, 0xd97706, 0x9333ea];
+    for (const sz of [-0.9, 1.9]) {
+      staticGroup.add(this.makeBox(3.2, 1.75, 0.72, 0x475569, -4.8, 0.875, sz));
+      this.addBoxCollider(-4.8, sz, 3.28, 0.82);
       for (let r = 0; r < 3; r++) {
         for (let c = 0; c < 5; c++) {
           staticGroup.add(
-            this.makeBox(0.45, 0.28, 0.32, snackCols[(r * 2 + c) % snackCols.length], -5.9 + c * 0.6, 0.48 + r * 0.45, sz + 0.28)
+            this.makeBox(
+              0.42,
+              0.28,
+              0.3,
+              snackCols[(r * 2 + c) % snackCols.length],
+              -5.95 + c * 0.57,
+              0.48 + r * 0.45,
+              sz + 0.28
+            )
           );
         }
       }
     }
 
     // Retro "BIN BLASTER" Arcade Cabinet on East wall
-    const arcX = 5.4;
-    const arcZ = -2.2;
-    staticGroup.add(this.makeBox(1.05, 2.15, 1.0, 0x312e81, arcX, 1.075, arcZ, 0.5, 0.15));
+    const arcX = 5.65;
+    const arcZ = -2.3;
+    staticGroup.add(this.makeBox(1.05, 2.15, 1.0, 0x312e81, arcX, 1.075, arcZ, 0.55, 0.15));
     staticGroup.add(this.makeBox(0.95, 0.16, 0.45, 0x1e1b4b, arcX - 0.32, 1.0, arcZ));
     staticGroup.add(this.makeCyl(0.04, 0.04, 0.18, 0xef4444, arcX - 0.48, 1.16, arcZ - 0.15, 6));
-    const arcadeTex = createSignTexture(
+    this.addBoxCollider(arcX, arcZ, 1.25, 1.08);
+
+    const arcadeTex = makeSignTexture(
       256,
       192,
-      (ctx, w, h) => {
-        ctx.fillStyle = '#090b1a';
-        ctx.fillRect(0, 0, w, h);
-        ctx.fillStyle = '#22d3ee';
-        ctx.font = 'bold 28px monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText('BIN BLASTER', w / 2, 46);
-        ctx.fillStyle = '#facc15';
-        ctx.fillRect(42, 76, 36, 48);
-        ctx.fillStyle = '#ef4444';
-        ctx.fillRect(172, 82, 40, 40);
-        ctx.fillStyle = '#4ade80';
-        ctx.font = 'bold 20px monospace';
-        ctx.fillText('PRESS [E] TO PLAY', w / 2, 162);
+      {
+        bgColor: '#090b1a',
+        borderColor: '#22d3ee',
+        borderWidth: 6,
+        lines: [
+          { text: 'BIN BLASTER', color: '#22d3ee', maxFontPx: 30, family: 'monospace' },
+          { text: 'PRESS [E] TO PLAY', color: '#4ade80', maxFontPx: 20, family: 'monospace' },
+        ],
       },
       this.resources
     );
-    const arcadeMat = createSignMat(this.resources, arcadeTex, 0x22d3ee, 0x38bdf8, 0.72);
+    const arcadeMat = createSignMat(this.resources, arcadeTex, 0x22d3ee, 0x38bdf8, 0.25);
     const arcadeScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.78, 0.64), arcadeMat);
-    arcadeScreen.position.set(arcX - 0.52, 1.48, arcZ);
+    arcadeScreen.position.set(arcX - 0.53, 1.48, arcZ);
     arcadeScreen.rotation.y = -Math.PI * 0.5;
     staticGroup.add(arcadeScreen);
     const arcadeGlow: AnimatedGlowTarget = {
       kind: 'arcade',
       mat: arcadeMat,
-      baseIntensity: 0.72,
+      baseIntensity: 0.25,
       baseY: 1.48,
       pulseBoost: 0,
     };
@@ -1733,7 +2986,7 @@ export class InteriorManager {
       id: 'npc_servo_clerk',
       name: 'Servo Clerk',
       x: -1.6,
-      z: -4.65,
+      z: -4.75,
       yaw: 0,
       style: {
         shirtColor: 0xf59e0b,
@@ -1759,11 +3012,10 @@ export class InteriorManager {
       ],
     });
 
-    // Interactive Stations
     this.stations.push(
       {
         id: 'servo_counter',
-        localPos: new THREE.Vector3(-1.6, 0, -2.3),
+        localPos: new THREE.Vector3(-1.6, 0, -2.25),
         prompt: '🥧☕ [E] Buy Pie & Iced Coffee ($15) — +60 HP & Full Stamina',
         cooldown: 1.0,
         cooldownTimer: 0,
@@ -1786,7 +3038,7 @@ export class InteriorManager {
       },
       {
         id: 'servo_arcade',
-        localPos: new THREE.Vector3(4.3, 0, -2.2),
+        localPos: new THREE.Vector3(4.35, 0, -2.3),
         prompt: '🕹️ [E] Play Bin Blaster — Free +40 Stamina!',
         cooldown: 3.0,
         cooldownTimer: 0,
@@ -1794,7 +3046,7 @@ export class InteriorManager {
           arcadeGlow.pulseBoost = 1.0;
           ctx.refillStamina(40);
           ctx.playSound('arcade');
-          ctx.spawnPopup('HIGH SCORE! +40 STAMINA', new THREE.Vector3(5.0, INTERIOR_FLOOR_Y + 2.0, -2.2), 'cyan');
+          ctx.spawnPopup('HIGH SCORE! +40 STAMINA', new THREE.Vector3(5.2, INTERIOR_FLOOR_Y + 2.0, -2.3), 'cyan');
           ctx.showToast('🕹️ NEW HIGH SCORE on BIN BLASTER! (+40 Stamina)', 'info');
           if (clerk.state !== 'ko') {
             this.setNpcBubble(clerk, "Whoa! You just beat Bazza's high score!", 'cheer', 3.0);
@@ -1811,13 +3063,13 @@ export class InteriorManager {
       g.add(this.makeBox(0.7, 0.34, 0.44, 0xfacc15, 0, 0.56, 0.1));
       return g;
     };
-    this.registerProp(dynamicGroup, 'servo_rack_1', 'Snack Rack', makeSnackRack(0xef4444), 1.7, 0, 0.8);
-    this.registerProp(dynamicGroup, 'servo_rack_2', 'Chip Display', makeSnackRack(0x3b82f6), 3.4, 0, 1.9);
+    this.registerProp(dynamicGroup, 'servo_rack_1', 'Snack Rack', makeSnackRack(0xef4444), 1.6, 0, 0.6);
+    this.registerProp(dynamicGroup, 'servo_rack_2', 'Chip Display', makeSnackRack(0x3b82f6), 3.2, 0, 1.9);
 
     const chipBox = new THREE.Group();
     chipBox.add(this.makeBox(0.68, 0.52, 0.58, 0xd97706, 0, 0.26, 0));
     chipBox.add(this.makeBox(0.58, 0.42, 0.48, 0xf59e0b, 0.04, 0.72, -0.02));
-    this.registerProp(dynamicGroup, 'servo_chips', 'Chip Boxes', chipBox, -1.8, 0, 1.3);
+    this.registerProp(dynamicGroup, 'servo_chips', 'Chip Boxes', chipBox, -1.7, 0, 1.2);
 
     const standee = new THREE.Group();
     standee.add(this.makeBox(0.74, 1.55, 0.1, 0xfef08a, 0, 0.78, 0));
@@ -1827,163 +3079,419 @@ export class InteriorManager {
   }
 
   // =========================================================================
-  // 2. SUBURBAN HOUSE ROOM (Seeded per house!)
+  // 2. MULTI-ROOM NEIGHBOURHOOD-THEMED HOUSE (3 Variations per Neighbourhood!)
   // =========================================================================
   private buildHouseRoom(
     staticGroup: THREE.Group,
     dynamicGroup: THREE.Group,
     npcGroup: THREE.Group,
+    doorway: BuildingDoorway,
+    saved: BuildingInteriorState | undefined,
     rng: () => number
   ): void {
-    const wallPalettes = [
-      { wall: 0xfef3c7, wainscot: 0xd6bfa3, trim: 0x78350f },
-      { wall: 0xdcfce7, wainscot: 0x86b394, trim: 0x166534 },
-      { wall: 0xe0f2fe, wainscot: 0x93b7d4, trim: 0x1e3a8a },
-      { wall: 0xffedd5, wainscot: 0xd9a982, trim: 0x9a3412 },
-      { wall: 0xf3e8ff, wainscot: 0xb9a2cc, trim: 0x581c87 },
-      { wall: 0xf1f5f9, wainscot: 0x94a3b8, trim: 0x334155 },
+    const variation = Math.abs(doorway.seed || 0) % 3;
+
+    type HouseTheme = {
+      wall: number;
+      wainscot: number;
+      trim: number;
+      ceil: number;
+      floorA: number;
+      floorB: number;
+      couch: number;
+      rug: number;
+      bedSpread: number;
+      bathTile: number;
+      artTitle: string;
+      artSub: string;
+    };
+
+    const sunnyvaleThemes: HouseTheme[] = [
+      {
+        wall: 0xf2e6d0,
+        wainscot: 0xcba987,
+        trim: 0x7c3a1d,
+        ceil: 0xf2ede4,
+        floorA: 0xa16c40,
+        floorB: 0x8f5d35,
+        couch: 0x1e6b48,
+        rug: 0x9a3412,
+        bedSpread: 0x1e40af,
+        bathTile: 0xbcd4c8,
+        artTitle: 'SUNNYVALE HOME',
+        artSub: 'WIPE YOUR BOOTS!',
+      },
+      {
+        wall: 0xdbe8da,
+        wainscot: 0x8f735b,
+        trim: 0x5c3821,
+        ceil: 0xedf0ea,
+        floorA: 0x875436,
+        floorB: 0x75472d,
+        couch: 0x255399,
+        rug: 0xb45309,
+        bedSpread: 0x0f766e,
+        bathTile: 0xc7d6df,
+        artTitle: 'HOME SWEET HOME',
+        artSub: 'BINS OUT THURSDAY!',
+      },
+      {
+        wall: 0xf5e0cc,
+        wainscot: 0x7a967e,
+        trim: 0x455e49,
+        ceil: 0xf2ede6,
+        floorA: 0xb58654,
+        floorB: 0xa37546,
+        couch: 0x9c3626,
+        rug: 0x1d4ed8,
+        bedSpread: 0x9a3412,
+        bathTile: 0xd4cfc0,
+        artTitle: 'AUSSIE BACKYARD',
+        artSub: 'PUT THE KETTLE ON!',
+      },
     ];
-    const pal = pick(wallPalettes, rng);
-    const couchColor = pick([0x2563eb, 0xb91c1c, 0x059669, 0xd97706, 0x6d28d9], rng);
-    const rugColor = pick([0xc2410c, 0x0f766e, 0x9f1239, 0x1d4ed8, 0xa16207], rng);
-    const floorTone = pick(
-      [
-        [0xa16c40, 0x8f5d35],
-        [0xb88652, 0xa67442],
-        [0x7c5334, 0x6c462a],
-        [0xc49a6c, 0xb28759],
-      ],
-      rng
-    );
+
+    const baysideThemes: HouseTheme[] = [
+      {
+        wall: 0xedf2f5,
+        wainscot: 0x2c4b6e,
+        trim: 0xdce4ea,
+        ceil: 0xf0f4f7,
+        floorA: 0xc7b299,
+        floorB: 0xb8a38a,
+        couch: 0x0f7688,
+        rug: 0x1e40af,
+        bedSpread: 0x0284c7,
+        bathTile: 0xbad9e3,
+        artTitle: 'BAYSIDE VILLA',
+        artSub: 'SANDY FEET WELCOME',
+      },
+      {
+        wall: 0xf2ebe0,
+        wainscot: 0xa8947d,
+        trim: 0x6b5a48,
+        ceil: 0xf2efe9,
+        floorA: 0xbda282,
+        floorB: 0xae9273,
+        couch: 0xc95b45,
+        rug: 0x0f766e,
+        bedSpread: 0xd97706,
+        bathTile: 0xd8d3c3,
+        artTitle: 'COASTAL BREEZE',
+        artSub: 'SURF • SLEEP • REPEAT',
+      },
+      {
+        wall: 0xe3eef2,
+        wainscot: 0x7e9c91,
+        trim: 0x4a635a,
+        ceil: 0xedf2f4,
+        floorA: 0xb8aa98,
+        floorB: 0xa89a88,
+        couch: 0x3b5b8c,
+        rug: 0xb45309,
+        bedSpread: 0x1d4ed8,
+        bathTile: 0xc2d8d3,
+        artTitle: 'BEACH HOUSE',
+        artSub: 'LIFE IS BETTER BY THE BAY',
+      },
+    ];
+
+    const alpineThemes: HouseTheme[] = [
+      {
+        wall: 0x996b42,
+        wainscot: 0x6e4726,
+        trim: 0x4a2e18,
+        ceil: 0x785231,
+        floorA: 0x754a2b,
+        floorB: 0x663f24,
+        couch: 0x8f2424,
+        rug: 0x14532d,
+        bedSpread: 0x991b1b,
+        bathTile: 0x9aa9b2,
+        artTitle: 'ALPINE CHALET',
+        artSub: 'HOT COCOA INSIDE',
+      },
+      {
+        wall: 0xb08456,
+        wainscot: 0x47525e,
+        trim: 0x333c45,
+        ceil: 0x87603b,
+        floorA: 0x855c3c,
+        floorB: 0x754f32,
+        couch: 0x1b5c3e,
+        rug: 0x9a3412,
+        bedSpread: 0x166534,
+        bathTile: 0xa8b5bd,
+        artTitle: 'SNOWY PEAKS',
+        artSub: 'APRÈS-SKI SANCTUARY',
+      },
+      {
+        wall: 0xe6dccb,
+        wainscot: 0x3d5446,
+        trim: 0x2c3d33,
+        ceil: 0x8a6443,
+        floorA: 0x9c6e44,
+        floorB: 0x8c613b,
+        couch: 0xb57b1b,
+        rug: 0x7f1d1d,
+        bedSpread: 0x3730a3,
+        bathTile: 0xb8c7c2,
+        artTitle: 'TIMBER LODGE',
+        artSub: 'MIND THE SNOWBOOTS',
+      },
+    ];
+
+    const themeSet =
+      this.neighborhoodId === 'bayside'
+        ? baysideThemes
+        : this.neighborhoodId === 'alpine'
+        ? alpineThemes
+        : sunnyvaleThemes;
+    const theme = themeSet[variation];
 
     this.buildRoomShell(staticGroup, {
-      wallColor: pal.wall,
-      wainscotColor: pal.wainscot,
-      trimColor: pal.trim,
-      ceilingColor: 0xfafaf9,
-      beamColor: pal.trim,
+      wallColor: theme.wall,
+      wainscotColor: theme.wainscot,
+      trimColor: theme.trim,
+      ceilingColor: theme.ceil,
+      beamColor: theme.trim,
       floorStyle: 'planks',
-      floorColorA: floorTone[0],
-      floorColorB: floorTone[1],
+      floorColorA: theme.floorA,
+      floorColorB: theme.floorB,
     });
 
-    // Cozy living room rug
-    staticGroup.add(this.makeBox(4.8, 0.03, 3.8, rugColor, -3.1, 0.015, -1.2));
+    // === INTERIOR PARTITION WALLS (4 Recognizable Rooms + 1.8m Walk-Through Doorways!) ===
+    const wallH = ROOM_HEIGHT;
+    const pThick = 0.22;
 
-    // Living room Couch (faces -Z toward TV)
-    staticGroup.add(this.makeBox(3.1, 0.45, 1.05, couchColor, -3.2, 0.28, 0.65));
-    staticGroup.add(this.makeBox(3.1, 0.56, 0.24, couchColor, -3.2, 0.72, 1.08));
-    staticGroup.add(this.makeBox(0.28, 0.64, 1.08, couchColor, -4.64, 0.44, 0.65));
-    staticGroup.add(this.makeBox(0.28, 0.64, 1.08, couchColor, -1.76, 0.44, 0.65));
-    // Throw cushions
-    staticGroup.add(this.makeBox(0.42, 0.36, 0.18, 0xfef08a, -4.1, 0.68, 0.85));
-    staticGroup.add(this.makeBox(0.42, 0.36, 0.18, 0xfef08a, -2.3, 0.68, 0.85));
+    const addPartition = (cx: number, cz: number, w: number, d: number) => {
+      staticGroup.add(this.makeBox(w, wallH, d, theme.wall, cx, wallH * 0.5, cz, 0.9));
+      staticGroup.add(this.makeBox(w + 0.02, 0.16, d + 0.02, theme.trim, cx, 0.08, cz, 0.8));
+      this.addBoxCollider(cx, cz, w, d);
+    };
 
-    // TV Stand against North wall
-    staticGroup.add(this.makeBox(2.2, 0.68, 0.68, 0x5c3a21, -3.2, 0.34, -5.25));
+    // Horizontal partition at z = -0.4 splitting Front (Lounge/Kitchen) and Back (Bedroom/Bathroom)
+    // West segment: x = -7.0 to -2.8 (w = 4.2, center = -4.9)
+    addPartition(-4.9, -0.4, 4.2, pThick);
+    // Bedroom doorway header at x = -2.8..-1.0 (1.8m open walk-through!)
+    staticGroup.add(this.makeBox(1.82, wallH - 2.45, pThick, theme.wall, -1.9, 2.45 + (wallH - 2.45) * 0.5, -0.4, 0.9));
+    // Center segment: x = -1.0 to +1.4 (w = 2.4, center = +0.2)
+    addPartition(0.2, -0.4, 2.4, pThick);
+    // Bathroom doorway header at x = +1.4..+3.2 (1.8m open walk-through!)
+    staticGroup.add(this.makeBox(1.82, wallH - 2.45, pThick, theme.wall, 2.3, 2.45 + (wallH - 2.45) * 0.5, -0.4, 0.9));
+    // East segment: x = +3.2 to +7.0 (w = 3.8, center = +5.1)
+    addPartition(5.1, -0.4, 3.8, pThick);
 
-    // Bookshelf against West wall
-    staticGroup.add(this.makeBox(0.6, 2.3, 2.0, 0x6b4226, -6.55, 1.15, -2.5));
-    const bookCols = [0xef4444, 0x3b82f6, 0x22c55e, 0xf59e0b, 0xec4899];
-    for (let s = 0; s < 4; s++) {
-      for (let b = 0; b < 4; b++) {
-        staticGroup.add(this.makeBox(0.32, 0.3, 0.36, bookCols[(s + b) % bookCols.length], -6.42, 0.42 + s * 0.5, -3.2 + b * 0.45));
-      }
-    }
+    // Vertical back partition at x = +0.2 separating Bedroom (left) & Bathroom (right): z = -6.0 to -0.4
+    addPartition(0.2, -3.2, pThick, 5.6);
 
-    // Kitchen Counter + Sink (North-East)
-    staticGroup.add(this.makeBox(3.4, 0.96, 0.92, 0xe2e8f0, 2.3, 0.48, -5.3));
-    staticGroup.add(this.makeBox(3.5, 0.08, 1.0, 0x475569, 2.3, 1.0, -5.3));
-    // Tall Fridge
-    staticGroup.add(this.makeBox(1.18, 2.28, 1.05, 0xf8fafc, 5.25, 1.14, -5.15, 0.3, 0.2));
-    staticGroup.add(this.makeBox(0.08, 0.5, 0.08, 0x94a3b8, 4.74, 1.55, -4.6));
-    staticGroup.add(this.makeBox(0.08, 0.45, 0.08, 0x94a3b8, 4.74, 0.72, -4.6));
+    // Short front open-plan divider nib wall between Lounge & Kitchen: x = +0.2, z = -0.4 to +1.3 (leaves huge 4.7m foyer!)
+    addPartition(0.2, 0.45, pThick, 1.7);
 
-    // Dining Table (static sturdy table)
-    staticGroup.add(this.makeBox(2.0, 0.1, 1.3, 0x7c4a26, 2.6, 0.84, 0.6));
-    for (const [lx, lz] of [[-0.85, -0.52], [0.85, -0.52], [-0.85, 0.52], [0.85, 0.52]]) {
-      staticGroup.add(this.makeBox(0.1, 0.82, 0.1, 0x5c361a, 2.6 + lx, 0.41, 0.6 + lz));
-    }
+    // === FRAMED SCENIC WINDOWS (Lounge West, Kitchen East, Bedroom North, Bathroom Frosted East) ===
+    this.buildScenicWindow(staticGroup, 2.1, 1.4, [-ROOM_HALF_W + 0.04, 2.25, 2.3], Math.PI * 0.5, theme.trim);
+    this.buildScenicWindow(staticGroup, 2.0, 1.3, [ROOM_HALF_W - 0.04, 2.3, 2.4], -Math.PI * 0.5, theme.trim);
+    this.buildScenicWindow(staticGroup, 2.2, 1.4, [-4.3, 2.25, -ROOM_HALF_D + 0.04], 0, theme.trim);
+    this.buildScenicWindow(staticGroup, 1.5, 1.15, [ROOM_HALF_W - 0.04, 2.35, -1.9], -Math.PI * 0.5, theme.trim, true);
 
-    // Framed home wall art
+    // High-contrast framed home art (dark ink on warm cream!)
     this.addWallBanner(
       staticGroup,
-      2.2,
-      1.1,
-      [2.2, 2.55, -ROOM_HALF_D + 0.06],
+      2.1,
+      1.05,
+      [0.2, 2.45, -0.27],
       0,
-      '#fef3c7',
-      '#b45309',
-      'HOME SWEET HOME',
-      'WIPE YOUR BOOTS!',
+      '#f5ebd6',
+      '#7c2d12',
+      theme.artTitle,
+      theme.artSub,
       0x000000,
-      0
+      0,
+      '#1c1917',
+      '#7c2d12'
     );
 
-    // Punchable Glowing Footy TV sitting on top of TV stand!
-    const tvGroup = new THREE.Group();
-    tvGroup.add(this.makeBox(1.52, 0.94, 0.18, 0x1e293b, 0, 0.47, 0));
-    const footyTex = createSignTexture(
-      256,
-      160,
-      (ctx, w, h) => {
-        ctx.fillStyle = '#15803d';
-        ctx.fillRect(0, 0, w, h);
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 4;
-        ctx.beginPath();
-        ctx.ellipse(w / 2, h / 2, w * 0.42, h * 0.36, 0, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.fillStyle = '#facc15';
-        ctx.fillRect(10, 10, 100, 26);
-        ctx.fillStyle = '#111827';
-        ctx.font = 'bold 16px sans-serif';
-        ctx.fillText('FOOTY LIVE', 16, 28);
-      },
-      this.resources
+    // =========================================================================
+    // ROOM A: LOUNGE / LIVING ROOM (Front-Left: x -7..0, z -0.3..+6.0)
+    // =========================================================================
+    staticGroup.add(this.makeBox(4.0, 0.024, 3.2, theme.rug, -4.6, 0.012, 2.1));
+
+    // TV Stand against partition wall at (-4.7, 0.16) facing +Z
+    staticGroup.add(this.makeBox(2.0, 0.66, 0.64, 0x5c3a21, -4.7, 0.33, 0.16));
+    this.addBoxCollider(-4.7, 0.16, 2.08, 0.72);
+
+    // Watchable Multi-Channel TV (state persisted per building!)
+    this.houseTvOn = saved?.tvOn !== undefined ? saved.tvOn : true;
+    this.houseTvChannel = saved?.tvChannel !== undefined ? saved.tvChannel : 1;
+
+    staticGroup.add(this.makeBox(1.56, 0.96, 0.16, 0x1e293b, -4.7, 1.15, 0.16));
+    const tvPair = createCanvasTexture(256, 160, () => {}, this.resources);
+    if (tvPair) {
+      paintTvChannelCanvas(tvPair.canvas, this.houseTvChannel, this.houseTvOn);
+      tvPair.tex.needsUpdate = true;
+      this.houseTvCanvas = tvPair.canvas;
+      this.houseTvTex = tvPair.tex;
+    }
+    this.houseTvMat = createSignMat(
+      this.resources,
+      this.houseTvTex,
+      0x16a34a,
+      0x86efac,
+      this.houseTvOn ? 0.24 : 0
     );
-    const tvMat = createSignMat(this.resources, footyTex, 0x22c55e, 0x4ade80, 0.68);
-    const tvScreen = new THREE.Mesh(new THREE.PlaneGeometry(1.36, 0.78), tvMat);
-    tvScreen.position.set(0, 0.47, 0.1);
-    tvGroup.add(tvScreen);
-    const tvLight = new THREE.PointLight(0x86efac, 0.85, 7, 1.5);
-    tvLight.position.set(0, 0.47, 0.5);
-    tvGroup.add(tvLight);
+    const tvScreen = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 0.8), this.houseTvMat);
+    tvScreen.position.set(-4.7, 1.15, 0.255);
+    staticGroup.add(tvScreen);
+
+    this.houseTvLight = new THREE.PointLight(0x86efac, this.houseTvOn ? 0.45 : 0, 5.5, 1.6);
+    this.houseTvLight.position.set(-4.7, 1.15, 0.8);
+    this.roomRoot.add(this.houseTvLight);
     this.animatedGlows.push({
       kind: 'tv',
-      mat: tvMat,
-      light: tvLight,
-      baseIntensity: 0.68,
-      baseY: 0.47,
+      mat: this.houseTvMat,
+      light: this.houseTvLight,
+      baseIntensity: 0.24,
+      baseY: 1.15,
       pulseBoost: 0,
     });
-    this.registerProp(dynamicGroup, 'house_tv', 'Footy TV', tvGroup, -3.2, 0.72, -5.2, 0.08);
 
-    // Other punchable house props
-    const coffeeTbl = new THREE.Group();
-    coffeeTbl.add(this.makeBox(1.5, 0.09, 0.82, 0x7c4a26, 0, 0.44, 0));
-    for (const [lx, lz] of [[-0.64, -0.32], [0.64, -0.32], [-0.64, 0.32], [0.64, 0.32]]) {
-      coffeeTbl.add(this.makeBox(0.08, 0.42, 0.08, 0x5c361a, lx, 0.21, lz));
+    // Static Coffee Table at (-4.7, 1.85)
+    staticGroup.add(this.makeBox(1.38, 0.08, 0.68, 0x6b3e1f, -4.7, 0.44, 1.85));
+    for (const [lx, lz] of [
+      [-0.58, -0.26],
+      [0.58, -0.26],
+      [-0.58, 0.26],
+      [0.58, 0.26],
+    ]) {
+      staticGroup.add(this.makeBox(0.08, 0.42, 0.08, 0x4f2c14, -4.7 + lx, 0.21, 1.85 + lz));
     }
-    this.registerProp(dynamicGroup, 'house_coffee_table', 'Coffee Table', coffeeTbl, -3.2, 0, -1.25);
-    this.registerProp(dynamicGroup, 'house_lamp', 'Floor Lamp', this.buildLampGroup(0xfef08a), -5.4, 0, 1.3);
-    this.registerProp(dynamicGroup, 'house_chair_1', 'Dining Chair', this.buildChairGroup(0x6b3e1f, 0xd97706), 1.35, 0, 0.6);
-    this.registerProp(dynamicGroup, 'house_chair_2', 'Dining Chair', this.buildChairGroup(0x6b3e1f, 0xd97706), 3.85, 0, 0.6);
+    this.addBoxCollider(-4.7, 1.85, 1.44, 0.74);
 
-    // Startled Homeowner NPC
+    // Sittable Couch at (-4.7, 3.5) facing -Z toward TV (leaves 1.4m walkway behind at z = 4.1..5.4!)
+    staticGroup.add(this.makeBox(2.6, 0.44, 0.96, theme.couch, -4.7, 0.26, 3.5));
+    staticGroup.add(this.makeBox(2.6, 0.56, 0.22, theme.couch, -4.7, 0.72, 3.9));
+    staticGroup.add(this.makeBox(0.24, 0.62, 0.98, theme.couch, -5.88, 0.42, 3.5));
+    staticGroup.add(this.makeBox(0.24, 0.62, 0.98, theme.couch, -3.52, 0.42, 3.5));
+    staticGroup.add(this.makeBox(0.4, 0.34, 0.16, 0xfef08a, -5.3, 0.64, 3.7));
+    staticGroup.add(this.makeBox(0.4, 0.34, 0.16, 0xfef08a, -4.1, 0.64, 3.7));
+    this.addBoxCollider(-4.7, 3.5, 2.7, 1.04);
+
+    // Punchable Floor Lamp in Lounge corner
+    this.registerProp(dynamicGroup, 'house_lamp', 'Floor Lamp', this.buildLampGroup(0xf3df9a), -6.2, 0, 4.9);
+
+    // =========================================================================
+    // ROOM B: KITCHEN / DINING (Front-Right: x +0.3..+7.0, z -0.3..+6.0)
+    // =========================================================================
+    // Kitchen Counter + Sink along East wall
+    staticGroup.add(this.makeBox(0.95, 0.96, 3.2, 0xdbe0e5, 6.42, 0.48, 2.6));
+    staticGroup.add(this.makeBox(1.02, 0.08, 3.3, 0x475569, 6.42, 1.0, 2.6));
+    staticGroup.add(this.makeBox(0.55, 0.05, 0.78, 0x94a3b8, 6.38, 1.05, 2.4, 0.4, 0.5));
+    this.addBoxCollider(6.42, 2.6, 1.06, 3.32);
+
+    // Raidable Tall Fridge against partition wall
+    staticGroup.add(this.makeBox(1.12, 2.24, 0.96, 0xdde3ea, 5.45, 1.12, 0.28, 0.45, 0.15));
+    staticGroup.add(this.makeBox(0.08, 0.48, 0.08, 0x64748b, 5.02, 1.54, 0.78));
+    staticGroup.add(this.makeBox(0.08, 0.42, 0.08, 0x64748b, 5.02, 0.72, 0.78));
+    this.addBoxCollider(5.45, 0.28, 1.18, 1.04);
+
+    // Static Dining Table + Sittable Chair
+    staticGroup.add(this.makeBox(1.68, 0.1, 1.12, 0x7c4a26, 3.15, 0.82, 3.45));
+    for (const [lx, lz] of [
+      [-0.72, -0.45],
+      [0.72, -0.45],
+      [-0.72, 0.45],
+      [0.72, 0.45],
+    ]) {
+      staticGroup.add(this.makeBox(0.09, 0.8, 0.09, 0x5c361a, 3.15 + lx, 0.4, 3.45 + lz));
+    }
+    this.addBoxCollider(3.15, 3.45, 1.74, 1.18);
+
+    // Static Sittable Chair on North side of Dining Table (facing +Z toward table)
+    const sitChair = this.buildChairGroup(0x6b3e1f, 0xd97706);
+    sitChair.position.set(3.15, 0, 2.55);
+    staticGroup.add(sitChair);
+    this.addBoxCollider(3.15, 2.55, 0.58, 0.58);
+
+    // Punchable extra dining chair
+    this.registerProp(
+      dynamicGroup,
+      'house_chair_1',
+      'Dining Chair',
+      this.buildChairGroup(0x6b3e1f, 0xd97706),
+      1.85,
+      0,
+      3.45
+    );
+
+    // =========================================================================
+    // ROOM C: BEDROOM (Back-Left: x -7.0..+0.1, z -6.0..-0.5)
+    // =========================================================================
+    // Proper Double Bed (headboard against West wall, extends to x = -4.25)
+    staticGroup.add(this.makeBox(0.18, 1.15, 2.02, 0x5c361a, -6.75, 0.58, -4.15)); // Headboard
+    staticGroup.add(this.makeBox(2.35, 0.36, 1.94, 0x5c361a, -5.5, 0.18, -4.15)); // Frame
+    staticGroup.add(this.makeBox(2.22, 0.24, 1.82, 0xeae5dc, -5.48, 0.48, -4.15)); // Mattress
+    staticGroup.add(this.makeBox(1.58, 0.27, 1.86, theme.bedSpread, -5.12, 0.5, -4.15)); // Quilt
+    staticGroup.add(this.makeBox(0.42, 0.15, 0.68, 0xf3f1ec, -6.32, 0.65, -4.58)); // Pillow 1
+    staticGroup.add(this.makeBox(0.42, 0.15, 0.68, 0xf3f1ec, -6.32, 0.65, -3.72)); // Pillow 2
+    this.addBoxCollider(-5.55, -4.15, 2.55, 2.04);
+
+    // Bedside Table & Warm Lamp
+    staticGroup.add(this.makeBox(0.64, 0.62, 0.64, 0x6b3e1f, -6.45, 0.31, -2.55));
+    staticGroup.add(this.makeCyl(0.16, 0.22, 0.3, 0xf5df9b, -6.45, 0.85, -2.55, 8, 0.65, 0.04, 0xf59e0b, 0.16));
+    this.addBoxCollider(-6.45, -2.55, 0.72, 0.72);
+
+    // Wardrobe against North wall
+    staticGroup.add(this.makeBox(1.65, 2.28, 0.82, 0x6b3e1f, -1.65, 1.14, -5.45));
+    staticGroup.add(this.makeBox(0.06, 0.38, 0.06, 0xd4a017, -1.8, 1.22, -5.01));
+    staticGroup.add(this.makeBox(0.06, 0.38, 0.06, 0xd4a017, -1.5, 1.22, -5.01));
+    this.addBoxCollider(-1.65, -5.45, 1.72, 0.9);
+
+    // =========================================================================
+    // ROOM D: BATHROOM (Back-Right: x +0.3..+7.0, z -6.0..-0.5)
+    // =========================================================================
+    // Ceramic Bathroom Tile Floor Overlay
+    staticGroup.add(this.makeBox(6.55, 0.02, 5.42, theme.bathTile, 3.65, 0.01, -3.22, 0.88, 0.02));
+
+    // Usable Toilet at (1.55, -5.35)
+    staticGroup.add(this.makeBox(0.56, 0.78, 0.28, 0xe8edf2, 1.55, 0.56, -5.7)); // Cistern tank
+    staticGroup.add(this.makeCyl(0.24, 0.2, 0.44, 0xe8edf2, 1.55, 0.22, -5.28, 10)); // Bowl
+    staticGroup.add(this.makeCyl(0.26, 0.26, 0.05, 0xdbe2e8, 1.55, 0.46, -5.28, 10)); // Seat
+    this.addBoxCollider(1.55, -5.42, 0.72, 0.94);
+
+    // Vanity Sink + Wall-Mounted Medicine Cabinet at (3.55, -5.42)
+    staticGroup.add(this.makeBox(1.32, 0.88, 0.72, 0x6b4b35, 3.55, 0.44, -5.52));
+    staticGroup.add(this.makeBox(1.38, 0.08, 0.78, 0xe5e9ed, 3.55, 0.92, -5.52));
+    staticGroup.add(this.makeBox(0.58, 0.06, 0.42, 0x94a3b8, 3.55, 0.97, -5.48));
+    // Mirrored Medicine Cabinet above sink
+    staticGroup.add(this.makeBox(0.92, 0.82, 0.22, 0xdbe2e8, 3.55, 1.88, -5.85));
+    staticGroup.add(this.makeBox(0.76, 0.66, 0.04, 0x93c5fd, 3.55, 1.88, -5.72, 0.25, 0.5));
+    this.addBoxCollider(3.55, -5.52, 1.4, 0.84);
+
+    // Walk-In Shower Stall (North-East corner, open entrance from West!)
+    staticGroup.add(this.makeBox(1.85, 0.08, 2.35, 0xdce4ea, 6.02, 0.04, -4.78)); // Shower tray
+    // Partition wall on South side of shower (z = -3.55)
+    staticGroup.add(this.makeBox(1.6, 2.35, 0.14, 0x9db4bf, 6.18, 1.175, -3.55, 0.65, 0.05));
+    this.addBoxCollider(6.18, -3.55, 1.66, 0.24);
+    // Chrome shower riser & showerhead on East wall
+    staticGroup.add(this.makeCyl(0.03, 0.03, 1.5, 0xcbd5e1, 6.86, 1.5, -4.75, 6, 0.35, 0.8));
+    staticGroup.add(this.makeCyl(0.14, 0.06, 0.1, 0xcbd5e1, 6.66, 2.24, -4.75, 8, 0.35, 0.8));
+
+    // =========================================================================
+    // STARTLED HOMEOWNER NPC
+    // =========================================================================
     const homeowner = this.registerNpc(npcGroup, {
       id: 'npc_homeowner',
       name: pick(['Sharon', 'Greg', 'Dazza', 'Kylie', 'Bruce', 'Cheryl'], rng),
-      x: 0.1,
-      z: -1.9,
-      yaw: 0,
+      x: -1.65,
+      z: 1.9,
+      yaw: 0.25,
       style: {
-        shirtColor: pick([0xf472b6, 0x38bdf8, 0xa3e635, 0xfb923c, 0xc084fc], rng),
+        shirtColor: pick([0xe06090, 0x2b8ec4, 0x7cb342, 0xe07b39, 0x9d6cc4], rng),
         pantsColor: pick([0x334155, 0x1e3a8a, 0x713f12], rng),
         skinColor: pick([0xf3c6a5, 0xe0ac69, 0xfad4c0], rng),
         hairColor: pick([0x451a03, 0xd97706, 0x9ca3af, 0x1f2937], rng),
-        hatStyle: rng() > 0.6 ? 'beanie' : 'none',
-        hatColor: 0xef4444,
+        hatStyle: rng() > 0.65 ? 'beanie' : 'none',
+        hatColor: 0xb91c1c,
       },
       greetQuotes: [
         'HEY!! WHO LET THE BIN MAN INSIDE?!',
@@ -1993,31 +3501,126 @@ export class InteriorManager {
       panicQuotes: [
         'GET OUT OF MY HOUSE!!',
         'I’M CALLING THE COUNCIL RIGHT NOW!!',
-        'MY GOOD CARPET!!',
+        'MY GOOD FLOORS!!',
       ],
       koQuotes: ['Ugh... my footy match... missed the final siren...'],
       propAngryQuotes: [
-        'HEY!! MY PLASMA TV!!',
+        'HEY!! WATCH THE FURNITURE!!',
         'THAT WAS FROM IKEA!! DO YOU KNOW HOW LONG THAT TOOK TO BUILD?!',
       ],
     });
 
-    this.hideSpotPos = new THREE.Vector3(-3.2, 0, 1.85);
+    this.hideSpotPos = new THREE.Vector3(-4.7, 0, 4.75);
 
+    const tvChannelNames = ['OFF', 'Footy Live', 'Bin News 7', "Bazza's Cooking", 'Weather 24/7'];
+
+    // === HOUSE INTERACTIVE STATIONS ===
     this.stations.push(
       {
-        id: 'house_fridge',
-        localPos: new THREE.Vector3(4.55, 0, -3.75),
-        prompt: '🧊 [E] Raid the Fridge — Free +25 HP & +40 Stamina (Angers Homeowner!)',
-        cooldown: 5.5,
+        id: 'house_couch_sit',
+        localPos: new THREE.Vector3(-3.0, 0, 3.25),
+        prompt: '🛋️ [E] Sit on Couch',
+        cooldown: 0.6,
         cooldownTimer: 0,
         onInteract: (ctx) => {
+          ctx.setActivityPose?.(
+            'sit',
+            new THREE.Vector3(-4.7, INTERIOR_FLOOR_Y + 0.05, 3.35),
+            Math.PI,
+            'Sitting on Couch'
+          );
+          ctx.refillStamina(25);
+          ctx.showToast('🛋️ Kicking back on the couch! (Move to stand up)', 'info');
+          if (homeowner.state !== 'ko') {
+            this.setNpcBubble(homeowner, 'OI! GET YOUR MUDDY BOOTS OFF MY COUCH!!', 'furious', 3.0);
+          }
+        },
+      },
+      {
+        id: 'house_tv',
+        localPos: new THREE.Vector3(-3.35, 0, 0.85),
+        prompt: '📺 [E] Change TV Channel',
+        getPrompt: () =>
+          `📺 [E] Watch TV (${this.houseTvOn ? tvChannelNames[this.houseTvChannel] : 'OFF'}) — Cycle Channel`,
+        cooldown: 0.5,
+        cooldownTimer: 0,
+        onInteract: (ctx) => {
+          if (!this.houseTvOn) {
+            this.houseTvOn = true;
+            this.houseTvChannel = 1;
+          } else {
+            this.houseTvChannel = (this.houseTvChannel + 1) % 5;
+            if (this.houseTvChannel === 0) {
+              this.houseTvOn = false;
+            }
+          }
+          if (this.houseTvCanvas && this.houseTvTex) {
+            paintTvChannelCanvas(this.houseTvCanvas, this.houseTvChannel, this.houseTvOn);
+            this.houseTvTex.needsUpdate = true;
+          }
+          ctx.playSound('bell');
+          const chName = this.houseTvOn ? tvChannelNames[this.houseTvChannel] : 'OFF';
+          ctx.showToast(`📺 TV switched to: ${chName}`, 'info');
+        },
+      },
+      {
+        id: 'house_hide',
+        localPos: this.hideSpotPos.clone(),
+        prompt: '🫣 [E] Hide Behind Couch — Crouch Cover & Cool Menace Fast!',
+        cooldown: 1.5,
+        cooldownTimer: 0,
+        onInteract: (ctx) => {
+          ctx.setActivityPose?.(
+            'crouch_cover',
+            new THREE.Vector3(-4.7, INTERIOR_FLOOR_Y + 0.05, 4.78),
+            Math.PI,
+            'Hiding Behind Couch'
+          );
+          ctx.adjustMenace(-18);
+          ctx.playSound('bell');
+          ctx.spawnPopup('-18 MENACE', new THREE.Vector3(-4.7, INTERIOR_FLOOR_Y + 1.5, 4.5), 'cyan');
+          ctx.showToast('🫣 Crouched behind the couch! Menace cooling rapidly!', 'info');
+        },
+      },
+      {
+        id: 'house_dining_chair',
+        localPos: new THREE.Vector3(2.25, 0, 2.35),
+        prompt: '🪑 [E] Sit at Dining Table',
+        cooldown: 0.6,
+        cooldownTimer: 0,
+        onInteract: (ctx) => {
+          ctx.setActivityPose?.(
+            'sit',
+            new THREE.Vector3(3.15, INTERIOR_FLOOR_Y + 0.05, 2.55),
+            0,
+            'Sitting at Dining Table'
+          );
+          ctx.refillStamina(20);
+          ctx.showToast('🪑 Pulled up a dining chair! Waiting for dinner...', 'info');
+        },
+      },
+      {
+        id: 'house_fridge',
+        localPos: new THREE.Vector3(4.8, 0, 1.35),
+        prompt: '🧊 [E] Raid the Fridge — +25 HP & +40 Stamina',
+        getPrompt: () =>
+          this.currentConsumedStations['house_fridge']
+            ? '🧊 Fridge Already Raided (Empty)'
+            : '🧊 [E] Raid the Fridge — Free +25 HP & +40 Stamina (+8 Menace)',
+        cooldown: 1.0,
+        cooldownTimer: 0,
+        onInteract: (ctx) => {
+          if (this.currentConsumedStations['house_fridge']) {
+            ctx.showToast('🧊 Nothing left in here except expired mustard!', 'info');
+            return;
+          }
+          this.currentConsumedStations['house_fridge'] = true;
           ctx.healPlayer(25);
           ctx.refillStamina(40);
           ctx.adjustMenace(8);
           ctx.playSound('heal');
           ctx.playSound('gibberish');
-          ctx.spawnPopup('+25 HP • +40 STAMINA', new THREE.Vector3(5.0, INTERIOR_FLOOR_Y + 2.0, -4.4), 'green');
+          ctx.spawnPopup('+25 HP • +40 STAMINA', new THREE.Vector3(5.3, INTERIOR_FLOOR_Y + 2.0, 0.5), 'green');
           ctx.showToast('🧊 Raided leftover lasagna & Zooper Doopers! (+8 Menace)', 'menace');
           if (homeowner.state !== 'ko') {
             homeowner.state = 'panicking';
@@ -2027,31 +3630,105 @@ export class InteriorManager {
         },
       },
       {
-        id: 'house_hide',
-        localPos: this.hideSpotPos.clone(),
-        prompt: '🫣 [E] Hide Behind Couch — Hold [C] to cool Menace fast!',
-        cooldown: 4.0,
+        id: 'house_bed_nap',
+        localPos: new THREE.Vector3(-3.55, 0, -4.15),
+        prompt: '🛏️ [E] Nap on Bed — +35 HP & Full Stamina',
+        getPrompt: () =>
+          this.currentConsumedStations['house_bed_nap']
+            ? '🛏️ [E] Lie Down on Bed (Already Napped Here)'
+            : '🛏️ [E] Nap on Bed — +35 HP & Full Stamina!',
+        cooldown: 1.0,
         cooldownTimer: 0,
         onInteract: (ctx) => {
-          ctx.adjustMenace(-15);
-          ctx.playSound('bell');
-          ctx.spawnPopup('-15 MENACE', new THREE.Vector3(-3.2, INTERIOR_FLOOR_Y + 1.6, 1.3), 'cyan');
-          ctx.showToast('🫣 Lying low behind the couch! Hold [C] to cool Menace fast!', 'info');
+          ctx.setActivityPose?.(
+            'nap',
+            new THREE.Vector3(-5.25, INTERIOR_FLOOR_Y + 0.58, -4.15),
+            Math.PI * 0.5,
+            'Napping on Bed'
+          );
+          if (!this.currentConsumedStations['house_bed_nap']) {
+            this.currentConsumedStations['house_bed_nap'] = true;
+            ctx.healPlayer(35);
+            ctx.refillStamina(999);
+            ctx.playSound('heal');
+            ctx.spawnPopup('💤 +35 HP • FULL STAMINA', new THREE.Vector3(-5.2, INTERIOR_FLOOR_Y + 1.5, -4.15), 'green');
+            ctx.showToast('🛏️ Power nap on a stranger’s bed! (+35 HP & Full Stamina)', 'info');
+          } else {
+            ctx.showToast('🛏️ Resting on the bed... (Already got your nap bonus here!)', 'info');
+          }
+        },
+      },
+      {
+        id: 'house_toilet',
+        localPos: new THREE.Vector3(1.55, 0, -4.2),
+        prompt: '🚽 [E] Use Toilet',
+        cooldown: 2.5,
+        cooldownTimer: 0,
+        onInteract: (ctx) => {
+          ctx.playSound('toilet');
+          ctx.refillStamina(20);
+          ctx.spawnPopup('🚽 FLUSH! +20 STAMINA', new THREE.Vector3(1.55, INTERIOR_FLOOR_Y + 1.35, -5.2), 'cyan');
+          ctx.showToast('🚽 Ahh, much better! Remembered to flush like a legend.', 'info');
+        },
+      },
+      {
+        id: 'house_meds',
+        localPos: new THREE.Vector3(3.55, 0, -4.25),
+        prompt: '💊 [E] Loot Medicine Cabinet',
+        getPrompt: () =>
+          this.currentConsumedStations['house_meds']
+            ? '💊 Medicine Cabinet (Looted Empty)'
+            : '💊 [E] Loot Medicine Cabinet — First-Aid (+30 HP or $15)',
+        cooldown: 1.0,
+        cooldownTimer: 0,
+        onInteract: (ctx) => {
+          if (this.currentConsumedStations['house_meds']) {
+            ctx.showToast('💊 Already cleared out the medicine cabinet!', 'info');
+            return;
+          }
+          this.currentConsumedStations['house_meds'] = true;
+          ctx.adjustMenace(5);
+          if (ctx.playerHp < ctx.playerMaxHp) {
+            ctx.healPlayer(30);
+            ctx.playSound('heal');
+            ctx.spawnPopup('💊 +30 HP', new THREE.Vector3(3.55, INTERIOR_FLOOR_Y + 1.9, -5.3), 'green');
+            ctx.showToast('💊 Swiped mystery painkillers & band-aids! (+30 HP, +5 Menace)', 'menace');
+          } else {
+            ctx.addCash?.(15);
+            ctx.playSound('cash');
+            ctx.spawnPopup('💊 +$15 STASH!', new THREE.Vector3(3.55, INTERIOR_FLOOR_Y + 1.9, -5.3), 'gold');
+            ctx.showToast('💊 Found a cheeky $15 emergency cash stash in the cabinet! (+5 Menace)', 'cash');
+          }
+        },
+      },
+      {
+        id: 'house_shower',
+        localPos: new THREE.Vector3(5.2, 0, -4.75),
+        prompt: '🚿 [E] Take Quick Shower — Full Stamina & Wash Off',
+        cooldown: 3.0,
+        cooldownTimer: 0,
+        onInteract: (ctx) => {
+          ctx.playSound('shower');
+          ctx.refillStamina(999);
+          ctx.adjustMenace(-5);
+          ctx.spawnPopup('🚿 FRESH & CLEAN!', new THREE.Vector3(6.0, INTERIOR_FLOOR_Y + 1.8, -4.75), 'cyan');
+          ctx.showToast('🚿 Washed off the bin juice! Full Stamina & -5 Menace!', 'info');
         },
       }
     );
   }
 
   // =========================================================================
-  // 3. PUB / BAR ROOM
+  // 3. SUNSET BEACH TAVERN (BAR)
   // =========================================================================
   private buildBarRoom(
     staticGroup: THREE.Group,
     dynamicGroup: THREE.Group,
-    npcGroup: THREE.Group
+    npcGroup: THREE.Group,
+    saved: BuildingInteriorState | undefined
   ): void {
     this.buildRoomShell(staticGroup, {
-      wallColor: 0x3b1d28,
+      wallColor: 0x3b1e28,
       wainscotColor: 0x452617,
       trimColor: 0x854d0e,
       ceilingColor: 0x261712,
@@ -2061,27 +3738,37 @@ export class InteriorManager {
       floorColorB: 0x4c2d18,
     });
 
-    // Neon Surfboard Bar Sign
+    // Consistent high-contrast SUNSET BEACH TAVERN signage!
     this.addWallBanner(
       staticGroup,
-      5.0,
+      5.2,
       1.25,
       [-1.4, 3.15, -ROOM_HALF_D + 0.06],
       0,
-      '#1e1b4b',
+      '#141538',
       '#22d3ee',
-      '🏄 THE RUSTY BIN TAVERN',
-      'COLD ONES • PUB SCHNITTY • LIVE JUKEBOX',
+      'SUNSET BEACH TAVERN',
+      'COLD ONES $8 • PUB SCHNITTY $12 • LIVE JUKEBOX',
       0x22d3ee,
-      0.55
+      0.24
     );
+
+    // Scenic windows on West & East walls
+    this.buildScenicWindow(staticGroup, 2.2, 1.35, [-ROOM_HALF_W + 0.04, 2.25, 0.8], Math.PI * 0.5, 0x5c3317);
+    this.buildScenicWindow(staticGroup, 2.2, 1.35, [ROOM_HALF_W - 0.04, 2.25, 1.4], -Math.PI * 0.5, 0x5c3317);
 
     // Long Timber Bar Counter
     staticGroup.add(this.makeBox(5.2, 1.12, 1.05, 0x5c3317, -1.8, 0.56, -3.65));
     staticGroup.add(this.makeBox(5.4, 0.1, 1.24, 0x92400e, -1.8, 1.16, -3.65));
-    // Brass beer tap tower
-    staticGroup.add(this.makeCyl(0.08, 0.11, 0.55, 0xfacc15, -1.8, 1.48, -3.55, 8, 0.3, 0.8));
-    staticGroup.add(this.makeBox(0.55, 0.12, 0.12, 0xfacc15, -1.8, 1.72, -3.55, 0.3, 0.8));
+    this.addBoxCollider(-1.8, -3.65, 5.42, 1.26);
+
+    // Brass beer tap tower + chilled mug
+    staticGroup.add(this.makeCyl(0.08, 0.11, 0.55, 0xd4a017, -2.8, 1.48, -3.55, 8, 0.35, 0.75));
+    staticGroup.add(this.makeBox(0.55, 0.12, 0.12, 0xd4a017, -2.8, 1.72, -3.55, 0.35, 0.75));
+    // Schnitty platter display on right of bar
+    staticGroup.add(this.makeCyl(0.24, 0.24, 0.06, 0xe2e8f0, -0.6, 1.24, -3.52, 8));
+    staticGroup.add(this.makeBox(0.32, 0.07, 0.24, 0xd97706, -0.6, 1.29, -3.52));
+
     // Backlit bottle shelf
     staticGroup.add(this.makeBox(4.4, 0.12, 0.38, 0x451a03, -1.8, 1.75, -5.7));
     const bottleCols = [0x22c55e, 0xf59e0b, 0xef4444, 0x38bdf8, 0xa855f7];
@@ -2089,35 +3776,52 @@ export class InteriorManager {
       staticGroup.add(this.makeCyl(0.06, 0.07, 0.34, bottleCols[i % bottleCols.length], -3.6 + i * 0.5, 1.98, -5.7, 6));
     }
 
-    // Pool Table (green felt)
-    staticGroup.add(this.makeBox(2.8, 0.28, 1.65, 0x5c3317, 2.5, 0.86, 0.7));
-    staticGroup.add(this.makeBox(2.5, 0.06, 1.38, 0x15803d, 2.5, 1.02, 0.7));
-    for (const [lx, lz] of [[-1.15, -0.64], [1.15, -0.64], [-1.15, 0.64], [1.15, 0.64]]) {
-      staticGroup.add(this.makeBox(0.18, 0.82, 0.18, 0x3f2210, 2.5 + lx, 0.41, 0.7 + lz));
+    // Pool Table (green felt + collider)
+    staticGroup.add(this.makeBox(2.8, 0.28, 1.65, 0x5c3317, 2.5, 0.86, 0.8));
+    staticGroup.add(this.makeBox(2.5, 0.06, 1.38, 0x15803d, 2.5, 1.02, 0.8));
+    for (const [lx, lz] of [
+      [-1.15, -0.64],
+      [1.15, -0.64],
+      [-1.15, 0.64],
+      [1.15, 0.64],
+    ]) {
+      staticGroup.add(this.makeBox(0.18, 0.82, 0.18, 0x3f2210, 2.5 + lx, 0.41, 0.8 + lz));
     }
+    this.addBoxCollider(2.5, 0.8, 2.86, 1.72);
 
-    // Glowing Retro Jukebox
+    // Interactive & Punchable Retro Jukebox (Defaults ON when entering tavern!)
+    this.activeJukeboxPlaying = saved?.jukeboxPlaying !== undefined ? saved.jukeboxPlaying : true;
     const jx = 5.35;
     const jz = -4.4;
-    staticGroup.add(this.makeBox(1.25, 2.05, 0.95, 0x7c2d12, jx, 1.025, jz, 0.45, 0.2));
-    const jukeMat = createFlatMat(this.resources, 0xf472b6, 0.3, 0.1, 0xec4899, 0.95);
+    this.jukeboxPos = new THREE.Vector3(jx, 0, jz);
+    staticGroup.add(this.makeBox(1.25, 2.05, 0.95, 0x7c2d12, jx, 1.025, jz, 0.5, 0.2));
+    this.addBoxCollider(jx, jz, 1.34, 1.04);
+
+    const jukeMat = createFlatMat(
+      this.resources,
+      0xf472b6,
+      0.4,
+      0.1,
+      0xec4899,
+      this.activeJukeboxPlaying ? 0.28 : 0.04
+    );
     const jukeFace = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.35, 0.12), jukeMat);
     jukeFace.position.set(jx, 1.15, jz + 0.46);
     staticGroup.add(jukeFace);
-    const jukeLight = new THREE.PointLight(0xf472b6, 1.8, 8, 1.5);
+    const jukeLight = new THREE.PointLight(0xf472b6, this.activeJukeboxPlaying ? 1.15 : 0.15, 7, 1.5);
     jukeLight.position.set(jx, 1.5, jz + 0.9);
     this.roomRoot.add(jukeLight);
     const jukeGlow: AnimatedGlowTarget = {
       kind: 'jukebox',
       mat: jukeMat,
       light: jukeLight,
-      baseIntensity: 0.95,
+      baseIntensity: 0.28,
       baseY: 1.15,
       pulseBoost: 0,
     };
     this.animatedGlows.push(jukeGlow);
 
-    // NPCs: Bartender + Bar Patron
+    // NPCs
     const bartender = this.registerNpc(npcGroup, {
       id: 'npc_bartender',
       name: 'Bartender Mick',
@@ -2125,15 +3829,15 @@ export class InteriorManager {
       z: -4.75,
       yaw: 0,
       style: {
-        shirtColor: 0xf8fafc,
+        shirtColor: 0xeaeef2,
         pantsColor: 0x1e293b,
         skinColor: 0xe8b490,
         hairColor: 0x3b2314,
         apronColor: 0x18181b,
       },
       greetQuotes: [
-        'What can I pour ya, legend? Parmy & cold one is $20!',
-        'Pull up a stool! Best schnitty on the coast!',
+        'Welcome to Sunset Beach Tavern! $8 Cold Ones & $12 Schnittys!',
+        'Pull up a stool! Best cold schooners on the coast!',
       ],
       panicQuotes: ['OI!! TAKE IT OUTSIDE!!', 'BARRED FOR LIFE, MATE!!'],
       koQuotes: ['Ugh... last drinks... called early...'],
@@ -2143,9 +3847,9 @@ export class InteriorManager {
     const patron = this.registerNpc(npcGroup, {
       id: 'npc_bar_patron',
       name: 'Pub Regular Davo',
-      x: 4.5,
-      z: 1.1,
-      yaw: -Math.PI * 0.6,
+      x: 4.75,
+      z: 0.85,
+      yaw: -Math.PI * 0.55,
       style: {
         shirtColor: 0x0ea5e9,
         pantsColor: 0x475569,
@@ -2154,75 +3858,119 @@ export class InteriorManager {
         hatStyle: 'cap',
         hatColor: 0x16a34a,
       },
-      greetQuotes: ['Rack ’em up, mate! Give the jukebox a whack!'],
+      greetQuotes: ['Rack ’em up, mate! Jukebox is pumping tonight!'],
       panicQuotes: ['WHOA! EASY TIGER!!', 'I ONLY HAD TWO SCHOONERS!!'],
       koQuotes: ['Zzz... great night out...'],
       propAngryQuotes: ['OI! WATCH MY POOL SHOT!!'],
     });
 
+    const toggleJukebox = (ctx: InteriorActionContext, viaPunch: boolean) => {
+      this.activeJukeboxPlaying = !this.activeJukeboxPlaying;
+      jukeGlow.pulseBoost = 1.1;
+      ctx.setJukeboxPlaying?.(this.activeJukeboxPlaying);
+      this.notifyJukebox(this.activeJukeboxPlaying);
+      ctx.playSound('jukebox');
+      const stateLabel = this.activeJukeboxPlaying ? 'MUSIC ON!' : 'MUSIC OFF!';
+      ctx.spawnPopup(`🎵 JUKEBOX ${stateLabel}`, new THREE.Vector3(jx, INTERIOR_FLOOR_Y + 2.2, jz + 0.3), 'cyan');
+      ctx.showToast(
+        viaPunch
+          ? `👊 Fonzie-smacked the Jukebox — ${stateLabel}`
+          : `🎵 Jukebox toggled — ${stateLabel}`,
+        'info'
+      );
+      if (patron.state !== 'ko') {
+        patron.waveTimer = 1.2;
+        this.setNpcBubble(
+          patron,
+          this.activeJukeboxPlaying ? 'YEEAAAH!! CRANK THAT CLASSIC!! 🎸' : 'Aw mate, who killed the tunes?!',
+          this.activeJukeboxPlaying ? 'cheer' : 'annoyed',
+          3.0
+        );
+      }
+    };
+    this.jukeboxToggleFn = toggleJukebox;
+
     this.stations.push(
       {
-        id: 'bar_counter',
-        localPos: new THREE.Vector3(-1.8, 0, -2.35),
-        prompt: '🍺 [E] Buy Pub Schnitty & Cold One ($20) — +75 HP & Full Stamina',
+        id: 'bar_cold_one',
+        localPos: new THREE.Vector3(-3.0, 0, -2.3),
+        prompt: '🍺 [E] Buy Cold One / Schooner ($8) — Repeatable!',
+        cooldown: 0.75,
+        cooldownTimer: 0,
+        onInteract: (ctx) => {
+          if (!ctx.spendCash(8)) {
+            ctx.showToast('Need $8 for a frosty Cold One!', 'info');
+            if (bartender.state !== 'ko') {
+              this.setNpcBubble(bartender, 'No tick on schooners, mate — $8 cash!', 'annoyed', 2.8);
+            }
+            return;
+          }
+          ctx.addDrunk?.(1.0);
+          ctx.refillStamina(25);
+          ctx.playSound('drink');
+          ctx.spawnPopup('🍺 COLD ONE! +1 BUZZ', new THREE.Vector3(-3.0, INTERIOR_FLOOR_Y + 1.95, -3.1), 'gold');
+          ctx.showToast('🍺 Sunk an ice-cold schooner at Sunset Beach Tavern!', 'cash');
+          if (bartender.state !== 'ko') {
+            this.setNpcBubble(bartender, 'Down the hatch! Ready for another cold one, legend?', 'cheer', 3.0);
+          }
+        },
+      },
+      {
+        id: 'bar_schnitty',
+        localPos: new THREE.Vector3(-0.6, 0, -2.3),
+        prompt: '🍽️ [E] Buy Pub Schnitty ($12) — +45 HP & Full Stamina',
         cooldown: 1.0,
         cooldownTimer: 0,
         onInteract: (ctx) => {
-          if (!ctx.spendCash(20)) {
-            ctx.showToast('Need $20 for the Pub Schnitty & Cold One!', 'info');
-            this.setNpcBubble(bartender, 'Tab’s closed, mate — $20 cash!', 'annoyed', 2.8);
+          if (!ctx.spendCash(12)) {
+            ctx.showToast('Need $12 for a Golden Pub Schnitty!', 'info');
+            if (bartender.state !== 'ko') {
+              this.setNpcBubble(bartender, 'Tab’s closed, mate — $12 for the schnitty!', 'annoyed', 2.8);
+            }
             return;
           }
-          ctx.healPlayer(75);
+          ctx.healPlayer(45);
           ctx.refillStamina(999);
           ctx.playSound('cash');
           ctx.playSound('heal');
-          ctx.spawnPopup('+75 HP • FULL STAMINA', new THREE.Vector3(-1.8, INTERIOR_FLOOR_Y + 2.0, -3.0), 'green');
-          ctx.showToast('🍺 Golden Pub Schnitty & frosty cold one! (+75 HP)', 'cash');
+          ctx.spawnPopup('🍽️ +45 HP • FULL STAMINA', new THREE.Vector3(-0.6, INTERIOR_FLOOR_Y + 1.95, -3.1), 'green');
+          ctx.showToast('🍽️ Crispy golden Pub Schnitty with gravy! (+45 HP)', 'cash');
           if (bartender.state !== 'ko') {
-            this.setNpcBubble(bartender, 'Cheers cobber! Extra gravy on the side!', 'cheer', 3.0);
+            this.setNpcBubble(bartender, 'Extra peppercorn gravy on the side, cobber!', 'cheer', 3.0);
           }
         },
       },
       {
         id: 'bar_jukebox',
-        localPos: new THREE.Vector3(4.5, 0, -3.65),
-        prompt: '🎵 [E] Smack Jukebox — Funky Riff!',
-        cooldown: 2.2,
+        localPos: new THREE.Vector3(4.3, 0, -3.4),
+        prompt: '🎵 [E] Toggle Jukebox Music',
+        getPrompt: () =>
+          `🎵 [E] or [F] Punch Jukebox — Turn Music ${this.activeJukeboxPlaying ? 'OFF' : 'ON'}`,
+        cooldown: 0.7,
         cooldownTimer: 0,
-        onInteract: (ctx) => {
-          jukeGlow.pulseBoost = 1.25;
-          ctx.refillStamina(25);
-          ctx.playSound('jukebox');
-          ctx.spawnPopup('🎵 FUNKY RIFF! +25 STAMINA', new THREE.Vector3(5.2, INTERIOR_FLOOR_Y + 2.2, -4.2), 'cyan');
-          ctx.showToast('🎵 Gave the Jukebox the Fonzie smack! Funky riff!', 'info');
-          if (patron.state !== 'ko') {
-            patron.waveTimer = 1.4;
-            this.setNpcBubble(patron, 'YEEAAAH!! CRANK THAT CLASSIC!! 🎸', 'cheer', 3.0);
-          }
-        },
+        onInteract: (ctx) => toggleJukebox(ctx, false),
       }
     );
 
     // Punchable Props
-    this.registerProp(dynamicGroup, 'bar_stool_1', 'Bar Stool', this.buildStoolGroup(0xb91c1c), -3.2, 0, -2.2);
-    this.registerProp(dynamicGroup, 'bar_stool_2', 'Bar Stool', this.buildStoolGroup(0xb91c1c), -0.4, 0, -2.2);
+    this.registerProp(dynamicGroup, 'bar_stool_1', 'Bar Stool', this.buildStoolGroup(0xb91c1c), -3.5, 0, -2.1);
+    this.registerProp(dynamicGroup, 'bar_stool_2', 'Bar Stool', this.buildStoolGroup(0xb91c1c), -1.7, 0, -2.1);
 
     const crate = new THREE.Group();
     crate.add(this.makeBox(0.75, 0.56, 0.58, 0x92400e, 0, 0.28, 0));
     for (const bx of [-0.18, 0, 0.18]) {
       crate.add(this.makeCyl(0.06, 0.06, 0.34, 0x16a34a, bx, 0.62, 0, 6));
     }
-    this.registerProp(dynamicGroup, 'bar_crate', 'Bottle Crate', crate, -5.3, 0, -1.8);
+    this.registerProp(dynamicGroup, 'bar_crate', 'Bottle Crate', crate, -5.4, 0, -1.7);
 
     const pubTbl = new THREE.Group();
     pubTbl.add(this.makeCyl(0.55, 0.55, 0.08, 0x7c2d12, 0, 0.96, 0, 8));
     pubTbl.add(this.makeCyl(0.09, 0.14, 0.94, 0x292524, 0, 0.47, 0, 6));
-    this.registerProp(dynamicGroup, 'bar_table', 'Pub Table', pubTbl, -4.6, 0, 1.3);
+    this.registerProp(dynamicGroup, 'bar_table', 'Pub Table', pubTbl, -4.6, 0, 1.5);
   }
 
   // =========================================================================
-  // 4. CAFE ROOM
+  // 4. BEACHSIDE CAFE (Warmer Styling, Terracotta Floor, 3 Seated Customers!)
   // =========================================================================
   private buildCafeRoom(
     staticGroup: THREE.Group,
@@ -2230,48 +3978,80 @@ export class InteriorManager {
     npcGroup: THREE.Group
   ): void {
     this.buildRoomShell(staticGroup, {
-      wallColor: 0xfff7ed,
-      wainscotColor: 0xc26d47,
-      trimColor: 0x7c2d12,
-      ceilingColor: 0xfef3c7,
-      beamColor: 0x92400e,
-      floorStyle: 'checker',
-      floorColorA: 0xfafaf9,
-      floorColorB: 0x292524,
+      wallColor: 0xf2e8d9,
+      wainscotColor: 0xb36a4a,
+      trimColor: 0x7c3a1f,
+      ceilingColor: 0xede3d2,
+      beamColor: 0x875030,
+      floorStyle: 'terracotta_tiles',
+      floorColorA: 0xc27756,
+      floorColorB: 0xd9c6aa,
     });
 
+    // Crisp auto-fit BEACHSIDE CAFE signage
     this.addWallBanner(
       staticGroup,
-      4.6,
-      1.3,
-      [-0.6, 3.05, -ROOM_HALF_D + 0.06],
+      4.8,
+      1.25,
+      [-0.6, 3.1, -ROOM_HALF_D + 0.06],
       0,
-      '#1c1917',
+      '#1e293b',
       '#f59e0b',
-      '☕ BAYSIDE ESPRESSO BAR',
-      'DOUBLE FLAT WHITE $12 • FRESH PASTRIES',
+      'BEACHSIDE CAFE',
+      'DOUBLE FLAT WHITE $12 • COASTAL PASTRIES',
       0x000000,
       0
     );
 
+    // Ocean-View Framed Scenic Windows on West & East Walls
+    this.buildScenicWindow(staticGroup, 2.5, 1.5, [-ROOM_HALF_W + 0.04, 2.25, 0.4], Math.PI * 0.5, 0x7c4a26);
+    this.buildScenicWindow(staticGroup, 2.5, 1.5, [ROOM_HALF_W - 0.04, 2.25, 0.4], -Math.PI * 0.5, 0x7c4a26);
+
     // Espresso Bar Counter
-    staticGroup.add(this.makeBox(4.8, 1.04, 1.05, 0x92400e, -0.8, 0.52, -3.65));
-    staticGroup.add(this.makeBox(4.95, 0.1, 1.18, 0xfef3c7, -0.8, 1.08, -3.65));
+    staticGroup.add(this.makeBox(4.8, 1.04, 1.05, 0x874a26, -0.8, 0.52, -3.65));
+    staticGroup.add(this.makeBox(4.95, 0.1, 1.18, 0xe8dbc5, -0.8, 1.08, -3.65));
+    this.addBoxCollider(-0.8, -3.65, 4.98, 1.22);
+
     // Chrome Espresso Machine
-    staticGroup.add(this.makeBox(0.95, 0.62, 0.56, 0xcbd5e1, -2.0, 1.44, -3.65, 0.25, 0.85));
-    staticGroup.add(this.makeBox(0.82, 0.14, 0.4, 0x1e293b, -2.0, 1.78, -3.65, 0.4, 0.5));
-    // Pastry Glass Case
-    staticGroup.add(this.makeBox(1.35, 0.68, 0.72, 0xe0f2fe, 0.4, 1.46, -3.58, 0.15, 0.1, 0xfef08a, 0.25));
+    staticGroup.add(this.makeBox(0.95, 0.62, 0.56, 0xb8c2cc, -2.0, 1.44, -3.65, 0.35, 0.72));
+    staticGroup.add(this.makeBox(0.82, 0.14, 0.4, 0x1e293b, -2.0, 1.78, -3.65, 0.45, 0.45));
+    // Pastry Glass Case (subtle emissive <= 0.15 so zero bloom!)
+    staticGroup.add(this.makeBox(1.35, 0.68, 0.72, 0xcbdde6, 0.4, 1.46, -3.58, 0.35, 0.08, 0xf3d88c, 0.14));
     for (let i = 0; i < 4; i++) {
-      staticGroup.add(this.makeCyl(0.11, 0.13, 0.1, 0xd97706, -0.05 + i * 0.3, 1.24, -3.55, 6));
+      staticGroup.add(this.makeCyl(0.11, 0.13, 0.1, 0xc26d2a, -0.05 + i * 0.3, 1.24, -3.55, 6));
     }
 
-    // Potted Palms in back corners
-    const palmL = this.buildPottedPlantGroup(0xd97706);
-    palmL.position.set(-5.6, 0, -4.7);
-    const palmR = this.buildPottedPlantGroup(0xd97706);
-    palmR.position.set(5.6, 0, -4.7);
+    // Potted Palms in back corners (with colliders)
+    const palmL = this.buildPottedPlantGroup(0xb45309);
+    palmL.position.set(-5.7, 0, -4.8);
+    const palmR = this.buildPottedPlantGroup(0xb45309);
+    palmR.position.set(5.7, 0, -4.8);
     staticGroup.add(palmL, palmR);
+    this.addBoxCollider(-5.7, -4.8, 0.9, 0.9);
+    this.addBoxCollider(5.7, -4.8, 0.9, 0.9);
+
+    // 3 Static Bistro Tables with Coffee Cups & Seated Customers!
+    const addSeatedBistroSet = (tx: number, tz: number, chairOffsetX: number, customerYaw: number) => {
+      // Round bistro table
+      staticGroup.add(this.makeCyl(0.56, 0.56, 0.07, 0xe8ded0, tx, 0.78, tz, 10));
+      staticGroup.add(this.makeCyl(0.06, 0.08, 0.74, 0x3b2f2a, tx, 0.37, tz, 6));
+      staticGroup.add(this.makeCyl(0.28, 0.3, 0.04, 0x3b2f2a, tx, 0.02, tz, 8));
+      // Coffee cup + croissant on table
+      staticGroup.add(this.makeCyl(0.07, 0.06, 0.12, 0xf5f5f4, tx + chairOffsetX * 0.25, 0.87, tz, 7));
+      staticGroup.add(this.makeBox(0.16, 0.07, 0.11, 0xc26d2a, tx - chairOffsetX * 0.2, 0.85, tz + 0.12));
+      this.addBoxCollider(tx, tz, 1.18, 1.18);
+
+      // Chair underneath seated customer
+      const chair = this.buildChairGroup(0x78350f, 0xd97706);
+      chair.position.set(tx + chairOffsetX, 0, tz);
+      chair.rotation.y = customerYaw;
+      staticGroup.add(chair);
+      this.addBoxCollider(tx + chairOffsetX, tz, 0.62, 0.62);
+    };
+
+    addSeatedBistroSet(-4.0, 0.2, -0.78, Math.PI * 0.5);
+    addSeatedBistroSet(-4.0, 2.5, -0.78, Math.PI * 0.5);
+    addSeatedBistroSet(3.9, 0.4, 0.78, -Math.PI * 0.5);
 
     // Barista NPC
     const barista = this.registerNpc(npcGroup, {
@@ -2281,7 +4061,7 @@ export class InteriorManager {
       z: -4.75,
       yaw: 0,
       style: {
-        shirtColor: 0xfef3c7,
+        shirtColor: 0xede0cc,
         pantsColor: 0x292524,
         skinColor: 0xf3c6a5,
         hairColor: 0x78350f,
@@ -2290,12 +4070,72 @@ export class InteriorManager {
         hatColor: 0x9a3412,
       },
       greetQuotes: [
-        'Heya! Double Flat White ready in two ticks!',
-        'Freshly roasted single-origin beans today!',
+        'Welcome to Beachside Cafe! Double Flat White ready in two ticks!',
+        'Freshly roasted coastal blend today!',
       ],
       panicQuotes: ['WHOA!! NOT THE ESPRESSO MACHINE!!', 'DECAF! YOU NEED DECAF!!'],
       koQuotes: ['Ugh... spilled the oat milk...'],
-      propAngryQuotes: ['HEY!! MY BISTRO TABLES!!', 'NOT THE CHALKBOARD A-FRAME!!'],
+      propAngryQuotes: ['HEY!! WATCH THE PATRONS!!', 'NOT MY CHALKBOARD A-FRAME!!'],
+    });
+
+    // 3 Seated Cafe Customers sipping coffee!
+    this.registerNpc(npcGroup, {
+      id: 'npc_cafe_cust_1',
+      name: 'Surfer Kai',
+      x: -4.78,
+      z: 0.2,
+      yaw: Math.PI * 0.5,
+      activityRole: 'seated',
+      style: {
+        shirtColor: 0x0ea5e9,
+        pantsColor: 0xd97706,
+        skinColor: 0xe6ad80,
+        hairColor: 0xfacc15,
+      },
+      greetQuotes: ['Epic swell out there today, mate... *sip*'],
+      panicQuotes: ['WHOA BRO! YOU SPILLED MY OAT LATTE!!', 'NOT COOL, BIN DUDE!!'],
+      koQuotes: ['Ugh... wiped out... at the cafe...'],
+      propAngryQuotes: ['EASY MATE! MY AVO TOAST!!'],
+    });
+
+    this.registerNpc(npcGroup, {
+      id: 'npc_cafe_cust_2',
+      name: 'Blogger Maddy',
+      x: -4.78,
+      z: 2.5,
+      yaw: Math.PI * 0.5,
+      activityRole: 'seated',
+      style: {
+        shirtColor: 0xe879a0,
+        pantsColor: 0x334155,
+        skinColor: 0xf5d0b5,
+        hairColor: 0x451a03,
+      },
+      greetQuotes: ['Hold on, photographing my latte art...'],
+      panicQuotes: ['OMG!! YOU RUINED MY VLOG!!', 'WHO LET A GARBO IN HERE?!'],
+      koQuotes: ['Ugh... unsubscribing...'],
+      propAngryQuotes: ['EXCUSE ME?! MY MACBOOK!!'],
+    });
+
+    this.registerNpc(npcGroup, {
+      id: 'npc_cafe_cust_3',
+      name: 'Local Kev',
+      x: 4.68,
+      z: 0.4,
+      yaw: -Math.PI * 0.5,
+      activityRole: 'seated',
+      style: {
+        shirtColor: 0x16a34a,
+        pantsColor: 0x475569,
+        skinColor: 0xf1c29b,
+        hairColor: 0x9ca3af,
+        hatStyle: 'cap',
+        hatColor: 0x1e3a8a,
+      },
+      greetQuotes: ['Best croissant in Bayside, right here!'],
+      panicQuotes: ['OI!! LET A BLOKE DRINK HIS LONG BLACK IN PEACE!!', 'BLOODY HELL!!'],
+      koQuotes: ['Ugh... forgot to put my yellow bin out...'],
+      propAngryQuotes: ['WATCH IT, YOUNG FELLA!!'],
     });
 
     this.stations.push({
@@ -2307,7 +4147,9 @@ export class InteriorManager {
       onInteract: (ctx) => {
         if (!ctx.spendCash(12)) {
           ctx.showToast('Need $12 for a Double Flat White!', 'info');
-          this.setNpcBubble(barista, 'Sorry mate, $12 for the double shot!', 'annoyed', 2.8);
+          if (barista.state !== 'ko') {
+            this.setNpcBubble(barista, 'Sorry mate, $12 for the double shot!', 'annoyed', 2.8);
+          }
           return;
         }
         ctx.healPlayer(40);
@@ -2323,28 +4165,18 @@ export class InteriorManager {
     });
 
     // Punchable Props
-    const makeBistroTable = (): THREE.Group => {
-      const g = new THREE.Group();
-      g.add(this.makeCyl(0.56, 0.56, 0.07, 0xfafaf9, 0, 0.78, 0, 10));
-      g.add(this.makeCyl(0.06, 0.08, 0.74, 0x292524, 0, 0.37, 0, 6));
-      g.add(this.makeCyl(0.28, 0.3, 0.04, 0x292524, 0, 0.02, 0, 8));
-      return g;
-    };
-    this.registerProp(dynamicGroup, 'cafe_table_1', 'Bistro Table', makeBistroTable(), -4.1, 0, 0.9);
-    this.registerProp(dynamicGroup, 'cafe_table_2', 'Bistro Table', makeBistroTable(), 3.8, 0, 0.6);
-    this.registerProp(dynamicGroup, 'cafe_chair_1', 'Cafe Chair', this.buildChairGroup(0x78350f, 0xd97706), 2.5, 0, 0.6);
-
+    this.registerProp(dynamicGroup, 'cafe_chair_extra', 'Cafe Chair', this.buildChairGroup(0x78350f, 0xd97706), 2.5, 0, 2.3);
     const aFrame = new THREE.Group();
     const boardF = this.makeBox(0.75, 1.05, 0.06, 0x1c1917, 0, 0.54, 0.14);
     boardF.rotation.x = -0.18;
     const boardB = this.makeBox(0.75, 1.05, 0.06, 0x1c1917, 0, 0.54, -0.14);
     boardB.rotation.x = 0.18;
     aFrame.add(boardF, boardB);
-    this.registerProp(dynamicGroup, 'cafe_aframe', 'Menu A-Frame', aFrame, 4.8, 0, 2.5);
+    this.registerProp(dynamicGroup, 'cafe_aframe', 'Menu A-Frame', aFrame, 4.7, 0, 2.8);
   }
 
   // =========================================================================
-  // 5. GYM ROOM (with Dynamic Swinging Heavy Punching Bag!)
+  // 5. IRON BIN GYM (Detailed Treadmills, Usable Stations, 4 Animated Gym-Goers!)
   // =========================================================================
   private buildGymRoom(
     staticGroup: THREE.Group,
@@ -2352,14 +4184,14 @@ export class InteriorManager {
     npcGroup: THREE.Group
   ): void {
     this.buildRoomShell(staticGroup, {
-      wallColor: 0x334155,
+      wallColor: 0x384556,
       wainscotColor: 0x1e293b,
-      trimColor: 0xfacc15,
+      trimColor: 0xd4a017,
       ceilingColor: 0x1e293b,
       beamColor: 0x475569,
       floorStyle: 'rubber',
       floorColorA: 0x262a33,
-      floorColorB: 0xfacc15,
+      floorColorB: 0xd4a017,
     });
 
     this.addWallBanner(
@@ -2370,29 +4202,32 @@ export class InteriorManager {
       0,
       '#111827',
       '#facc15',
-      '💪 IRON BIN GYM',
-      'NO PAIN • NO GAINS • PUNCH THE HEAVY BAG!',
+      'IRON BIN GYM',
+      'TREADMILLS • WEIGHT RACK • HEAVY BAG',
       0xf59e0b,
-      0.28
+      0.18
     );
 
-    // Protein Shake Bar Counter (North-West)
-    staticGroup.add(this.makeBox(3.0, 1.04, 0.95, 0x1e293b, -4.1, 0.52, -4.2));
-    staticGroup.add(this.makeBox(3.15, 0.1, 1.08, 0xfacc15, -4.1, 1.08, -4.2));
-    staticGroup.add(this.makeCyl(0.14, 0.14, 0.42, 0x38bdf8, -4.6, 1.34, -4.2, 8));
-    staticGroup.add(this.makeCyl(0.16, 0.16, 0.36, 0xef4444, -3.5, 1.3, -4.2, 8));
+    // Scenic Gym Window on East wall
+    this.buildScenicWindow(staticGroup, 2.8, 1.5, [ROOM_HALF_W - 0.04, 2.35, 1.4], -Math.PI * 0.5, 0x1e293b);
 
-    // Squat Rack (North-East)
-    const srX = 4.4;
-    const srZ = -4.0;
+    // Protein Shake Bar Counter (North-West)
+    staticGroup.add(this.makeBox(3.0, 1.04, 0.95, 0x1e293b, -4.1, 0.52, -4.3));
+    staticGroup.add(this.makeBox(3.15, 0.1, 1.08, 0xd4a017, -4.1, 1.08, -4.3));
+    staticGroup.add(this.makeCyl(0.14, 0.14, 0.42, 0x38bdf8, -4.6, 1.34, -4.3, 8));
+    staticGroup.add(this.makeCyl(0.16, 0.16, 0.36, 0xdc2626, -3.5, 1.3, -4.3, 8));
+    this.addBoxCollider(-4.1, -4.3, 3.18, 1.12);
+
+    // Squat / Weight Rack + Bench Press (North-East)
+    const srX = 4.65;
+    const srZ = -4.1;
     for (const dx of [-0.95, 0.95]) {
       for (const dz of [-0.65, 0.65]) {
-        staticGroup.add(this.makeBox(0.12, 2.4, 0.12, 0xef4444, srX + dx, 1.2, srZ + dz, 0.45, 0.5));
+        staticGroup.add(this.makeBox(0.12, 2.4, 0.12, 0xdc2626, srX + dx, 1.2, srZ + dz, 0.5, 0.45));
       }
-      staticGroup.add(this.makeBox(0.12, 0.12, 1.4, 0xef4444, srX + dx, 2.38, srZ, 0.45, 0.5));
+      staticGroup.add(this.makeBox(0.12, 0.12, 1.4, 0xdc2626, srX + dx, 2.38, srZ, 0.5, 0.45));
     }
-    // Barbell across rack
-    const bar = this.makeCyl(0.035, 0.035, 2.6, 0xcbd5e1, srX, 1.42, srZ + 0.55, 8, 0.25, 0.85);
+    const bar = this.makeCyl(0.035, 0.035, 2.6, 0xcbd5e1, srX, 1.42, srZ + 0.55, 8, 0.3, 0.8);
     bar.rotation.z = Math.PI * 0.5;
     staticGroup.add(bar);
     for (const side of [-1.05, 1.05]) {
@@ -2400,20 +4235,24 @@ export class InteriorManager {
       plate.rotation.z = Math.PI * 0.5;
       staticGroup.add(plate);
     }
+    // Integrated flat press bench inside rack
+    staticGroup.add(this.makeBox(0.54, 0.12, 1.35, 0x111827, srX, 0.52, srZ + 0.2));
+    staticGroup.add(this.makeBox(0.14, 0.48, 0.14, 0x475569, srX, 0.24, srZ - 0.3));
+    staticGroup.add(this.makeBox(0.14, 0.48, 0.14, 0x475569, srX, 0.24, srZ + 0.72));
+    this.addBoxCollider(srX, srZ, 2.3, 1.75);
 
-    // 2 Treadmills along West wall
-    for (const tz of [-0.6, 1.9]) {
-      staticGroup.add(this.makeBox(1.85, 0.22, 0.92, 0x1e293b, -5.4, 0.11, tz));
-      staticGroup.add(this.makeBox(0.18, 1.25, 0.88, 0x475569, -6.22, 0.72, tz));
-      staticGroup.add(this.makeBox(0.42, 0.26, 0.74, 0x38bdf8, -6.08, 1.32, tz, 0.3, 0.1, 0x0ea5e9, 0.45));
+    // 3 Detailed Multi-Part Low-Poly Treadmills along West Wall!
+    for (const tz of [-1.5, 0.45, 2.4]) {
+      this.buildDetailedTreadmill(staticGroup, -5.35, tz, 0);
+      this.addBoxCollider(-5.35, tz, 2.05, 1.02);
     }
 
-    // Dynamic Swinging Heavy Hanging Punching Bag (center of gym!)
+    // Dynamic Swinging Heavy Hanging Punching Bag (center)
     const bagPivot = new THREE.Group();
-    bagPivot.position.set(0.4, ROOM_HEIGHT - 0.15, -0.6);
-    bagPivot.add(this.makeCyl(0.035, 0.035, 1.35, 0x94a3b8, 0, -0.68, 0, 6, 0.3, 0.8));
-    bagPivot.add(this.makeCyl(0.32, 0.32, 1.55, 0xdc2626, 0, -2.05, 0, 10, 0.65, 0.08));
-    bagPivot.add(this.makeCyl(0.33, 0.33, 0.2, 0xfacc15, 0, -1.55, 0, 10, 0.6, 0.08));
+    bagPivot.position.set(0.4, ROOM_HEIGHT - 0.15, -0.5);
+    bagPivot.add(this.makeCyl(0.035, 0.035, 1.35, 0x94a3b8, 0, -0.68, 0, 6, 0.35, 0.75));
+    bagPivot.add(this.makeCyl(0.32, 0.32, 1.55, 0xc82323, 0, -2.05, 0, 10, 0.7, 0.08));
+    bagPivot.add(this.makeCyl(0.33, 0.33, 0.2, 0xeab308, 0, -1.55, 0, 10, 0.65, 0.08));
     dynamicGroup.add(bagPivot);
     this.props.push({
       id: 'gym_punching_bag',
@@ -2432,11 +4271,11 @@ export class InteriorManager {
       bagHitCooldown: 0,
     });
 
-    // Gym Bro NPC
+    // === 4 ANIMATED GYM-GOERS (All punchable & stay KO'd!) ===
     const gymBro = this.registerNpc(npcGroup, {
       id: 'npc_gym_bro',
       name: 'Gym Bro Chad',
-      x: 2.5,
+      x: 2.2,
       z: -2.8,
       yaw: -0.35,
       style: {
@@ -2448,7 +4287,7 @@ export class InteriorManager {
         hatColor: 0xef4444,
       },
       greetQuotes: [
-        'YOOO BRO!! HIT THAT HEAVY BAG FOR MAX GAINS!!',
+        'YOOO BRO!! HIT THE TREADMILL, WEIGHT RACK, OR HEAVY BAG!!',
         'LIGHTWEIGHT BABY!! GRAB A SHAKE AT THE BAR!!',
       ],
       panicQuotes: ['WHOA BRO! WRONG BAG!!', 'NOT THE ABS, BRO!!'],
@@ -2456,49 +4295,175 @@ export class InteriorManager {
       propAngryQuotes: ['BRO!! RE-RACK YOUR WEIGHTS!!'],
     });
 
-    this.stations.push({
-      id: 'gym_shake_bar',
-      localPos: new THREE.Vector3(-4.1, 0, -2.8),
-      prompt: '🥤 [E] Buy Protein Shake ($15) — +50 HP & Full Stamina',
-      cooldown: 1.0,
-      cooldownTimer: 0,
-      onInteract: (ctx) => {
-        if (!ctx.spendCash(15)) {
-          ctx.showToast('Need $15 for a Mega Protein Shake!', 'info');
-          this.setNpcBubble(gymBro, 'Need $15 for the whey gains, bro!', 'annoyed', 2.8);
-          return;
-        }
-        ctx.healPlayer(50);
-        ctx.refillStamina(999);
-        ctx.playSound('cash');
-        ctx.playSound('heal');
-        ctx.spawnPopup('+50 HP • FULL STAMINA', new THREE.Vector3(-4.1, INTERIOR_FLOOR_Y + 2.0, -3.5), 'green');
-        ctx.showToast('🥤 Double-Scoop Protein Shake! (+50 HP & Full Stamina)', 'cash');
-        if (gymBro.state !== 'ko') {
-          gymBro.waveTimer = 1.4;
-          this.setNpcBubble(gymBro, 'PURE GAINS, BROTHER!! LIGHTWEIGHT!! 💪', 'cheer', 3.0);
-        }
+    // Cardio Karl actively jogging on Treadmill #3 (z = 2.4)!
+    this.registerNpc(npcGroup, {
+      id: 'npc_gym_runner',
+      name: 'Cardio Karl',
+      x: -5.25,
+      z: 2.4,
+      yaw: -Math.PI * 0.5,
+      activityRole: 'treadmill',
+      style: {
+        shirtColor: 0x0ea5e9,
+        pantsColor: 0x111827,
+        skinColor: 0xf3c6a5,
+        hairColor: 0x451a03,
+        hatStyle: 'headband',
+        hatColor: 0x38bdf8,
       },
+      greetQuotes: ['*huff* 10K PB INCOMING!! *puff*'],
+      panicQuotes: ['WHOA! I’M STILL ON THE BELT!!', 'MY STRIDE!!'],
+      koQuotes: ['Ugh... hit the emergency stop...'],
+      propAngryQuotes: ['WATCH THE RUNNING LANE!!'],
     });
 
-    // Punchable Props
-    const bench = new THREE.Group();
-    bench.add(this.makeBox(1.45, 0.14, 0.48, 0x111827, 0, 0.48, 0));
-    bench.add(this.makeBox(0.14, 0.45, 0.42, 0x475569, -0.52, 0.225, 0));
-    bench.add(this.makeBox(0.14, 0.45, 0.42, 0x475569, 0.52, 0.225, 0));
-    this.registerProp(dynamicGroup, 'gym_bench', 'Weight Bench', bench, 4.4, 0, 0.9);
+    // Bicep Barb actively curling dumbbells near the weight rack!
+    this.registerNpc(npcGroup, {
+      id: 'npc_gym_lifter',
+      name: 'Bicep Barb',
+      x: 5.1,
+      z: -1.1,
+      yaw: -Math.PI * 0.5,
+      activityRole: 'lifting',
+      style: {
+        shirtColor: 0xec4899,
+        pantsColor: 0x1e293b,
+        skinColor: 0xe0ac69,
+        hairColor: 0x1f2937,
+        holdDumbbells: true,
+      },
+      greetQuotes: ['FEEL THE BURN! 47... 48... 49...'],
+      panicQuotes: ['OI!! NEVER INTERRUPT A MAX SET!!', 'DO YOU EVEN LIFT?!'],
+      koQuotes: ['Ugh... dropped my 40kg dumbbell...'],
+      propAngryQuotes: ['HEY!! MIND MY LIFTING SPACE!!'],
+    });
 
+    // Flexing Pete stretching on the gym mat!
+    this.registerNpc(npcGroup, {
+      id: 'npc_gym_stretcher',
+      name: 'Flexing Pete',
+      x: 3.4,
+      z: 2.7,
+      yaw: -Math.PI * 0.7,
+      activityRole: 'stretching',
+      style: {
+        shirtColor: 0xf59e0b,
+        pantsColor: 0x334155,
+        skinColor: 0xfad4c0,
+        hairColor: 0x78350f,
+      },
+      greetQuotes: ['Gotta limber up those hamstrings, mate!'],
+      panicQuotes: ['OW! PULLED A CALF!!', 'CALL A PHYSIO!!'],
+      koQuotes: ['Ugh... too much stretch...'],
+      propAngryQuotes: ['HEY! MY YOGA MAT!!'],
+    });
+
+    // === GYM INTERACTIVE STATIONS ===
+    this.stations.push(
+      {
+        id: 'gym_shake_bar',
+        localPos: new THREE.Vector3(-4.1, 0, -2.95),
+        prompt: '🥤 [E] Buy Protein Shake ($15) — +50 HP & Full Stamina',
+        cooldown: 1.0,
+        cooldownTimer: 0,
+        onInteract: (ctx) => {
+          if (!ctx.spendCash(15)) {
+            ctx.showToast('Need $15 for a Mega Protein Shake!', 'info');
+            if (gymBro.state !== 'ko') {
+              this.setNpcBubble(gymBro, 'Need $15 for the whey gains, bro!', 'annoyed', 2.8);
+            }
+            return;
+          }
+          ctx.healPlayer(50);
+          ctx.refillStamina(999);
+          ctx.playSound('cash');
+          ctx.playSound('heal');
+          ctx.spawnPopup('+50 HP • FULL STAMINA', new THREE.Vector3(-4.1, INTERIOR_FLOOR_Y + 2.0, -3.5), 'green');
+          ctx.showToast('🥤 Double-Scoop Protein Shake! (+50 HP & Full Stamina)', 'cash');
+          if (gymBro.state !== 'ko') {
+            gymBro.waveTimer = 1.4;
+            this.setNpcBubble(gymBro, 'PURE GAINS, BROTHER!! LIGHTWEIGHT!! 💪', 'cheer', 3.0);
+          }
+        },
+      },
+      {
+        id: 'gym_treadmill_1',
+        localPos: new THREE.Vector3(-3.6, 0, -1.5),
+        prompt: '🏃 [E] Run on Treadmill — Cardio Session (+35 Stamina)',
+        cooldown: 0.8,
+        cooldownTimer: 0,
+        onInteract: (ctx) => {
+          ctx.setActivityPose?.(
+            'treadmill',
+            new THREE.Vector3(-5.25, INTERIOR_FLOOR_Y + 0.25, -1.5),
+            -Math.PI * 0.5,
+            'Running on Treadmill'
+          );
+          ctx.refillStamina(35);
+          ctx.playSound('bell');
+          ctx.spawnPopup('🏃 CARDIO GAINS!', new THREE.Vector3(-5.2, INTERIOR_FLOOR_Y + 1.9, -1.5), 'cyan');
+          ctx.showToast('🏃 Cranking the treadmill to 12 km/h! (Move to step off)', 'info');
+          if (gymBro.state !== 'ko') {
+            this.setNpcBubble(gymBro, 'GET THAT HEART RATE UP, BRO!! 🔥', 'cheer', 2.8);
+          }
+        },
+      },
+      {
+        id: 'gym_treadmill_2',
+        localPos: new THREE.Vector3(-3.6, 0, 0.45),
+        prompt: '🏃 [E] Run on Treadmill — Sprint Interval (+35 Stamina)',
+        cooldown: 0.8,
+        cooldownTimer: 0,
+        onInteract: (ctx) => {
+          ctx.setActivityPose?.(
+            'treadmill',
+            new THREE.Vector3(-5.25, INTERIOR_FLOOR_Y + 0.25, 0.45),
+            -Math.PI * 0.5,
+            'Running on Treadmill'
+          );
+          ctx.refillStamina(35);
+          ctx.playSound('bell');
+          ctx.spawnPopup('🏃 SPRINT MODE!', new THREE.Vector3(-5.2, INTERIOR_FLOOR_Y + 1.9, 0.45), 'cyan');
+          ctx.showToast('🏃 Sprint interval on Treadmill #2! (Move to step off)', 'info');
+        },
+      },
+      {
+        id: 'gym_weight_rack',
+        localPos: new THREE.Vector3(4.65, 0, -2.55),
+        prompt: '🏋️ [E] Pump Iron at Weight Rack — +30 Stamina',
+        cooldown: 0.8,
+        cooldownTimer: 0,
+        onInteract: (ctx) => {
+          ctx.setActivityPose?.(
+            'lift',
+            new THREE.Vector3(4.65, INTERIOR_FLOOR_Y + 0.05, -2.85),
+            Math.PI,
+            'Pumping Iron'
+          );
+          ctx.refillStamina(30);
+          ctx.playSound('bell');
+          ctx.spawnPopup('🏋️ LIGHTWEIGHT BABY!', new THREE.Vector3(4.65, INTERIOR_FLOOR_Y + 2.0, -3.4), 'gold');
+          ctx.showToast('🏋️ Pumping iron at the Iron Bin squat rack! (Move to stop)', 'info');
+          if (gymBro.state !== 'ko') {
+            gymBro.waveTimer = 1.4;
+            this.setNpcBubble(gymBro, 'YEAH BUDDY!! PURE BIN-LIFTING POWER!! 💪', 'cheer', 3.0);
+          }
+        },
+      }
+    );
+
+    // Punchable Props
     const dbRack = new THREE.Group();
     dbRack.add(this.makeBox(1.1, 0.72, 0.44, 0x334155, 0, 0.36, 0));
     for (const dx of [-0.34, 0, 0.34]) {
       dbRack.add(this.makeBox(0.16, 0.16, 0.34, 0x0f172a, dx, 0.8, 0));
     }
-    this.registerProp(dynamicGroup, 'gym_dumbbells', 'Dumbbells', dbRack, 2.3, 0, 1.9);
+    this.registerProp(dynamicGroup, 'gym_dumbbells', 'Dumbbells', dbRack, 1.8, 0, 1.9);
 
     const kb = new THREE.Group();
     kb.add(this.makeCyl(0.22, 0.24, 0.34, 0x0f172a, 0, 0.17, 0, 8));
     kb.add(this.makeBox(0.28, 0.16, 0.08, 0xfacc15, 0, 0.4, 0));
-    this.registerProp(dynamicGroup, 'gym_kettlebell', 'Kettlebell', kb, -2.3, 0, 1.6);
+    this.registerProp(dynamicGroup, 'gym_kettlebell', 'Kettlebell', kb, -2.1, 0, 2.2);
   }
 
   // =========================================================================
@@ -2510,15 +4475,15 @@ export class InteriorManager {
     npcGroup: THREE.Group
   ): void {
     this.buildRoomShell(staticGroup, {
-      wallColor: 0xfef9ec,
+      wallColor: 0xf2eadb,
       wainscotColor: 0x6b2c1a,
-      trimColor: 0xd4a017,
-      ceilingColor: 0xfef3c7,
+      trimColor: 0xb88b1a,
+      ceilingColor: 0xede2cb,
       beamColor: 0x78350f,
       floorStyle: 'carpet',
-      floorColorA: 0x8b1e2b,
-      floorColorB: 0xd4a017,
-      carpetBorderColor: 0xd4a017,
+      floorColorA: 0x7a1c28,
+      floorColorB: 0xc2951d,
+      carpetBorderColor: 0xc2951d,
     });
 
     this.addWallBanner(
@@ -2529,52 +4494,70 @@ export class InteriorManager {
       0,
       '#450a0a',
       '#eab308',
-      '★ GRAND BAYSIDE HOTEL ★',
+      'GRAND BAYSIDE HOTEL',
       'RECEPTION • RING BELL FOR SERVICE',
       0xd97706,
-      0.2
+      0.16
     );
+
+    // Scenic Lobby Windows
+    this.buildScenicWindow(staticGroup, 2.2, 1.5, [-ROOM_HALF_W + 0.04, 2.35, -1.6], Math.PI * 0.5, 0x6b2c1a);
+    this.buildScenicWindow(staticGroup, 2.2, 1.5, [ROOM_HALF_W - 0.04, 2.35, -1.6], -Math.PI * 0.5, 0x6b2c1a);
 
     // Grand Reception Desk
     staticGroup.add(this.makeBox(4.8, 1.12, 1.05, 0x5c2314, 0, 0.56, -3.65));
-    staticGroup.add(this.makeBox(5.0, 0.12, 1.24, 0xeab308, 0, 1.16, -3.65, 0.35, 0.65));
+    staticGroup.add(this.makeBox(5.0, 0.12, 1.24, 0xc2951d, 0, 1.16, -3.65, 0.4, 0.55));
+    this.addBoxCollider(0, -3.65, 5.04, 1.28);
 
-    // Golden Service Bell on Desk
+    // Golden Service Bell on Desk (added directly to roomRoot so bell bounce animates cleanly)
     const bellMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(0.1, 0.18, 0.16, 10),
-      createFlatMat(this.resources, 0xfde047, 0.2, 0.88, 0xf59e0b, 0.35)
+      createFlatMat(this.resources, 0xfde047, 0.3, 0.8, 0xf59e0b, 0.22)
     );
     bellMesh.position.set(0, 1.3, -3.3);
-    staticGroup.add(bellMesh);
+    this.roomRoot.add(bellMesh);
     const bellGlow: AnimatedGlowTarget = {
       kind: 'bell',
       mesh: bellMesh,
-      baseIntensity: 0.35,
+      baseIntensity: 0.22,
       baseY: 1.3,
       pulseBoost: 0,
     };
     this.animatedGlows.push(bellGlow);
 
-    // Hanging Chandelier
-    staticGroup.add(this.makeCyl(0.05, 0.05, 0.9, 0xd4a017, 0, ROOM_HEIGHT - 0.45, -0.4, 6, 0.3, 0.8));
-    staticGroup.add(this.makeCyl(0.95, 0.72, 0.24, 0xeab308, 0, ROOM_HEIGHT - 0.95, -0.4, 10, 0.25, 0.8));
+    // Hanging Chandelier (low emissive candles)
+    staticGroup.add(this.makeCyl(0.05, 0.05, 0.9, 0xb88b1a, 0, ROOM_HEIGHT - 0.45, -0.4, 6, 0.35, 0.75));
+    staticGroup.add(this.makeCyl(0.95, 0.72, 0.24, 0xc2951d, 0, ROOM_HEIGHT - 0.95, -0.4, 10, 0.35, 0.7));
     for (let i = 0; i < 6; i++) {
       const a = (i * Math.PI * 2) / 6;
       staticGroup.add(
-        this.makeCyl(0.07, 0.07, 0.22, 0xfffbeb, Math.cos(a) * 0.78, ROOM_HEIGHT - 0.78, -0.4 + Math.sin(a) * 0.78, 6, 0.2, 0.0, 0xfde68a, 0.85)
+        this.makeCyl(
+          0.07,
+          0.07,
+          0.22,
+          0xf5ecd2,
+          Math.cos(a) * 0.78,
+          ROOM_HEIGHT - 0.78,
+          -0.4 + Math.sin(a) * 0.78,
+          6,
+          0.4,
+          0,
+          0xfde68a,
+          0.28
+        )
       );
     }
 
-    // Velvet Lounge Sofas (West & East)
-    for (const sx of [-4.9, 4.9]) {
+    // Velvet Lounge Sofas (West & East) with colliders
+    for (const sx of [-5.1, 5.1]) {
       const facingSign = sx < 0 ? 1 : -1;
-      staticGroup.add(this.makeBox(1.05, 0.46, 2.8, 0x7f1d1d, sx, 0.26, 0.6));
-      staticGroup.add(this.makeBox(0.24, 0.58, 2.8, 0x7f1d1d, sx - facingSign * 0.42, 0.72, 0.6));
-      staticGroup.add(this.makeBox(1.08, 0.64, 0.26, 0x7f1d1d, sx, 0.42, -0.78));
-      staticGroup.add(this.makeBox(1.08, 0.64, 0.26, 0x7f1d1d, sx, 0.42, 1.98));
+      staticGroup.add(this.makeBox(1.05, 0.46, 2.8, 0x7f1d1d, sx, 0.26, 0.7));
+      staticGroup.add(this.makeBox(0.24, 0.58, 2.8, 0x7f1d1d, sx - facingSign * 0.42, 0.72, 0.7));
+      staticGroup.add(this.makeBox(1.08, 0.64, 0.26, 0x7f1d1d, sx, 0.42, -0.68));
+      staticGroup.add(this.makeBox(1.08, 0.64, 0.26, 0x7f1d1d, sx, 0.42, 2.08));
+      this.addBoxCollider(sx, 0.7, 1.14, 2.9);
     }
 
-    // Hotel Receptionist NPC
     const receptionist = this.registerNpc(npcGroup, {
       id: 'npc_hotel_receptionist',
       name: 'Concierge Jeeves',
@@ -2601,7 +4584,7 @@ export class InteriorManager {
     this.stations.push(
       {
         id: 'hotel_bell',
-        localPos: new THREE.Vector3(0, 0, -2.35),
+        localPos: new THREE.Vector3(0, 0, -2.3),
         prompt: '🔔 [E] Ring Reception Bell',
         cooldown: 0.9,
         cooldownTimer: 0,
@@ -2624,16 +4607,22 @@ export class InteriorManager {
       },
       {
         id: 'hotel_sofa',
-        localPos: new THREE.Vector3(-3.7, 0, 0.6),
-        prompt: '🛋️ [E] Quick Power Nap — Free +35 HP',
+        localPos: new THREE.Vector3(-3.8, 0, 0.7),
+        prompt: '🛋️ [E] Quick Velvet Nap — Free +35 HP',
         cooldown: 5.0,
         cooldownTimer: 0,
         onInteract: (ctx) => {
+          ctx.setActivityPose?.(
+            'sit',
+            new THREE.Vector3(-4.95, INTERIOR_FLOOR_Y + 0.05, 0.7),
+            Math.PI * 0.5,
+            'Lounging on Velvet Sofa'
+          );
           ctx.healPlayer(35);
           ctx.refillStamina(40);
           ctx.playSound('heal');
-          ctx.spawnPopup('💤 +35 HP', new THREE.Vector3(-4.5, INTERIOR_FLOOR_Y + 1.6, 0.6), 'green');
-          ctx.showToast('🛋️ Luxurious 10-second velvet power nap! (+35 HP)', 'info');
+          ctx.spawnPopup('💤 +35 HP', new THREE.Vector3(-4.6, INTERIOR_FLOOR_Y + 1.6, 0.7), 'green');
+          ctx.showToast('🛋️ Luxurious velvet power nap! (+35 HP)', 'info');
           if (receptionist.state !== 'ko') {
             this.setNpcBubble(receptionist, 'Sir, please keep your muddy boots off the velvet!', 'annoyed', 3.0);
           }
@@ -2643,94 +4632,216 @@ export class InteriorManager {
 
     // Punchable Props
     const trolley = new THREE.Group();
-    trolley.add(this.makeBox(1.15, 0.12, 0.72, 0xd4a017, 0, 0.16, 0, 0.3, 0.8));
-    trolley.add(this.makeCyl(0.035, 0.035, 1.55, 0xeab308, -0.5, 0.92, 0, 6, 0.3, 0.8));
-    trolley.add(this.makeCyl(0.035, 0.035, 1.55, 0xeab308, 0.5, 0.92, 0, 6, 0.3, 0.8));
-    trolley.add(this.makeBox(1.06, 0.08, 0.08, 0xeab308, 0, 1.68, 0, 0.3, 0.8));
+    trolley.add(this.makeBox(1.15, 0.12, 0.72, 0xc2951d, 0, 0.16, 0, 0.35, 0.7));
+    trolley.add(this.makeCyl(0.035, 0.035, 1.55, 0xd4a017, -0.5, 0.92, 0, 6, 0.35, 0.7));
+    trolley.add(this.makeCyl(0.035, 0.035, 1.55, 0xd4a017, 0.5, 0.92, 0, 6, 0.35, 0.7));
+    trolley.add(this.makeBox(1.06, 0.08, 0.08, 0xd4a017, 0, 1.68, 0, 0.35, 0.7));
     trolley.add(this.makeBox(0.54, 0.44, 0.38, 0x7c2d12, -0.18, 0.44, 0));
     trolley.add(this.makeBox(0.42, 0.34, 0.32, 0x1d4ed8, 0.24, 0.39, 0.04));
-    this.registerProp(dynamicGroup, 'hotel_trolley', 'Luggage Trolley', trolley, 4.1, 0, -1.9);
-    this.registerProp(dynamicGroup, 'hotel_palm_1', 'Lobby Palm', this.buildPottedPlantGroup(0xd4a017), -5.2, 0, -4.3);
-    this.registerProp(dynamicGroup, 'hotel_palm_2', 'Lobby Palm', this.buildPottedPlantGroup(0xd4a017), 5.2, 0, -4.3);
-    this.registerProp(dynamicGroup, 'hotel_lamp', 'Velvet Lamp', this.buildLampGroup(0xfde68a), -5.2, 0, 2.5);
+    this.registerProp(dynamicGroup, 'hotel_trolley', 'Luggage Trolley', trolley, 3.5, 0, -1.9);
+    this.registerProp(dynamicGroup, 'hotel_palm_1', 'Lobby Palm', this.buildPottedPlantGroup(0xb88b1a), -5.2, 0, -4.3);
+    this.registerProp(dynamicGroup, 'hotel_palm_2', 'Lobby Palm', this.buildPottedPlantGroup(0xb88b1a), 5.2, 0, -4.3);
+    this.registerProp(dynamicGroup, 'hotel_lamp', 'Velvet Lamp', this.buildLampGroup(0xeed792), -5.2, 0, 3.2);
   }
 
   // =========================================================================
-  // 7. POLICE PRECINCT LOBBY
+  // 7. POLICE PRECINCT + INTEGRATED INDOOR HOLDING CELL
   // =========================================================================
   private buildPoliceLobbyRoom(
     staticGroup: THREE.Group,
     dynamicGroup: THREE.Group,
-    npcGroup: THREE.Group
+    npcGroup: THREE.Group,
+    saved: BuildingInteriorState | undefined
   ): void {
     this.buildRoomShell(staticGroup, {
-      wallColor: 0xeff6ff,
-      wainscotColor: 0x1e3a8a,
-      trimColor: 0xfacc15,
-      ceilingColor: 0xe2e8f0,
-      beamColor: 0x64748b,
-      floorStyle: 'checker',
-      floorColorA: 0xdbeafe,
-      floorColorB: 0x93c5fd,
+      wallColor: 0xd6dee8,
+      wainscotColor: 0x263f6b,
+      trimColor: 0xc29a27,
+      ceilingColor: 0xcfd7e0,
+      beamColor: 0x5c6b7e,
+      floorStyle: 'institutional_lino',
+      floorColorA: 0x677586,
+      floorColorB: 0x55677d,
     });
 
+    // Restore persisted jail cell state unless freshly arrested via enterJailCell()
+    if (!this.jailedInside && saved) {
+      this.jailCellUnlocked = Boolean(saved.jailCellUnlocked);
+      this.jailWallCracks = saved.jailWallCracks ?? 0;
+      this.jailEscaped = Boolean(saved.jailEscaped);
+    }
+
+    // High-contrast Precinct Signage
     this.addWallBanner(
       staticGroup,
-      4.6,
+      4.8,
       1.15,
-      [-0.4, 3.2, -ROOM_HALF_D + 0.06],
+      [1.7, 3.2, -ROOM_HALF_D + 0.06],
       0,
       '#172554',
       '#facc15',
-      '🛡️ SUBURB POLICE PRECINCT',
+      'SUBURB POLICE PRECINCT',
       'SERVE • PROTECT • GUARD THE DONUTS',
       0x3b82f6,
-      0.22
+      0.16
     );
 
-    // "WANTED: BIN BANDIT" Poster on East wall
     this.addWallBanner(
       staticGroup,
       2.3,
-      1.65,
-      [ROOM_HALF_W - 0.06, 2.25, -1.4],
+      1.55,
+      [ROOM_HALF_W - 0.06, 2.25, -2.5],
       -Math.PI * 0.5,
-      '#fef3c7',
-      '#dc2626',
+      '#f5ebd6',
+      '#b91c1c',
       'WANTED: BIN BANDIT',
       'EXTREMELY MENACING • REWARD $1,000',
+      0x000000,
+      0,
+      '#1c1917',
+      '#b91c1c'
+    );
+
+    // Scenic Lobby Window on East Wall ONLY (Holding Cell stays windowless!)
+    this.buildScenicWindow(staticGroup, 2.2, 1.4, [ROOM_HALF_W - 0.04, 2.25, 1.6], -Math.PI * 0.5, 0x334155);
+
+    // =========================================================================
+    // LEFT WING: INTEGRATED INDOOR HOLDING CELL (x: -7.0..-2.8, z: -6.0..+1.8)
+    // =========================================================================
+    // Concrete holding cell floor overlay
+    staticGroup.add(this.makeBox(4.2, 0.025, 7.8, 0x525860, -4.9, 0.012, -2.1, 0.92, 0.02));
+
+    // Holding Cell Header Sign above cell bars
+    this.addWallBanner(
+      staticGroup,
+      2.6,
+      0.65,
+      [-2.74, 3.35, -0.6],
+      Math.PI * 0.5,
+      '#1e293b',
+      '#facc15',
+      'HOLDING CELL #1',
+      '',
       0x000000,
       0
     );
 
-    // Locked Holding-Cells Hallway Door on West wall
-    staticGroup.add(this.makeBox(0.14, 2.75, 2.1, 0x334155, -ROOM_HALF_W + 0.08, 1.375, -2.2));
-    for (let i = 0; i < 6; i++) {
-      staticGroup.add(this.makeCyl(0.035, 0.035, 2.45, 0x94a3b8, -ROOM_HALF_W + 0.16, 1.35, -3.0 + i * 0.32, 6, 0.4, 0.7));
-    }
-    staticGroup.add(this.makeBox(0.12, 0.28, 0.28, 0xef4444, -ROOM_HALF_W + 0.18, 1.5, -1.0, 0.3, 0.1, 0xef4444, 0.85));
+    // Solid South Cell Wall along z = +1.8 from x = -7.0 to -2.8
+    staticGroup.add(this.makeBox(4.25, ROOM_HEIGHT, 0.24, 0x626c78, -4.88, ROOM_HEIGHT * 0.5, 1.8));
+    this.addCollider(-7.0, -2.68, 1.65, 1.98);
 
-    // Precinct Front Counter
-    staticGroup.add(this.makeBox(5.0, 1.12, 1.05, 0x1e3a8a, -0.5, 0.56, -3.65));
-    staticGroup.add(this.makeBox(5.2, 0.1, 1.2, 0xcbd5e1, -0.5, 1.16, -3.65));
+    // East Barred Cell Wall along x = -2.8 (Door opening from z = -1.6 to +0.4)
+    // North barred section: z = -6.0 to -1.6
+    staticGroup.add(this.makeBox(0.22, 0.4, 4.4, 0x475569, -2.8, 0.2, -3.8));
+    staticGroup.add(this.makeBox(0.22, 1.5, 4.4, 0x475569, -2.8, 3.65, -3.8));
+    for (let bz = -5.7; bz <= -1.8; bz += 0.34) {
+      staticGroup.add(this.makeCyl(0.038, 0.038, 2.6, 0x334155, -2.8, 1.65, bz, 6, 0.45, 0.65));
+    }
+    this.addCollider(-2.98, -2.62, -6.0, -1.6);
+
+    // South barred section: z = +0.4 to +1.8
+    staticGroup.add(this.makeBox(0.22, 0.4, 1.4, 0x475569, -2.8, 0.2, 1.1));
+    staticGroup.add(this.makeBox(0.22, 1.5, 1.4, 0x475569, -2.8, 3.65, 1.1));
+    for (let bz = 0.65; bz <= 1.6; bz += 0.32) {
+      staticGroup.add(this.makeCyl(0.038, 0.038, 2.6, 0x334155, -2.8, 1.65, bz, 6, 0.45, 0.65));
+    }
+    this.addCollider(-2.98, -2.62, 0.4, 1.9);
+
+    // Header bar over the Cell Door opening (z = -1.6..+0.4)
+    staticGroup.add(this.makeBox(0.24, 1.5, 2.04, 0x475569, -2.8, 3.65, -0.6));
+
+    // Swinging Barred Cell Door (hinged at x = -2.8, z = -1.6, added to roomRoot so it rotates open!)
+    const doorPivot = new THREE.Group();
+    doorPivot.position.set(-2.8, 0, -1.6);
+    doorPivot.add(this.makeBox(0.14, 0.14, 1.96, 0x1e293b, 0, 2.84, 0.98, 0.5, 0.6));
+    doorPivot.add(this.makeBox(0.14, 0.14, 1.96, 0x1e293b, 0, 0.12, 0.98, 0.5, 0.6));
+    doorPivot.add(this.makeBox(0.14, 2.8, 0.12, 0x1e293b, 0, 1.45, 0.06, 0.5, 0.6));
+    doorPivot.add(this.makeBox(0.14, 2.8, 0.12, 0x1e293b, 0, 1.45, 1.9, 0.5, 0.6));
+    for (let i = 1; i <= 5; i++) {
+      doorPivot.add(this.makeCyl(0.036, 0.036, 2.68, 0x475569, 0, 1.48, i * 0.31, 6, 0.45, 0.65));
+    }
+    // Lockbox plate
+    doorPivot.add(this.makeBox(0.18, 0.34, 0.24, 0xd4a017, 0.02, 1.18, 1.75, 0.4, 0.65));
+    this.roomRoot.add(doorPivot);
+    this.jailDoorPivot = doorPivot;
+
+    if (this.jailCellUnlocked) {
+      doorPivot.rotation.y = Math.PI * 0.58;
+    } else {
+      this.addCollider(-2.98, -2.62, -1.6, 0.4, 'police_cell_door');
+    }
+
+    // Steel Prison Cot inside Holding Cell (North-West)
+    staticGroup.add(this.makeBox(2.0, 0.14, 0.95, 0x475569, -5.8, 0.46, -4.85, 0.55, 0.5));
+    staticGroup.add(this.makeBox(1.88, 0.14, 0.85, 0x94a3b8, -5.8, 0.6, -4.85));
+    staticGroup.add(this.makeBox(0.36, 0.12, 0.62, 0xdce4ea, -6.5, 0.72, -4.85));
+    for (const [lx, lz] of [
+      [-0.88, -0.38],
+      [0.88, -0.38],
+      [-0.88, 0.38],
+      [0.88, 0.38],
+    ]) {
+      staticGroup.add(this.makeBox(0.08, 0.46, 0.08, 0x334155, -5.8 + lx, 0.23, -4.85 + lz));
+    }
+    this.addBoxCollider(-5.8, -4.85, 2.08, 1.04);
+
+    // Steel Prison Toilet inside Holding Cell (North-East corner of cell)
+    staticGroup.add(this.makeBox(0.54, 0.72, 0.26, 0x94a3b8, -3.75, 0.52, -5.72, 0.45, 0.65));
+    staticGroup.add(this.makeCyl(0.22, 0.18, 0.42, 0x94a3b8, -3.75, 0.21, -5.32, 8, 0.45, 0.65));
+    this.addBoxCollider(-3.75, -5.45, 0.68, 0.92);
+
+    // Escape Route #1A: Cracked West Cell Wall Panel (3 Punches or [E] kicks!)
+    this.jailCrackedWallPos = new THREE.Vector3(-6.85, 0, -1.55);
+    const crackPair = createCanvasTexture(256, 256, () => {}, this.resources);
+    if (crackPair) {
+      paintCrackedWallCanvas(crackPair.canvas, this.jailWallCracks);
+      crackPair.tex.needsUpdate = true;
+      this.jailCrackedWallCanvas = crackPair.canvas;
+      this.jailCrackedWallTex = crackPair.tex;
+    }
+    const crackMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.75, 1.85),
+      createSignMat(this.resources, this.jailCrackedWallTex, 0x64748b, 0x000000, 0)
+    );
+    crackMesh.position.set(-ROOM_HALF_W + 0.05, 1.45, -1.55);
+    crackMesh.rotation.y = Math.PI * 0.5;
+    staticGroup.add(crackMesh);
+
+    // Escape Route #1B: Loose Air Vent Grate on West Cell Wall (z = +0.55)
+    const ventGroup = new THREE.Group();
+    ventGroup.position.set(-ROOM_HALF_W + 0.06, 1.25, 0.55);
+    ventGroup.add(this.makeBox(0.08, 0.92, 1.02, 0x334155, 0, 0, 0, 0.5, 0.6));
+    for (let vy = -0.32; vy <= 0.32; vy += 0.16) {
+      ventGroup.add(this.makeBox(0.11, 0.06, 0.84, 0x94a3b8, 0.02, vy, 0, 0.45, 0.65));
+    }
+    staticGroup.add(ventGroup);
+
+    // =========================================================================
+    // RIGHT WING: PRECINCT FRONT LOBBY COUNTER & DONUTS
+    // =========================================================================
+    staticGroup.add(this.makeBox(4.8, 1.12, 1.05, 0x1e3a8a, 1.7, 0.56, -3.65));
+    staticGroup.add(this.makeBox(5.0, 0.1, 1.2, 0xb8c4d1, 1.7, 1.16, -3.65));
+    this.addBoxCollider(1.7, -3.65, 5.04, 1.24);
     // Computer terminal
-    staticGroup.add(this.makeBox(0.68, 0.48, 0.12, 0x0f172a, -1.7, 1.5, -3.6));
-    // Open Pink Glazed Donut Box on right side of counter!
-    staticGroup.add(this.makeBox(0.68, 0.12, 0.52, 0xf9a8d4, 1.0, 1.27, -3.45));
-    for (const [dx, dz, col] of [
-      [-0.16, -0.1, 0xf472b6],
-      [0.14, -0.1, 0x78350f],
-      [-0.14, 0.12, 0xfef08a],
-      [0.16, 0.12, 0xf472b6],
-    ] as const) {
-      staticGroup.add(this.makeCyl(0.095, 0.095, 0.07, col, 1.0 + dx, 1.35, -3.45 + dz, 8));
+    staticGroup.add(this.makeBox(0.68, 0.48, 0.12, 0x0f172a, 0.4, 1.5, -3.6));
+    // Open Pink Glazed Donut Box on right side of counter
+    staticGroup.add(this.makeBox(0.68, 0.12, 0.52, 0xf4a8c8, 3.1, 1.27, -3.45));
+    if (!this.currentConsumedStations['police_donuts']) {
+      for (const [dx, dz, col] of [
+        [-0.16, -0.1, 0xec6b9e],
+        [0.14, -0.1, 0x78350f],
+        [-0.14, 0.12, 0xe8c968],
+        [0.16, 0.12, 0xec6b9e],
+      ] as const) {
+        staticGroup.add(this.makeCyl(0.095, 0.095, 0.07, col, 3.1 + dx, 1.35, -3.45 + dz, 8));
+      }
     }
 
-    // Desk Sergeant NPC
+    // === POLICE NPCs ===
     const sergeant = this.registerNpc(npcGroup, {
       id: 'npc_desk_sergeant',
       name: 'Desk Sergeant Bruce',
-      x: -0.5,
+      x: 1.7,
       z: -4.75,
       yaw: 0,
       style: {
@@ -2741,7 +4852,7 @@ export class InteriorManager {
         hatStyle: 'police_cap',
       },
       greetQuotes: [
-        "Walked straight into the cop shop, eh? Brave move, bin boy!",
+        'Walked straight into the cop shop, eh? Brave move, bin boy!',
         'Hands off my glazed donuts! $80 clears your paperwork...',
       ],
       panicQuotes: ['ASSAULTING AN OFFICER!! BACKUP!!', 'YOU’RE GOING BACK IN THE SLAMMER!!'],
@@ -2749,44 +4860,213 @@ export class InteriorManager {
       propAngryQuotes: ['HEY!! THAT’S GOVERNMENT PROPERTY!!', 'NOT THE FILING CABINET!!'],
     });
 
+    const cellGuard = this.registerNpc(npcGroup, {
+      id: 'npc_cell_guard',
+      name: 'Constable Kev',
+      x: -1.65,
+      z: -1.5,
+      yaw: -Math.PI * 0.5,
+      style: {
+        shirtColor: 0x1e3a8a,
+        pantsColor: 0x0f172a,
+        skinColor: 0xe6ad80,
+        hairColor: 0x3b2314,
+        hatStyle: 'police_cap',
+        hasBeltKeys: true,
+      },
+      greetQuotes: [
+        'Keep your hands off my key ring, troublemaker!',
+        'Quiet in the holding cell! Got $80 for bail?',
+      ],
+      panicQuotes: ['OI!! HE’S MAKING A BREAK FOR IT!!', 'CODE RED IN THE CELL BLOCK!!'],
+      koQuotes: ['Ugh... dropped the cell keys...'],
+      propAngryQuotes: ['SETTLE DOWN IN THERE!!'],
+    });
+
+    const triggerImmediateJailEscape = (ctx: InteriorActionContext, method: 'wall' | 'vent') => {
+      this.jailEscaped = true;
+      this.jailedInside = false;
+      this.saveCurrentBuildingState();
+      const exitDoorway = this.currentDoorway;
+      this.clearCurrentRoom();
+      this.currentDoorway = null;
+      this.phase = 'outside';
+      this.fadeAlpha = 0.85;
+      if (exitDoorway) {
+        this.lastTeleportCallback?.(exitDoorway.entryPos.clone(), exitDoorway.exitYaw);
+      }
+      ctx.onEscapedJail?.(method);
+    };
+
+    const unlockHoldingCellDoor = () => {
+      this.jailCellUnlocked = true;
+      this.jailedInside = false;
+      this.removeColliderById('police_cell_door');
+      if (this.jailDoorPivot) {
+        this.jailDoorPivot.rotation.y = Math.PI * 0.58;
+      }
+    };
+
+    const hitCrackedWall = (ctx: InteriorActionContext) => {
+      this.jailWallCracks = Math.min(3, this.jailWallCracks + 1);
+      ctx.playSound('crash');
+      if (this.jailCrackedWallCanvas && this.jailCrackedWallTex) {
+        paintCrackedWallCanvas(this.jailCrackedWallCanvas, this.jailWallCracks);
+        this.jailCrackedWallTex.needsUpdate = true;
+      }
+      if (this.jailWallCracks < 3) {
+        ctx.spawnPopup(
+          `🧱 CRACK ${this.jailWallCracks}/3!`,
+          new THREE.Vector3(-6.3, INTERIOR_FLOOR_Y + 1.65, -1.55),
+          'gold'
+        );
+        ctx.showToast(`🧱 Smashed the weak brickwork (${this.jailWallCracks}/3)! Hit it again!`, 'info');
+        if (cellGuard.state !== 'ko') {
+          this.setNpcBubble(cellGuard, 'OI!! WHAT’S ALL THAT BANGING IN THERE?!', 'police', 2.8);
+        }
+      } else {
+        ctx.showToast('💥 SMASHED STRAIGHT THROUGH THE CELL WALL! Grab your Bin Truck!', 'cash');
+        triggerImmediateJailEscape(ctx, 'wall');
+      }
+    };
+    this.jailHitWallFn = hitCrackedWall;
+
+    // === HOLDING CELL ESCAPE STATIONS (when inside cell!) ===
     this.stations.push(
       {
-        id: 'police_donuts',
-        localPos: new THREE.Vector3(1.1, 0, -2.35),
-        prompt: "🍩 [E] Pinch Sergeant's Donut — +30 HP & +15 Menace!",
-        cooldown: 3.5,
+        id: 'police_cracked_wall',
+        localPos: new THREE.Vector3(-5.95, 0, -1.55),
+        prompt: '🧱 [E] or [F]×3 Smash Cracked Wall',
+        getPrompt: () =>
+          `🧱 [E] Kick or [F] Punch Cracked Wall (${this.jailWallCracks}/3) — Break Out!`,
+        condition: (p) => !this.jailEscaped && p.x < -2.7,
+        cooldown: 0.45,
+        cooldownTimer: 0,
+        onInteract: (ctx) => hitCrackedWall(ctx),
+      },
+      {
+        id: 'police_air_vent',
+        localPos: new THREE.Vector3(-5.95, 0, 0.55),
+        prompt: '🕳️ [E] Pry Loose Air Vent — Crawl Straight Outside!',
+        condition: (p) => !this.jailEscaped && p.x < -2.7,
+        cooldown: 0.8,
         cooldownTimer: 0,
         onInteract: (ctx) => {
+          ctx.playSound('crash');
+          ctx.showToast('🕳️ Pried the air vent off and crawled straight outside next to your Bin Truck!', 'cash');
+          triggerImmediateJailEscape(ctx, 'vent');
+        },
+      },
+      {
+        id: 'police_cell_keys',
+        localPos: new THREE.Vector3(-3.45, 0, -0.55),
+        prompt: '🔑 [E] Snatch Keys / Pick Cell Lock — Unlock Barred Door!',
+        condition: (p) => !this.jailCellUnlocked && p.x < -2.65,
+        cooldown: 1.0,
+        cooldownTimer: 0,
+        onInteract: (ctx) => {
+          unlockHoldingCellDoor();
+          ctx.playSound('bell');
+          ctx.spawnPopup('🔑 CELL DOOR UNLOCKED!', new THREE.Vector3(-2.8, INTERIOR_FLOOR_Y + 1.9, -0.6), 'gold');
+          ctx.showToast('🔑 Snatched the keys & unlocked the cell! Sprint for the Exit Door!', 'cash');
+          if (cellGuard.state !== 'ko') {
+            cellGuard.state = 'panicking';
+            cellGuard.panicTimer = 5.0;
+            this.setNpcBubble(cellGuard, 'HEY!! HE SNATCHED MY KEYS!! STOP HIM!!', 'police', 3.6);
+          }
+          ctx.onEscapedJail?.('keys');
+        },
+      },
+      {
+        id: 'police_cell_bribe',
+        localPos: new THREE.Vector3(-3.45, 0, -2.35),
+        prompt: '💵 [E] Bribe Desk Cop Through Bars ($80) — Walk Out Free & Clear Menace!',
+        condition: (p) => !this.jailCellUnlocked && p.x < -2.65,
+        cooldown: 1.0,
+        cooldownTimer: 0,
+        onInteract: (ctx) => {
+          if (!ctx.spendCash(80)) {
+            ctx.showToast('Need $80 cash to bribe the Desk Cop!', 'info');
+            if (cellGuard.state !== 'ko') {
+              this.setNpcBubble(cellGuard, 'No $80, no early release, bin bandit!', 'police', 3.0);
+            }
+            return;
+          }
+          unlockHoldingCellDoor();
+          ctx.clearPoliceAndMenace();
+          ctx.playSound('cash');
+          ctx.playSound('bell');
+          ctx.spawnPopup('💵 BAIL PAID • FREE TO GO!', new THREE.Vector3(-2.8, INTERIOR_FLOOR_Y + 1.9, -1.6), 'cyan');
+          ctx.showToast('💵 Paid $80 "instant bail"! Cell unlocked & Menace cleared!', 'cash');
+          if (cellGuard.state !== 'ko') {
+            this.setNpcBubble(cellGuard, 'Pleasure doing business! Off ya go through the lobby!', 'cheer', 3.6);
+          }
+        },
+      },
+      {
+        id: 'police_cell_toilet',
+        localPos: new THREE.Vector3(-3.85, 0, -4.3),
+        prompt: '🚽 [E] Flush Steel Cell Toilet',
+        condition: (p) => p.x < -2.7,
+        cooldown: 2.2,
+        cooldownTimer: 0,
+        onInteract: (ctx) => {
+          ctx.playSound('toilet');
+          ctx.refillStamina(15);
+          ctx.showToast('🚽 Loud industrial prison flush! (+15 Stamina)', 'info');
+        },
+      },
+      // === FRONT LOBBY COUNTER STATIONS (when outside cell!) ===
+      {
+        id: 'police_donuts',
+        localPos: new THREE.Vector3(3.1, 0, -2.35),
+        prompt: "🍩 [E] Pinch Sergeant's Donut — +30 HP & +15 Menace!",
+        getPrompt: () =>
+          this.currentConsumedStations['police_donuts']
+            ? '🍩 Donut Box Empty (Sergeant is Fuming)'
+            : "🍩 [E] Pinch Sergeant's Donut — +30 HP & +15 Menace!",
+        condition: (p) => p.x > -2.7,
+        cooldown: 1.5,
+        cooldownTimer: 0,
+        onInteract: (ctx) => {
+          if (this.currentConsumedStations['police_donuts']) {
+            ctx.showToast('🍩 Already scoffed all the glazed donuts!', 'info');
+            return;
+          }
+          this.currentConsumedStations['police_donuts'] = true;
           ctx.healPlayer(30);
           ctx.refillStamina(30);
           ctx.adjustMenace(15);
           ctx.playSound('heal');
           ctx.playSound('gibberish');
-          ctx.spawnPopup('🍩 +30 HP • +15 MENACE', new THREE.Vector3(1.0, INTERIOR_FLOOR_Y + 1.9, -3.2), 'red');
-          ctx.showToast("🍩 Pinched Sergeant Bruce's glazed donut! (+15 Menace)", 'menace');
+          ctx.spawnPopup('🍩 +30 HP • +15 MENACE', new THREE.Vector3(3.1, INTERIOR_FLOOR_Y + 1.9, -3.2), 'red');
+          ctx.showToast("🍩 Pinched Sergeant Bruce's glazed donuts! (+15 Menace)", 'menace');
           if (sergeant.state !== 'ko') {
             sergeant.state = 'panicking';
             sergeant.panicTimer = 4.0;
-            this.setNpcBubble(sergeant, 'OI!! HANDS OFF MY GLAZED RING, BIN BOY!!', 'police', 3.4);
+            this.setNpcBubble(sergeant, 'OI!! HANDS OFF MY GLAZED RINGS, BIN BOY!!', 'police', 3.4);
           }
         },
       },
       {
         id: 'police_bribe',
-        localPos: new THREE.Vector3(-1.6, 0, -2.35),
-        prompt: '💼 [E] Bribe Desk Sergeant ($80) — Clear All Menace & Police!',
+        localPos: new THREE.Vector3(0.5, 0, -2.35),
+        prompt: '💼 [E] Council Paperwork Bribe ($80) — Clear All Menace & Police!',
+        condition: (p) => p.x > -2.7,
         cooldown: 1.5,
         cooldownTimer: 0,
         onInteract: (ctx) => {
           if (!ctx.spendCash(80)) {
             ctx.showToast('Need $80 to clear your record!', 'info');
-            this.setNpcBubble(sergeant, 'Come back with $80 for the Benevolent Fund, sunshine!', 'police', 3.0);
+            if (sergeant.state !== 'ko') {
+              this.setNpcBubble(sergeant, 'Come back with $80 for the Benevolent Fund, sunshine!', 'police', 3.0);
+            }
             return;
           }
           ctx.clearPoliceAndMenace();
           ctx.playSound('cash');
           ctx.playSound('bell');
-          ctx.spawnPopup('RECORD WIPED CLEAN!', new THREE.Vector3(-1.6, INTERIOR_FLOOR_Y + 2.0, -3.2), 'cyan');
+          ctx.spawnPopup('RECORD WIPED CLEAN!', new THREE.Vector3(0.5, INTERIOR_FLOOR_Y + 2.0, -3.2), 'cyan');
           ctx.showToast('💼 Desk Sergeant "misplaced" your file! All Menace & Police cleared!', 'cash');
           if (sergeant.state !== 'ko') {
             this.setNpcBubble(sergeant, 'What bin rampage? Never heard of it, mate! 😉', 'cheer', 3.4);
@@ -2795,17 +5075,17 @@ export class InteriorManager {
       }
     );
 
-    // Punchable Props
-    this.registerProp(dynamicGroup, 'police_chair_1', 'Waiting Chair', this.buildChairGroup(0x334155, 0x1d4ed8), 4.2, 0, 0.4);
-    this.registerProp(dynamicGroup, 'police_chair_2', 'Waiting Chair', this.buildChairGroup(0x334155, 0x1d4ed8), 4.2, 0, 2.0);
+    // Punchable Lobby Props (kept safely in lobby area!)
+    this.registerProp(dynamicGroup, 'police_chair_1', 'Waiting Chair', this.buildChairGroup(0x334155, 0x1d4ed8), 4.6, 0, 0.5);
+    this.registerProp(dynamicGroup, 'police_chair_2', 'Waiting Chair', this.buildChairGroup(0x334155, 0x1d4ed8), 4.6, 0, 2.2);
 
     const cabinet = new THREE.Group();
-    cabinet.add(this.makeBox(0.74, 1.48, 0.68, 0x64748b, 0, 0.74, 0, 0.45, 0.5));
+    cabinet.add(this.makeBox(0.74, 1.48, 0.68, 0x64748b, 0, 0.74, 0, 0.5, 0.45));
     for (const dy of [0.3, 0.74, 1.18]) {
       cabinet.add(this.makeBox(0.58, 0.34, 0.06, 0x94a3b8, 0, dy, 0.35));
     }
-    this.registerProp(dynamicGroup, 'police_cabinet', 'Filing Cabinet', cabinet, -5.2, 0, 0.7);
-    this.registerProp(dynamicGroup, 'police_plant', 'Precinct Plant', this.buildPottedPlantGroup(0x334155), 5.2, 0, -3.8);
+    this.registerProp(dynamicGroup, 'police_cabinet', 'Filing Cabinet', cabinet, -4.5, 0, 3.6);
+    this.registerProp(dynamicGroup, 'police_plant', 'Precinct Plant', this.buildPottedPlantGroup(0x334155), 5.3, 0, -4.2);
   }
 
   // =========================================================================
@@ -2829,22 +5109,26 @@ export class InteriorManager {
 
     this.addWallBanner(
       staticGroup,
-      4.2,
+      4.4,
       1.1,
-      [-2.2, 3.15, -ROOM_HALF_D + 0.06],
+      [-2.1, 3.15, -ROOM_HALF_D + 0.06],
       0,
       '#451a03',
       '#fde68a',
-      '☕ ALPINE COCOA CHALET',
+      'ALPINE COCOA CHALET',
       'LOADED HOT CHOCOLATE • CRACKLING FIRE',
       0x000000,
       0
     );
 
+    // Framed Scenic Alpine Window on East Wall
+    this.buildScenicWindow(staticGroup, 2.3, 1.5, [ROOM_HALF_W - 0.04, 2.25, 0.4], -Math.PI * 0.5, 0x4a2c14);
+
     // Hot Choc Counter
     staticGroup.add(this.makeBox(3.8, 1.04, 1.0, 0x5c3317, -2.4, 0.52, -3.65));
     staticGroup.add(this.makeBox(3.96, 0.1, 1.16, 0xd6b082, -2.4, 1.08, -3.65));
-    staticGroup.add(this.makeCyl(0.22, 0.26, 0.42, 0xd97706, -3.2, 1.32, -3.65, 8, 0.3, 0.7));
+    staticGroup.add(this.makeCyl(0.22, 0.26, 0.42, 0xd97706, -3.2, 1.32, -3.65, 8, 0.35, 0.65));
+    this.addBoxCollider(-2.4, -3.65, 4.0, 1.2);
 
     // Crackling Stone Fireplace (North-East)
     const fx = 3.6;
@@ -2852,31 +5136,32 @@ export class InteriorManager {
     staticGroup.add(this.makeBox(2.5, 2.2, 1.15, 0x64748b, fx, 1.1, fz));
     staticGroup.add(this.makeBox(1.5, 2.2, 0.9, 0x475569, fx, 3.3, fz - 0.1));
     staticGroup.add(this.makeBox(1.3, 1.05, 0.55, 0x111827, fx, 0.58, fz + 0.38));
-    // Animated Flame Mesh + Flickering Warm PointLight
+    this.addBoxCollider(fx, fz, 2.6, 1.3);
+
     const flameGroup = new THREE.Group();
     flameGroup.position.set(fx, 0.42, fz + 0.46);
     flameGroup.add(
       new THREE.Mesh(
         new THREE.ConeGeometry(0.32, 0.76, 6),
-        createFlatMat(this.resources, 0xf97316, 0.3, 0, 0xff6b00, 1.2)
+        createFlatMat(this.resources, 0xf97316, 0.4, 0, 0xff6b00, 0.75)
       )
     );
     const innerFlame = new THREE.Mesh(
       new THREE.ConeGeometry(0.18, 0.5, 5),
-      createFlatMat(this.resources, 0xfef08a, 0.2, 0, 0xfacc15, 1.4)
+      createFlatMat(this.resources, 0xfef08a, 0.3, 0, 0xfacc15, 0.85)
     );
     innerFlame.position.y = -0.06;
     flameGroup.add(innerFlame);
     this.roomRoot.add(flameGroup);
 
-    const fireLight = new THREE.PointLight(0xff8c32, 4.5, 11, 1.4);
+    const fireLight = new THREE.PointLight(0xff8c32, 2.6, 10, 1.45);
     fireLight.position.set(fx, 1.1, fz + 1.1);
     this.roomRoot.add(fireLight);
     this.animatedGlows.push({
       kind: 'fire',
       light: fireLight,
       mesh: flameGroup,
-      baseIntensity: 4.5,
+      baseIntensity: 2.6,
       baseY: 0.42,
       pulseBoost: 0,
     });
@@ -2888,17 +5173,12 @@ export class InteriorManager {
     ski2.rotation.x = -0.45;
     staticGroup.add(ski1, ski2);
 
-    // Frosted Alpine Window on East Wall
-    staticGroup.add(
-      this.makeBox(0.08, 1.6, 2.2, 0xbae6fd, ROOM_HALF_W - 0.06, 2.2, 0.4, 0.2, 0.1, 0x7dd3fc, 0.55)
-    );
-
-    // Wooden bench near hearth
+    // Wooden bench near hearth (with collider)
     staticGroup.add(this.makeBox(2.2, 0.12, 0.62, 0x7c4a26, 3.6, 0.48, -1.6));
     staticGroup.add(this.makeBox(0.16, 0.46, 0.54, 0x5c3317, 2.7, 0.23, -1.6));
     staticGroup.add(this.makeBox(0.16, 0.46, 0.54, 0x5c3317, 4.5, 0.23, -1.6));
+    this.addBoxCollider(3.6, -1.6, 2.26, 0.7);
 
-    // Chalet Host NPC
     const host = this.registerNpc(npcGroup, {
       id: 'npc_chalet_host',
       name: 'Chalet Host Heidi',
@@ -2932,7 +5212,9 @@ export class InteriorManager {
         onInteract: (ctx) => {
           if (!ctx.spendCash(12)) {
             ctx.showToast('Need $12 for Loaded Hot Chocolate!', 'info');
-            this.setNpcBubble(host, 'Just $12 for the triple marshmallow mug!', 'annoyed', 2.8);
+            if (host.state !== 'ko') {
+              this.setNpcBubble(host, 'Just $12 for the triple marshmallow mug!', 'annoyed', 2.8);
+            }
             return;
           }
           ctx.healPlayer(40);
@@ -2948,7 +5230,7 @@ export class InteriorManager {
       },
       {
         id: 'chalet_fire',
-        localPos: new THREE.Vector3(3.6, 0, -3.5),
+        localPos: new THREE.Vector3(3.6, 0, -3.45),
         prompt: '🔥 [E] Warm Up by Fireplace — Free +30 HP',
         cooldown: 5.0,
         cooldownTimer: 0,
@@ -2965,7 +5247,6 @@ export class InteriorManager {
       }
     );
 
-    // Punchable Props
     this.registerProp(dynamicGroup, 'chalet_stool_1', 'Chalet Stool', this.buildStoolGroup(0x92400e), -3.5, 0, -2.1);
     this.registerProp(dynamicGroup, 'chalet_stool_2', 'Chalet Stool', this.buildStoolGroup(0x92400e), -1.3, 0, -2.1);
 
@@ -2984,7 +5265,7 @@ export class InteriorManager {
   }
 
   // =========================================================================
-  // 9. GRAND SUMMIT APRÈS-SKI LODGE (y = 42!)
+  // 9. GRAND SUMMIT APRÈS-SKI LODGE
   // =========================================================================
   private buildSummitLodgeRoom(
     staticGroup: THREE.Group,
@@ -2994,13 +5275,13 @@ export class InteriorManager {
     this.buildRoomShell(staticGroup, {
       wallColor: 0x7a4b2a,
       wainscotColor: 0x4b2e1a,
-      trimColor: 0xd4a017,
+      trimColor: 0xc2951d,
       ceilingColor: 0x452716,
       beamColor: 0x2e190d,
       floorStyle: 'carpet',
       floorColorA: 0x6b2737,
-      floorColorB: 0xd4a017,
-      carpetBorderColor: 0xeab308,
+      floorColorB: 0xc2951d,
+      carpetBorderColor: 0xc2951d,
     });
 
     this.addWallBanner(
@@ -3011,68 +5292,64 @@ export class InteriorManager {
       0,
       '#3b0764',
       '#facc15',
-      '🏔️ SUMMIT APRÈS-SKI LODGE',
+      'SUMMIT APRÈS-SKI LODGE',
       'ELEVATION 2,400M • VIP FONDUE & HEARTH',
       0xd97706,
-      0.22
+      0.16
     );
 
-    // Panoramic Snowy Peak Windows flanking Hearth on North wall
-    for (const wx of [-4.6, 4.6]) {
-      staticGroup.add(this.makeBox(2.8, 1.85, 0.08, 0xbae6fd, wx, 2.15, -ROOM_HALF_D + 0.08, 0.2, 0.1, 0x93c5fd, 0.58));
-      staticGroup.add(this.makeBox(2.96, 0.14, 0.14, 0x451a03, wx, 3.1, -ROOM_HALF_D + 0.1));
-      staticGroup.add(this.makeBox(2.96, 0.14, 0.14, 0x451a03, wx, 1.2, -ROOM_HALF_D + 0.1));
-    }
+    // Panoramic Framed Scenic Snowy Peak Windows flanking Hearth on North wall
+    this.buildScenicWindow(staticGroup, 2.7, 1.75, [-4.55, 2.15, -ROOM_HALF_D + 0.05], 0, 0x451a03);
+    this.buildScenicWindow(staticGroup, 2.7, 1.75, [4.55, 2.15, -ROOM_HALF_D + 0.05], 0, 0x451a03);
 
     // Roaring Centerpiece Stone Hearth
     staticGroup.add(this.makeBox(2.9, 2.4, 1.25, 0x57534e, 0, 1.2, -5.15));
     staticGroup.add(this.makeBox(1.8, 2.0, 1.0, 0x44403c, 0, 3.4, -5.25));
     staticGroup.add(this.makeBox(1.65, 1.15, 0.6, 0x0c0a09, 0, 0.62, -4.75));
-    // Golden antlers emblem above hearth
-    staticGroup.add(this.makeBox(0.9, 0.12, 0.12, 0xfacc15, 0, 2.15, -4.48, 0.3, 0.75));
-    staticGroup.add(this.makeBox(0.12, 0.42, 0.12, 0xfacc15, -0.42, 2.34, -4.48, 0.3, 0.75));
-    staticGroup.add(this.makeBox(0.12, 0.42, 0.12, 0xfacc15, 0.42, 2.34, -4.48, 0.3, 0.75));
+    staticGroup.add(this.makeBox(0.9, 0.12, 0.12, 0xd4a017, 0, 2.15, -4.48, 0.35, 0.7));
+    staticGroup.add(this.makeBox(0.12, 0.42, 0.12, 0xd4a017, -0.42, 2.34, -4.48, 0.35, 0.7));
+    staticGroup.add(this.makeBox(0.12, 0.42, 0.12, 0xd4a017, 0.42, 2.34, -4.48, 0.35, 0.7));
+    this.addBoxCollider(0, -5.15, 3.0, 1.4);
 
     const hearthFlame = new THREE.Group();
     hearthFlame.position.set(0, 0.46, -4.65);
     hearthFlame.add(
       new THREE.Mesh(
         new THREE.ConeGeometry(0.4, 0.9, 6),
-        createFlatMat(this.resources, 0xf97316, 0.3, 0, 0xff6b00, 1.25)
+        createFlatMat(this.resources, 0xf97316, 0.4, 0, 0xff6b00, 0.8)
       )
     );
     const hearthCore = new THREE.Mesh(
       new THREE.ConeGeometry(0.22, 0.58, 5),
-      createFlatMat(this.resources, 0xfef08a, 0.2, 0, 0xfde047, 1.45)
+      createFlatMat(this.resources, 0xfef08a, 0.3, 0, 0xfde047, 0.9)
     );
     hearthCore.position.y = -0.06;
     hearthFlame.add(hearthCore);
     this.roomRoot.add(hearthFlame);
 
-    const hearthLight = new THREE.PointLight(0xff9238, 5.2, 14, 1.35);
+    const hearthLight = new THREE.PointLight(0xff9238, 3.0, 12, 1.45);
     hearthLight.position.set(0, 1.25, -3.9);
     this.roomRoot.add(hearthLight);
     this.animatedGlows.push({
       kind: 'fire',
       light: hearthLight,
       mesh: hearthFlame,
-      baseIntensity: 5.2,
+      baseIntensity: 3.0,
       baseY: 0.46,
       pulseBoost: 0,
     });
 
     // Fancy Fondue & Espresso Bar on West Side
     staticGroup.add(this.makeBox(1.15, 1.06, 3.6, 0x451a03, -4.6, 0.53, -1.2));
-    staticGroup.add(this.makeBox(1.32, 0.1, 3.76, 0xeab308, -4.6, 1.1, -1.2, 0.35, 0.6));
-    // Bubbling Golden Cheese Fondue Pot
+    staticGroup.add(this.makeBox(1.32, 0.1, 3.76, 0xc2951d, -4.6, 1.1, -1.2, 0.4, 0.55));
     staticGroup.add(this.makeCyl(0.26, 0.22, 0.26, 0xb91c1c, -4.55, 1.28, -1.2, 8));
-    staticGroup.add(this.makeCyl(0.22, 0.22, 0.08, 0xfacc15, -4.55, 1.42, -1.2, 8, 0.3, 0.05, 0xf59e0b, 0.4));
+    staticGroup.add(this.makeCyl(0.22, 0.22, 0.08, 0xfacc15, -4.55, 1.42, -1.2, 8, 0.4, 0.05, 0xf59e0b, 0.22));
+    this.addBoxCollider(-4.6, -1.2, 1.38, 3.8);
 
-    // Lodge Concierge NPC
     const concierge = this.registerNpc(npcGroup, {
       id: 'npc_lodge_concierge',
       name: 'Concierge Henri',
-      x: -5.75,
+      x: -5.85,
       z: -1.2,
       yaw: Math.PI * 0.5,
       style: {
@@ -3102,7 +5379,9 @@ export class InteriorManager {
         onInteract: (ctx) => {
           if (!ctx.spendCash(18)) {
             ctx.showToast('Need $18 for Summit Fondue & Cocoa!', 'info');
-            this.setNpcBubble(concierge, 'Eighteen dollars for ze finest Gruyère, monsieur!', 'annoyed', 2.8);
+            if (concierge.state !== 'ko') {
+              this.setNpcBubble(concierge, 'Eighteen dollars for ze finest Gruyère, monsieur!', 'annoyed', 2.8);
+            }
             return;
           }
           ctx.healPlayer(70);
@@ -3135,7 +5414,6 @@ export class InteriorManager {
       }
     );
 
-    // Punchable Props
     const makeArmchair = (): THREE.Group => {
       const g = new THREE.Group();
       g.add(this.makeBox(0.95, 0.44, 0.9, 0x7f1d1d, 0, 0.24, 0));
@@ -3149,8 +5427,8 @@ export class InteriorManager {
 
     const trophyPedestal = new THREE.Group();
     trophyPedestal.add(this.makeBox(0.62, 0.96, 0.62, 0x451a03, 0, 0.48, 0));
-    trophyPedestal.add(this.makeCyl(0.2, 0.1, 0.38, 0xfacc15, 0, 1.18, 0, 8, 0.25, 0.85));
-    trophyPedestal.add(this.makeCyl(0.14, 0.18, 0.08, 0xeab308, 0, 0.99, 0, 8, 0.25, 0.85));
+    trophyPedestal.add(this.makeCyl(0.2, 0.1, 0.38, 0xd4a017, 0, 1.18, 0, 8, 0.3, 0.8));
+    trophyPedestal.add(this.makeCyl(0.14, 0.18, 0.08, 0xc2951d, 0, 0.99, 0, 8, 0.3, 0.8));
     this.registerProp(dynamicGroup, 'summit_trophy', 'Ski Trophy', trophyPedestal, 4.7, 0, -3.9);
 
     const fondueTbl = new THREE.Group();
@@ -3158,5 +5436,209 @@ export class InteriorManager {
     fondueTbl.add(this.makeCyl(0.12, 0.18, 0.64, 0x3f2210, 0, 0.32, 0, 6));
     fondueTbl.add(this.makeCyl(0.18, 0.15, 0.2, 0xfacc15, 0, 0.82, 0, 8));
     this.registerProp(dynamicGroup, 'summit_table', 'Fondue Table', fondueTbl, 3.8, 0, 0.2);
+  }
+
+  // =========================================================================
+  // 10. COUNCIL DEPOT WORKSHOP & FOREMAN'S OFFICE
+  // =========================================================================
+  private buildDepotRoom(
+    staticGroup: THREE.Group,
+    dynamicGroup: THREE.Group,
+    npcGroup: THREE.Group
+  ): void {
+    this.buildRoomShell(staticGroup, {
+      wallColor: 0xd8d5cc,
+      wainscotColor: 0x525b66,
+      trimColor: 0xd49b1a,
+      ceilingColor: 0x47505a,
+      beamColor: 0x333a42,
+      floorStyle: 'concrete',
+      floorColorA: 0x6b727a,
+      floorColorB: 0xc9a332,
+    });
+
+    // High-contrast Industrial Depot Header Banner
+    this.addWallBanner(
+      staticGroup,
+      5.2,
+      1.15,
+      [-0.5, 3.25, -ROOM_HALF_D + 0.06],
+      0,
+      '#1e293b',
+      '#facc15',
+      'COUNCIL DEPOT WORKSHOP',
+      'FLEET MAINTENANCE • UPGRADES • SHIFT DESK',
+      0xf59e0b,
+      0.16
+    );
+
+    // Scenic Depot Window on East Wall
+    this.buildScenicWindow(staticGroup, 2.5, 1.45, [ROOM_HALF_W - 0.04, 2.3, 0.9], -Math.PI * 0.5, 0x334155);
+
+    // Corkboard Shift Roster on West Wall (procedural canvas texture!)
+    const rosterPair = createCanvasTexture(
+      384,
+      256,
+      (ctx, w, h) => {
+        ctx.fillStyle = '#9e7246';
+        ctx.fillRect(0, 0, w, h);
+        ctx.strokeStyle = '#5c3a21';
+        ctx.lineWidth = 14;
+        ctx.strokeRect(7, 7, w - 14, h - 14);
+        // Header sheet
+        ctx.fillStyle = '#f8f5ec';
+        ctx.fillRect(28, 26, w - 56, 46);
+        ctx.fillStyle = '#1e293b';
+        drawAutoFitText(ctx, 'COUNCIL SHIFT ROSTER', w / 2, 49, w - 76, 24, 14);
+        // Sticky memos
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(32, 88, 145, 128);
+        ctx.fillStyle = '#1c1917';
+        drawAutoFitText(ctx, 'TRUCK #4', 104, 114, 128, 18, 11);
+        drawAutoFitText(ctx, 'TIP CLOSES 9PM!', 104, 146, 128, 15, 10);
+        drawAutoFitText(ctx, 'NO LAWN DRIVING', 104, 178, 128, 14, 10);
+
+        ctx.fillStyle = '#dbeafe';
+        ctx.fillRect(198, 88, 152, 128);
+        ctx.fillStyle = '#1e3a8a';
+        drawAutoFitText(ctx, 'EMPLOYEE OF MO:', 274, 116, 134, 15, 10);
+        ctx.fillStyle = '#b91c1c';
+        drawAutoFitText(ctx, 'YOU (ON PROBATION)', 274, 152, 138, 15, 10);
+        ctx.fillStyle = '#166534';
+        drawAutoFitText(ctx, 'FREE COFFEE ->', 274, 186, 134, 14, 10);
+      },
+      this.resources
+    );
+    const rosterMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.4, 1.55),
+      createSignMat(this.resources, rosterPair?.tex ?? null, 0x9e7246, 0x000000, 0)
+    );
+    rosterMesh.position.set(-ROOM_HALF_W + 0.06, 2.2, 0.9);
+    rosterMesh.rotation.y = Math.PI * 0.5;
+    staticGroup.add(rosterMesh);
+
+    // Tool Pegboard on North-East Wall (above Workbench)
+    staticGroup.add(this.makeBox(2.9, 1.35, 0.08, 0x7c5432, 3.7, 2.1, -ROOM_HALF_D + 0.07));
+    // Hanging tools (wrench, hammer, handsaw, screwdrivers)
+    staticGroup.add(this.makeBox(0.12, 0.62, 0.06, 0x94a3b8, 2.75, 2.15, -ROOM_HALF_D + 0.14, 0.4, 0.7));
+    staticGroup.add(this.makeBox(0.28, 0.12, 0.06, 0x94a3b8, 2.75, 2.44, -ROOM_HALF_D + 0.14, 0.4, 0.7));
+    staticGroup.add(this.makeBox(0.08, 0.52, 0.06, 0x92400e, 3.3, 2.05, -ROOM_HALF_D + 0.14));
+    staticGroup.add(this.makeBox(0.32, 0.14, 0.1, 0x334155, 3.3, 2.34, -ROOM_HALF_D + 0.14, 0.45, 0.7));
+    staticGroup.add(this.makeBox(0.68, 0.22, 0.04, 0xcbd5e1, 4.05, 2.18, -ROOM_HALF_D + 0.14, 0.35, 0.75));
+    staticGroup.add(this.makeBox(0.18, 0.28, 0.08, 0xdc2626, 4.46, 2.18, -ROOM_HALF_D + 0.15));
+    for (let s = 0; s < 3; s++) {
+      staticGroup.add(this.makeBox(0.05, 0.38, 0.05, 0xcbd5e1, 4.75 + s * 0.15, 1.98, -ROOM_HALF_D + 0.14, 0.35, 0.75));
+      staticGroup.add(this.makeBox(0.09, 0.22, 0.09, s === 1 ? 0x2563eb : 0xeab308, 4.75 + s * 0.15, 2.26, -ROOM_HALF_D + 0.14));
+    }
+
+    // Steel Workshop Workbench + Free Coffee Thermos (North-East)
+    staticGroup.add(this.makeBox(3.1, 0.96, 1.0, 0x475569, 3.7, 0.48, -5.2));
+    staticGroup.add(this.makeBox(3.22, 0.1, 1.1, 0x92623a, 3.7, 1.0, -5.2));
+    this.addBoxCollider(3.7, -5.2, 3.24, 1.14);
+    // Silver/Green Coffee Thermos + Mug on workbench
+    staticGroup.add(this.makeCyl(0.12, 0.13, 0.44, 0x15803d, 2.9, 1.27, -5.05, 8, 0.45, 0.4));
+    staticGroup.add(this.makeCyl(0.11, 0.11, 0.1, 0x1e293b, 2.9, 1.52, -5.05, 8));
+    staticGroup.add(this.makeCyl(0.075, 0.07, 0.14, 0xfef08a, 3.28, 1.12, -5.0, 7));
+
+    // Foreman's Upgrade & Shift Desk (North-West)
+    staticGroup.add(this.makeBox(3.6, 1.02, 1.15, 0x334155, -2.5, 0.51, -3.65));
+    staticGroup.add(this.makeBox(3.76, 0.1, 1.26, 0xd49b1a, -2.5, 1.06, -3.65));
+    this.addBoxCollider(-2.5, -3.65, 3.8, 1.3);
+    // Dispatch Monitor & Clipboard on desk
+    staticGroup.add(this.makeBox(0.76, 0.52, 0.12, 0x0f172a, -1.9, 1.44, -3.65));
+    staticGroup.add(this.makeBox(0.66, 0.42, 0.04, 0x38bdf8, -1.9, 1.44, -3.57, 0.3, 0.1, 0x0ea5e9, 0.2));
+    staticGroup.add(this.makeBox(0.42, 0.05, 0.54, 0xd6b082, -3.2, 1.14, -3.45));
+
+    // Spare Truck Tyres Stack (South-West corner)
+    for (let t = 0; t < 3; t++) {
+      staticGroup.add(this.makeCyl(0.56, 0.56, 0.34, 0x1f2429, -5.6, 0.17 + t * 0.35, 3.5, 12, 0.92, 0.05));
+      staticGroup.add(this.makeCyl(0.26, 0.26, 0.36, 0x64748b, -5.6, 0.17 + t * 0.35, 3.5, 10, 0.5, 0.5));
+    }
+    this.addBoxCollider(-5.6, 3.5, 1.24, 1.24);
+
+    // Industrial Oil Drums (East side)
+    staticGroup.add(this.makeCyl(0.42, 0.42, 1.12, 0x1d4ed8, 5.7, 0.56, -1.7, 10, 0.55, 0.4));
+    staticGroup.add(this.makeCyl(0.42, 0.42, 1.12, 0xb91c1c, 5.7, 0.56, -0.65, 10, 0.55, 0.4));
+    this.addBoxCollider(5.7, -1.18, 1.0, 2.05);
+
+    // Friendly Depot Foreman NPC
+    const foreman = this.registerNpc(npcGroup, {
+      id: 'npc_depot_foreman',
+      name: 'Foreman Gazza',
+      x: -2.5,
+      z: -4.8,
+      yaw: 0,
+      style: {
+        shirtColor: 0xd97706,
+        pantsColor: 0x1e293b,
+        skinColor: 0xe6ad80,
+        hairColor: 0x6b7280,
+        hatStyle: 'hivis',
+        hatColor: 0xeab308,
+      },
+      greetQuotes: [
+        "G'day mate! Truck needs repairs or upgrades? Step right up to the desk!",
+        'Help yourself to the free coffee thermos on the workbench, legend!',
+      ],
+      panicQuotes: ['OI!! THAT’S AN OH&S VIOLATION!!', 'PUT DOWN THE FISTS, YOU’RE ON THE CLOCK!!'],
+      koQuotes: ['Ugh... writing up... incident report...'],
+      propAngryQuotes: ['HEY!! WATCH MY SOCKET SETS!!', 'DON’T KICK THE SAFETY CONES!!'],
+    });
+
+    // === DEPOT INTERACTIVE STATIONS ===
+    this.stations.push(
+      {
+        id: 'depot_upgrade_desk',
+        localPos: new THREE.Vector3(-2.5, 0, -2.35),
+        prompt: '🖥️ [E] Depot Upgrade & Shift Desk — Repairs, Upgrades & End Shift',
+        cooldown: 0.6,
+        cooldownTimer: 0,
+        onInteract: (ctx) => {
+          ctx.playSound('bell');
+          if (ctx.openDepotMenu) {
+            ctx.openDepotMenu();
+          } else {
+            ctx.showToast('🖥️ Depot Upgrade & Shift Desk opened!', 'info');
+          }
+          if (foreman.state !== 'ko') {
+            foreman.waveTimer = 1.2;
+            this.setNpcBubble(foreman, 'Let’s get that bin truck kitted out, cobber!', 'cheer', 2.8);
+          }
+        },
+      },
+      {
+        id: 'depot_coffee_thermos',
+        localPos: new THREE.Vector3(3.1, 0, -4.05),
+        prompt: '☕ [E] Pour Free Depot Coffee — Full Stamina & +15 HP!',
+        cooldown: 2.5,
+        cooldownTimer: 0,
+        onInteract: (ctx) => {
+          ctx.refillStamina(999);
+          ctx.healPlayer(15);
+          ctx.playSound('drink');
+          ctx.spawnPopup('☕ FULL STAMINA • +15 HP', new THREE.Vector3(3.1, INTERIOR_FLOOR_Y + 1.85, -5.0), 'cyan');
+          ctx.showToast('☕ Strong instant Depot coffee! Full Stamina & +15 HP!', 'info');
+          if (foreman.state !== 'ko') {
+            this.setNpcBubble(foreman, 'That thermos has been brewing since 5 AM — wakes the dead!', 'cheer', 3.0);
+          }
+        },
+      }
+    );
+
+    // Punchable Workshop Props
+    const toolbox = new THREE.Group();
+    toolbox.add(this.makeBox(0.68, 0.36, 0.36, 0xb91c1c, 0, 0.18, 0, 0.45, 0.5));
+    toolbox.add(this.makeBox(0.28, 0.06, 0.06, 0x1e293b, 0, 0.4, 0));
+    this.registerProp(dynamicGroup, 'depot_toolbox', 'Red Toolbox', toolbox, 1.4, 0, -1.6);
+
+    const makeCone = (): THREE.Group => {
+      const g = new THREE.Group();
+      g.add(this.makeBox(0.46, 0.06, 0.46, 0xea580c, 0, 0.03, 0));
+      g.add(this.makeCyl(0.06, 0.2, 0.68, 0xf97316, 0, 0.38, 0, 8));
+      g.add(this.makeCyl(0.11, 0.14, 0.14, 0xe2e8f0, 0, 0.46, 0, 8));
+      return g;
+    };
+    this.registerProp(dynamicGroup, 'depot_cone_1', 'Safety Cone', makeCone(), -3.6, 0, 1.9);
+    this.registerProp(dynamicGroup, 'depot_cone_2', 'Safety Cone', makeCone(), 4.2, 0, 2.2);
   }
 }

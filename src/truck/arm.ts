@@ -19,6 +19,7 @@ export interface ArmCallbacks {
   onYeet?: (entity: GrabbableEntity, launchSpeed: number) => void;
   onCompact?: (reducedFill: number, hadNonBinItem: boolean) => void;
   onCompactorMaxed?: () => void;
+  onCompactorBlockedByChipper?: () => void;
   onBlackHoleFormed?: () => void;
   onHopperFull?: () => void;
   onTruckBounce?: (strength: number) => void;
@@ -1329,9 +1330,13 @@ export class HydraulicArmSystem {
       this.leftTargetedEntity = null;
     }
 
-    // 3. Handle compactor button (R / Gamepad B)
+    // 3. Handle compactor button (R / Gamepad B) — wood chipper must be disabled first!
     if (input.compactPressed && !this.isCompacting) {
-      this.startCompactor();
+      if (this.woodChipperActive) {
+        this.callbacks.onCompactorBlockedByChipper?.();
+      } else {
+        this.startCompactor();
+      }
     }
 
     // 4. Handle early release / YEET (Q / Gamepad X) for right AND/OR left arms!

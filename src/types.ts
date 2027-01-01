@@ -247,7 +247,7 @@ export interface RoadSegment {
 }
 
 export interface DestructibleSpawn {
-  kind: 'tree' | 'lamp' | 'fence' | 'house' | 'tower';
+  kind: 'tree' | 'lamp' | 'fence' | 'house' | 'tower' | 'fuel_pump';
   x: number;
   z: number;
   yaw: number;
@@ -330,7 +330,17 @@ export type InteriorKind =
   | 'hotel'
   | 'police_lobby'
   | 'chalet'
-  | 'summit_lodge';
+  | 'summit_lodge'
+  | 'depot';
+
+export interface InteriorCollider {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export type OnFootActivityPose = 'sit' | 'nap' | 'treadmill' | 'lift' | 'crouch_cover' | null;
 
 export interface BuildingDoorway {
   id: string;
@@ -517,6 +527,7 @@ export type VehicleHornStyle = 'compact' | 'sedan' | 'ute' | 'van' | 'police';
 export interface SaveProgressData {
   version: number;
   bankCash: number;
+  debt: number;
   shiftNumber: number;
   totalBinsAllTime: number;
   upgrades: UpgradeLevels;
@@ -539,8 +550,13 @@ export interface TipDumpModalData {
 
 export interface UpgradeShopModalData {
   bankCash: number;
+  debt?: number;
   shiftNumber: number;
   lastShiftEarnings: number;
+  grossShiftEarnings?: number;
+  debtPaid?: number;
+  remainingDebt?: number;
+  jailFine?: number;
   lastShiftBins: number;
   lastShiftTotalBins: number;
   upgrades: UpgradeLevels;
@@ -556,6 +572,7 @@ export interface UpgradeShopModalData {
 
 export interface DepotModalData {
   bankCash: number;
+  debt?: number;
   upgrades: UpgradeLevels;
   truckHp: number;
   truckMaxHp: number;
@@ -606,6 +623,10 @@ export interface GameHudState {
   isFullyCompacted: boolean;
   hopperManifest?: HopperManifest;
   cash: number;
+  debt?: number;
+  drunkLevel?: number; // 0..10+
+  isVomiting?: boolean;
+  indoorActivityLabel?: string | null;
   menace: number; // 0..100
   speedKmh: number;
   isReversing: boolean;
@@ -759,6 +780,11 @@ export interface AudioSynth {
   setWoodChipperWhir(active: boolean, load?: number): void;
   playWoodChipperShred(kind: 'wood' | 'gore' | 'clean' | 'metal' | 'rubbish'): void;
   setMenuMusic(active: boolean): void;
+  setJukeboxMusic(active: boolean): void;
+  playDrinkGulp(): void;
+  playVomit(): void;
+  playToiletFlush(): void;
+  playShowerSplash(): void;
   playCashRegister(): void;
   playTipDumpFanfare(): void;
 }

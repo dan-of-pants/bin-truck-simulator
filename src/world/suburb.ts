@@ -2830,9 +2830,9 @@ function createCornerShopPlazaBlock(
   eastApron.receiveShadow = true;
   plazaGroundGroup.add(eastApron);
 
-  // Painted white parking stall lines
+  // Painted white parking stall lines (left/west of Servo pull-up bay & fuel forecourt)
   const lineMat = flatMat(0xf4f6f8, 0.8);
-  for (let px = -52; px <= -24; px += 4.0) {
+  for (let px = -52; px <= -32; px += 4.0) {
     const stallLine = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.02, 5.2), lineMat);
     stallLine.position.set(px, 0.046, 32.5);
     plazaGroundGroup.add(stallLine);
@@ -3127,9 +3127,10 @@ function createCornerShopPlazaBlock(
   servoPad.position.set(servoZone.center.x, 0.062, servoZone.center.z);
   plazaGroundGroup.add(servoPad);
 
-  // Small "PIE & ICED COFFEE $15" counter board tucked on the sidewalk right outside the Servo
+  // Small "PIE & ICED COFFEE $15" counter board tucked cleanly beside the Servo storefront window
+  // (completely clear of the Servo front door at x = -22.42 and its welcome mat!)
   const counterGroup = new THREE.Group();
-  counterGroup.position.set(-21.2, 0, 23.6);
+  counterGroup.position.set(-27.2, 0, 22.8);
   const counterBase = new THREE.Mesh(
     new THREE.BoxGeometry(2.3, 0.95, 0.65),
     flatMat(isBayside ? 0x22d3ee : 0xf4a261, 0.7)
@@ -3175,6 +3176,129 @@ function createCornerShopPlazaBlock(
   servoBoard.castShadow = false;
   counterGroup.add(servoBoard);
   plazaGroundGroup.add(counterGroup);
+
+  // --- Servo Fuel Forecourt Island (Canopy, Pillars, Raised Pump Island & 3 Destructible Fuel Pumps) ---
+  // Positioned cleanly in the south forecourt lane (x = -23.5, z = 40.2) with wide drive-through lanes
+  // on both North (between servoZone at z = 29.2 and island at z = 40.2) and South (before basketball court z = 47.1)!
+  const fcX = -23.5;
+  const fcZ = 40.2;
+  const fcAccentPrimary = isAlpine ? 0xd97706 : isBayside ? 0x22d3ee : 0xf4a261;
+  const fcAccentSecondary = isAlpine ? 0xf8fafc : isBayside ? 0xff7b6b : 0xe63946;
+  const fcCanopyBodyMat = flatMat(isAlpine ? 0x2b2f36 : 0xf8fafc, 0.65);
+  const fcAccentPrimaryMat = flatMat(fcAccentPrimary, 0.55);
+  const fcAccentSecondaryMat = flatMat(fcAccentSecondary, 0.55);
+  const fcCurbMat = flatMat(0x94a3b8, 0.88);
+  const fcIslandTopMat = flatMat(0xcbd5e1, 0.86);
+  const fcPillarMat = flatMat(isAlpine ? 0x475569 : 0xe2e8f0, 0.55, 0.3);
+  const fcCanopyLightMat = new THREE.MeshStandardMaterial({
+    color: 0xfff8dc,
+    emissive: 0xffe8a3,
+    emissiveIntensity: 1.25,
+    roughness: 0.22,
+    flatShading: true,
+  });
+
+  // Concrete forecourt pad & painted lane guide stripes underneath canopy
+  const fcPad = new THREE.Mesh(
+    new THREE.BoxGeometry(14.6, 0.048, 9.8),
+    flatMat(isAlpine ? 0x4b5563 : isBayside ? 0x57616d : 0x5c636e, 0.9)
+  );
+  fcPad.position.set(fcX, 0.024, fcZ);
+  fcPad.receiveShadow = true;
+  plazaGroundGroup.add(fcPad);
+
+  for (const laneZ of [fcZ - 3.35, fcZ + 3.35]) {
+    const laneStripe = new THREE.Mesh(new THREE.BoxGeometry(12.8, 0.018, 0.16), fcAccentPrimaryMat);
+    laneStripe.position.set(fcX, 0.052, laneZ);
+    plazaGroundGroup.add(laneStripe);
+  }
+
+  // Raised concrete pump island (visual low curb so trucks can blast across into fuel pumps without snagging!)
+  const islandCurb = new THREE.Mesh(new THREE.BoxGeometry(9.8, 0.16, 1.42), fcCurbMat);
+  islandCurb.position.set(fcX, 0.08, fcZ);
+  islandCurb.receiveShadow = true;
+  plazaGroundGroup.add(islandCurb);
+
+  const islandCap = new THREE.Mesh(new THREE.BoxGeometry(9.4, 0.04, 1.16), fcIslandTopMat);
+  islandCap.position.set(fcX, 0.17, fcZ);
+  islandCap.receiveShadow = true;
+  plazaGroundGroup.add(islandCap);
+
+  // Overhead Fuel Canopy Awning (clearance y = 4.66m so the Bin Truck drives right underneath!)
+  const canopyGroup = new THREE.Group();
+  canopyGroup.position.set(fcX, 0, fcZ);
+
+  const canopyRoof = new THREE.Mesh(new THREE.BoxGeometry(12.6, 0.56, 6.4), fcCanopyBodyMat);
+  canopyRoof.position.y = 4.98;
+  canopyRoof.castShadow = true;
+  canopyRoof.receiveShadow = true;
+  canopyGroup.add(canopyRoof);
+
+  const canopyStripeTop = new THREE.Mesh(
+    new THREE.BoxGeometry(12.74, 0.18, 6.54),
+    fcAccentPrimaryMat
+  );
+  canopyStripeTop.position.y = 5.14;
+  canopyGroup.add(canopyStripeTop);
+
+  const canopyStripeBot = new THREE.Mesh(
+    new THREE.BoxGeometry(12.76, 0.14, 6.56),
+    fcAccentSecondaryMat
+  );
+  canopyStripeBot.position.y = 4.84;
+  canopyGroup.add(canopyStripeBot);
+
+  if (isAlpine) {
+    const canopySnow = new THREE.Mesh(
+      new THREE.BoxGeometry(12.5, 0.24, 6.3),
+      flatMat(0xf8fafc, 0.8)
+    );
+    canopySnow.position.y = 5.38;
+    canopyGroup.add(canopySnow);
+  }
+
+  // Glowing under-canopy fluorescent strip lights
+  for (const lx of [-3.4, 0, 3.4]) {
+    for (const lz of [-1.85, 1.85]) {
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.08, 0.28), fcCanopyLightMat);
+      strip.position.set(lx, 4.67, lz);
+      canopyGroup.add(strip);
+    }
+  }
+
+  // Twin steel canopy support pillars standing cleanly on the outer ends of the concrete island
+  for (const px of [-4.25, 4.25]) {
+    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.36, 4.6, 0.36), fcPillarMat);
+    pillar.position.set(px, 2.46, 0);
+    pillar.castShadow = true;
+    canopyGroup.add(pillar);
+
+    const guard = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.88, 0.46), fcAccentSecondaryMat);
+    guard.position.set(px, 0.6, 0);
+    canopyGroup.add(guard);
+
+    // Compact static collider on each end pillar only (pumps between them have destructible bodies!)
+    addStaticBox(world, fcX + px, 2.4, fcZ, 0.24, 2.4, 0.24);
+  }
+
+  plazaCastersGroup.add(canopyGroup);
+
+  // Emit 3 Destructible & Explosive Fuel Pump Bowsers along the Servo Forecourt Island!
+  const pumpPalette = isAlpine
+    ? [0xdc2626, 0xd97706, 0x2563eb]
+    : isBayside
+      ? [0x22d3ee, 0xff7b6b, 0xfacc15]
+      : [0xe63946, 0xf4a261, 0x2a9d8f];
+  const pumpOffsetsX = [-2.3, 0, 2.3];
+  for (let p = 0; p < pumpOffsetsX.length; p++) {
+    destructibleSpawns.push({
+      kind: 'fuel_pump',
+      x: fcX + pumpOffsetsX[p],
+      z: fcZ,
+      yaw: 0,
+      color: pumpPalette[p % pumpPalette.length],
+    });
+  }
 
   // --- Outdoor Basketball Court (SE quadrant of SW block: x in -33..-11, z in 47..65) ---
   const courtX = -22;
@@ -4780,6 +4904,26 @@ function createCouncilDepot(
   officePane.position.set(depotX - 5.85, 3.25, frontZ - 0.06);
   depotCastersGroup.add(officeFrame, officePane);
 
+  // Enterable Council Depot Workshop Personnel Door on front-right flank (x = depotX + 5.15, z = frontZ)
+  const workshopDoorX = depotX + 5.15;
+  const workshopDoorFrame = new THREE.Mesh(new THREE.BoxGeometry(1.56, 2.48, 0.22), councilBlueMat);
+  workshopDoorFrame.position.set(workshopDoorX, 1.24, frontZ - 0.05);
+  const workshopDoorLeaf = new THREE.Mesh(new THREE.BoxGeometry(1.26, 2.26, 0.26), darkMetalMat);
+  workshopDoorLeaf.position.set(workshopDoorX, 1.16, frontZ - 0.07);
+  const workshopDoorGlass = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.78, 0.29), officeGlassMat);
+  workshopDoorGlass.position.set(workshopDoorX, 1.72, frontZ - 0.08);
+  const workshopDoorHandle = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.07, 0.14), amberGlowMat);
+  workshopDoorHandle.position.set(workshopDoorX - 0.42, 1.08, frontZ - 0.22);
+  const workshopDoorLamp = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.16, 0.24), warmLightMat);
+  workshopDoorLamp.position.set(workshopDoorX, 2.72, frontZ - 0.12);
+  depotCastersGroup.add(
+    workshopDoorFrame,
+    workshopDoorLeaf,
+    workshopDoorGlass,
+    workshopDoorHandle,
+    workshopDoorLamp
+  );
+
   // 4. Outdoor Workshop Props (neatly tucked along left & right flanks, clear of truck driving lane!)
   const oilRedMat = flatMat(0xdc2626, 0.55, 0.25);
   const oilBlueMat = flatMat(0x2563eb, 0.55, 0.25);
@@ -4833,10 +4977,11 @@ function createCouncilDepot(
   }
 
   // Right Flank: 3 Tidy Spare Council Wheelie Bins + Blue Air Compressor Tank
+  // (tucked neatly along the outer right edge, leaving the Workshop Personnel Door approach wide open!)
   const spareBinLids = [0xdc2626, 0xfacc15, 0x16a34a];
   for (let b = 0; b < 3; b++) {
-    const bx = depotX + 6.75;
-    const bz = 99.6 - b * 1.05;
+    const bx = depotX + 7.2;
+    const bz = 98.4 - b * 1.05;
     const bodyMesh = new THREE.Mesh(new THREE.BoxGeometry(0.62, 1.02, 0.62), binBodyMat);
     bodyMesh.position.set(bx, 0.52, bz);
     bodyMesh.castShadow = false;
@@ -4851,10 +4996,10 @@ function createCouncilDepot(
   // Air compressor cylinder tank on right flank
   const compTank = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 1.15, 8), oilBlueMat);
   compTank.rotation.z = Math.PI / 2;
-  compTank.position.set(depotX + 6.65, 0.52, 95.9);
+  compTank.position.set(depotX + 7.05, 0.52, 94.8);
   compTank.castShadow = false;
   const compMotor = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.36, 0.38), darkMetalMat);
-  compMotor.position.set(depotX + 6.65, 0.96, 95.9);
+  compMotor.position.set(depotX + 7.05, 0.96, 94.8);
   depotGroundGroup.add(compTank, compMotor);
 
   // Corner safety bollards framing the South St entrance (purely visual / far edges so truck never snags)
@@ -4903,9 +5048,9 @@ function createCouncilDepot(
 
 /**
  * Builds "SUBURB POLICE STATION" at the South-West outer edge (center = (-38, 0, 96)),
- * mirroring the Tip Depot at (38, 0, 92) off South St (z = +76), complete with an
- * open-top Jail Cell Wing (with framed west cracked-wall, south vent, and north barred-door slots
- * for JailbreakController) and a parked Bin Truck escape bay directly outside!
+ * mirroring the Tip Depot at (38, 0, 92) off South St (z = +76), with a centered Police HQ
+ * building, enterable front lobby doorway, glowing beacon/signage, and a parked Bin Truck
+ * escape bay directly outside! (The jail holding cell now lives inside the Police pocket interior.)
  */
 function createPoliceStation(
   staticGroundGroup: THREE.Group,
@@ -4928,9 +5073,6 @@ function createPoliceStation(
   const whiteMat = flatMat(isBayside ? 0xfaf8f2 : 0xf4f7fa, 0.78);
   const slateRoofMat = flatMat(isBayside ? 0x1e6091 : 0x334155, 0.84);
   const concreteMat = flatMat(isBayside ? 0xdcc59b : 0x94a3b8, 0.9);
-  const darkCellWallMat = flatMat(0x475569, 0.88);
-  const steelMat = flatMat(0x64748b, 0.45, 0.55);
-  const chromeMat = flatMat(0xe2e8f0, 0.25, 0.7);
   const glassMat = flatMat(0x7dd3fc, 0.18, 0.22);
   const goldMat = flatMat(0xfacc15, 0.42, 0.35);
 
@@ -4943,12 +5085,12 @@ function createPoliceStation(
   bayDriveway.receiveShadow = true;
   polGroundGroup.add(bayDriveway);
 
-  // Rear concrete precinct apron beneath building & exterior cell surround (clear of escape routes)
+  // Clean centered concrete precinct apron beneath the Police Station HQ building
   const precinctApron = new THREE.Mesh(
-    new THREE.BoxGeometry(28.0, 0.04, 16.0),
+    new THREE.BoxGeometry(22.0, 0.04, 16.0),
     flatMat(isBayside ? 0xe9d8b4 : 0xbec6d0, 0.9)
   );
-  precinctApron.position.set(-40, 0.01, 104.0);
+  precinctApron.position.set(-38, 0.01, 104.0);
   precinctApron.receiveShadow = true;
   polGroundGroup.add(precinctApron);
 
@@ -4977,10 +5119,9 @@ function createPoliceStation(
     polGroundGroup.add(vLine);
   }
 
-  // 2. Crisp Navy-Blue & White Low-Poly Police Station Building (x = -44..-28, z = 98..110)
-  // Positioned flush with the Jail Cell East wall (x = -44) so all 3 jail escape slots stay 100% open!
+  // 2. Crisp Navy-Blue & White Low-Poly Police Station HQ Building centered nicely on the lot (x = -46..-30, z = 98..110)
   const building = new THREE.Group();
-  building.position.set(-36, 0, 104); // spans x in [-44..-28], z in [98..110]
+  building.position.set(-38, 0, 104); // spans x in [-46..-30], z in [98..110]
 
   // White main structure (16m wide x 7.2m tall x 12m deep)
   const mainBody = new THREE.Mesh(new THREE.BoxGeometry(16.0, 7.2, 12.0), whiteMat);
@@ -5156,7 +5297,7 @@ function createPoliceStation(
   building.add(beaconHalo);
 
   if (isAlpine) {
-    // Crisp Alpine snow blanket on Police HQ roof & portico awning (jail cell stays 100% open-top!)
+    // Crisp Alpine snow blanket on Police HQ roof & portico awning
     const snowMat = flatMat(0xf8fafc, 0.8);
     const hqSnow = new THREE.Mesh(new THREE.BoxGeometry(16.2, 0.3, 12.2), snowMat);
     hqSnow.position.set(0, 7.62, 0);
@@ -5167,176 +5308,8 @@ function createPoliceStation(
   }
 
   polCastersGroup.add(building);
-  // Single clean static physics collider for the main Police Station building (x=-44..-28, z=98..110)
-  addStaticBox(world, -36, 3.8, 104, 8.05, 3.8, 6.05);
-
-  // 3. Open-Top / Clearly Viewable Jail Cell Wing (minX: -52, maxX: -44, minZ: 92, maxZ: 100)
-  // Concrete cell floor
-  const cellFloor = new THREE.Mesh(
-    new THREE.BoxGeometry(8.4, 0.08, 8.4),
-    flatMat(0x88929e, 0.92)
-  );
-  cellFloor.position.set(-48, 0.04, 96);
-  cellFloor.receiveShadow = true;
-  polGroundGroup.add(cellFloor);
-
-  // Subtle floor tile grid border inside the cell
-  const cellInnerPad = new THREE.Mesh(
-    new THREE.BoxGeometry(7.2, 0.02, 7.2),
-    flatMat(0x7c8694, 0.94)
-  );
-  cellInnerPad.position.set(-48, 0.085, 96);
-  cellInnerPad.receiveShadow = true;
-  polGroundGroup.add(cellInnerPad);
-
-  const wallH = 3.4;
-  const wallT = 0.42;
-  const wallHalfH = wallH / 2;
-  const copingMat = flatMat(0x94a3b8, 0.78);
-
-  const addCellWallSegment = (
-    x: number,
-    y: number,
-    z: number,
-    sx: number,
-    sy: number,
-    sz: number,
-    withCollider = true
-  ) => {
-    const seg = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), darkCellWallMat);
-    seg.position.set(x, y, z);
-    seg.castShadow = true;
-    seg.receiveShadow = true;
-    polCastersGroup.add(seg);
-    if (withCollider) {
-      addStaticBox(world, x, y, z, sx / 2 + 0.04, sy / 2, sz / 2 + 0.04);
-    }
-  };
-
-  // East Wall (x = -44, z = 92..100): Solid back wall joining the Police Station
-  addCellWallSegment(-44, wallHalfH, 96, wallT, wallH, 8.4, true);
-
-  // North Wall (z = 92, x = -52..-44): Framed Barred-Door Slot in center (x = -49.2..-46.8, y = 0..2.6)
-  addCellWallSegment(-50.6, wallHalfH, 92, 2.8, wallH, wallT, true);
-  addCellWallSegment(-45.4, wallHalfH, 92, 2.8, wallH, wallT, true);
-  addCellWallSegment(-48.0, 3.0, 92, 2.4, 0.8, wallT, false); // Overhead door lintel (clear below y=2.6!)
-  // Steel doorframe jambs flanking the North barred-door slot
-  for (const jx of [-49.2, -46.8]) {
-    const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.65, 0.52), steelMat);
-    jamb.position.set(jx, 1.32, 92);
-    polCastersGroup.add(jamb);
-  }
-  const doorHeader = new THREE.Mesh(new THREE.BoxGeometry(2.56, 0.16, 0.52), steelMat);
-  doorHeader.position.set(-48, 2.62, 92);
-  polCastersGroup.add(doorHeader);
-
-  // West Wall (x = -52, z = 92..100): Framed Cracked-Wall Slot in center (z = 94.6..97.4, y = 0..2.6)
-  addCellWallSegment(-52, wallHalfH, 93.3, wallT, wallH, 2.6, true);
-  addCellWallSegment(-52, wallHalfH, 98.7, wallT, wallH, 2.6, true);
-  addCellWallSegment(-52, 3.0, 96.0, wallT, 0.8, 2.8, false); // Overhead lintel (clear below y=2.6!)
-  // Subtle concrete reveal trim framing the West cracked-wall slot
-  for (const jz of [94.6, 97.4]) {
-    const reveal = new THREE.Mesh(new THREE.BoxGeometry(0.5, 2.65, 0.14), copingMat);
-    reveal.position.set(-52, 1.32, jz);
-    polCastersGroup.add(reveal);
-  }
-
-  // South Wall (z = 100, x = -52..-44): Framed Vent Slot in center (x = -49.1..-46.9, y = 0..1.6)
-  addCellWallSegment(-50.55, wallHalfH, 100, 2.9, wallH, wallT, true);
-  addCellWallSegment(-45.45, wallHalfH, 100, 2.9, wallH, wallT, true);
-  addCellWallSegment(-48.0, 2.5, 100, 2.2, 1.8, wallT, false); // Upper wall above vent slot (clear below y=1.6!)
-  // Metallic duct frame bordering the South vent slot
-  for (const vx of [-49.1, -46.9]) {
-    const vSide = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.65, 0.5), steelMat);
-    vSide.position.set(vx, 0.82, 100);
-    polCastersGroup.add(vSide);
-  }
-  const vTop = new THREE.Mesh(new THREE.BoxGeometry(2.34, 0.14, 0.5), steelMat);
-  vTop.position.set(-48, 1.62, 100);
-  polCastersGroup.add(vTop);
-
-  // Open-top coping rim along the top of the 4 jail cell walls (no ceiling so camera sees right in!)
-  const copingN = new THREE.Mesh(new THREE.BoxGeometry(8.6, 0.14, 0.54), copingMat);
-  copingN.position.set(-48, wallH + 0.07, 92);
-  const copingS = new THREE.Mesh(new THREE.BoxGeometry(8.6, 0.14, 0.54), copingMat);
-  copingS.position.set(-48, wallH + 0.07, 100);
-  const copingW = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.14, 8.6), copingMat);
-  copingW.position.set(-52, wallH + 0.07, 96);
-  const copingE = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.14, 8.6), copingMat);
-  copingE.position.set(-44, wallH + 0.07, 96);
-  polCastersGroup.add(copingN, copingS, copingW, copingE);
-
-  // 4. Cute Low-Poly Jail Cot/Bench & Toilet Prop inside the cell (tucked along East wall x = -45.0,
-  // leaving cellSpawnPos (-48, 0.2, 96) and all 3 escape slots completely unobstructed!)
-  const cotGroup = new THREE.Group();
-  cotGroup.position.set(-45.05, 0.08, 94.6);
-  const cotFrame = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.12, 2.25), steelMat);
-  cotFrame.position.y = 0.44;
-  cotFrame.castShadow = true;
-  cotGroup.add(cotFrame);
-  for (const lx of [-0.46, 0.46]) {
-    for (const lz of [-1.0, 1.0]) {
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.44, 0.08), steelMat);
-      leg.position.set(lx, 0.22, lz);
-      cotGroup.add(leg);
-    }
-  }
-  const mattress = new THREE.Mesh(
-    new THREE.BoxGeometry(1.02, 0.18, 2.12),
-    flatMat(0xdbe4ee, 0.92)
-  );
-  mattress.position.y = 0.58;
-  mattress.castShadow = true;
-  cotGroup.add(mattress);
-
-  const blanket = new THREE.Mesh(
-    new THREE.BoxGeometry(1.04, 0.09, 1.15),
-    flatMat(0x3b82f6, 0.88)
-  );
-  blanket.position.set(0, 0.67, 0.35);
-  cotGroup.add(blanket);
-
-  const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.16, 0.42), whiteMat);
-  pillow.position.set(0, 0.72, -0.74);
-  cotGroup.add(pillow);
-  polCastersGroup.add(cotGroup);
-
-  // Cute Low-Poly Steel/Porcelain Jail Toilet & Wall Sink in SE corner (-45.0, 0.08, 98.4)
-  const toiletGroup = new THREE.Group();
-  toiletGroup.position.set(-44.95, 0.08, 98.45);
-  const toiletBase = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.3, 0.42, 8), chromeMat);
-  toiletBase.position.y = 0.21;
-  toiletBase.castShadow = true;
-  const toiletBowl = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.25, 0.24, 10), whiteMat);
-  toiletBowl.position.set(-0.08, 0.46, 0);
-  toiletBowl.castShadow = true;
-  const toiletSeat = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.045, 6, 10), darkCellWallMat);
-  toiletSeat.rotation.x = Math.PI / 2;
-  toiletSeat.position.set(-0.08, 0.59, 0);
-  const toiletTank = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.58, 0.48), whiteMat);
-  toiletTank.position.set(0.24, 0.72, 0);
-  toiletTank.castShadow = true;
-  // Tiny stainless wall sink mounted just above toilet tank
-  const sinkBasin = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.16, 0.52), chromeMat);
-  sinkBasin.position.set(0.18, 1.38, 0);
-  const faucet = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, 0.08), steelMat);
-  faucet.position.set(0.26, 1.52, 0);
-  toiletGroup.add(toiletBase, toiletBowl, toiletSeat, toiletTank, sinkBasin, faucet);
-  polCastersGroup.add(toiletGroup);
-
-  // Warm interior cell sconce light mounted on the East wall so the cell is easy to see
-  const cellLamp = new THREE.Mesh(
-    new THREE.SphereGeometry(0.2, 8, 8),
-    new THREE.MeshStandardMaterial({
-      color: 0xfef08a,
-      emissive: 0xfacc15,
-      emissiveIntensity: 1.0,
-      roughness: 0.3,
-      flatShading: true,
-    })
-  );
-  cellLamp.position.set(-44.32, 2.55, 96);
-  polCastersGroup.add(cellLamp);
+  // Single clean static physics collider for the centered Police Station HQ building (x=-46..-30, z=98..110)
+  addStaticBox(world, -38, 3.8, 104, 8.05, 3.8, 6.05);
 
   staticGroundGroup.add(polGroundGroup);
   staticCastersGroup.add(polCastersGroup);
@@ -6597,11 +6570,11 @@ function createBaysideOceanfront(
   coastCasters.add(cafeGroup);
   addStaticBox(world, 92.4, 2.2, -28, 3.15, 2.2, 5.1);
 
-  // --- Sunset Beach Bar (East Esplanade, taxi bay at (82, 0, 32), radius 8.5) ---
+  // --- Sunset Beach Tavern (East Esplanade, taxi bay at (82, 0, 32), radius 8.5) ---
   const barCenter = new THREE.Vector3(82, 0, 32);
   const barZone: TaxiZoneInfo = {
     id: 'bar',
-    label: 'Sunset Beach Bar',
+    label: 'Sunset Beach Tavern',
     badge: '🍹',
     center: barCenter,
     radius: 8.5,
@@ -6621,7 +6594,7 @@ function createBaysideOceanfront(
     barCenter,
     4.6,
     'TAXI BAY',
-    'SUNSET BEACH BAR',
+    'SUNSET BEACH TAVERN',
     2.2,
     0,
     Math.PI / 2,
@@ -6629,19 +6602,39 @@ function createBaysideOceanfront(
     5.2
   );
 
-  // Expanded wooden tiki lounge deck for Sunset Beach Bar
-  const barDeck = new THREE.Mesh(new THREE.BoxGeometry(11.6, 0.18, 16.4), deckWoodMat);
+  // Expanded wooden coastal tavern deck for Sunset Beach Tavern
+  const barDeck = new THREE.Mesh(new THREE.BoxGeometry(11.6, 0.18, 17.2), deckWoodMat);
   barDeck.position.set(93.8, 0.09, 32);
   barDeck.receiveShadow = true;
   coastGround.add(barDeck);
 
-  // Vibrant Tiki-Roofed Sunset Beach Bar at (92.4, 0.18, 32)
+  // Stylish Coastal Beach-Tavern Facade at (92.4, 0.18, 32)
+  // - Timber & whitewashed surf-shack walls with an OPEN West front doorway (zero blocking bar counter!)
+  // - Crisp full-width "SUNSET BEACH TAVERN" neon fascia signboard cleanly BELOW the raised pitched roof!
+  // - Warm hanging veranda lanterns & North/South/East patio tables & stools!
   const barGroup = new THREE.Group();
   barGroup.position.set(92.4, 0.18, 32);
-  const bambooMat = flatMat(0xb68248, 0.88);
-  const darkWoodMat = flatMat(0x5c3d28, 0.88);
-  const thatchMatA = flatMat(0xd9a857, 0.94);
-  const thatchMatB = flatMat(0xc48f3e, 0.94);
+  const whitewashMat = flatMat(0xfaf4e8, 0.84);
+  const timberSidingMat = flatMat(0x9c6638, 0.86);
+  const darkWoodMat = flatMat(0x523420, 0.86);
+  const bambooMat = flatMat(0xb68248, 0.86);
+  const roofShingleMatA = flatMat(0xd9a857, 0.9);
+  const roofShingleMatB = flatMat(0xc48f3e, 0.9);
+  const tavernInteriorMat = flatMat(0x2a1810, 0.92);
+  const warmWindowGlowMat = new THREE.MeshStandardMaterial({
+    color: 0xffe49e,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 0.95,
+    roughness: 0.25,
+    flatShading: true,
+  });
+  const lanternGlowMat = new THREE.MeshStandardMaterial({
+    color: 0xfff3b0,
+    emissive: 0xffb703,
+    emissiveIntensity: 1.55,
+    roughness: 0.2,
+    flatShading: true,
+  });
   const neonTurquoiseMat = new THREE.MeshStandardMaterial({
     color: 0x22d3ee,
     emissive: 0x06b6d4,
@@ -6657,66 +6650,118 @@ function createBaysideOceanfront(
     flatShading: true,
   });
 
-  // Central tiki bar core & wrap-around timber counter
-  const barCore = new THREE.Mesh(new THREE.BoxGeometry(4.4, 3.6, 8.2), darkWoodMat);
-  barCore.position.y = 1.8;
-  barCore.castShadow = true;
-  barGroup.add(barCore);
+  // Main whitewashed surf-shack building core (x in -2.8..+2.8, z in -5.0..+5.0, height 3.85m)
+  const tavernWalls = new THREE.Mesh(new THREE.BoxGeometry(5.6, 3.85, 10.0), whitewashMat);
+  tavernWalls.position.y = 1.925;
+  tavernWalls.castShadow = true;
+  tavernWalls.receiveShadow = true;
+  barGroup.add(tavernWalls);
 
-  const barCounter = new THREE.Mesh(new THREE.BoxGeometry(6.2, 1.15, 10.0), bambooMat);
-  barCounter.position.y = 0.58;
-  barCounter.castShadow = true;
-  barGroup.add(barCounter);
+  // Warm coastal timber wainscoting along East, North, South, and West flanks (split cleanly for front doorway!)
+  const eastDado = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.35, 10.16), timberSidingMat);
+  eastDado.position.set(2.8, 0.675, 0);
+  barGroup.add(eastDado);
 
-  const barCounterTop = new THREE.Mesh(new THREE.BoxGeometry(6.5, 0.16, 10.3), darkWoodMat);
-  barCounterTop.position.y = 1.22;
-  barGroup.add(barCounterTop);
+  for (const sideZ of [-1, 1]) {
+    const endDado = new THREE.Mesh(new THREE.BoxGeometry(5.76, 1.35, 0.16), timberSidingMat);
+    endDado.position.set(0, 0.675, sideZ * 5.0);
+    barGroup.add(endDado);
 
-  // Bamboo structural posts around the tiki perimeter
-  for (const bx of [-2.85, 2.85]) {
-    for (const bz of [-4.6, 0, 4.6]) {
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 3.9, 7), bambooMat);
-      post.position.set(bx, 1.95, bz);
-      post.castShadow = true;
-      barGroup.add(post);
+    // West front wainscoting flanks (leaves z in -1.25..+1.25 completely open for front doorway!)
+    const westFlankDado = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.35, 3.75), timberSidingMat);
+    westFlankDado.position.set(-2.8, 0.675, sideZ * 3.125);
+    barGroup.add(westFlankDado);
+  }
+
+  // Timber corner trim pilasters
+  for (const cx of [-2.82, 2.82]) {
+    for (const cz of [-5.02, 5.02]) {
+      const pilaster = new THREE.Mesh(new THREE.BoxGeometry(0.24, 3.9, 0.24), darkWoodMat);
+      pilaster.position.set(cx, 1.95, cz);
+      barGroup.add(pilaster);
     }
   }
 
-  // Layered tropical thatched Tiki Roof!
-  const thatchLower = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 5.8, 1.8, 4), thatchMatA);
-  thatchLower.rotation.y = Math.PI / 4;
-  thatchLower.scale.set(0.95, 1.0, 1.48);
-  thatchLower.position.y = 4.55;
-  thatchLower.castShadow = true;
-  barGroup.add(thatchLower);
+  // Proper Open Front Tavern Doorway facing West (-X toward East Ave & Welcome Mat!)
+  const doorArchFrame = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.75, 2.46), darkWoodMat);
+  doorArchFrame.position.set(-2.8, 1.375, 0);
+  barGroup.add(doorArchFrame);
 
-  const thatchUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 3.6, 1.7, 4), thatchMatB);
-  thatchUpper.rotation.y = Math.PI / 4;
-  thatchUpper.scale.set(0.92, 1.0, 1.45);
-  thatchUpper.position.y = 5.95;
-  thatchUpper.castShadow = true;
-  barGroup.add(thatchUpper);
+  const doorOpening = new THREE.Mesh(new THREE.BoxGeometry(0.28, 2.52, 2.04), tavernInteriorMat);
+  doorOpening.position.set(-2.82, 1.26, 0);
+  barGroup.add(doorOpening);
 
-  // Glowing Neon Turquoise & Coral Trim Strips framing the tiki roof & bar counter!
-  for (const bx of [-3.35, 3.35]) {
-    const neonEave = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.18, 10.6), neonTurquoiseMat);
-    neonEave.position.set(bx, 3.72, 0);
-    barGroup.add(neonEave);
+  const interiorHeaderGlow = new THREE.Mesh(
+    new THREE.BoxGeometry(0.3, 0.18, 1.85),
+    warmWindowGlowMat
+  );
+  interiorHeaderGlow.position.set(-2.82, 2.34, 0);
+  barGroup.add(interiorHeaderGlow);
 
-    const neonBarStrip = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 10.1), neonCoralMat);
-    neonBarStrip.position.set(bx * 0.96, 1.12, 0);
-    barGroup.add(neonBarStrip);
-  }
-  for (const bz of [-5.25, 5.25]) {
-    const neonEnd = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.18, 0.16), neonCoralMat);
-    neonEnd.position.set(0, 3.72, bz);
-    barGroup.add(neonEnd);
+  // Pair of coastal timber-and-glass double tavern doors swung cleanly open to the sides
+  for (const sideZ of [-1, 1]) {
+    const openDoor = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.36, 0.84), timberSidingMat);
+    openDoor.position.set(-3.16, 1.2, sideZ * 1.18);
+    openDoor.rotation.y = sideZ * 0.42;
+    barGroup.add(openDoor);
+
+    const doorGlass = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.92, 0.56), warmWindowGlowMat);
+    doorGlass.position.set(-3.16, 1.65, sideZ * 1.18);
+    doorGlass.rotation.y = sideZ * 0.42;
+    barGroup.add(doorGlass);
   }
 
-  // Prominent "SUNSET BAR" canvas sign facing West (-X) toward East Ave & Taxi Bay!
+  // Flanking glowing coastal tavern windows with timber shutters & planter sills on West front
+  for (const wz of [-3.15, 3.15]) {
+    const winFrame = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.55, 2.25), darkWoodMat);
+    winFrame.position.set(-2.82, 2.15, wz);
+    const winPane = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.28, 1.95), warmWindowGlowMat);
+    winPane.position.set(-2.84, 2.15, wz);
+    const winMullion = new THREE.Mesh(new THREE.BoxGeometry(0.25, 1.28, 0.1), darkWoodMat);
+    winMullion.position.set(-2.84, 2.15, wz);
+    const winSill = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.14, 2.45), timberSidingMat);
+    winSill.position.set(-2.9, 1.34, wz);
+    barGroup.add(winFrame, winPane, winMullion, winSill);
+  }
+
+  // Front West Veranda Timber Posts (framing the wide open entrance walkway!) & Eave Beam
+  for (const pz of [-4.75, -1.85, 1.85, 4.75]) {
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.2, 3.65, 0.2), bambooMat);
+    post.position.set(-3.95, 1.825, pz);
+    post.castShadow = true;
+    barGroup.add(post);
+  }
+  const verandaBeam = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.24, 10.2), darkWoodMat);
+  verandaBeam.position.set(-3.95, 3.62, 0);
+  barGroup.add(verandaBeam);
+
+  // Sloped front porch awning roof connecting cleanly below the main fascia signboard
+  const porchRoof = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.14, 10.4), roofShingleMatB);
+  porchRoof.position.set(-3.42, 3.74, 0);
+  porchRoof.rotation.z = 0.16;
+  porchRoof.castShadow = true;
+  barGroup.add(porchRoof);
+
+  // 4 Warm Hanging Veranda Lanterns glowing cleanly under the front overhang!
+  for (const lz of [-3.6, -1.35, 1.35, 3.6]) {
+    const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.42, 5), darkWoodMat);
+    cord.position.set(-3.68, 3.42, lz);
+    const lanternCap = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.14, 6), darkWoodMat);
+    lanternCap.position.set(-3.68, 3.22, lz);
+    const lanternBulb = new THREE.Mesh(new THREE.OctahedronGeometry(0.16, 0), lanternGlowMat);
+    lanternBulb.position.set(-3.68, 3.04, lz);
+    barGroup.add(cord, lanternCap, lanternBulb);
+  }
+
+  // Crisp Full-Width "SUNSET BEACH TAVERN" Neon Fascia Signboard (y = 3.55..4.85, ZERO roof clipping!)
+  const fasciaBacking = new THREE.Mesh(new THREE.BoxGeometry(5.88, 1.15, 10.24), darkWoodMat);
+  fasciaBacking.position.set(0, 4.38, 0);
+  fasciaBacking.castShadow = true;
+  barGroup.add(fasciaBacking);
+
   const barSignTex = createCoastalSignTexture(
-    'SUNSET BAR',
-    'TIKI LOUNGE • COLD DRINKS',
+    'SUNSET BEACH TAVERN',
+    'COASTAL TAVERN • COLD DRINKS & GRUB',
     '#1e1b4b',
     '#ff6b8b',
     '#22d3ee'
@@ -6725,10 +6770,10 @@ function createBaysideOceanfront(
     map: barSignTex,
     roughness: 0.35,
     emissive: 0x3b0764,
-    emissiveIntensity: 0.4,
+    emissiveIntensity: 0.42,
     flatShading: true,
   });
-  const barSignBoard = new THREE.Mesh(new THREE.BoxGeometry(0.36, 1.65, 8.4), [
+  const barSignBoard = new THREE.Mesh(new THREE.BoxGeometry(0.32, 1.26, 9.6), [
     barSignFace,
     barSignFace,
     darkWoodMat,
@@ -6736,32 +6781,116 @@ function createBaysideOceanfront(
     darkWoodMat,
     darkWoodMat,
   ]);
-  barSignBoard.position.set(-3.38, 4.45, 0);
+  barSignBoard.position.set(-3.04, 4.24, 0);
   barSignBoard.castShadow = false;
   barGroup.add(barSignBoard);
 
-  // Colorful Patio Bar Stools lining the oceanfront tiki bar & lounge tables!
+  // Glowing Neon Turquoise & Coral Fascia Strips framing the signboard cleanly
+  const neonSignTop = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.12, 9.85), neonTurquoiseMat);
+  neonSignTop.position.set(-3.16, 4.92, 0);
+  const neonSignBot = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.12, 9.85), neonCoralMat);
+  neonSignBot.position.set(-3.16, 3.56, 0);
+  barGroup.add(neonSignTop, neonSignBot);
+
+  for (const bz of [-5.14, 5.14]) {
+    const neonSide = new THREE.Mesh(new THREE.BoxGeometry(5.96, 0.14, 0.14), neonTurquoiseMat);
+    neonSide.position.set(0, 4.92, bz);
+    barGroup.add(neonSide);
+  }
+
+  // Raised Pitched Tropical Coastal Roof sitting CLEANLY ABOVE the signboard (starts at y = 4.98 -> peak y = 6.78!)
+  const roofHalfX = 4.25;
+  const roofRise = 1.82;
+  const roofLenZ = 11.4;
+  const roofShape = new THREE.Shape();
+  roofShape.moveTo(-roofHalfX, 0);
+  roofShape.lineTo(roofHalfX, 0);
+  roofShape.lineTo(0, roofRise);
+  roofShape.closePath();
+  const pitchedRoofGeo = new THREE.ExtrudeGeometry(roofShape, {
+    depth: roofLenZ,
+    bevelEnabled: false,
+  });
+  pitchedRoofGeo.translate(0, 0, -roofLenZ / 2);
+  const pitchedRoof = new THREE.Mesh(pitchedRoofGeo, roofShingleMatA);
+  pitchedRoof.position.set(0, 4.98, 0);
+  pitchedRoof.castShadow = true;
+  pitchedRoof.receiveShadow = true;
+  barGroup.add(pitchedRoof);
+
+  // Layered tropical eave skirt & dark timber ridge cap beam above the pitched roof
+  const roofEaveSkirt = new THREE.Mesh(
+    new THREE.BoxGeometry(roofHalfX * 2 + 0.18, 0.2, roofLenZ + 0.18),
+    roofShingleMatB
+  );
+  roofEaveSkirt.position.set(0, 5.04, 0);
+  barGroup.add(roofEaveSkirt);
+
+  const roofRidge = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.24, roofLenZ + 0.35), darkWoodMat);
+  roofRidge.position.set(0, 4.98 + roofRise + 0.04, 0);
+  barGroup.add(roofRidge);
+
+  // East (Oceanfront) Outdoor Tiki Counter & Colorful Bar Stools facing the beach!
+  const oceanBarCounter = new THREE.Mesh(new THREE.BoxGeometry(0.75, 1.05, 8.2), bambooMat);
+  oceanBarCounter.position.set(3.2, 0.525, 0);
+  oceanBarCounter.castShadow = true;
+  const oceanBarTop = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.14, 8.5), darkWoodMat);
+  oceanBarTop.position.set(3.25, 1.1, 0);
+  const oceanBarNeon = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 8.2), neonCoralMat);
+  oceanBarNeon.position.set(3.62, 0.98, 0);
+  barGroup.add(oceanBarCounter, oceanBarTop, oceanBarNeon);
+
   const stoolColors = [0xff6b8b, 0x22d3ee, 0xfacc15, 0x34d399];
   for (let s = 0; s < 5; s++) {
-    const sz = -3.8 + s * 1.9;
+    const sz = -3.4 + s * 1.7;
     const sMat = flatMat(stoolColors[s % stoolColors.length], 0.65);
     const stoolSeat = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.1, 8), sMat);
-    stoolSeat.position.set(3.75, 0.78, sz);
+    stoolSeat.position.set(4.15, 0.78, sz);
     const stoolLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.1, 0.76, 6), bambooMat);
-    stoolLeg.position.set(3.75, 0.38, sz);
+    stoolLeg.position.set(4.15, 0.38, sz);
     barGroup.add(stoolSeat, stoolLeg);
   }
-  // Two oceanfront cocktail high-top tables with glowing neon rims
-  for (const tz of [-5.5, 5.5]) {
-    const htTop = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.65, 0.1, 10), darkWoodMat);
-    htTop.position.set(5.1, 1.05, tz);
-    const htLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.16, 1.05, 6), bambooMat);
-    htLeg.position.set(5.1, 0.52, tz);
-    barGroup.add(htTop, htLeg);
+
+  // Side Patio Tables, Umbrellas & Stools on the North & South deck wings (completely clear of West entrance!)
+  const patioUmbrellaColors = [0xff6b8b, 0x22d3ee, 0xfacc15, 0x34d399];
+  const patioSpots: Array<[number, number, number]> = [
+    [-0.8, -6.5, 0],
+    [2.6, -6.5, 1],
+    [-0.8, 6.5, 2],
+    [2.6, 6.5, 3],
+  ];
+  for (const [tx, tz, colIdx] of patioSpots) {
+    const tTop = new THREE.Mesh(new THREE.CylinderGeometry(0.76, 0.76, 0.1, 10), darkWoodMat);
+    tTop.position.set(tx, 0.88, tz);
+    const tLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.14, 0.86, 6), bambooMat);
+    tLeg.position.set(tx, 0.43, tz);
+    barGroup.add(tTop, tLeg);
+
+    for (const sx of [-0.95, 0.95]) {
+      const pSeat = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.26, 0.26, 0.1, 8),
+        flatMat(patioUmbrellaColors[(colIdx + (sx > 0 ? 1 : 0)) % patioUmbrellaColors.length], 0.65)
+      );
+      pSeat.position.set(tx + sx, 0.56, tz);
+      const pLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, 0.54, 6), bambooMat);
+      pLeg.position.set(tx + sx, 0.27, tz);
+      barGroup.add(pSeat, pLeg);
+    }
+
+    if (tx > 0) {
+      const uPole = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 2.35, 6), bambooMat);
+      uPole.position.set(tx, 1.25, tz);
+      const uCanopy = new THREE.Mesh(
+        new THREE.ConeGeometry(1.45, 0.52, 8),
+        flatMat(patioUmbrellaColors[colIdx], 0.72)
+      );
+      uCanopy.position.set(tx, 2.48, tz);
+      barGroup.add(uPole, uCanopy);
+    }
   }
 
   coastCasters.add(barGroup);
-  addStaticBox(world, 92.4, 2.2, 32, 3.15, 2.2, 5.1);
+  addStaticBox(world, 92.4, 2.2, 32, 2.85, 2.2, 5.05);
 
   // --- 3 Destructible & Doc-Ock Grabbable Lifeguard Towers along the Golden Beach (x = 99, z = -46, +12, +56) ---
   for (const tz of [-46, 12, 56]) {
@@ -7714,31 +7843,8 @@ function createAlpineSkiMountainAndHazards(
   summitMesh.receiveShadow = true;
   mtnGround.add(summitMesh);
 
-  // --- 2. Red / Blue Slalom Race Gates zigzagging down the longer pistes (merged cleanly!) ---
-  const gateGroup = new THREE.Group();
-  const slalomCourses: Array<{ baseZ: number; swing: number }> = [
-    { baseZ: 26, swing: 6.4 },
-    { baseZ: -76, swing: 5.8 },
-  ];
-  for (const course of slalomCourses) {
-    for (let g = 0; g < 9; g++) {
-      const gx = 108 + g * 13.0;
-      const gz = course.baseZ + (g % 2 === 0 ? -course.swing : course.swing);
-      const gy = getTerrainHeightAt(gx, gz);
-      const isRed = g % 2 === 0;
-      const gateMat = isRed ? redPatrolMat : blueGateMat;
-      for (const pz of [-1.4, 1.4]) {
-        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 2.2, 6), gateMat);
-        pole.position.set(gx, gy + 1.1, gz + pz);
-        gateGroup.add(pole);
-      }
-      const flag = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.52, 2.7), gateMat);
-      flag.position.set(gx, gy + 1.85, gz);
-      gateGroup.add(flag);
-    }
-  }
-  mergeStaticChildren(gateGroup, { castShadow: false, receiveShadow: true, freezeMatrix: true });
-  mtnGround.add(gateGroup);
+  // --- 2. Red / Blue Slalom Race Gates are now built & simulated dynamically by AlpineResortManager ---
+  // (smashable with spinning physics & snow spray when clipped by the truck!)
 
   // --- 2b. 4 Sculpted Snowy Ski Jump Kickers along the Downhill Pistes (x = 122..196) ---
   // Uses pure mountain slope height (never double-counting kicker height!) and embeds a solid
@@ -7840,68 +7946,43 @@ function createAlpineSkiMountainAndHazards(
   mergeStaticChildren(kickerGroup, { castShadow: false, receiveShadow: true, freezeMatrix: true });
   mtnGround.add(kickerGroup);
 
-  // --- 2c. 6 Slalom Boulder & Fallen-Log Chicane Obstacles across the Pistes (x = 148..214) ---
+  // --- 2c. 3 Static Slalom Boulder Chicane Obstacles across the Pistes (Fallen-Log Obstacles are now
+  // dynamic knockable physics props built & simulated by AlpineResortManager!) ---
   const obstacleGroup = new THREE.Group();
-  const obstacleSpecs: Array<{
-    kind: 'boulder' | 'log';
+  const boulderSpecs: Array<{
     x: number;
     z: number;
     yaw: number;
     isRed: boolean;
   }> = [
-    { kind: 'boulder', x: 214, z: -74, yaw: 0.4, isRed: true },
-    { kind: 'log', x: 184, z: -78, yaw: 0.28, isRed: false },
-    { kind: 'boulder', x: 148, z: -72, yaw: 1.1, isRed: true },
-    { kind: 'log', x: 208, z: 24, yaw: -0.32, isRed: false },
-    { kind: 'boulder', x: 182, z: 31, yaw: 0.85, isRed: true },
-    { kind: 'log', x: 150, z: 30, yaw: 0.25, isRed: false },
+    { x: 214, z: -74, yaw: 0.4, isRed: true },
+    { x: 148, z: -72, yaw: 1.1, isRed: true },
+    { x: 182, z: 31, yaw: 0.85, isRed: true },
   ];
 
-  for (let i = 0; i < obstacleSpecs.length; i++) {
-    const obs = obstacleSpecs[i];
+  for (let i = 0; i < boulderSpecs.length; i++) {
+    const obs = boulderSpecs[i];
     const gy = getTerrainHeightAt(obs.x, obs.z);
     const flagMat = obs.isRed ? redPatrolMat : blueGateMat;
 
-    if (obs.kind === 'boulder') {
-      const rock = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(1.75, 0),
-        i % 2 === 0 ? rockMatA : rockMatB
-      );
-      rock.position.set(obs.x, gy + 0.85, obs.z);
-      rock.scale.set(1.15, 0.82, 1.35);
-      rock.rotation.set(0.2, obs.yaw, 0.15);
-      obstacleGroup.add(rock);
+    const rock = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(1.75, 0),
+      i % 2 === 0 ? rockMatA : rockMatB
+    );
+    rock.position.set(obs.x, gy + 0.85, obs.z);
+    rock.scale.set(1.15, 0.82, 1.35);
+    rock.rotation.set(0.2, obs.yaw, 0.15);
+    obstacleGroup.add(rock);
 
-      const snowCap = new THREE.Mesh(new THREE.DodecahedronGeometry(1.35, 0), snowCapMat);
-      snowCap.position.set(obs.x + 0.12, gy + 1.55, obs.z);
-      snowCap.scale.set(1.05, 0.42, 1.18);
-      snowCap.rotation.y = obs.yaw;
-      obstacleGroup.add(snowCap);
+    const snowCap = new THREE.Mesh(new THREE.DodecahedronGeometry(1.35, 0), snowCapMat);
+    snowCap.position.set(obs.x + 0.12, gy + 1.55, obs.z);
+    snowCap.scale.set(1.05, 0.42, 1.18);
+    snowCap.rotation.y = obs.yaw;
+    obstacleGroup.add(snowCap);
 
-      addStaticBox(world, obs.x, gy + 0.9, obs.z, 1.55, 1.0, 1.8, obs.yaw);
-    } else {
-      // Fallen timber snow-deflector chicane
-      const logMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.48, 5.2, 7), timberMat);
-      logMesh.rotation.x = Math.PI / 2;
-      logMesh.rotation.z = obs.yaw;
-      logMesh.position.set(obs.x, gy + 0.36, obs.z);
-      obstacleGroup.add(logMesh);
+    addStaticBox(world, obs.x, gy + 0.9, obs.z, 1.55, 1.0, 1.8, obs.yaw);
 
-      const logSnow = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.22, 4.7), snowCapMat);
-      logSnow.rotation.y = -obs.yaw;
-      logSnow.position.set(obs.x + 0.08, gy + 0.72, obs.z);
-      obstacleGroup.add(logSnow);
-
-      for (const ez of [-2.0, 2.0]) {
-        const stake = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.1, 1.1, 5), darkTimberMat);
-        stake.position.set(obs.x - Math.sin(obs.yaw) * ez, gy + 0.45, obs.z + Math.cos(obs.yaw) * ez);
-        obstacleGroup.add(stake);
-      }
-
-      addStaticBox(world, obs.x, gy + 0.48, obs.z, 0.65, 0.52, 2.45, -obs.yaw);
-    }
-
-    // Slalom warning flag flanking the obstacle
+    // Slalom warning flag flanking the boulder
     const flagPole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 2.5, 6), flagMat);
     flagPole.position.set(obs.x, gy + 1.25, obs.z + (obs.isRed ? -2.3 : 2.3));
     const flagBanner = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.55, 0.95), flagMat);
@@ -7911,7 +7992,8 @@ function createAlpineSkiMountainAndHazards(
   mergeStaticChildren(obstacleGroup, { castShadow: false, receiveShadow: true, freezeMatrix: true });
   mtnGround.add(obstacleGroup);
 
-  // --- 2d. 3 Snow-Making Cannon Props & Orange Ski-Course Safety Net Fences ---
+  // --- 2d. 3 Snow-Making Cannon Props (Orange Ski-Course Safety Net Fences are now interactive/smashable
+  // in AlpineResortManager with bounce & flying debris!) ---
   const pistePropsGroup = new THREE.Group();
   const cannonSpecs: Array<{ x: number; z: number; aimYaw: number }> = [
     { x: 116, z: -44, aimYaw: 0.45 },
@@ -7954,53 +8036,6 @@ function createAlpineSkiMountainAndHazards(
 
     pistePropsGroup.add(cannon);
     addStaticBox(world, c.x, gy + 1.0, c.z, 0.85, 1.0, 0.85);
-  }
-
-  // Orange Ski-Course Safety Net Fences flanking the outer downhill runs (x = 108..218)
-  const fenceLines: Array<{ z: number; startX: number; endX: number; step: number }> = [
-    { z: -90.5, startX: 108, endX: 220, step: 14 },
-    { z: -43.5, startX: 124, endX: 218, step: 15.5 },
-    { z: 41.5, startX: 108, endX: 220, step: 14 },
-  ];
-  for (const line of fenceLines) {
-    for (let fx = line.startX; fx < line.endX; fx += line.step) {
-      const nextX = Math.min(line.endX, fx + line.step);
-      const midX = (fx + nextX) * 0.5;
-      const segDx = nextX - fx;
-      const yA = getTerrainHeightAt(fx, line.z);
-      const yB = getTerrainHeightAt(nextX, line.z);
-      const segLen = Math.hypot(segDx, yB - yA);
-      const segTheta = Math.atan2(yB - yA, segDx);
-      const midY = (yA + yB) * 0.5;
-
-      // Left flex pole
-      const poleA = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 1.65, 5), darkSteelMat);
-      poleA.position.set(fx, yA + 0.78, line.z);
-      pistePropsGroup.add(poleA);
-
-      // Orange safety net horizontal bands (top, mid, bottom) following exact mountain slope!
-      for (const bandY of [0.55, 0.96, 1.36]) {
-        const band = new THREE.Mesh(new THREE.BoxGeometry(segLen, 0.16, 0.08), orangeSafetyMat);
-        band.position.set(midX, midY + bandY, line.z);
-        band.rotation.z = segTheta;
-        pistePropsGroup.add(band);
-      }
-
-      // Vertical netting slats every ~3.5m for unmistakable ski-course netting silhouette
-      const slats = 3;
-      for (let s = 1; s <= slats; s++) {
-        const sx = THREE.MathUtils.lerp(fx, nextX, s / (slats + 1));
-        const sy = getTerrainHeightAt(sx, line.z);
-        const slat = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.95, 0.07), orangeSafetyMat);
-        slat.position.set(sx, sy + 0.95, line.z);
-        pistePropsGroup.add(slat);
-      }
-    }
-    // End pole
-    const endY = getTerrainHeightAt(line.endX, line.z);
-    const endPole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 1.65, 5), darkSteelMat);
-    endPole.position.set(line.endX, endY + 0.78, line.z);
-    pistePropsGroup.add(endPole);
   }
   mergeStaticChildren(pistePropsGroup, { castShadow: false, receiveShadow: true, freezeMatrix: true });
   mtnGround.add(pistePropsGroup);
@@ -9786,9 +9821,9 @@ export function createSuburb(
     );
   }
 
-  // Servo storefront doorway across all 3 neighbourhoods (shop collider ends at z = 22.1; counter at x >= -22.35)
-  const servoEntryX = -23.6;
-  const servoEntryZ = 23.0;
+  // Servo storefront doorway across all 3 neighbourhoods (aligned dead-center with Servo door at x = -22.42, 100% unobstructed!)
+  const servoEntryX = -22.42;
+  const servoEntryZ = 23.15;
   registerDoorway(
     {
       id: 'servo',
@@ -9805,8 +9840,27 @@ export function createSuburb(
     0.042 // Corner shop plaza slab top
   );
 
-  // Police Station front entrance doorway across all 3 neighbourhoods (outside building z = 97.95 & step1 z = 95.9, clear of jail cell x <= -44)
-  const policeEntryX = -36.0;
+  // Council Depot Workshop front doorway across all 3 neighbourhoods (aligned cleanly with Workshop Personnel Door on front-right facade)
+  const depotEntryX = depotZone.center.x + 5.15;
+  const depotEntryZ = 100.25;
+  registerDoorway(
+    {
+      id: 'council_depot',
+      kind: 'depot',
+      label: 'Council Depot Workshop',
+      entryPos: new THREE.Vector3(
+        depotEntryX,
+        getTerrainHeightAt(depotEntryX, depotEntryZ),
+        depotEntryZ
+      ),
+      exitYaw: Math.atan2(0, -1), // Facing North (-Z) toward Depot forecourt & South St
+      seed: neighborhoodSeedBase + 905,
+    },
+    0.046 // Depot concrete forecourt top
+  );
+
+  // Police Station front entrance doorway across all 3 neighbourhoods (centered with Police Station HQ front steps at x = -38.0)
+  const policeEntryX = -38.0;
   const policeEntryZ = 95.2;
   registerDoorway(
     {
@@ -9852,17 +9906,17 @@ export function createSuburb(
       0.18 // Wooden cafe terrace deck top
     );
 
-    // Surfside Beach Bar entrance (bar collider west face at x = 89.25, on barDeck x >= 88.0, facing West -X)
+    // Sunset Beach Tavern front entrance (tavern collider west face at x = 89.55, on barDeck x >= 88.0, facing West -X)
     registerDoorway(
       {
         id: 'bayside_bar',
         kind: 'bar',
-        label: 'Surfside Beach Bar',
-        entryPos: new THREE.Vector3(88.5, getTerrainHeightAt(88.5, 32.0), 32.0),
-        exitYaw: Math.atan2(-1, 0),
+        label: 'Sunset Beach Tavern',
+        entryPos: new THREE.Vector3(88.65, getTerrainHeightAt(88.65, 32.0), 32.0),
+        exitYaw: -Math.PI / 2,
         seed: 2931,
       },
-      0.18 // Wooden tiki lounge deck top
+      0.18 // Wooden coastal tavern deck top
     );
 
     // Bayside Beach Gym front entrance (gym collider south face at z = -97.4, facing South +Z toward taxi bay)
@@ -10068,9 +10122,9 @@ export function createSuburb(
     if (isInPond(x, z)) {
       return {
         inWater: true,
-        depth: 0.46,
+        depth: 0.36,
         surfaceY: pondZone.waterLevel,
-        floorY: pondZone.waterLevel - 0.46,
+        floorY: 0,
         isOcean: false,
       };
     }

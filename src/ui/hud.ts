@@ -127,6 +127,164 @@ const HUD_CSS = `
   opacity: 0;
 }
 
+/* Progressive Drunk Visual Screen Overlay (GPU-lightweight, pointer-events: none) */
+.bts-drunk-overlay {
+  display: none;
+  position: fixed;
+  inset: -18px;
+  pointer-events: none;
+  z-index: 15;
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+.bts-drunk-overlay.active {
+  display: block;
+}
+
+/* Drunk Status Pill (Top-Center) */
+.bts-drunk-pill {
+  display: none;
+  pointer-events: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 3px solid #1b1f2a;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  box-shadow: 3px 3px 0 #1b1f2a;
+}
+
+.bts-drunk-pill.visible {
+  display: inline-flex;
+}
+
+.bts-drunk-pill.level-tipsy {
+  background: linear-gradient(180deg, #fef3c7 0%, #fde68a 100%);
+  color: #78350f;
+}
+
+.bts-drunk-pill.level-drunk {
+  background: linear-gradient(180deg, #fed7aa 0%, #fb923c 100%);
+  color: #431407;
+}
+
+.bts-drunk-pill.level-hammered {
+  background: linear-gradient(180deg, #d9f99d 0%, #a3e635 100%);
+  color: #1a2e05;
+  animation: bts-hopper-pulse 0.7s ease-in-out infinite;
+}
+
+.bts-drunk-pill.level-vomit {
+  background: linear-gradient(180deg, #bef264 0%, #65a30d 100%);
+  color: #ffffff;
+  text-shadow: 1.5px 1.5px 0 #1b1f2a;
+  animation: bts-hopper-pulse 0.35s ease-in-out infinite;
+}
+
+/* Indoor Activity Pose Hint Pill (Bottom-Center) */
+.bts-activity-pill {
+  display: none;
+  pointer-events: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px 15px;
+  border-radius: 999px;
+  border: 3px solid #1b1f2a;
+  background: linear-gradient(180deg, #e0f2fe 0%, #bae6fd 100%);
+  color: #0c4a6e;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  box-shadow: 3px 3px 0 #1b1f2a;
+}
+
+.bts-activity-pill.visible {
+  display: inline-flex;
+}
+
+/* Red Debt Badge next to Cash Counter */
+.bts-debt-badge {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  height: 48px;
+  padding: 0 12px;
+  border: 3px solid #1b1f2a;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #ef4444 0%, #b91c1c 100%);
+  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-shadow: 1px 1px 0 #450a0a;
+  box-shadow: 4px 4px 0 #1b1f2a;
+}
+
+.bts-debt-badge.visible {
+  display: inline-flex;
+}
+
+/* Debt Pill inside Depot & End-of-Shift Modal Headers */
+.bts-shop-debt-pill {
+  display: none;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 2.5px solid #1b1f2a;
+  background: linear-gradient(180deg, #fee2e2 0%, #fca5a5 100%);
+  color: #7f1d1d;
+  font-size: 13px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  box-shadow: 2px 2px 0 #1b1f2a;
+}
+
+.bts-shop-debt-pill.visible {
+  display: inline-flex;
+  align-items: center;
+}
+
+.bts-receipt-row.debt-paid {
+  color: #9a3412;
+  background: #ffedd5;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 2px solid #fb923c;
+}
+
+.bts-receipt-row.net-banked {
+  color: #166534;
+  background: #dcfce7;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 2px solid #4ade80;
+}
+
+.bts-receipt-row.debt-remaining {
+  color: #991b1b;
+  background: #fef2f2;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 2px solid #f87171;
+}
+
+.bts-receipt-row.debt-cleared {
+  color: #14532d;
+  background: linear-gradient(90deg, #dcfce7 0%, #bbf7d0 100%);
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 2px solid #22c55e;
+}
+
 /* 3D Speech Bubble Layer */
 .bts-bubble-layer {
   position: absolute;
@@ -3549,6 +3707,7 @@ export class HudOverlay {
 
   // Top-left elements
   private readonly cashValueEl: HTMLSpanElement;
+  private readonly debtBadgeEl: HTMLDivElement;
   private readonly muteBtn: HTMLButtonElement;
   private readonly menuBtn: HTMLButtonElement;
   private readonly fpsPillEl: HTMLDivElement;
@@ -3573,6 +3732,9 @@ export class HudOverlay {
   private readonly drivingBannerEl: HTMLDivElement;
   private readonly interiorBannerEl: HTMLDivElement;
   private readonly interiorFadeEl: HTMLDivElement;
+  private readonly drunkOverlayEl: HTMLDivElement;
+  private readonly drunkPillEl: HTMLDivElement;
+  private readonly activityPillEl: HTMLDivElement;
   private readonly skiLiftBannerEl: HTMLDivElement;
   private readonly iceBannerEl: HTMLDivElement;
   private readonly blackHoleBannerEl: HTMLDivElement;
@@ -3665,15 +3827,25 @@ export class HudOverlay {
   private readonly shopTitleEl: HTMLHeadingElement;
   private readonly shopBankCashEl: HTMLSpanElement;
   private readonly shopEarnedEl: HTMLSpanElement;
+  private readonly shopDebtPillEl: HTMLSpanElement;
   private readonly shopArrestedBannerEl: HTMLDivElement;
   private readonly shopUnlockBannerEl: HTMLDivElement;
   private readonly shopBinsTitleEl: HTMLDivElement;
   private readonly shopBinsFillEl: HTMLDivElement;
   private readonly shopBinsPctEl: HTMLSpanElement;
+  private readonly shopBaseEarningsLabelEl: HTMLSpanElement;
   private readonly shopBaseEarningsEl: HTMLSpanElement;
+  private readonly shopJailFineRowEl: HTMLDivElement;
+  private readonly shopJailFineValEl: HTMLSpanElement;
   private readonly shopPenaltyRowEl: HTMLDivElement;
   private readonly shopPenaltyLabelEl: HTMLSpanElement;
   private readonly shopPenaltyValEl: HTMLSpanElement;
+  private readonly shopDebtPaidRowEl: HTMLDivElement;
+  private readonly shopDebtPaidValEl: HTMLSpanElement;
+  private readonly shopNetBankedRowEl: HTMLDivElement;
+  private readonly shopNetBankedValEl: HTMLSpanElement;
+  private readonly shopRemainingDebtRowEl: HTMLDivElement;
+  private readonly shopRemainingDebtValEl: HTMLSpanElement;
   private readonly shopBankTotalEl: HTMLSpanElement;
   private readonly shopNeighborhoodSectionEl: HTMLDivElement;
   private readonly shopNeighborhoodBtns = new Map<
@@ -3686,6 +3858,7 @@ export class HudOverlay {
   // Council Depot Workshop & Repairs modal elements (depotModal)
   private readonly depotBackdropEl: HTMLDivElement;
   private readonly depotBankCashEl: HTMLSpanElement;
+  private readonly depotDebtEl: HTMLSpanElement;
   private readonly depotRepairValEl: HTMLSpanElement;
   private readonly depotRepairFillEl: HTMLDivElement;
   private readonly depotRepairBtn: HTMLButtonElement;
@@ -3727,6 +3900,10 @@ export class HudOverlay {
 
   // Cached state to avoid unnecessary DOM work at 60fps
   private lastCash = 0;
+  private lastDebt = -1;
+  private lastDrunkPillSig = '';
+  private lastDrunkOverlayActive = false;
+  private lastActivityLabel = '';
   private lastAudioMuted: boolean | null = null;
   private lastFpsVisible = false;
   private lastFpsText = '';
@@ -3810,6 +3987,11 @@ export class HudOverlay {
     this.interiorFadeEl.className = 'bts-interior-fade';
     this.container.appendChild(this.interiorFadeEl);
 
+    // 0c. Progressive Drunk Screen Overlay (vignette, subtle blur, sinusoidal sway)
+    this.drunkOverlayEl = document.createElement('div');
+    this.drunkOverlayEl.className = 'bts-drunk-overlay';
+    this.container.appendChild(this.drunkOverlayEl);
+
     // 1. Speech Bubble Layer + 3D World Score Popup Layer
     this.bubbleLayer = document.createElement('div');
     this.bubbleLayer.className = 'bts-bubble-layer';
@@ -3836,6 +4018,10 @@ export class HudOverlay {
     this.cashValueEl.textContent = '$0';
     cashCard.append(cashLabel, this.cashValueEl);
 
+    this.debtBadgeEl = document.createElement('div');
+    this.debtBadgeEl.className = 'bts-debt-badge';
+    this.debtBadgeEl.textContent = 'DEBT: -$0';
+
     this.muteBtn = document.createElement('button');
     this.muteBtn.type = 'button';
     this.muteBtn.className = 'bts-mute-btn';
@@ -3858,7 +4044,7 @@ export class HudOverlay {
     this.fpsPillEl.className = 'bts-fps-pill';
     this.fpsPillEl.textContent = '-- FPS • MED';
 
-    cashRow.append(cashCard, this.muteBtn, this.menuBtn, this.fpsPillEl);
+    cashRow.append(cashCard, this.debtBadgeEl, this.muteBtn, this.menuBtn, this.fpsPillEl);
 
     const menaceCard = document.createElement('div');
     menaceCard.className = 'bts-card bts-menace-card';
@@ -3983,6 +4169,9 @@ export class HudOverlay {
     this.interiorBannerEl = document.createElement('div');
     this.interiorBannerEl.className = 'bts-interior-banner';
 
+    this.drunkPillEl = document.createElement('div');
+    this.drunkPillEl.className = 'bts-drunk-pill';
+
     this.skiLiftBannerEl = document.createElement('div');
     this.skiLiftBannerEl.className = 'bts-skilift-banner';
     this.skiLiftBannerEl.textContent =
@@ -4042,6 +4231,7 @@ export class HudOverlay {
       this.audioBannerEl,
       this.drivingBannerEl,
       this.interiorBannerEl,
+      this.drunkPillEl,
       this.skiLiftBannerEl,
       this.iceBannerEl,
       this.blackHoleBannerEl,
@@ -4123,9 +4313,12 @@ export class HudOverlay {
     );
     this.container.appendChild(bottomLeft);
 
-    // 6. Bottom-Center: Bribe Prompt + Context Prompt
+    // 6. Bottom-Center: Activity Pose Hint + Bribe Prompt + Context Prompt
     const bottomCenter = document.createElement('div');
     bottomCenter.className = 'bts-bottom-center';
+
+    this.activityPillEl = document.createElement('div');
+    this.activityPillEl.className = 'bts-activity-pill';
 
     this.bribePromptEl = document.createElement('div');
     this.bribePromptEl.className = 'bts-bribe-prompt';
@@ -4133,7 +4326,7 @@ export class HudOverlay {
     this.contextPromptEl = document.createElement('div');
     this.contextPromptEl.className = 'bts-context-prompt';
 
-    bottomCenter.append(this.bribePromptEl, this.contextPromptEl);
+    bottomCenter.append(this.activityPillEl, this.bribePromptEl, this.contextPromptEl);
     this.container.appendChild(bottomCenter);
 
     // 7. Bottom-Right: Speedometer + Turbo Boost Gauge + Hopper Fill Gauge
@@ -4470,7 +4663,10 @@ export class HudOverlay {
     this.shopEarnedEl = document.createElement('span');
     this.shopEarnedEl.className = 'bts-shop-earned-pill';
     this.shopEarnedEl.textContent = '+$0 Shift Earnings';
-    shopMetaRow.append(this.shopBankCashEl, this.shopEarnedEl);
+    this.shopDebtPillEl = document.createElement('span');
+    this.shopDebtPillEl.className = 'bts-shop-debt-pill';
+    this.shopDebtPillEl.textContent = 'Debt: -$0';
+    shopMetaRow.append(this.shopBankCashEl, this.shopEarnedEl, this.shopDebtPillEl);
     shopBanner.append(this.shopTitleEl, shopMetaRow);
 
     const shopBody = document.createElement('div');
@@ -4505,7 +4701,17 @@ export class HudOverlay {
     paycheckRows.className = 'bts-receipt-rows';
 
     const baseEarningsRow = this.createReceiptRow('Base Shift Earnings');
+    this.shopBaseEarningsLabelEl = baseEarningsRow.rowEl.firstElementChild as HTMLSpanElement;
     this.shopBaseEarningsEl = baseEarningsRow.valueEl;
+
+    this.shopJailFineRowEl = document.createElement('div');
+    this.shopJailFineRowEl.className = 'bts-receipt-row penalty';
+    this.shopJailFineRowEl.style.display = 'none';
+    const jailFineLabel = document.createElement('span');
+    jailFineLabel.textContent = '🚓 Jail Processing Fine';
+    this.shopJailFineValEl = document.createElement('span');
+    this.shopJailFineValEl.textContent = '-$0';
+    this.shopJailFineRowEl.append(jailFineLabel, this.shopJailFineValEl);
 
     this.shopPenaltyRowEl = document.createElement('div');
     this.shopPenaltyRowEl.className = 'bts-receipt-row penalty';
@@ -4516,10 +4722,45 @@ export class HudOverlay {
     this.shopPenaltyValEl.textContent = '-$0';
     this.shopPenaltyRowEl.append(this.shopPenaltyLabelEl, this.shopPenaltyValEl);
 
+    this.shopDebtPaidRowEl = document.createElement('div');
+    this.shopDebtPaidRowEl.className = 'bts-receipt-row debt-paid';
+    this.shopDebtPaidRowEl.style.display = 'none';
+    const debtPaidLabel = document.createElement('span');
+    debtPaidLabel.textContent = '💳 Automatically Paid Toward Debt';
+    this.shopDebtPaidValEl = document.createElement('span');
+    this.shopDebtPaidValEl.textContent = '-$0';
+    this.shopDebtPaidRowEl.append(debtPaidLabel, this.shopDebtPaidValEl);
+
+    this.shopNetBankedRowEl = document.createElement('div');
+    this.shopNetBankedRowEl.className = 'bts-receipt-row net-banked';
+    this.shopNetBankedRowEl.style.display = 'none';
+    const netBankedLabel = document.createElement('span');
+    netBankedLabel.textContent = '💵 Net Cash Banked';
+    this.shopNetBankedValEl = document.createElement('span');
+    this.shopNetBankedValEl.textContent = '+$0';
+    this.shopNetBankedRowEl.append(netBankedLabel, this.shopNetBankedValEl);
+
+    this.shopRemainingDebtRowEl = document.createElement('div');
+    this.shopRemainingDebtRowEl.className = 'bts-receipt-row debt-remaining';
+    this.shopRemainingDebtRowEl.style.display = 'none';
+    const remainingDebtLabel = document.createElement('span');
+    remainingDebtLabel.textContent = '🧾 Remaining Debt';
+    this.shopRemainingDebtValEl = document.createElement('span');
+    this.shopRemainingDebtValEl.textContent = '$0';
+    this.shopRemainingDebtRowEl.append(remainingDebtLabel, this.shopRemainingDebtValEl);
+
     const bankTotalRow = this.createReceiptRow('Updated Banked Cash', true);
     this.shopBankTotalEl = bankTotalRow.valueEl;
 
-    paycheckRows.append(baseEarningsRow.rowEl, this.shopPenaltyRowEl, bankTotalRow.rowEl);
+    paycheckRows.append(
+      baseEarningsRow.rowEl,
+      this.shopJailFineRowEl,
+      this.shopPenaltyRowEl,
+      this.shopDebtPaidRowEl,
+      this.shopNetBankedRowEl,
+      this.shopRemainingDebtRowEl,
+      bankTotalRow.rowEl,
+    );
 
     const depotTipNote = document.createElement('div');
     depotTipNote.className = 'bts-paycheck-depot-tip';
@@ -4638,7 +4879,10 @@ export class HudOverlay {
     this.depotBankCashEl = document.createElement('span');
     this.depotBankCashEl.className = 'bts-shop-bank-pill';
     this.depotBankCashEl.textContent = 'Banked Cash: $0';
-    depotMetaRow.appendChild(this.depotBankCashEl);
+    this.depotDebtEl = document.createElement('span');
+    this.depotDebtEl.className = 'bts-shop-debt-pill';
+    this.depotDebtEl.textContent = 'Council Debt: -$0';
+    depotMetaRow.append(this.depotBankCashEl, this.depotDebtEl);
     depotBanner.append(depotTitle, depotMetaRow);
 
     const depotBody = document.createElement('div');
@@ -5044,6 +5288,33 @@ export class HudOverlay {
         this.cashValueEl.classList.add('pop');
       }
       this.lastCash = cashRounded;
+    }
+
+    // 1b. Red Debt Badge next to Cash counter (shown whenever debt > 0)
+    const debtRounded = Math.max(0, Math.round(state.debt ?? 0));
+    if (debtRounded !== this.lastDebt) {
+      this.lastDebt = debtRounded;
+      if (debtRounded > 0) {
+        this.debtBadgeEl.textContent = `DEBT: -${formatMoney(debtRounded)}`;
+        this.debtBadgeEl.classList.add('visible');
+      } else {
+        this.debtBadgeEl.classList.remove('visible');
+      }
+    }
+
+    // 1c. Progressive Drunk Screen Overlay & Status Pill
+    this.updateDrunkVisuals(state.drunkLevel ?? 0, Boolean(state.isVomiting));
+
+    // 1d. Indoor Activity Pose Hint Pill
+    const actLabel = state.indoorActivityLabel ?? '';
+    if (actLabel !== this.lastActivityLabel) {
+      this.lastActivityLabel = actLabel;
+      if (actLabel) {
+        this.activityPillEl.textContent = `🪑 ${actLabel} • Move / [Space] to stand up`;
+        this.activityPillEl.classList.add('visible');
+      } else {
+        this.activityPillEl.classList.remove('visible');
+      }
     }
 
     // 2. Audio mute button
@@ -8076,7 +8347,8 @@ export class HudOverlay {
     const hp = Math.max(0, Math.round(modal.truckHp));
     const maxHp = Math.max(1, Math.round(modal.truckMaxHp));
     const repairCost = Math.max(0, Math.round(modal.repairCost));
-    const sig = `${Math.round(modal.bankCash)}|${hp}/${maxHp}|${repairCost}|${modal.binsCollected}/${modal.totalTownBins}|${modal.allBinsCollected ? 1 : 0}|${Math.round(modal.projectedShiftPay)}|${modal.earlyPenaltyApplies ? 1 : 0}|${modal.tipClosedForNight ? 1 : 0}|${upgradeSig}`;
+    const depotDebt = Math.max(0, Math.round(modal.debt ?? 0));
+    const sig = `${Math.round(modal.bankCash)}|${depotDebt}|${hp}/${maxHp}|${repairCost}|${modal.binsCollected}/${modal.totalTownBins}|${modal.allBinsCollected ? 1 : 0}|${Math.round(modal.projectedShiftPay)}|${modal.earlyPenaltyApplies ? 1 : 0}|${modal.tipClosedForNight ? 1 : 0}|${upgradeSig}`;
 
     if (sig === this.lastDepotModalSig) {
       return;
@@ -8084,6 +8356,12 @@ export class HudOverlay {
     this.lastDepotModalSig = sig;
 
     this.depotBankCashEl.textContent = `Banked Cash: ${formatMoney(modal.bankCash)}`;
+    if (depotDebt > 0) {
+      this.depotDebtEl.textContent = `Council Debt: -${formatMoney(depotDebt)}`;
+      this.depotDebtEl.classList.add('visible');
+    } else {
+      this.depotDebtEl.classList.remove('visible');
+    }
 
     // Truck Repair Card
     const hpPct = Math.max(0, Math.min(100, (hp / maxHp) * 100));
@@ -8180,7 +8458,18 @@ export class HudOverlay {
     const unlockedSig = unlockedList.join(',');
     const penaltyFee = Math.max(0, Math.round(modal.penaltyFee ?? 0));
     const penaltyReason = modal.penaltyReason ?? '';
-    const sig = `${Math.round(modal.bankCash)}|${modal.shiftNumber}|${Math.round(modal.lastShiftEarnings)}|${modal.lastShiftBins}/${modal.lastShiftTotalBins}|${penaltyFee}|${penaltyReason}|${unlockedSig}|${modal.selectedNeighborhood}|${modal.newlyUnlockedNeighborhood ?? ''}|${modal.wasArrested ? 1 : 0}|${modal.savedFlash ? 1 : 0}`;
+    const grossEarnings = Math.max(0, Math.round(modal.grossShiftEarnings ?? modal.lastShiftEarnings));
+    const jailFine = Math.max(0, Math.round(modal.jailFine ?? 0));
+    const debtPaid = Math.max(0, Math.round(modal.debtPaid ?? 0));
+    const remainingDebt = Math.max(0, Math.round(modal.remainingDebt ?? modal.debt ?? 0));
+    const showDebtBreakdown = debtPaid > 0 || remainingDebt > 0 || jailFine > 0;
+    const netCashBanked =
+      modal.grossShiftEarnings !== undefined &&
+      Math.round(modal.lastShiftEarnings) !== grossEarnings
+        ? Math.max(0, Math.round(modal.lastShiftEarnings))
+        : Math.max(0, grossEarnings - penaltyFee - debtPaid);
+
+    const sig = `${Math.round(modal.bankCash)}|${modal.shiftNumber}|${Math.round(modal.lastShiftEarnings)}|${grossEarnings}|${jailFine}|${debtPaid}|${remainingDebt}|${modal.lastShiftBins}/${modal.lastShiftTotalBins}|${penaltyFee}|${penaltyReason}|${unlockedSig}|${modal.selectedNeighborhood}|${modal.newlyUnlockedNeighborhood ?? ''}|${modal.wasArrested ? 1 : 0}|${modal.savedFlash ? 1 : 0}`;
     if (sig === this.lastShopModalSig) {
       return;
     }
@@ -8188,11 +8477,22 @@ export class HudOverlay {
 
     this.shopTitleEl.textContent = `💰 SHIFT #${modal.shiftNumber} PAYCHECK & REPORT CARD`;
     this.shopBankCashEl.textContent = `Banked Cash: ${formatMoney(modal.bankCash)}`;
-    const netEarned = Math.round(modal.lastShiftEarnings) - penaltyFee;
-    this.shopEarnedEl.textContent =
-      netEarned >= 0
-        ? `+${formatMoney(netEarned)} Net Shift Pay`
-        : `${formatMoney(netEarned)} Net Shift Pay`;
+    if (showDebtBreakdown) {
+      this.shopEarnedEl.textContent = `+${formatMoney(netCashBanked)} Net Cash Banked`;
+    } else {
+      const netEarned = Math.round(modal.lastShiftEarnings) - penaltyFee;
+      this.shopEarnedEl.textContent =
+        netEarned >= 0
+          ? `+${formatMoney(netEarned)} Net Shift Pay`
+          : `${formatMoney(netEarned)} Net Shift Pay`;
+    }
+
+    if (remainingDebt > 0) {
+      this.shopDebtPillEl.textContent = `Debt: -${formatMoney(remainingDebt)}`;
+      this.shopDebtPillEl.classList.add('visible');
+    } else {
+      this.shopDebtPillEl.classList.remove('visible');
+    }
 
     this.shopArrestedBannerEl.classList.toggle('visible', Boolean(modal.wasArrested));
     if (modal.newlyUnlockedNeighborhood === 'alpine') {
@@ -8219,8 +8519,18 @@ export class HudOverlay {
     this.shopBinsFillEl.style.width = `${pct}%`;
     this.shopBinsPctEl.textContent = `${pct}% Complete`;
 
-    // Paycheck Receipt Rows
-    this.shopBaseEarningsEl.textContent = `+${formatMoney(Math.max(0, modal.lastShiftEarnings))}`;
+    // Paycheck Receipt Rows (including Debt & Jail Fine Auto-Payoff Breakdown)
+    this.shopBaseEarningsLabelEl.textContent = showDebtBreakdown
+      ? 'Gross Shift Earnings'
+      : 'Base Shift Earnings';
+    this.shopBaseEarningsEl.textContent = `+${formatMoney(grossEarnings)}`;
+
+    if (jailFine > 0) {
+      this.shopJailFineRowEl.style.display = 'flex';
+      this.shopJailFineValEl.textContent = `-${formatMoney(jailFine)}`;
+    } else {
+      this.shopJailFineRowEl.style.display = 'none';
+    }
 
     if (penaltyFee > 0) {
       this.shopPenaltyRowEl.style.display = 'flex';
@@ -8228,6 +8538,33 @@ export class HudOverlay {
       this.shopPenaltyValEl.textContent = `-${formatMoney(penaltyFee)}`;
     } else {
       this.shopPenaltyRowEl.style.display = 'none';
+    }
+
+    if (debtPaid > 0) {
+      this.shopDebtPaidRowEl.style.display = 'flex';
+      this.shopDebtPaidValEl.textContent = `-${formatMoney(debtPaid)}`;
+    } else {
+      this.shopDebtPaidRowEl.style.display = 'none';
+    }
+
+    if (showDebtBreakdown) {
+      this.shopNetBankedRowEl.style.display = 'flex';
+      this.shopNetBankedValEl.textContent = `+${formatMoney(netCashBanked)}`;
+
+      if (remainingDebt > 0) {
+        this.shopRemainingDebtRowEl.style.display = 'flex';
+        this.shopRemainingDebtRowEl.className = 'bts-receipt-row debt-remaining';
+        this.shopRemainingDebtValEl.textContent = `-${formatMoney(remainingDebt)}`;
+      } else if (debtPaid > 0) {
+        this.shopRemainingDebtRowEl.style.display = 'flex';
+        this.shopRemainingDebtRowEl.className = 'bts-receipt-row debt-cleared';
+        this.shopRemainingDebtValEl.textContent = '✓ DEBT CLEARED!';
+      } else {
+        this.shopRemainingDebtRowEl.style.display = 'none';
+      }
+    } else {
+      this.shopNetBankedRowEl.style.display = 'none';
+      this.shopRemainingDebtRowEl.style.display = 'none';
     }
 
     this.shopBankTotalEl.textContent = formatMoney(modal.bankCash);
@@ -8424,6 +8761,85 @@ export class HudOverlay {
     }
     this.activeModalKind = null;
     this.modalFocusIndex = 0;
+  }
+
+  private updateDrunkVisuals(rawDrunkLevel: number, isVomiting: boolean): void {
+    const level = Math.max(0, Number.isFinite(rawDrunkLevel) ? rawDrunkLevel : 0);
+    const active = level > 0.3 || isVomiting;
+
+    // 1. Compact Drunk Status Pill (diffed cleanly)
+    let pillText = '';
+    let pillClass = '';
+    if (isVomiting) {
+      pillText = '🤮 SPEWING!';
+      pillClass = 'level-vomit';
+    } else if (level > 0.3) {
+      const displayLvl = Math.min(10, Math.max(1, Math.round(level)));
+      if (level >= 8) {
+        pillText = `🤢 HAMMERED (${displayLvl}/10)`;
+        pillClass = 'level-hammered';
+      } else if (level >= 4.5) {
+        pillText = `🍺 DRUNK (${displayLvl}/10)`;
+        pillClass = 'level-drunk';
+      } else {
+        pillText = `🍺 TIPSY (${displayLvl}/10)`;
+        pillClass = 'level-tipsy';
+      }
+    }
+    const pillSig = `${pillText}|${pillClass}`;
+    if (pillSig !== this.lastDrunkPillSig) {
+      this.lastDrunkPillSig = pillSig;
+      if (pillText) {
+        this.drunkPillEl.textContent = pillText;
+        this.drunkPillEl.className = `bts-drunk-pill visible ${pillClass}`;
+      } else {
+        this.drunkPillEl.className = 'bts-drunk-pill';
+      }
+    }
+
+    // 2. Full-Screen Progressive Drunk Vignette, Capped Blur & Sinusoidal Sway
+    if (!active) {
+      if (this.lastDrunkOverlayActive) {
+        this.lastDrunkOverlayActive = false;
+        this.drunkOverlayEl.classList.remove('active');
+        this.drunkOverlayEl.style.opacity = '0';
+        this.drunkOverlayEl.style.backdropFilter = 'none';
+        this.drunkOverlayEl.style.transform = 'none';
+        this.drunkOverlayEl.style.boxShadow = 'none';
+      }
+      return;
+    }
+
+    if (!this.lastDrunkOverlayActive) {
+      this.lastDrunkOverlayActive = true;
+      this.drunkOverlayEl.classList.add('active');
+    }
+
+    const intensity = Math.min(1, Math.max(isVomiting ? 0.85 : 0, (level - 0.3) / 9.7));
+    const t = performance.now() * 0.001;
+    const pulse = 0.5 + 0.5 * Math.sin(t * (2.4 + intensity * 2.2));
+    const blurPx = (intensity * 2.2).toFixed(2);
+    const swayX = (Math.sin(t * 1.55) * (3 + intensity * 11)).toFixed(1);
+    const swayY = (Math.cos(t * 2.05) * (2 + intensity * 7)).toFixed(1);
+    const rotDeg = (Math.sin(t * 1.35) * (0.25 + intensity * 1.65)).toFixed(2);
+    const scale = (1.01 + intensity * 0.025 + pulse * 0.008 * intensity).toFixed(4);
+
+    const edgeAlpha = (0.16 + intensity * 0.42 + pulse * 0.08).toFixed(3);
+    const rimColor = isVomiting
+      ? `rgba(132, 204, 22, ${edgeAlpha})`
+      : level >= 7.5
+        ? `rgba(180, 145, 24, ${edgeAlpha})`
+        : `rgba(217, 119, 6, ${edgeAlpha})`;
+    const doubleGlowAlpha = (0.12 + intensity * 0.32 * (0.65 + 0.35 * pulse)).toFixed(3);
+    const glowSpread = Math.round(32 + intensity * 64 + pulse * 18);
+
+    this.drunkOverlayEl.style.opacity = (0.35 + intensity * 0.65).toFixed(3);
+    this.drunkOverlayEl.style.background = `radial-gradient(ellipse at center, rgba(255, 220, 120, 0) ${Math.round(52 - intensity * 16)}%, ${rimColor} 100%)`;
+    this.drunkOverlayEl.style.backdropFilter = `blur(${blurPx}px)`;
+    this.drunkOverlayEl.style.boxShadow = isVomiting
+      ? `inset 0 0 ${glowSpread}px rgba(132, 204, 22, ${doubleGlowAlpha}), inset 0 0 ${Math.round(glowSpread * 0.5)}px rgba(250, 204, 21, ${doubleGlowAlpha})`
+      : `inset 0 0 ${glowSpread}px rgba(245, 158, 11, ${doubleGlowAlpha}), inset 0 0 ${Math.round(glowSpread * 0.45)}px rgba(236, 72, 153, ${(Number(doubleGlowAlpha) * 0.55).toFixed(3)})`;
+    this.drunkOverlayEl.style.transform = `translate3d(${swayX}px, ${swayY}px, 0) rotate(${rotDeg}deg) scale(${scale})`;
   }
 
   private createReceiptRow(

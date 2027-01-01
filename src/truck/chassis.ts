@@ -6,6 +6,7 @@ import {
   type TruckTelemetry,
   type TruckVisualRig,
 } from '../types.ts';
+import { updateTruckVisualDamage } from './model.ts';
 
 const BODY_CENTER_Y = 0.95;
 const WHEEL_RADIUS = 0.52;
@@ -215,8 +216,6 @@ export class TruckController {
   private truckArmorTier = 0;
   private damageCooldown = 0;
   private isTotalled = false;
-  private damageStage1: THREE.Object3D | null = null;
-  private damageStage2: THREE.Object3D | null = null;
   private readonly damageSmokeAnchorLocal = new THREE.Vector3(0, 1.45, -2.55);
   private readonly damageSmokeGroup = new THREE.Group();
   private readonly damageSmokeParticles: DamageSmokeParticle[] = [];
@@ -238,10 +237,12 @@ export class TruckController {
   private isAirborne = false;
   private airTimeSeconds = 0;
 
-  // Camera shake state
+  // Camera shake & drunk driving state
   private shakeIntensity = 0;
   private shakeRemaining = 0;
   private shakeDuration = 0.32;
+  private drunkLevel = 0;
+  private drunkCamRoll = 0;
 
   // Surface & rear wheel dust / lawn clod / drift smoke emitter
   private surface: 'road' | 'lawn' | 'ice' = 'road';
@@ -338,9 +339,7 @@ export class TruckController {
     this.snorkelGroup.visible = false;
     this.rig.bodyGroup.add(this.snorkelGroup);
 
-    // Cache staged damage decal groups and smoke anchor built in createTruckModel()
-    this.damageStage1 = this.rig.bodyGroup.getObjectByName('TruckDamageStage1') ?? null;
-    this.damageStage2 = this.rig.bodyGroup.getObjectByName('TruckDamageStage2') ?? null;
+    // Cache smoke anchor built in createTruckModel()
     const smokeAnchorObj = this.rig.bodyGroup.getObjectByName('TruckDamageSmokeAnchor');
     if (smokeAnchorObj) {
       this.damageSmokeAnchorLocal.copy(smokeAnchorObj.position);
@@ -1004,6 +1003,14 @@ export class TruckController {
     this.surface = surface;
   }
 
+  public setDrunkLevel(level: number): void {
+    this.drunkLevel = Number.isFinite(level) ? THREE.MathUtils.clamp(level, 0, 10) : 0;
+  }
+
+  public getDrunkLevel(): number {
+    return this.drunkLevel;
+  }
+
   public setHeadlightIntensity(factor: number): void {
     const t = THREE.MathUtils.clamp(factor, 0, 1);
     const spotIntensity = t * 4.5;
@@ -1051,6 +1058,7 @@ export class TruckController {
     this.airTimeSeconds = 0;
     this.shakeIntensity = 0;
     this.shakeRemaining = 0;
+    this.drunkCamRoll = 0;
     this.springBounceY = 0;
     this.springBounceVel = 0;
     this.springRoll = 0;
@@ -1187,12 +1195,7 @@ export class TruckController {
 
   private updateDamageVisuals(): void {
     const ratio = this.truckMaxHp > 0 ? this.truckHp / this.truckMaxHp : 1;
-    if (this.damageStage1) {
-      this.damageStage1.visible = ratio < 0.75;
-    }
-    if (this.damageStage2) {
-      this.damageStage2.visible = ratio < 0.45;
-    }
+    updateTruckVisualDamage(this.rig, ratio);
   }
 
   private clearDamageSmokeParticles(): void {
@@ -1664,7 +1667,54 @@ export class TruckController {
     // --- Damage Limp-Mode Speed Scaling ---
     const hpRatio = this.truckMaxHp > 0 ? this.truckHp / this.truckMaxHp : 1;
     const limpSpeedMult = this.isTotalled ? 0 : hpRatio < 0.22 ? 0.58 : hpRatio < 0.45 ? 0.82 : 1.0;
-    const effectiveInputThrottle = this.isTotalled ? 0 : input.throttle;
+    let effectiveInputThrottle = this.isTotalled ? 0 : input.throttle;
+
+    // --- Drunk Driving Physics: wandering steering drift, sloppy smoothing & chaotic 8-10 drink hiccup pulses ---
+    const isDrunk = this.drunkLevel > 0.25;
+    const drunkNorm = isDrunk ? THREE.MathUtils.clamp((this.drunkLevel - 0.25) / 9.75, 0, 1) : 0;
+    let targetSteerInput = input.steer;
+    let steerSmoothRate = 8.0;
+
+    if (isDrunk) {
+      const t = this.elapsedTime;
+      // Low-frequency wandering weave: 1-3 drinks mild sway, 5-7 noticeable swerving, 8-10 heavy weave
+      const driftWave =
+        Math.sin(t * 1.1) * 0.58 +
+        Math.sin(t * 2.3 + 0.85) * 0.32 +
+        Math.cos(t * 0.68 + 1.9) * 0.2;
+      const driftAmp = 0.06 + drunkNorm * 0.34 + drunkNorm * drunkNorm * 0.3;
+      // Slightly scale down static drift when fully parked so stopped wheels only twitch lightly
+      const motionGate = Math.abs(forwardSpeed) > 0.25 ? 1.0 : 0.28;
+      targetSteerInput = THREE.MathUtils.clamp(
+        input.steer + driftWave * driftAmp * motionGate,
+        -1.15,
+        1.15,
+      );
+
+      // Sloppier / delayed steering input response as drinks pile up (8.0 sober -> ~2.6 wasted)
+      steerSmoothRate = THREE.MathUtils.lerp(7.2, 2.6, Math.pow(drunkNorm, 0.85));
+
+      // Chaotic hiccup throttle surges & pedal slips at heavy intoxication (7-10 drinks)
+      if (!this.isTotalled && !input.brake && this.drunkLevel >= 6.8) {
+        const hiccupFactor = THREE.MathUtils.smoothstep(this.drunkLevel, 6.8, 10.0);
+        const isMovingOrAccelerating =
+          Math.abs(effectiveInputThrottle) > 0.05 || Math.abs(forwardSpeed) > 1.2;
+        if (isMovingOrAccelerating) {
+          const hiccupCycle = Math.sin(t * 3.1) * Math.sin(t * 1.37 + 0.5);
+          const hiccupSpike = hiccupCycle > 0.46 ? (hiccupCycle - 0.46) / 0.54 : 0;
+          const pedalWaver = Math.sin(t * 4.4 + 0.3) * 0.16 * hiccupFactor;
+          const throttleSign =
+            Math.abs(effectiveInputThrottle) > 0.05
+              ? Math.sign(effectiveInputThrottle)
+              : Math.sign(forwardSpeed);
+          effectiveInputThrottle = THREE.MathUtils.clamp(
+            effectiveInputThrottle + throttleSign * (hiccupSpike * 0.48 * hiccupFactor + pedalWaver),
+            -1,
+            1,
+          );
+        }
+      }
+    }
 
     // --- Turbo Diesel Nitro Boost ---
     const wantsBoost = !this.isTotalled && input.boost && effectiveInputThrottle >= -0.05 && !input.brake;
@@ -1677,9 +1727,9 @@ export class TruckController {
       this.boostLevel = Math.min(100, this.boostLevel + this.boostRechargeRate * safeDt);
     }
 
-    // Smooth steering input
-    const steerSmoothRate = 8.0;
-    this.currentSteer += (input.steer - this.currentSteer) * (1 - Math.exp(-steerSmoothRate * safeDt));
+    // Smooth steering input (sloppier/delayed when drunk)
+    this.currentSteer +=
+      (targetSteerInput - this.currentSteer) * (1 - Math.exp(-steerSmoothRate * safeDt));
 
     // --- Arcade-Sim Driving Forces / Velocity Control ---
     const isIce = this.surface === 'ice';
@@ -2375,24 +2425,53 @@ export class TruckController {
       camera.updateProjectionMatrix();
     }
 
-    // Damped Impact Camera Screen Shake
+    // Damped Impact Camera Screen Shake + Drunk Camera Sway & Horizon Roll
+    let finalCamX = this.camPos.x;
+    let finalCamY = this.camPos.y;
+    let finalCamZ = this.camPos.z;
+
     if (this.shakeRemaining > 0) {
       this.shakeRemaining = Math.max(0, this.shakeRemaining - dt);
       const progress = this.shakeRemaining / Math.max(0.001, this.shakeDuration);
       const amp = this.shakeIntensity * progress * progress * 0.42;
       const t = this.elapsedTime;
-      const shakeX = (Math.sin(t * 53.7) * 0.65 + Math.cos(t * 89.3) * 0.35) * amp;
-      const shakeY = (Math.cos(t * 61.1) * 0.65 + Math.sin(t * 97.7) * 0.35) * amp * 0.85;
-      const shakeZ = (Math.sin(t * 47.9 + 1.4) * 0.5 + Math.cos(t * 73.1) * 0.5) * amp * 0.5;
-      camera.position.set(
-        this.camPos.x + shakeX,
-        Math.max(groundFloorY + 0.45, this.camPos.y + shakeY),
-        this.camPos.z + shakeZ,
-      );
-    } else {
-      camera.position.copy(this.camPos);
+      finalCamX += (Math.sin(t * 53.7) * 0.65 + Math.cos(t * 89.3) * 0.35) * amp;
+      finalCamY += (Math.cos(t * 61.1) * 0.65 + Math.sin(t * 97.7) * 0.35) * amp * 0.85;
+      finalCamZ += (Math.sin(t * 47.9 + 1.4) * 0.5 + Math.cos(t * 73.1) * 0.5) * amp * 0.5;
     }
+
+    if (this.drunkLevel > 0.25) {
+      const drunkNorm = THREE.MathUtils.clamp((this.drunkLevel - 0.25) / 9.75, 0, 1);
+      const modeScale = this.cameraMode === 'arm' ? 0.5 : 1.0;
+      const t = this.elapsedTime;
+      const swayStrength = Math.sqrt(drunkNorm) * modeScale;
+      const swayLat =
+        (Math.sin(t * 1.15) * 0.65 + Math.sin(t * 2.25 + 1.1) * 0.35) * (0.06 + drunkNorm * 0.26) * swayStrength;
+      const swayVert =
+        (Math.cos(t * 1.65 + 0.4) * 0.7 + Math.sin(t * 2.9) * 0.3) * (0.03 + drunkNorm * 0.12) * swayStrength;
+
+      finalCamX += this.tmpRightXZ.x * swayLat;
+      finalCamZ += this.tmpRightXZ.z * swayLat;
+      finalCamY += swayVert;
+
+      const targetRoll =
+        (Math.sin(t * 1.1) * 0.62 + Math.cos(t * 2.15 + 0.7) * 0.38) *
+        (0.016 + drunkNorm * 0.095) *
+        swayStrength;
+      this.drunkCamRoll += (targetRoll - this.drunkCamRoll) * (1 - Math.exp(-5.0 * dt));
+    } else if (Math.abs(this.drunkCamRoll) > 0.0001) {
+      this.drunkCamRoll *= Math.exp(-7.0 * dt);
+      if (Math.abs(this.drunkCamRoll) < 0.0005) {
+        this.drunkCamRoll = 0;
+      }
+    }
+
+    camera.position.set(finalCamX, Math.max(groundFloorY + 0.45, finalCamY), finalCamZ);
     camera.lookAt(this.camLookTarget);
+
+    if (Math.abs(this.drunkCamRoll) > 0.0001) {
+      camera.rotateZ(this.drunkCamRoll);
+    }
   }
 
   public dispose(): void {
@@ -2438,3 +2517,5 @@ export class TruckController {
     }
   }
 }
+
+export { TruckController as TruckChassisController };
