@@ -3,6 +3,21 @@
 All notable changes to **Bin Truck Simulator** are documented here.
 Each version bumped in `package.json` is automatically packaged with the standalone `bin-truck-simulator-offline.html` file and published to GitHub Releases on push to `main`.
 
+## [0.9.0] - 2027-01-02
+
+### Sector 51 Polish & Outdoor Cthulhu Bio-Containment Hangar
+- **Outdoor Hangar 09 (Cthulhu Bio-Containment)**: Replaced the awkward side-door interior lab annex on Hangar 18 with a dedicated open-front outdoor hangar housing the giant glowing emerald **Cthulhu Stasis Tank**, outdoor-matching **Hazmat Scientists**, Big Red Button klaxon, and the collectible wheelie bin inside the tank. Tapping the glass (`[E]`) wakes Cthulhu to **shatter the tank, blast straight up smashing a jagged hole through the hangar roof, and fly away into the sky**, leaving the real wheelie bin right on the floor!
+- **Cleaned Up Sector 51 Roads, Props & Signage**: Removed all trampolines from Sector 51, guarded all fire hydrants against every road segment so none ever spawn in or buried under roads, eliminated overlapping road/apron Z-fighting with clean N–S vs E–W elevation layers and trimmed intersection stripes, removed the unreachable sign beside Hangar 51's Stargate, and added a bright spinning golden beacon pillar over Hangar 23's melted safe blueprints.
+- **Continuous Laser Scorch Trails**: Replaced individual polka-dot scorch stamps with flat ground-aligned charred burn ribbon segments that connect continuously along the swept laser path.
+- **Removed Radiation Damage & Filter; Replaced Stargate Effect**: Removed the radiation damage mechanic, radiation screen filter, and Geiger clicks; passing through the Stargate now triggers a punchy **5-second max extreme drunk effect with vomiting** that wears off cleanly.
+
+### Quad Servo-Tendrils, Beam Weapon Controls & Outfit Cleanup
+- **Conflict-Free Beam Weapon Controls**: Decoupled beam aiming & firing from driving gas/brake (`RT`/`LT`) — deploy with `[T]`/`D-Pad Left`, hold **`[RMB]` / `[Z]` / Gamepad `X`** to aim with the 3D reticle, and hold **`[LMB]` / `[E]` / Gamepad `A`** to fire!
+- **Fixed On-Foot Truck Movement Bug**: Fully neutralized driving/boost/jump inputs to the arm system while on foot so sprinting or pressing triggers on foot can never move the parked Bin Truck.
+- **Animated Multi-Arm Retraction (`[B]` / Gamepad `L3`)**: Added Gamepad `L3` (Left Stick Click) toggle alongside `[B]`; extra arms now smoothly telescope inward into the truck body leaving only their circular mounting plates visible.
+- **Matched Quad Reach & Improved Wall Climbing**: Kept Tier 5 Quad reach equal to Dual/Single reach (covering 360° blind spots without awkward over-reach), angled the truck body nose-up (`~72°`) so wheels face the wall while climbing, and added a smooth **rooftop cresting maneuver** so you roll cleanly onto rooftops at the top of walls!
+- **Disabled Wearable Outfits for Now**: Locked driver appearance cleanly to the classic Council Hi-Vis outfit and hid Depot Wardrobe & outdoor Change Rooms for stability.
+
 ## [0.8.0] - 2027-01-02
 
 ### Sector 51 Living Research Labs, Helio-Vortex & Cthulhu Containment

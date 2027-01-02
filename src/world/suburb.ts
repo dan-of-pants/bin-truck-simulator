@@ -12093,135 +12093,6 @@ function createNeighborhoodPub(
   };
 }
 
-/**
- * Builds a compact, recognizable contextual Outdoor Outfit Change Room / Locker Booth:
- * - Solid rear locker housing with physics collider (open front standing mat at exact `pos`!)
- * - Colorful striped projecting canopy awning + crisp "CHANGE ROOM • OUTFITS" sign header
- */
-function createOutfitChangeRoomBooth(
-  staticGroundGroup: THREE.Group,
-  staticCastersGroup: THREE.Group,
-  world: CANNON.World,
-  opts: {
-    id: string;
-    label: string;
-    signTitle: string;
-    pos: THREE.Vector3;
-    facingYaw: number;
-    accentColor: number;
-    accentHex: string;
-    isAlpine?: boolean;
-  }
-): OutfitChangeRoomInfo {
-  const { id, label, signTitle, pos, facingYaw, accentColor, accentHex, isAlpine } = opts;
-  const dirX = Math.sin(facingYaw);
-  const dirZ = Math.cos(facingYaw);
-  const backX = pos.x - dirX * 1.45;
-  const backZ = pos.z - dirZ * 1.45;
-
-  const booth = new THREE.Group();
-  booth.position.set(backX, pos.y, backZ);
-  booth.rotation.y = facingYaw;
-
-  const housingMat = flatMat(isAlpine ? 0x5c3d2e : 0x334155, 0.78, 0.16);
-  const lockerMat = flatMat(0x475569, 0.65, 0.32);
-  const accentMat = flatMat(accentColor, 0.52, 0.14);
-  const whiteMat = flatMat(0xf8fafc, 0.78, 0.05);
-
-  // Rear locker booth housing (2.8m wide x 2.7m tall x 1.35m deep)
-  const body = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.7, 1.35), housingMat);
-  body.position.set(0, 1.35, 0);
-  body.castShadow = true;
-  body.receiveShadow = true;
-  booth.add(body);
-
-  // Three individual locker doors along front face (+Z)
-  for (const lx of [-0.82, 0, 0.82]) {
-    const door = new THREE.Mesh(new THREE.BoxGeometry(0.72, 2.15, 0.1), lockerMat);
-    door.position.set(lx, 1.15, 0.7);
-    const louver = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.18, 0.12), accentMat);
-    louver.position.set(lx, 1.95, 0.71);
-    booth.add(door, louver);
-  }
-
-  // Striped canopy awning projecting over the open standing mat
-  for (let s = 0; s < 5; s++) {
-    const strip = new THREE.Mesh(
-      new THREE.BoxGeometry(0.56, 0.14, 1.55),
-      s % 2 === 0 ? accentMat : whiteMat
-    );
-    strip.position.set(-1.12 + s * 0.56, 2.68, 1.25);
-    strip.rotation.x = 0.22;
-    strip.castShadow = true;
-    booth.add(strip);
-  }
-
-  if (isAlpine) {
-    const roofSnow = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.22, 1.5), whiteMat);
-    roofSnow.position.set(0, 2.8, 0);
-    booth.add(roofSnow);
-  }
-
-  // Crisp illuminated sign header
-  const signTex = createCoastalSignTexture(
-    signTitle,
-    'OUTFITS • CHANGE ROOM',
-    '#0f172a',
-    accentHex,
-    '#f8fafc'
-  );
-  const signFace = new THREE.MeshStandardMaterial({
-    map: signTex,
-    roughness: 0.4,
-    emissive: 0x0b1724,
-    emissiveIntensity: 0.35,
-    flatShading: true,
-  });
-  const signBoard = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.72, 0.18), [
-    housingMat,
-    housingMat,
-    housingMat,
-    housingMat,
-    signFace,
-    signFace,
-  ]);
-  signBoard.position.set(0, 3.12, 0.62);
-  signBoard.castShadow = false;
-  booth.add(signBoard);
-
-  staticCastersGroup.add(booth);
-
-  // Open front standing mat at exact `pos`
-  const padMesh = new THREE.Mesh(
-    new THREE.BoxGeometry(2.2, 0.045, 1.25),
-    new THREE.MeshStandardMaterial({
-      color: accentColor,
-      emissive: accentColor,
-      emissiveIntensity: 0.32,
-      roughness: 0.55,
-      flatShading: true,
-    })
-  );
-  padMesh.position.set(pos.x, pos.y + 0.032, pos.z);
-  padMesh.rotation.y = facingYaw;
-  padMesh.receiveShadow = true;
-  staticGroundGroup.add(padMesh);
-
-  // Solid static collider strictly on rear locker housing (leaving front mat completely open!)
-  const isEastWest = Math.abs(dirX) > Math.abs(dirZ);
-  addStaticBox(
-    world,
-    backX,
-    pos.y + 1.35,
-    backZ,
-    isEastWest ? 0.72 : 1.45,
-    1.35,
-    isEastWest ? 1.45 : 0.72
-  );
-
-  return { id, label, pos: pos.clone() };
-}
-
 export function createSuburb(
   scene: THREE.Scene,
   world: CANNON.World,
@@ -13201,6 +13072,7 @@ export function createSuburb(
 
   // Contextual Drinking Establishments (`kind: 'bar'`) in Sunnyvale ("The Rusty Bin Pub") & Mt. Snowy Alpine ("Alpine Snow-Bunny Tavern")!
   // (Bayside already has Sunset Beach Tavern; Area 51 has The Little A'Le'Inn in area51Layout.ts!)
+  // Outfit Change Rooms are disabled for v0.9.0 (`changeRooms` remains empty).
   if (!isBayside && !isAlpine && !isArea51) {
     const pubDoorway = createNeighborhoodPub(
       staticGroundGroup,
@@ -13209,32 +13081,6 @@ export function createSuburb(
       'sunnyvale'
     );
     registerDoorway(pubDoorway, 0.045);
-
-    // Sunnyvale Depot Gear Lockers right next to the Council Depot forecourt
-    changeRooms.push(
-      createOutfitChangeRoomBooth(staticGroundGroup, staticCastersGroup, world, {
-        id: 'sunnyvale_depot_lockers',
-        label: 'Depot Gear Lockers',
-        signTitle: 'DEPOT GEAR LOCKERS',
-        pos: new THREE.Vector3(71.5, 0, 92.0),
-        facingYaw: Math.PI,
-        accentColor: 0x38bdf8,
-        accentHex: '#38bdf8',
-      })
-    );
-  } else if (isBayside) {
-    // Bayside Heights Beachfront Surf Change Room right beside the sandy beach (x ~ +86, clear of roads & lifeguard zone!)
-    changeRooms.push(
-      createOutfitChangeRoomBooth(staticGroundGroup, staticCastersGroup, world, {
-        id: 'bayside_surf_change',
-        label: 'Beachfront Surf Change Room',
-        signTitle: 'SURF CHANGE ROOM',
-        pos: new THREE.Vector3(85.4, 0, -4.0),
-        facingYaw: -Math.PI / 2,
-        accentColor: 0x22d3ee,
-        accentHex: '#22d3ee',
-      })
-    );
   } else if (isAlpine) {
     const tavernDoorway = createNeighborhoodPub(
       staticGroundGroup,
@@ -13243,20 +13089,6 @@ export function createSuburb(
       'alpine'
     );
     registerDoorway(tavernDoorway, 0.045);
-
-    // Mt. Snowy Alpine Ski Base Gear Lockers right beside the bottom of the ski slopes (near liftBasePos!)
-    changeRooms.push(
-      createOutfitChangeRoomBooth(staticGroundGroup, staticCastersGroup, world, {
-        id: 'alpine_ski_lockers',
-        label: 'Ski Base Gear Lockers',
-        signTitle: 'SKI BASE LOCKERS',
-        pos: new THREE.Vector3(88.5, 0, 2.0),
-        facingYaw: -Math.PI / 2,
-        accentColor: 0xf97316,
-        accentHex: '#fb923c',
-        isAlpine: true,
-      })
-    );
   }
 
   // Every residential HousePlot across all 4 neighbourhoods (aligned with front porch / front steps)

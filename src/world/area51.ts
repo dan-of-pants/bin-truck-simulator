@@ -29,6 +29,8 @@ export interface Area51Callbacks {
   onFireIgnite?: (pos: THREE.Vector3, radius: number) => void;
   onActivateBlackHoleGenerator?: (pos: THREE.Vector3) => void;
   onStealBlueprints?: (pos: THREE.Vector3) => void;
+  onCthulhuEscaped?: (binSpawnPos: THREE.Vector3) => void;
+  onCthulhuRoar?: () => void;
   onSecurityProjectileHit?: (
     pos: THREE.Vector3,
     damage: number,
@@ -186,7 +188,7 @@ interface SecurityCheckpointRecord {
   bubble: SpeechBubbleSource | null;
 }
 
-type LabStyle = 'blackhole' | 'antigrav' | 'helio' | 'stargate';
+type LabStyle = 'blackhole' | 'antigrav' | 'helio' | 'stargate' | 'cthulhu';
 type ScientistRole = 'typing' | 'whiteboard' | 'clipboard';
 
 interface WorkingScientistRig {
@@ -297,12 +299,16 @@ interface EnergyBeamRigRecord {
   loadedBinCount: number;
   // Meltable Steel Safe & Solar-Lance Blueprints
   safeMeshGroup: THREE.Group;
+  safeFloatingLabel: THREE.Group;
   safeMaterials: THREE.MeshStandardMaterial[];
+  safeBaseColors: number[];
   safeBody: CANNON.Body;
   safeState: SafeMeltState;
   safeMeltProgress: number;
   safeMeltSparkAccum: number;
   solarLanceBlueprintsGroup: THREE.Group;
+  blueprintCoreGroup: THREE.Group;
+  blueprintBeaconPillar: THREE.Mesh;
   // Shielded Target Bunker
   shieldIntactGroup: THREE.Group;
   shieldHexMat: THREE.MeshBasicMaterial;
@@ -363,6 +369,82 @@ interface AlienBeamUpRecord {
   flashTriggered: boolean;
 }
 
+interface CthulhuTentacleChain {
+  basePivot: THREE.Group;
+  midPivot: THREE.Group;
+  tipPivot: THREE.Group;
+  phase: number;
+  baseRotX: number;
+  baseRotZ: number;
+  isBodyTentacle: boolean;
+}
+
+interface OutdoorCthulhuRig {
+  root: THREE.Group;
+  bodyPivot: THREE.Group;
+  headGroup: THREE.Group;
+  leftWingPivot: THREE.Group;
+  rightWingPivot: THREE.Group;
+  leftArmPivot: THREE.Group;
+  rightArmPivot: THREE.Group;
+  leftLegPivot: THREE.Group;
+  rightLegPivot: THREE.Group;
+  tentacles: CthulhuTentacleChain[];
+  eyeMeshes: THREE.Mesh[];
+}
+
+interface RoofDebrisChunk {
+  mesh: THREE.Mesh;
+  active: boolean;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  rotVel: THREE.Vector3;
+  settled: boolean;
+}
+
+interface CthulhuBubbleOrb {
+  mesh: THREE.Mesh;
+  angle: number;
+  radius: number;
+  y: number;
+  speed: number;
+  phase: number;
+}
+
+interface CthulhuHangarRecord {
+  centerX: number;
+  centerZ: number;
+  groundY: number;
+  tapPos: THREE.Vector3;
+  buttonPos: THREE.Vector3;
+  tankRoot: THREE.Group;
+  glassCylinder: THREE.Mesh;
+  fluidCylinder: THREE.Mesh;
+  shatteredTankGroup: THREE.Group;
+  tankGlassBody: CANNON.Body;
+  bubbles: CthulhuBubbleOrb[];
+  previewBinGroup: THREE.Group;
+  cthulhuRig: OutdoorCthulhuRig;
+  cthulhuPos: THREE.Vector3;
+  cthulhuVelY: number;
+  cthulhuYaw: number;
+  intactRoofPanel: THREE.Group;
+  roofHoleEdgesGroup: THREE.Group;
+  roofDebris: RoofDebrisChunk[];
+  klaxonPivots: THREE.Group[];
+  klaxonLightMats: THREE.MeshBasicMaterial[];
+  klaxonCones: THREE.Mesh[];
+  buttonDomeMat: THREE.MeshBasicMaterial;
+  hazmatScientists: WorkingScientistRecord[];
+  glassShattered: boolean;
+  roofSmashed: boolean;
+  escapePhase: 'contained' | 'roar_rise' | 'flying' | 'escaped';
+  escapeTimer: number;
+  klaxonTimer: number;
+  tankShakeTimer: number;
+  cthulhuBubble: SpeechBubbleSource | null;
+}
+
 interface SecurityProjectileRecord {
   root: THREE.Group;
   rifleMesh: THREE.Mesh;
@@ -385,7 +467,7 @@ interface SecurityProjectileRecord {
 
 const PARTICLE_POOL_SIZE = 72;
 const FIRE_POOL_SIZE = 24;
-const SCORCH_POOL_SIZE = 64;
+const SCORCH_POOL_SIZE = 96;
 const SECURITY_PROJECTILE_POOL_SIZE = 24;
 const AMBIENT_ALIEN_COUNT = 6;
 const ALIEN_PLANET_RESIDENT_COUNT = 8;
@@ -499,6 +581,12 @@ const SCIENTIST_LAB_QUOTES: Record<LabStyle, readonly string[]> = {
     'WAIT — WHY IS A BIN TRUCK IN HANGAR 51?!',
     'CALIBRATING WORMHOLE TELEMETRY...',
     'KEEP ALIENS OUT OF EARTH SUBURBS!',
+  ],
+  cthulhu: [
+    'SPECIMEN CTHULHU VITALS NOMINAL — DO NOT TAP GLASS!',
+    'HOW DID A COUNCIL WHEELIE BIN GET INSIDE THE STASIS TANK?!',
+    'DO NOT PRESS THE BIG RED BUTTON!',
+    'STASIS FLUID AT 98% — TENTACLE ACTIVITY ELEVATED!',
   ],
 };
 
@@ -633,6 +721,7 @@ export class Area51Manager {
   private antiGravPad: AntiGravPadRecord | null = null;
   private blackHoleGen: BlackHoleGeneratorRecord | null = null;
   private ufoBlueprintsPedestal: UfoBlueprintsPedestalRecord | null = null;
+  private cthulhuHangar: CthulhuHangarRecord | null = null;
   private readonly activeBeamUps: AlienBeamUpRecord[] = [];
   private readonly securityProjectiles: SecurityProjectileRecord[] = [];
   private nextProjectileIndex = 0;
@@ -642,9 +731,11 @@ export class Area51Manager {
   private nextFireSpotIndex = 0;
   private readonly heatedMaterials: HeatedMaterialRecord[] = [];
 
-  // Pooled Persistent Scorch Mark Decals (64 charred dark-black/orange-ember discs)
+  // Pooled Persistent Scorch Burn Ribbon Decals (96 flat ground-aligned charred streaks)
   private readonly scorchDecals: ScorchDecalRecord[] = [];
   private nextScorchIndex = 0;
+  private lastScorchPos: THREE.Vector3 | null = null;
+  private lastScorchTime = -999;
 
   // Cached procedural lab textures per style
   private readonly labScreenTextures = new Map<LabStyle, THREE.CanvasTexture | null>();
@@ -748,6 +839,10 @@ export class Area51Manager {
     if (layout.area51.alienPlanet?.ufoBlueprintsPos) {
       this.buildUfoBlueprintsPedestal(layout.area51.alienPlanet.ufoBlueprintsPos);
     }
+    const cthulhuHangarInfo = layout.area51.hangars.find((h) => h.id === 'hangar_09_cthulhu');
+    if (cthulhuHangarInfo) {
+      this.buildCthulhuHangar(cthulhuHangarInfo);
+    }
   }
 
   private getEarthParent(): THREE.Object3D {
@@ -800,6 +895,9 @@ export class Area51Manager {
     if (this.energyBeamRig?.statusBubble && this.energyBeamRig.statusBubble.ttl > 0) {
       out.push(this.energyBeamRig.statusBubble);
     }
+    if (this.cthulhuHangar?.cthulhuBubble && this.cthulhuHangar.cthulhuBubble.ttl > 0) {
+      out.push(this.cthulhuHangar.cthulhuBubble);
+    }
     return out;
   }
 
@@ -814,7 +912,8 @@ export class Area51Manager {
 
   /**
    * Sync stolen Hangar 23 Solar-Lance Blueprints visual state on shift start.
-   * If already stolen on load, start with the steel safe already melted & blueprints gone!
+   * If already stolen on load, cleanly show the melted puddle with blueprints & beacon hidden.
+   * If NOT stolen, ensure the safe starts intact, locked, clearly labeled & ready to melt!
    */
   public setEnergyWeaponTechStolen(stolen: boolean): void {
     if (!this.energyBeamRig) return;
@@ -831,9 +930,21 @@ export class Area51Manager {
       }
       rig.safeBody.collisionFilterMask = 0;
       rig.safeBody.position.set(rig.safePos.x, -60, rig.safePos.z);
+      rig.safeFloatingLabel.visible = false;
       rig.solarLanceBlueprintsGroup.visible = false;
     } else {
-      rig.solarLanceBlueprintsGroup.visible = rig.safeState === 'melted';
+      rig.safeState = 'locked';
+      rig.safeMeltProgress = 0;
+      rig.safeMeshGroup.scale.set(1, 1, 1);
+      for (let i = 0; i < rig.safeMaterials.length; i++) {
+        rig.safeMaterials[i].color.setHex(rig.safeBaseColors[i] ?? 0x2c3543);
+        rig.safeMaterials[i].emissive.setHex(0x000000);
+        rig.safeMaterials[i].emissiveIntensity = 0;
+      }
+      rig.safeBody.collisionFilterMask = CHECKPOINT_BARRIER_MASK;
+      rig.safeBody.position.set(rig.safePos.x, rig.groundY + 1.0, rig.safePos.z);
+      rig.safeFloatingLabel.visible = true;
+      rig.solarLanceBlueprintsGroup.visible = false;
     }
   }
 
@@ -848,21 +959,74 @@ export class Area51Manager {
   }
 
   /**
-   * Stamps a persistent charred black/orange-ember scorch mark decal slightly above ground (y = groundY + 0.035).
+   * Breaks the active scorch ribbon chain so the next laser contact starts a fresh trail.
+   */
+  public resetScorchTrail(): void {
+    this.lastScorchPos = null;
+    this.lastScorchTime = -999;
+  }
+
+  /**
+   * Stamps a continuous ground-aligned charred burn ribbon segment slightly above ground (y = groundY + 0.035).
+   * Geometry is pre-rotated into the XZ plane (`geo.rotateX(-PI/2)`), so rotating strictly around Y keeps
+   * EVERY ribbon segment 100% flat on the ground and smoothly linked head-to-tail along prevPos -> currPos!
    * Used both by Hangar 23's Overcharged Helio-Vortex beam AND the truck's Solar-Lance Melter Beam!
    */
-  public spawnScorchMark(pos: THREE.Vector3, radius = 1.15): void {
+  public spawnScorchMark(pos: THREE.Vector3, width = 0.85): void {
     if (this.scorchDecals.length === 0) return;
+
+    const w = Math.max(0.45, Math.min(width, 3.6));
+    const canChain =
+      this.lastScorchPos !== null && this.elapsed - this.lastScorchTime <= 0.45;
+
+    if (canChain && this.lastScorchPos) {
+      const dx = pos.x - this.lastScorchPos.x;
+      const dz = pos.z - this.lastScorchPos.z;
+      const dist = Math.hypot(dx, dz);
+
+      if (dist < 0.14) {
+        this.lastScorchTime = this.elapsed;
+        return;
+      }
+
+      if (dist <= 6.0) {
+        const slot = this.scorchDecals[this.nextScorchIndex];
+        this.nextScorchIndex = (this.nextScorchIndex + 1) % this.scorchDecals.length;
+
+        const mx = (this.lastScorchPos.x + pos.x) * 0.5;
+        const mz = (this.lastScorchPos.z + pos.z) * 0.5;
+        const groundY = this.getGroundY(mx, mz);
+        const yaw = Math.atan2(dx, dz);
+
+        slot.active = true;
+        slot.mesh.position.set(mx, groundY + 0.035, mz);
+        slot.mesh.rotation.set(0, yaw, 0);
+        slot.mesh.scale.set(w, 1, dist + w * 0.45);
+        slot.mesh.visible = true;
+
+        this.lastScorchPos.copy(pos);
+        this.lastScorchTime = this.elapsed;
+        return;
+      }
+    }
+
+    // Start a fresh burn ribbon trail with a flat feathered anchor char patch
     const slot = this.scorchDecals[this.nextScorchIndex];
     this.nextScorchIndex = (this.nextScorchIndex + 1) % this.scorchDecals.length;
 
     const groundY = this.getGroundY(pos.x, pos.z);
-    const r = Math.max(0.45, Math.min(radius, 3.6));
     slot.active = true;
     slot.mesh.position.set(pos.x, groundY + 0.035, pos.z);
-    slot.mesh.rotation.z = Math.random() * Math.PI * 2;
-    slot.mesh.scale.set(r, r, 1);
+    slot.mesh.rotation.set(0, Math.random() * Math.PI * 2, 0);
+    slot.mesh.scale.set(w, 1, w * 1.15);
     slot.mesh.visible = true;
+
+    if (!this.lastScorchPos) {
+      this.lastScorchPos = pos.clone();
+    } else {
+      this.lastScorchPos.copy(pos);
+    }
+    this.lastScorchTime = this.elapsed;
   }
 
   /**
@@ -952,6 +1116,21 @@ export class Area51Manager {
             return '⚡ [E] Fire Helio-Vortex Incinerator (1 Full Bin Ready!)';
           }
           return `🔥 [E] FIRE HELIO-VORTEX (⚠ OVERLOAD: ${rig.loadedBinCount} BINS!)`;
+        }
+      }
+    }
+
+    if (this.cthulhuHangar) {
+      const ch = this.cthulhuHangar;
+      const distBtn = Math.hypot(playerPos.x - ch.buttonPos.x, playerPos.z - ch.buttonPos.z);
+      if (distBtn <= INTERACT_RADIUS) {
+        return '🔴 [E] Press BIG RED BUTTON';
+      }
+      if (!ch.glassShattered) {
+        const distTap = Math.hypot(playerPos.x - ch.tapPos.x, playerPos.z - ch.tapPos.z);
+        const distCenter = Math.hypot(playerPos.x - ch.centerX, playerPos.z - ch.centerZ);
+        if (distTap <= INTERACT_RADIUS || distCenter <= 4.4) {
+          return '🐙 [E] Tap Cthulhu Stasis Tank Glass';
         }
       }
     }
@@ -1158,6 +1337,23 @@ export class Area51Manager {
             );
             this.callbacks.onEnergyWeaponOvercharge?.(sparkPos);
           }
+          return true;
+        }
+      }
+    }
+
+    if (this.cthulhuHangar) {
+      const ch = this.cthulhuHangar;
+      const distBtn = Math.hypot(playerPos.x - ch.buttonPos.x, playerPos.z - ch.buttonPos.z);
+      if (distBtn <= INTERACT_RADIUS) {
+        this.triggerCthulhuBigRedButton();
+        return true;
+      }
+      if (!ch.glassShattered) {
+        const distTap = Math.hypot(playerPos.x - ch.tapPos.x, playerPos.z - ch.tapPos.z);
+        const distCenter = Math.hypot(playerPos.x - ch.centerX, playerPos.z - ch.centerZ);
+        if (distTap <= INTERACT_RADIUS || distCenter <= 4.4) {
+          this.triggerCthulhuEscape();
           return true;
         }
       }
@@ -1861,6 +2057,7 @@ export class Area51Manager {
     );
     this.updateBlackHoleGenerator(safeDt);
     this.updateUfoBlueprintsPedestal(safeDt);
+    this.updateCthulhuHangar(safeDt);
     this.updateAlienBeamUps(safeDt);
     this.updateSecurityProjectiles(safeDt, truckBody, onFootPos ?? null, ufoPos);
     this.updateBarrels(safeDt, focusPos, cullDistSq);
@@ -4073,32 +4270,53 @@ export class Area51Manager {
 
   private createScorchDecalTexture(): THREE.CanvasTexture | null {
     if (typeof document === 'undefined') return null;
-    const size = 128;
+    const width = 128;
+    const height = 256;
     const canvas = document.createElement('canvas');
-    canvas.width = size;
-    canvas.height = size;
+    canvas.width = width;
+    canvas.height = height;
     const ctx = canvas.getContext('2d');
     if (ctx) {
-      const half = size * 0.5;
-      // Outer orange-ember scorch ring fading smoothly to transparent
-      const grad = ctx.createRadialGradient(half, half, 4, half, half, half);
-      grad.addColorStop(0.0, 'rgba(10, 6, 4, 0.94)');
-      grad.addColorStop(0.45, 'rgba(20, 12, 8, 0.88)');
-      grad.addColorStop(0.68, 'rgba(180, 58, 12, 0.62)');
-      grad.addColorStop(0.82, 'rgba(255, 110, 20, 0.34)');
-      grad.addColorStop(1.0, 'rgba(10, 6, 4, 0.0)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, size, size);
+      // Soft feathered continuous burn-streak ribbon: pitch-black charred core tapering smoothly
+      // to warm glowing orange-char edges across width (X)
+      const gradX = ctx.createLinearGradient(0, 0, width, 0);
+      gradX.addColorStop(0.0, 'rgba(20, 10, 4, 0.0)');
+      gradX.addColorStop(0.14, 'rgba(245, 102, 22, 0.44)');
+      gradX.addColorStop(0.25, 'rgba(92, 32, 10, 0.82)');
+      gradX.addColorStop(0.38, 'rgba(14, 9, 6, 0.95)');
+      gradX.addColorStop(0.5, 'rgba(6, 4, 4, 0.98)');
+      gradX.addColorStop(0.62, 'rgba(14, 9, 6, 0.95)');
+      gradX.addColorStop(0.75, 'rgba(92, 32, 10, 0.82)');
+      gradX.addColorStop(0.86, 'rgba(245, 102, 22, 0.44)');
+      gradX.addColorStop(1.0, 'rgba(20, 10, 4, 0.0)');
+      ctx.fillStyle = gradX;
+      ctx.fillRect(0, 0, width, height);
 
-      // Subtle glowing crackle embers near center
-      ctx.fillStyle = 'rgba(255, 130, 30, 0.55)';
-      for (let e = 0; e < 14; e++) {
-        const a = (e / 14) * Math.PI * 2 + e * 0.4;
-        const r = 10 + (e % 4) * 9;
-        ctx.beginPath();
-        ctx.arc(half + Math.cos(a) * r, half + Math.sin(a) * r, 2.2, 0, Math.PI * 2);
-        ctx.fill();
+      // Longitudinal charred streaks & faint glowing ember flecks along the core
+      ctx.fillStyle = 'rgba(255, 136, 36, 0.42)';
+      for (let e = 0; e < 18; e++) {
+        const ex = width * 0.32 + ((e * 37) % Math.floor(width * 0.36));
+        const ey = 28 + ((e * 53) % (height - 56));
+        ctx.fillRect(ex, ey, 3, 12 + (e % 3) * 6);
       }
+      ctx.fillStyle = 'rgba(4, 3, 3, 0.72)';
+      for (let s = 0; s < 10; s++) {
+        const sx = width * 0.36 + ((s * 19) % Math.floor(width * 0.28));
+        ctx.fillRect(sx, 16, 4, height - 32);
+      }
+
+      // Smooth rounded capsule feather along length (Y) so chained ribbon segments fuse seamlessly
+      ctx.globalCompositeOperation = 'destination-in';
+      const gradY = ctx.createLinearGradient(0, 0, 0, height);
+      gradY.addColorStop(0.0, 'rgba(255, 255, 255, 0.0)');
+      gradY.addColorStop(0.16, 'rgba(255, 255, 255, 0.92)');
+      gradY.addColorStop(0.28, 'rgba(255, 255, 255, 1.0)');
+      gradY.addColorStop(0.72, 'rgba(255, 255, 255, 1.0)');
+      gradY.addColorStop(0.84, 'rgba(255, 255, 255, 0.92)');
+      gradY.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+      ctx.fillStyle = gradY;
+      ctx.fillRect(0, 0, width, height);
+      ctx.globalCompositeOperation = 'source-over';
     }
     const tex = new THREE.CanvasTexture(canvas);
     tex.needsUpdate = true;
@@ -4107,13 +4325,14 @@ export class Area51Manager {
 
   private initScorchPool(): void {
     const tex = this.createScorchDecalTexture();
-    const geo = new THREE.CircleGeometry(1.0, 14);
+    // Pre-rotate unit PlaneGeometry(1, 1) by -PI/2 around X so all vertices lie strictly in XZ (y === 0)
+    const geo = new THREE.PlaneGeometry(1, 1);
     geo.rotateX(-Math.PI * 0.5);
     const mat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       map: tex,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.94,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -1,
@@ -4533,6 +4752,7 @@ export class Area51Manager {
       safeTrimMat,
       safeBrassMat,
     ];
+    const safeBaseColors: number[] = [0x2c3543, 0x3f4c5e, 0x64748b, 0xd97706];
 
     const safeBodyMesh = new THREE.Mesh(new THREE.BoxGeometry(1.65, 1.92, 1.42), safeOuterMat);
     safeBodyMesh.position.y = 0.96;
@@ -4586,45 +4806,143 @@ export class Area51Manager {
 
     safeAnchor.add(safeMeshGroup);
 
-    // Undamaged glowing Solar-Lance Blueprints (hidden until Safe melts!)
+    // Crisp Floating Yellow/Gold Warning Label hovering right over the Locked Safe!
+    const safeFloatingLabel = new THREE.Group();
+    safeFloatingLabel.position.set(0, 2.48, 0);
+    const safeLabelTex = this.createWarningSignTexture(
+      '🔒 LOCKED SAFE • SOLAR-LANCE BLUEPRINTS',
+      'MELT WITH OVERCHARGED HELIO-VORTEX (2+ BINS)!',
+      '#facc15',
+      '#111827'
+    );
+    const safeLabelFrame = new THREE.Mesh(
+      new THREE.BoxGeometry(3.26, 0.92, 0.1),
+      new THREE.MeshBasicMaterial({ color: 0xf59e0b, toneMapped: false })
+    );
+    const safeLabelMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      map: safeLabelTex,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    const safeLabelFront = new THREE.Mesh(new THREE.PlaneGeometry(3.14, 0.8), safeLabelMat);
+    safeLabelFront.position.z = 0.06;
+    const safeLabelBack = new THREE.Mesh(new THREE.PlaneGeometry(3.14, 0.8), safeLabelMat);
+    safeLabelBack.position.z = -0.06;
+    safeLabelBack.rotation.y = Math.PI;
+    safeFloatingLabel.add(safeLabelFrame, safeLabelFront, safeLabelBack);
+    safeAnchor.add(safeFloatingLabel);
+
+    // Unmistakable Melted Solar-Lance Blueprints Core + Tall 6.5m Vertical Gold Beacon Pillar (hidden until Safe melts!)
     const solarLanceBlueprintsGroup = new THREE.Group();
-    solarLanceBlueprintsGroup.position.set(0, 0.52, 0);
+    solarLanceBlueprintsGroup.position.set(0, 0, 0);
     solarLanceBlueprintsGroup.visible = false;
 
-    const bpCase = new THREE.Mesh(
-      new THREE.BoxGeometry(0.86, 0.14, 0.62),
-      new THREE.MeshBasicMaterial({ color: 0xffd700, toneMapped: false })
-    );
-    const bpSchematic = new THREE.Mesh(
-      new THREE.BoxGeometry(0.76, 0.06, 0.52),
-      new THREE.MeshBasicMaterial({ color: 0x00f5ff, toneMapped: false })
-    );
-    bpSchematic.position.y = 0.09;
-    const bpOrb = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.26, 0),
-      new THREE.MeshBasicMaterial({ color: 0xff9500, toneMapped: false })
-    );
-    bpOrb.position.y = 0.55;
-    const bpHalo = new THREE.Mesh(
-      new THREE.TorusGeometry(0.62, 0.06, 6, 20),
-      new THREE.MeshBasicMaterial({ color: 0x00f5ff, toneMapped: false })
-    );
-    bpHalo.rotation.x = Math.PI * 0.5;
-    bpHalo.position.y = 0.18;
-    const bpFloorGlow = new THREE.Mesh(
-      new THREE.RingGeometry(0.85, 1.25, 20),
+    // Tall translucent vertical gold beacon pillar (height = 6.5m) rising right above the molten puddle!
+    const blueprintBeaconPillar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.42, 0.72, 6.5, 16, 1, true),
       new THREE.MeshBasicMaterial({
-        color: 0xff9500,
+        color: 0xffb800,
         transparent: true,
-        opacity: 0.72,
+        opacity: 0.34,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        toneMapped: false,
+      })
+    );
+    blueprintBeaconPillar.position.y = 3.4;
+    solarLanceBlueprintsGroup.add(blueprintBeaconPillar);
+
+    const beaconInnerCore = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.14, 0.26, 6.5, 12, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0xffe97d,
+        transparent: true,
+        opacity: 0.55,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        toneMapped: false,
+      })
+    );
+    beaconInnerCore.position.y = 3.4;
+    solarLanceBlueprintsGroup.add(beaconInnerCore);
+
+    const bpFloorGlow = new THREE.Mesh(
+      new THREE.RingGeometry(0.95, 1.55, 24),
+      new THREE.MeshBasicMaterial({
+        color: 0xffb800,
+        transparent: true,
+        opacity: 0.85,
         side: THREE.DoubleSide,
         depthWrite: false,
         toneMapped: false,
       })
     );
     bpFloorGlow.rotation.x = -Math.PI * 0.5;
-    bpFloorGlow.position.y = -0.36;
-    solarLanceBlueprintsGroup.add(bpCase, bpSchematic, bpOrb, bpHalo, bpFloorGlow);
+    bpFloorGlow.position.y = 0.24;
+    solarLanceBlueprintsGroup.add(bpFloorGlow);
+
+    // Bright glowing golden-orange spinning Blueprint Core!
+    const blueprintCoreGroup = new THREE.Group();
+    blueprintCoreGroup.position.set(0, 1.15, 0);
+
+    const bpCase = new THREE.Mesh(
+      new THREE.BoxGeometry(0.96, 0.16, 0.68),
+      new THREE.MeshBasicMaterial({ color: 0xffd700, toneMapped: false })
+    );
+    const bpSchematic = new THREE.Mesh(
+      new THREE.BoxGeometry(0.84, 0.08, 0.56),
+      new THREE.MeshBasicMaterial({ color: 0x00f5ff, toneMapped: false })
+    );
+    bpSchematic.position.y = 0.11;
+    const bpOrb = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.42, 0),
+      new THREE.MeshBasicMaterial({ color: 0xff9500, toneMapped: false })
+    );
+    bpOrb.position.y = 0.68;
+    const bpOrbInner = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.24, 0),
+      new THREE.MeshBasicMaterial({ color: 0xfff3b0, toneMapped: false })
+    );
+    bpOrbInner.position.y = 0.68;
+    const bpHaloA = new THREE.Mesh(
+      new THREE.TorusGeometry(0.76, 0.065, 6, 22),
+      new THREE.MeshBasicMaterial({ color: 0xffd700, toneMapped: false })
+    );
+    bpHaloA.rotation.x = Math.PI * 0.5;
+    bpHaloA.position.y = 0.68;
+    const bpHaloB = new THREE.Mesh(
+      new THREE.TorusGeometry(0.68, 0.05, 6, 22),
+      new THREE.MeshBasicMaterial({ color: 0x00f5ff, toneMapped: false })
+    );
+    bpHaloB.rotation.x = Math.PI * 0.25;
+    bpHaloB.rotation.y = Math.PI * 0.25;
+    bpHaloB.position.y = 0.68;
+    blueprintCoreGroup.add(bpCase, bpSchematic, bpOrb, bpOrbInner, bpHaloA, bpHaloB);
+    solarLanceBlueprintsGroup.add(blueprintCoreGroup);
+
+    // Floating Pickup Banner hovering on the gold beacon pillar!
+    const bpBannerTex = this.createWarningSignTexture(
+      '⚡ SOLAR-LANCE BLUEPRINTS',
+      'PRESS [E] TO STEAL WEAPON TECH!',
+      '#f59e0b',
+      '#111827'
+    );
+    const bpBannerMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      map: bpBannerTex,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    const bpBannerFront = new THREE.Mesh(new THREE.PlaneGeometry(2.85, 0.72), bpBannerMat);
+    bpBannerFront.position.set(0, 2.75, 0.04);
+    const bpBannerBack = new THREE.Mesh(new THREE.PlaneGeometry(2.85, 0.72), bpBannerMat);
+    bpBannerBack.position.set(0, 2.75, -0.04);
+    bpBannerBack.rotation.y = Math.PI;
+    solarLanceBlueprintsGroup.add(bpBannerFront, bpBannerBack);
+
     safeAnchor.add(solarLanceBlueprintsGroup);
 
     root.add(safeAnchor);
@@ -4797,12 +5115,16 @@ export class Area51Manager {
       loadedFullBins: [],
       loadedBinCount: 0,
       safeMeshGroup,
+      safeFloatingLabel,
       safeMaterials,
+      safeBaseColors,
       safeBody,
       safeState: 'locked',
       safeMeltProgress: 0,
       safeMeltSparkAccum: 0,
       solarLanceBlueprintsGroup,
+      blueprintCoreGroup,
+      blueprintBeaconPillar,
       shieldIntactGroup,
       shieldHexMat,
       shatteredDebrisGroup,
@@ -4883,8 +5205,12 @@ export class Area51Manager {
       rig.statusScreenMat.needsUpdate = true;
     }
 
-    // 3. Animate Safe Melting Transition (1.6s red-hot slag -> reveals Solar-Lance Blueprints!)
-    if (rig.safeState === 'melting') {
+    // 3. Animate Safe Warning Label, Melting Transition & Revealed Golden Blueprint Beacon!
+    if (rig.safeState === 'locked') {
+      rig.safeFloatingLabel.visible = true;
+      rig.safeFloatingLabel.position.y = 2.48 + Math.sin(this.elapsed * 2.8) * 0.08;
+    } else if (rig.safeState === 'melting') {
+      rig.safeFloatingLabel.visible = false;
       rig.safeMeltProgress = Math.min(1, rig.safeMeltProgress + dt / SAFE_MELT_DURATION);
       const p = rig.safeMeltProgress;
       const eased = p * p * (3 - 2 * p);
@@ -4935,8 +5261,11 @@ export class Area51Manager {
           rig.safeMaterials[m].emissive.setHex(0xff3300);
           rig.safeMaterials[m].emissiveIntensity = 0.65;
         }
+        rig.safeFloatingLabel.visible = false;
         rig.solarLanceBlueprintsGroup.visible = !rig.energyWeaponTechStolenLocal;
+        this.resetScorchTrail();
         this.spawnScorchMark(rig.safePos, 2.2);
+        this.resetScorchTrail();
         this.emitSparkBurst(
           new THREE.Vector3(rig.safePos.x, rig.groundY + 0.7, rig.safePos.z),
           22,
@@ -4950,14 +5279,17 @@ export class Area51Manager {
         this.callbacks.onSafeMelted?.(rig.safePos.clone());
       }
     } else if (rig.safeState === 'melted') {
-      // Gently pulse residual slag ember glow & float revealed Solar-Lance Blueprints!
+      // Gently pulse residual slag ember glow & float revealed Solar-Lance Blueprints + Gold Beacon Pillar!
       const slagGlow = 0.38 + Math.sin(this.elapsed * 3.2) * 0.14;
       for (let m = 0; m < rig.safeMaterials.length; m++) {
         rig.safeMaterials[m].emissiveIntensity = slagGlow;
       }
       if (rig.solarLanceBlueprintsGroup.visible) {
-        rig.solarLanceBlueprintsGroup.position.y = 0.52 + Math.sin(this.elapsed * 3.4) * 0.1;
-        rig.solarLanceBlueprintsGroup.rotation.y += dt * 1.45;
+        rig.blueprintCoreGroup.position.y = 1.15 + Math.sin(this.elapsed * 3.4) * 0.14;
+        rig.blueprintCoreGroup.rotation.y += dt * 1.95;
+        const pillarPulse = 0.92 + Math.sin(this.elapsed * 4.5) * 0.14;
+        rig.blueprintBeaconPillar.scale.set(pillarPulse, 1, pillarPulse);
+        rig.blueprintBeaconPillar.rotation.y -= dt * 0.85;
       }
     }
 
@@ -4984,6 +5316,9 @@ export class Area51Manager {
 
     rig.activeTimer = Math.max(0, rig.activeTimer - dt);
     if (rig.activeTimer <= 0) {
+      if (rig.mode === 'overcharge') {
+        this.resetScorchTrail();
+      }
       rig.mode = 'idle';
       rig.beamGroup.visible = false;
       return;
@@ -5058,7 +5393,9 @@ export class Area51Manager {
           );
           this.emitSparkBurst(boomPos, 24, COLOR_PLASMA_CYAN, COLOR_ORANGE_FIRE, 5.0, 14.0, 1.3, 10.0);
           this.emitSparkBurst(boomPos, 16, COLOR_SPARK_YELLOW, COLOR_SPARK_RED, 4.0, 11.0, 1.1, 11.5);
+          this.resetScorchTrail();
           this.spawnScorchMark(rig.targetPos, 2.8);
+          this.resetScorchTrail();
           this.spawnFireSpot(new THREE.Vector3(rig.targetPos.x, rig.targetGroundY, rig.targetPos.z), null, 0, 8.0);
           this.spawnFireSpot(new THREE.Vector3(rig.targetPos.x - 1.9, rig.targetGroundY, rig.targetPos.z + 0.8), null, 0, 7.2);
           this.spawnFireSpot(new THREE.Vector3(rig.targetPos.x + 1.8, rig.targetGroundY, rig.targetPos.z - 0.5), null, 0, 7.5);
@@ -5151,10 +5488,10 @@ export class Area51Manager {
         }
       }
 
-      // Stamp persistent charred scorch marks every ~0.14s along the beam's impact path!
+      // Paint continuous charred burn ribbons every 0.06s along the beam's impact path!
       if (rig.scorchCooldown <= 0) {
-        rig.scorchCooldown = 0.14;
-        this.spawnScorchMark(tipPos, 1.15 + Math.random() * 0.45);
+        rig.scorchCooldown = 0.06;
+        this.spawnScorchMark(tipPos, 0.95);
       }
 
       rig.sparkAccum += dt * 22;
@@ -6149,6 +6486,7 @@ export class Area51Manager {
         antigrav: { bg: '#0d0920', accent: '#a855f7', secondary: '#38bdf8', title: 'ANTI-GRAV FIELD OSCILLOSCOPE' },
         helio: { bg: '#1a0c06', accent: '#f97316', secondary: '#facc15', title: 'HELIO-VORTEX THERMAL ARRAY' },
         stargate: { bg: '#04141c', accent: '#06b6d4', secondary: '#34d399', title: 'XENON-9 WORMHOLE DIALER' },
+        cthulhu: { bg: '#041a14', accent: '#10b981', secondary: '#fde047', title: 'SPECIMEN CTHULHU STASIS' },
       };
       const pal = palette[style];
 
@@ -6344,6 +6682,27 @@ export class Area51Manager {
         ctx.font = 'bold 16px monospace';
         ctx.fillStyle = '#1e293b';
         ctx.fillText('- MGMT', 346, 250);
+      } else if (style === 'cthulhu') {
+        ctx.fillStyle = '#065f46';
+        ctx.font = 'bold 25px monospace';
+        ctx.fillText('SPECIMEN CTHULHU CONTAINMENT', 24, 44);
+        ctx.fillStyle = '#1e293b';
+        ctx.font = 'bold 20px monospace';
+        ctx.fillText('TENTACLE COUNT: 6 (AGITATED)', 24, 86);
+        ctx.fillStyle = '#dc2626';
+        ctx.fillText('DO NOT TAP STASIS GLASS!!', 24, 124);
+        ctx.fillStyle = '#0f766e';
+        ctx.fillText('MYSTERY BIN INSIDE TANK?!', 24, 162);
+        // Sticky note
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(300, 175, 188, 118);
+        ctx.strokeStyle = '#dc2626';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(300, 175, 188, 118);
+        ctx.fillStyle = '#dc2626';
+        ctx.font = 'bold 20px monospace';
+        ctx.fillText('DO NOT PRESS', 314, 218);
+        ctx.fillText('BIG RED BTN!', 314, 252);
       } else {
         ctx.fillStyle = '#0e7490';
         ctx.font = 'bold 25px monospace';
@@ -6829,17 +7188,176 @@ export class Area51Manager {
     };
   }
 
+  /**
+   * Outdoor-consistent Hazmat Scientist rig (matches jobs.ts createHazmatScientistRig silhouette:
+   * rounded bright yellow hazmat suit, dark reflective visor face-shield, black boots, oxygen pack,
+   * and articulated limbs!).
+   */
+  private createHazmatWorkingScientistRig(role: ScientistRole, variantIdx: number): WorkingScientistRig {
+    const root = new THREE.Group();
+    const bodyPivot = new THREE.Group();
+    bodyPivot.position.y = -0.84;
+    root.add(bodyPivot);
+
+    const suitPalette = [0xfacc15, 0xfde047, 0xfbbf24];
+    const suitMat = flatMat(suitPalette[variantIdx % suitPalette.length], 0.66, 0.06);
+    const trimMat = flatMat(0x18181b, 0.72, 0.14);
+    const visorMat = new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      emissive: 0x064e3b,
+      emissiveIntensity: 0.34,
+      roughness: 0.1,
+      metalness: 0.82,
+      flatShading: true,
+    });
+    const gaugeGlowMat = flatMat(0x34d399, 0.18, 0.1, 0x22c55e, 1.45);
+
+    // Rounded bright yellow hazmat torso + black zipper + belt + oxygen/air-scrubber pack on back
+    const torsoGroup = new THREE.Group();
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.27, 0.6, 8), suitMat);
+    torso.position.y = 0.89;
+    const zipper = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.58, 0.04), trimMat);
+    zipper.position.set(0, 0.89, 0.26);
+    const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.278, 0.278, 0.075, 8), trimMat);
+    belt.position.y = 0.7;
+    const airPack = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.38, 0.14), trimMat);
+    airPack.position.set(0, 0.92, -0.25);
+    const tankLeft = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.34, 8), suitMat);
+    tankLeft.position.set(-0.08, 0.92, -0.32);
+    const tankRight = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.34, 8), suitMat);
+    tankRight.position.set(0.08, 0.92, -0.32);
+    const packGauge = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.09, 0.04), gaugeGlowMat);
+    packGauge.position.set(0, 0.96, -0.38);
+    torsoGroup.add(torso, zipper, belt, airPack, tankLeft, tankRight, packGauge);
+    mergeStaticChildren(torsoGroup, { castShadow: true, receiveShadow: true });
+    bodyPivot.add(torsoGroup);
+
+    // Rounded bright yellow hazmat hood + dark reflective visor face-shield!
+    const headGroup = new THREE.Group();
+    headGroup.position.set(0, 1.39, 0);
+    const hood = new THREE.Mesh(new THREE.IcosahedronGeometry(0.25, 1), suitMat);
+    hood.scale.set(1.02, 1.08, 1.04);
+    const hoodCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.23, 0.26, 0.12, 8), suitMat);
+    hoodCollar.position.y = -0.16;
+    const visorFrame = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.22, 0.05), trimMat);
+    visorFrame.position.set(0, 0.03, 0.19);
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.31, 0.19, 0.08), visorMat);
+    visor.position.set(0, 0.03, 0.205);
+    headGroup.add(hood, hoodCollar, visorFrame, visor);
+    mergeStaticChildren(headGroup, { castShadow: false, receiveShadow: true });
+    bodyPivot.add(headGroup);
+
+    // Articulated hazmat arms (yellow sleeves + black rubber gloves + clipboard on left hand for clipboard/whiteboard roles)
+    const buildArm = (side: -1 | 1, hasClipboard: boolean): THREE.Group => {
+      const pivot = new THREE.Group();
+      pivot.position.set(side * 0.32, 1.1, 0);
+      const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.42, 0.145), suitMat);
+      sleeve.position.y = -0.19;
+      const glove = new THREE.Mesh(new THREE.BoxGeometry(0.125, 0.125, 0.125), trimMat);
+      glove.position.y = -0.45;
+      pivot.add(sleeve, glove);
+      if (hasClipboard) {
+        const board = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.32, 0.03), flatMat(0x334155, 0.6, 0.2));
+        board.position.set(0.02, -0.48, 0.15);
+        board.rotation.x = -0.7;
+        const paper = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.26, 0.02), flatMat(0xf8fafc, 0.85, 0.0));
+        paper.position.set(0.02, -0.47, 0.165);
+        paper.rotation.x = -0.7;
+        pivot.add(board, paper);
+      }
+      mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
+      return pivot;
+    };
+    const leftArmPivot = buildArm(-1, role === 'clipboard' || role === 'whiteboard');
+    const rightArmPivot = buildArm(1, false);
+    bodyPivot.add(leftArmPivot, rightArmPivot);
+
+    // Articulated hazmat trousers + heavy black rubber boots
+    const buildLeg = (side: -1 | 1): THREE.Group => {
+      const pivot = new THREE.Group();
+      pivot.position.set(side * 0.135, 0.6, 0);
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.155, 0.46, 0.155), suitMat);
+      leg.position.y = -0.23;
+      const boot = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.14, 0.25), trimMat);
+      boot.position.set(0, -0.53, 0.045);
+      pivot.add(leg, boot);
+      mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
+      return pivot;
+    };
+    const leftLegPivot = buildLeg(-1);
+    const rightLegPivot = buildLeg(1);
+    bodyPivot.add(leftLegPivot, rightLegPivot);
+
+    // KO halo stars
+    const koHaloGroup = new THREE.Group();
+    koHaloGroup.position.set(0, 0.36, 0);
+    koHaloGroup.visible = false;
+    const starGeo = new THREE.OctahedronGeometry(0.055, 0);
+    const starMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, toneMapped: false });
+    for (let s = 0; s < 4; s++) {
+      const a = (s / 4) * Math.PI * 2;
+      const star = new THREE.Mesh(starGeo, starMat);
+      star.position.set(Math.cos(a) * 0.26, 0, Math.sin(a) * 0.26);
+      koHaloGroup.add(star);
+    }
+    headGroup.add(koHaloGroup);
+
+    // Flickering burn flames when ignited
+    const burnGroup = new THREE.Group();
+    burnGroup.position.set(0, 0.9, 0);
+    burnGroup.visible = false;
+    const outerFlame = new THREE.Mesh(
+      new THREE.ConeGeometry(0.26, 0.78, 6),
+      new THREE.MeshBasicMaterial({
+        color: 0xff4500,
+        transparent: true,
+        opacity: 0.86,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    outerFlame.position.y = 0.32;
+    const innerFlame = new THREE.Mesh(
+      new THREE.ConeGeometry(0.16, 0.55, 6),
+      new THREE.MeshBasicMaterial({
+        color: 0xffd000,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    innerFlame.position.set(0.04, 0.25, 0.03);
+    burnGroup.add(outerFlame, innerFlame);
+    bodyPivot.add(burnGroup);
+
+    return {
+      root,
+      bodyPivot,
+      headGroup,
+      leftArmPivot,
+      rightArmPivot,
+      leftLegPivot,
+      rightLegPivot,
+      koHaloGroup,
+      burnGroup,
+    };
+  }
+
   private spawnWorkingScientist(
     worldPos: THREE.Vector3,
     yaw: number,
     labStyle: LabStyle,
-    role: ScientistRole
-  ): void {
+    role: ScientistRole,
+    useHazmatRig = false
+  ): WorkingScientistRecord {
     const idx = this.workingScientistCounter++;
     const groundY = this.getGroundY(worldPos.x, worldPos.z);
     const halfH = 0.84;
 
-    const rig = this.createWorkingScientistRig(role, idx);
+    const rig = useHazmatRig
+      ? this.createHazmatWorkingScientistRig(role, idx)
+      : this.createWorkingScientistRig(role, idx);
     rig.root.position.set(worldPos.x, groundY + halfH, worldPos.z);
     rig.root.rotation.y = yaw;
     this.scene.add(rig.root);
@@ -6861,8 +7379,8 @@ export class Area51Manager {
     const id = `working_scientist_${idx}`;
     const entity: GrabbableEntity = {
       id,
-      kind: 'local',
-      label: 'Lab Scientist',
+      kind: useHazmatRig ? 'hazmat_scientist' : 'local',
+      label: useHazmatRig ? 'Hazmat Scientist' : 'Lab Scientist',
       body,
       mesh: rig.root,
       mass: 46,
@@ -6959,6 +7477,7 @@ export class Area51Manager {
 
     this.workingScientists.push(record);
     this.grabbables.push(entity);
+    return record;
   }
 
   private scientistSpeak(
@@ -7226,13 +7745,6 @@ export class Area51Manager {
       this.buildComputerBank(labRoot, centerPos, new THREE.Vector3(-9.2, 0, 4.4), 0.72, baseYaw, style, true);
       this.buildComputerBank(labRoot, centerPos, new THREE.Vector3(9.2, 0, 4.4), -0.72, baseYaw, style, false);
       this.buildWhiteboardStand(labRoot, centerPos, new THREE.Vector3(-9.4, 0, -2.2), 1.32, baseYaw, style);
-      this.buildOverheadSignPost(
-        labRoot,
-        new THREE.Vector3(9.2, 0, -2.2),
-        -Math.PI * 0.5,
-        '⚠ STARGATE WORMHOLE BAY',
-        'PLANET XENON-9 PORTAL ACTIVE!'
-      );
 
       this.buildCableSnake(labRoot, new THREE.Vector3(-4.4, 0, 0.4), new THREE.Vector3(-8.4, 0, 3.8), 0x00f5ff);
       this.buildCableSnake(labRoot, new THREE.Vector3(4.4, 0, 0.4), new THREE.Vector3(8.4, 0, 3.8), 0x34d399);
@@ -7656,5 +8168,1038 @@ export class Area51Manager {
     ped.hologramGroup.position.y = 2.35 + Math.sin(this.elapsed * 3.1) * 0.14;
     ped.hologramGroup.rotation.y += dt * 1.4;
     ped.beamCone.rotation.y -= dt * 0.8;
+  }
+
+  // ============================================================================
+  // J. Outdoor Cthulhu Stasis Tank Hangar (Hangar 09 — hangar_09_cthulhu)
+  // ============================================================================
+
+  private createOutdoorCthulhuRig(): OutdoorCthulhuRig {
+    const root = new THREE.Group();
+    root.name = 'OutdoorCthulhuRig';
+    const bodyPivot = new THREE.Group();
+    root.add(bodyPivot);
+
+    const skinGreenMat = flatMat(0x1b634b, 0.66, 0.08, 0x0b3324, 0.22);
+    const bellyPurpleMat = flatMat(0x3b1f54, 0.72, 0.06, 0x1e0e30, 0.18);
+    const tentacleTipMat = flatMat(0x2d8a68, 0.58, 0.05, 0x14532d, 0.26);
+    const wingMembraneMat = flatMat(0x2b1942, 0.76, 0.05, 0x1b0f2c, 0.15);
+    const wingBoneMat = flatMat(0x174a38, 0.7, 0.08);
+    const eyeMat = new THREE.MeshBasicMaterial({ color: 0xfde047, toneMapped: false });
+    const clawMat = flatMat(0xd4d4c8, 0.48, 0.14);
+
+    // Muscular hunched deep sea-green & dark-purple torso
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.38, 1.04, 9), skinGreenMat);
+    torso.position.set(0, 1.2, 0);
+    torso.castShadow = true;
+    bodyPivot.add(torso);
+
+    const chestPlate = new THREE.Mesh(new THREE.SphereGeometry(0.44, 9, 8), bellyPurpleMat);
+    chestPlate.scale.set(0.96, 1.08, 0.78);
+    chestPlate.position.set(0, 1.14, 0.18);
+    bodyPivot.add(chestPlate);
+
+    const shoulders = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.32, 0.54), skinGreenMat);
+    shoulders.position.set(0, 1.62, -0.02);
+    shoulders.castShadow = true;
+    bodyPivot.add(shoulders);
+
+    // Sturdy muscular legs
+    const makeLeg = (sx: number): THREE.Group => {
+      const pivot = new THREE.Group();
+      pivot.position.set(sx * 0.27, 0.74, 0);
+      const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.13, 0.46, 7), skinGreenMat);
+      thigh.position.set(0, -0.2, 0.04);
+      thigh.rotation.x = -0.18;
+      const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 0.42, 7), bellyPurpleMat);
+      shin.position.set(0, -0.54, -0.02);
+      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.11, 0.38), skinGreenMat);
+      foot.position.set(0, -0.7, 0.08);
+      pivot.add(thigh, shin, foot);
+      bodyPivot.add(pivot);
+      return pivot;
+    };
+    const leftLegPivot = makeLeg(-1);
+    const rightLegPivot = makeLeg(1);
+
+    // Muscular clawed arms
+    const makeArm = (sx: number): THREE.Group => {
+      const pivot = new THREE.Group();
+      pivot.position.set(sx * 0.64, 1.58, 0.03);
+      const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.12, 0.54, 7), skinGreenMat);
+      upper.position.set(0, -0.25, 0.04);
+      const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.1, 0.52, 7), bellyPurpleMat);
+      forearm.position.set(0, -0.64, 0.18);
+      forearm.rotation.x = -0.45;
+      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.125, 7, 7), skinGreenMat);
+      hand.position.set(0, -0.86, 0.32);
+      for (let c = -1; c <= 1; c++) {
+        const claw = new THREE.Mesh(new THREE.ConeGeometry(0.034, 0.19, 5), clawMat);
+        claw.position.set(c * 0.06, -0.98, 0.4);
+        claw.rotation.x = Math.PI * 0.72;
+        pivot.add(claw);
+      }
+      pivot.add(upper, forearm, hand);
+      bodyPivot.add(pivot);
+      return pivot;
+    };
+    const leftArmPivot = makeArm(-1);
+    const rightArmPivot = makeArm(1);
+
+    // Large articulated bat-like wings on back (fold neatly in tank, spread & flap fiercely when escaping!)
+    const makeWing = (sx: number): THREE.Group => {
+      const pivot = new THREE.Group();
+      pivot.position.set(sx * 0.32, 1.62, -0.28);
+      const spar = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.055, 1.25, 6), wingBoneMat);
+      spar.position.set(sx * 0.44, 0.32, -0.14);
+      spar.rotation.z = -sx * 0.88;
+      spar.rotation.x = -0.22;
+      const memUpper = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.64, 0.05), wingMembraneMat);
+      memUpper.position.set(sx * 0.58, 0.22, -0.2);
+      memUpper.rotation.z = -sx * 0.28;
+      memUpper.rotation.y = sx * 0.25;
+      const memTip = new THREE.Mesh(new THREE.ConeGeometry(0.38, 0.86, 4), wingMembraneMat);
+      memTip.position.set(sx * 1.06, -0.04, -0.28);
+      memTip.rotation.z = -sx * 1.15;
+      pivot.add(spar, memUpper, memTip);
+      bodyPivot.add(pivot);
+      return pivot;
+    };
+    const leftWingPivot = makeWing(-1);
+    const rightWingPivot = makeWing(1);
+
+    // Bulbous octopus head + crown ridge + 4 glowing yellow eyes
+    const headGroup = new THREE.Group();
+    headGroup.position.set(0, 1.98, 0.08);
+    bodyPivot.add(headGroup);
+
+    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.5, 12, 10), skinGreenMat);
+    skull.scale.set(1.05, 1.25, 1.1);
+    skull.position.set(0, 0.18, -0.02);
+    headGroup.add(skull);
+
+    const crownRidge = new THREE.Mesh(new THREE.SphereGeometry(0.3, 8, 8), bellyPurpleMat);
+    crownRidge.scale.set(1.15, 0.78, 1.36);
+    crownRidge.position.set(0, 0.54, -0.1);
+    headGroup.add(crownRidge);
+
+    const eyeMeshes: THREE.Mesh[] = [];
+    const eyeSpecs: readonly [number, number, number, number][] = [
+      [-0.19, 0.16, 0.45, 0.098],
+      [0.19, 0.16, 0.45, 0.098],
+      [-0.14, 0.35, 0.42, 0.07],
+      [0.14, 0.35, 0.42, 0.07],
+    ];
+    for (const [ex, ey, ez, er] of eyeSpecs) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(er, 8, 8), eyeMat);
+      eye.scale.set(1.08, 0.74, 0.62);
+      eye.position.set(ex, ey, ez);
+      headGroup.add(eye);
+      eyeMeshes.push(eye);
+    }
+
+    // 6 Articulated 3-segment writhing tentacles (4 facial beard tentacles + 2 sweeping body tentacles)
+    const tentacles: CthulhuTentacleChain[] = [];
+    const addTentacle = (
+      parent: THREE.Object3D,
+      px: number,
+      py: number,
+      pz: number,
+      baseRotX: number,
+      baseRotZ: number,
+      segLen: number,
+      r0: number,
+      phase: number,
+      isBodyTentacle: boolean
+    ): void => {
+      const basePivot = new THREE.Group();
+      basePivot.position.set(px, py, pz);
+      basePivot.rotation.set(baseRotX, 0, baseRotZ);
+      const seg1 = new THREE.Mesh(
+        new THREE.CylinderGeometry(r0 * 0.78, r0, segLen, 7),
+        skinGreenMat
+      );
+      seg1.position.y = -segLen * 0.5;
+      basePivot.add(seg1);
+
+      const midPivot = new THREE.Group();
+      midPivot.position.set(0, -segLen, 0);
+      const seg2 = new THREE.Mesh(
+        new THREE.CylinderGeometry(r0 * 0.52, r0 * 0.76, segLen * 0.92, 7),
+        bellyPurpleMat
+      );
+      seg2.position.y = -segLen * 0.46;
+      midPivot.add(seg2);
+      basePivot.add(midPivot);
+
+      const tipPivot = new THREE.Group();
+      tipPivot.position.set(0, -segLen * 0.92, 0);
+      const seg3 = new THREE.Mesh(
+        new THREE.ConeGeometry(r0 * 0.5, segLen * 0.88, 6),
+        tentacleTipMat
+      );
+      seg3.rotation.x = Math.PI;
+      seg3.position.y = -segLen * 0.44;
+      tipPivot.add(seg3);
+      midPivot.add(tipPivot);
+
+      parent.add(basePivot);
+      tentacles.push({
+        basePivot,
+        midPivot,
+        tipPivot,
+        phase,
+        baseRotX,
+        baseRotZ,
+        isBodyTentacle,
+      });
+    };
+
+    // 4 Facial writhing tentacles
+    addTentacle(headGroup, -0.24, -0.1, 0.38, -0.22, -0.36, 0.35, 0.075, 0.0, false);
+    addTentacle(headGroup, -0.09, -0.15, 0.44, -0.32, -0.1, 0.4, 0.08, 1.3, false);
+    addTentacle(headGroup, 0.09, -0.15, 0.44, -0.32, 0.1, 0.4, 0.08, 2.5, false);
+    addTentacle(headGroup, 0.24, -0.1, 0.38, -0.22, 0.36, 0.35, 0.075, 3.8, false);
+
+    // 2 Large sweeping body tentacles
+    addTentacle(bodyPivot, -0.44, 1.08, 0.08, -0.55, -0.95, 0.52, 0.095, 0.7, true);
+    addTentacle(bodyPivot, 0.44, 1.08, 0.08, -0.55, 0.95, 0.52, 0.095, 2.1, true);
+
+    return {
+      root,
+      bodyPivot,
+      headGroup,
+      leftWingPivot,
+      rightWingPivot,
+      leftArmPivot,
+      rightArmPivot,
+      leftLegPivot,
+      rightLegPivot,
+      tentacles,
+      eyeMeshes,
+    };
+  }
+
+  private createPreviewWheelieBinMesh(): THREE.Group {
+    const bin = new THREE.Group();
+    const binGreenMat = flatMat(0x16a34a, 0.62, 0.08);
+    const binLidMat = flatMat(0x15803d, 0.56, 0.1);
+    const darkMat = flatMat(0x18181b, 0.75, 0.15);
+    const badgeMat = new THREE.MeshBasicMaterial({ color: 0xfef08a, toneMapped: false });
+
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.88, 0.68), binGreenMat);
+    body.position.y = 0.5;
+    body.castShadow = true;
+    const lid = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.11, 0.74), binLidMat);
+    lid.position.set(0, 0.97, 0);
+    const handle = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.06, 0.07), darkMat);
+    handle.position.set(0, 0.94, -0.4);
+    const badge = new THREE.Mesh(new THREE.PlaneGeometry(0.28, 0.28), badgeMat);
+    badge.position.set(0, 0.56, 0.345);
+    for (const side of [-1, 1] as const) {
+      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.07, 10), darkMat);
+      wheel.rotation.z = Math.PI * 0.5;
+      wheel.position.set(side * 0.34, 0.11, -0.24);
+      bin.add(wheel);
+    }
+    bin.add(body, lid, handle, badge);
+    return bin;
+  }
+
+  private buildCthulhuHangar(hangar: Area51HangarInfo): void {
+    const cx = hangar.centerX;
+    const cz = hangar.centerZ;
+    const groundY = this.getGroundY(cx, cz);
+
+    const root = new THREE.Group();
+    root.name = 'Area51CthulhuHangar09';
+    root.position.set(cx, groundY, cz);
+
+    const steelDark = flatMat(0x1f2937, 0.48, 0.62);
+    const steelMid = flatMat(0x475569, 0.42, 0.58);
+    const hazardYellow = flatMat(0xfacc15, 0.48, 0.22);
+    const emeraldGlowMat = new THREE.MeshBasicMaterial({ color: 0x10b981, toneMapped: false });
+
+    // 1. Giant Glowing Emerald Stasis Tank (radius = 2.0m, height = 3.5m)
+    const tankRoot = new THREE.Group();
+    tankRoot.position.set(0, 0, 0);
+
+    const tankStatic = new THREE.Group();
+    // Heavy octagonal pedestal base (low step-able height = 0.38m so player can grab the bin cleanly after shatter)
+    const octBase = new THREE.Mesh(new THREE.CylinderGeometry(2.26, 2.52, 0.38, 8), steelDark);
+    octBase.position.y = 0.19;
+    const octRim = new THREE.Mesh(new THREE.CylinderGeometry(2.12, 2.24, 0.12, 8), steelMid);
+    octRim.position.y = 0.42;
+    // Heavy octagonal upper containment crown at y = 3.96m (0.38 + 3.5 = 3.88m)
+    const octCrown = new THREE.Mesh(new THREE.CylinderGeometry(2.34, 2.2, 0.42, 8), steelDark);
+    octCrown.position.y = 4.08;
+    const crownCapRing = new THREE.Mesh(new THREE.TorusGeometry(2.18, 0.12, 6, 8), hazardYellow);
+    crownCapRing.rotation.x = Math.PI * 0.5;
+    crownCapRing.position.y = 3.88;
+    // 4 external steel support ribs around the cylinder (open front/back for clear visibility!)
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.PI * 0.25;
+      const strut = new THREE.Mesh(new THREE.BoxGeometry(0.18, 3.65, 0.22), steelMid);
+      strut.position.set(Math.cos(a) * 2.15, 2.16, Math.sin(a) * 2.15);
+      strut.rotation.y = -a;
+      tankStatic.add(strut);
+    }
+    tankStatic.add(octBase, octRim, octCrown, crownCapRing);
+    mergeStaticChildren(tankStatic, { castShadow: true, receiveShadow: true });
+    tankRoot.add(tankStatic);
+
+    // Bold Yellow Hazard Ring encircling the octagonal base
+    const baseHazardRing = new THREE.Mesh(
+      new THREE.TorusGeometry(2.44, 0.11, 6, 16),
+      hazardYellow
+    );
+    baseHazardRing.rotation.x = Math.PI * 0.5;
+    baseHazardRing.position.y = 0.12;
+    tankRoot.add(baseHazardRing);
+
+    const floorEmeraldRing = new THREE.Mesh(
+      new THREE.RingGeometry(2.58, 2.92, 24),
+      new THREE.MeshBasicMaterial({
+        color: 0x10b981,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    floorEmeraldRing.rotation.x = -Math.PI * 0.5;
+    floorEmeraldRing.position.y = 0.05;
+    tankRoot.add(floorEmeraldRing);
+
+    // Glowing emerald underside glow disc inside tank floor
+    const tankFloorGlow = new THREE.Mesh(
+      new THREE.CircleGeometry(1.94, 20),
+      new THREE.MeshBasicMaterial({
+        color: 0x34d399,
+        transparent: true,
+        opacity: 0.65,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      })
+    );
+    tankFloorGlow.rotation.x = -Math.PI * 0.5;
+    tankFloorGlow.position.y = 0.49;
+    tankRoot.add(tankFloorGlow);
+
+    // Translucent emerald stasis fluid fill inside tank (radius = 1.92, height = 3.4)
+    const fluidCylinder = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.92, 1.92, 3.4, 20, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0x10b981,
+        transparent: true,
+        opacity: 0.2,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        toneMapped: false,
+      })
+    );
+    fluidCylinder.position.y = 2.18;
+    tankRoot.add(fluidCylinder);
+
+    // Outer translucent emerald glass cylinder (radius = 2.0m, height = 3.5m)
+    const glassCylinder = new THREE.Mesh(
+      new THREE.CylinderGeometry(2.0, 2.0, 3.5, 24, 1, true),
+      new THREE.MeshStandardMaterial({
+        color: 0x6ee7b7,
+        emissive: 0x059669,
+        emissiveIntensity: 0.52,
+        transparent: true,
+        opacity: 0.34,
+        roughness: 0.08,
+        metalness: 0.16,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    glassCylinder.position.y = 2.18;
+    tankRoot.add(glassCylinder);
+
+    // Tank Crown Sign: "SPECIMEN CTHULHU • DO NOT TAP GLASS"
+    const tankSignTex = this.createWarningSignTexture(
+      '🐙 SPECIMEN CTHULHU STASIS TANK',
+      'WARNING: DO NOT TAP GLASS — CONTAINS WHEELIE BIN!',
+      '#064e3b',
+      '#6ee7b7'
+    );
+    const tankSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.8, 0.72),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        map: tankSignTex,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      })
+    );
+    tankSign.position.set(0, 4.12, 2.26);
+    tankRoot.add(tankSign);
+
+    // 16 Rising glowing emerald stasis bubbles inside the tank
+    const bubbles: CthulhuBubbleOrb[] = [];
+    const bubbleGeo = new THREE.SphereGeometry(0.08, 6, 6);
+    const bubbleMat = new THREE.MeshBasicMaterial({
+      color: 0xa7f3d0,
+      transparent: true,
+      opacity: 0.76,
+      toneMapped: false,
+    });
+    for (let b = 0; b < 16; b++) {
+      const mesh = new THREE.Mesh(bubbleGeo, bubbleMat);
+      const scale = 0.65 + (b % 4) * 0.32;
+      mesh.scale.setScalar(scale);
+      const angle = (b / 16) * Math.PI * 2 + b * 0.4;
+      const radius = 0.45 + (b % 5) * 0.28;
+      const y = 0.65 + (b / 16) * 3.1;
+      mesh.position.set(Math.cos(angle) * radius, y, Math.sin(angle) * radius);
+      tankRoot.add(mesh);
+      bubbles.push({
+        mesh,
+        angle,
+        radius,
+        y,
+        speed: 0.65 + (b % 4) * 0.24,
+        phase: b * 1.1,
+      });
+    }
+
+    // Shattered tank glass rim & glowing emerald fluid spill puddle (hidden until glass shatters!)
+    const shatteredTankGroup = new THREE.Group();
+    shatteredTankGroup.visible = false;
+    const spillPuddle = new THREE.Mesh(
+      new THREE.CircleGeometry(3.6, 20),
+      new THREE.MeshBasicMaterial({
+        color: 0x10b981,
+        transparent: true,
+        opacity: 0.52,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    spillPuddle.rotation.x = -Math.PI * 0.5;
+    spillPuddle.position.y = 0.04;
+    shatteredTankGroup.add(spillPuddle);
+    const shardMat = new THREE.MeshStandardMaterial({
+      color: 0xa7f3d0,
+      emissive: 0x10b981,
+      emissiveIntensity: 0.5,
+      transparent: true,
+      opacity: 0.72,
+      roughness: 0.1,
+    });
+    for (let s = 0; s < 14; s++) {
+      const a = (s / 14) * Math.PI * 2;
+      const shard = new THREE.Mesh(
+        new THREE.ConeGeometry(0.18 + (s % 3) * 0.06, 0.36 + (s % 4) * 0.16, 4),
+        shardMat
+      );
+      shard.position.set(Math.cos(a) * 1.98, 0.54, Math.sin(a) * 1.98);
+      shard.rotation.z = (s % 2 === 0 ? 1 : -1) * 0.22;
+      shatteredTankGroup.add(shard);
+    }
+    tankRoot.add(shatteredTankGroup);
+
+    // Visual Preview Wheelie Bin standing right inside the tank until glass shatters!
+    const previewBinGroup = this.createPreviewWheelieBinMesh();
+    previewBinGroup.position.set(0.6, 0.46, 0.4);
+    previewBinGroup.rotation.y = -0.45;
+    tankRoot.add(previewBinGroup);
+
+    root.add(tankRoot);
+
+    // Solid glass cylinder collider while intact (removed cleanly when glass shatters!)
+    const tankGlassBody = new CANNON.Body({
+      mass: 0,
+      type: CANNON.Body.STATIC,
+      material: this.propMaterial,
+      shape: new CANNON.Cylinder(2.18, 2.18, 4.2, 10),
+      position: new CANNON.Vec3(cx, groundY + 2.1, cz),
+      collisionFilterGroup: COLLISION_GROUPS.STATIC,
+      collisionFilterMask: CHECKPOINT_BARRIER_MASK,
+    });
+    this.world.addBody(tankGlassBody);
+
+    // 2. Tentacled Cthulhu Creature inside the tank!
+    const cthulhuRig = this.createOutdoorCthulhuRig();
+    const cthulhuPos = new THREE.Vector3(cx - 0.38, groundY + 0.72, cz - 0.14);
+    cthulhuRig.root.position.copy(cthulhuPos);
+    cthulhuRig.root.rotation.y = 0.16;
+    this.getEarthParent().add(cthulhuRig.root);
+
+    // 3. Breakable Center Roof Panel (10m x 0.45m x 10m corrugated steel slab at y = 8.8m!)
+    const intactRoofPanel = new THREE.Group();
+    intactRoofPanel.position.set(0, 8.8, 0);
+    const roofSlab = new THREE.Mesh(
+      new THREE.BoxGeometry(10.0, 0.45, 10.0),
+      flatMat(0x4b5563, 0.68, 0.45)
+    );
+    roofSlab.castShadow = true;
+    roofSlab.receiveShadow = true;
+    intactRoofPanel.add(roofSlab);
+    // Corrugated steel roof ribs on top & underside so it looks unmistakably like a steel roof panel
+    const ribMat = flatMat(0x334155, 0.58, 0.55);
+    for (let r = -4.2; r <= 4.2; r += 1.4) {
+      const ribTop = new THREE.Mesh(new THREE.BoxGeometry(9.8, 0.14, 0.24), ribMat);
+      ribTop.position.set(0, 0.26, r);
+      const ribBot = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.14, 9.8), ribMat);
+      ribBot.position.set(r, -0.26, 0);
+      intactRoofPanel.add(ribTop, ribBot);
+    }
+    // Yellow caution hatch border on underside directly over the Cthulhu tank
+    const hatchRim = new THREE.Mesh(
+      new THREE.RingGeometry(4.3, 4.85, 4),
+      new THREE.MeshBasicMaterial({
+        color: 0xfacc15,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      })
+    );
+    hatchRim.rotation.x = Math.PI * 0.5;
+    hatchRim.rotation.z = Math.PI * 0.25;
+    hatchRim.position.y = -0.25;
+    intactRoofPanel.add(hatchRim);
+    root.add(intactRoofPanel);
+
+    // Jagged Bent-Steel Hole Edges framing the 10m x 10m opening (hidden until Cthulhu smashes through!)
+    const roofHoleEdgesGroup = new THREE.Group();
+    roofHoleEdgesGroup.position.set(0, 8.8, 0);
+    roofHoleEdgesGroup.visible = false;
+    const bentSteelMat = flatMat(0x374151, 0.55, 0.65);
+    const scorchEdgeMat = flatMat(0x1f2937, 0.72, 0.45);
+    for (let side = 0; side < 4; side++) {
+      const sideAngle = side * Math.PI * 0.5;
+      for (let k = -2; k <= 2; k++) {
+        const w = 1.65 + (Math.abs(k) % 2) * 0.45;
+        const shard = new THREE.Mesh(
+          new THREE.BoxGeometry(w, 0.26, 1.35 + (Math.abs(k) % 3) * 0.35),
+          (k + side) % 2 === 0 ? bentSteelMat : scorchEdgeMat
+        );
+        const along = k * 1.9;
+        const edgeDist = 4.65;
+        const lx = side % 2 === 0 ? along : (side === 1 ? edgeDist : -edgeDist);
+        const lz = side % 2 === 0 ? (side === 0 ? edgeDist : -edgeDist) : along;
+        shard.position.set(lx, 0.42 + (Math.abs(k) % 2) * 0.28, lz);
+        shard.rotation.y = sideAngle + ((k * 0.17) % 0.4);
+        // Bend torn steel upward as if blasted from below by Cthulhu!
+        shard.rotation.x = side === 0 ? -0.68 : side === 2 ? 0.68 : 0.15 * k;
+        shard.rotation.z = side === 1 ? 0.68 : side === 3 ? -0.68 : 0.15 * k;
+        roofHoleEdgesGroup.add(shard);
+      }
+    }
+    root.add(roofHoleEdgesGroup);
+
+    // Pre-allocate 16 flying tumbling steel roof debris chunks (launched when Cthulhu hits y >= 8.2m!)
+    const roofDebris: RoofDebrisChunk[] = [];
+    const debrisGeoA = new THREE.BoxGeometry(1.65, 0.24, 1.25);
+    const debrisGeoB = new THREE.BoxGeometry(1.15, 0.2, 1.75);
+    for (let d = 0; d < 16; d++) {
+      const mesh = new THREE.Mesh(
+        d % 2 === 0 ? debrisGeoA : debrisGeoB,
+        d % 3 === 0 ? hazardYellow : d % 2 === 0 ? bentSteelMat : steelMid
+      );
+      mesh.castShadow = true;
+      mesh.visible = false;
+      this.getEarthParent().add(mesh);
+      roofDebris.push({
+        mesh,
+        active: false,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        rotVel: new THREE.Vector3(),
+        settled: false,
+      });
+    }
+
+    // 4. Working Big Red Button Console at (cx - 5.2, 0, cz + 3.2)
+    const btnLocalX = -5.2;
+    const btnLocalZ = 3.2;
+    const buttonPos = new THREE.Vector3(cx + btnLocalX, groundY, cz + btnLocalZ);
+    const btnStatic = new THREE.Group();
+    const btnPedestal = new THREE.Mesh(new THREE.BoxGeometry(1.22, 1.18, 0.96), steelDark);
+    btnPedestal.position.set(btnLocalX, 0.59, btnLocalZ);
+    const btnCollar = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.16, 1.04), hazardYellow);
+    btnCollar.position.set(btnLocalX, 1.22, btnLocalZ);
+    btnCollar.rotation.x = 0.22;
+    btnStatic.add(btnPedestal, btnCollar);
+    mergeStaticChildren(btnStatic, { castShadow: true, receiveShadow: true });
+    root.add(btnStatic);
+
+    const buttonDomeMat = new THREE.MeshBasicMaterial({ color: 0xff1e2d, toneMapped: false });
+    const buttonDome = new THREE.Mesh(
+      new THREE.SphereGeometry(0.28, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.58),
+      buttonDomeMat
+    );
+    buttonDome.position.set(btnLocalX, 1.28, btnLocalZ + 0.04);
+    buttonDome.rotation.x = 0.22;
+    root.add(buttonDome);
+
+    const btnSignTex = this.createWarningSignTexture(
+      '🔴 BIG RED BUTTON',
+      'EMERGENCY KLAXON — DO NOT PRESS!',
+      '#dc2626',
+      '#fef08a'
+    );
+    const btnSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.55, 0.44),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        map: btnSignTex,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      })
+    );
+    btnSign.position.set(btnLocalX, 0.72, btnLocalZ + 0.5);
+    root.add(btnSign);
+
+    this.addLabStaticCollider(buttonPos.x, buttonPos.z, 0.7, 0.8, 0.6, 0);
+
+    // 5. Four Hangar Crimson Klaxon Strobe Beacons (flash & spin when Big Red Button pressed or Cthulhu escapes!)
+    const klaxonPivots: THREE.Group[] = [];
+    const klaxonLightMats: THREE.MeshBasicMaterial[] = [];
+    const klaxonCones: THREE.Mesh[] = [];
+    const klaxonOffsets: readonly [number, number][] = [
+      [-8.6, 5.2],
+      [8.6, 5.2],
+      [-8.6, -5.2],
+      [8.6, -5.2],
+    ];
+    for (const [kx, kz] of klaxonOffsets) {
+      const mount = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 0.34, 8), steelDark);
+      mount.position.set(kx, 5.8, kz);
+      root.add(mount);
+
+      const pivot = new THREE.Group();
+      pivot.position.set(kx, 5.55, kz);
+      const klaxonMat = new THREE.MeshBasicMaterial({ color: 0x551118, toneMapped: false });
+      const dome = new THREE.Mesh(new THREE.SphereGeometry(0.26, 8, 8), klaxonMat);
+      const cone = new THREE.Mesh(
+        new THREE.ConeGeometry(1.65, 5.2, 10, 1, true),
+        new THREE.MeshBasicMaterial({
+          color: 0xff1e2d,
+          transparent: true,
+          opacity: 0.28,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+          toneMapped: false,
+        })
+      );
+      cone.rotation.z = Math.PI * 0.5;
+      cone.position.x = 2.6;
+      cone.visible = false;
+      pivot.add(dome, cone);
+      root.add(pivot);
+
+      klaxonPivots.push(pivot);
+      klaxonLightMats.push(klaxonMat);
+      klaxonCones.push(cone);
+    }
+
+    // 6. Lab Telemetry Consoles, Whiteboard & Emerald Cable Snakes around the Stasis Tank!
+    const centerWorld = new THREE.Vector3(cx, groundY, cz);
+    this.buildComputerBank(root, centerWorld, new THREE.Vector3(7.4, 0, -2.6), -0.95, 0, 'cthulhu', true);
+    this.buildComputerBank(root, centerWorld, new THREE.Vector3(-7.6, 0, -2.8), 0.95, 0, 'cthulhu', false);
+    this.buildWhiteboardStand(root, centerWorld, new THREE.Vector3(7.4, 0, 3.6), -1.15, 0, 'cthulhu');
+    this.buildCableSnake(root, new THREE.Vector3(-2.3, 0, 1.4), new THREE.Vector3(btnLocalX + 0.5, 0, btnLocalZ - 0.3), 0xef4444);
+    this.buildCableSnake(root, new THREE.Vector3(2.3, 0, -1.0), new THREE.Vector3(6.6, 0, -2.3), 0x10b981);
+    this.buildCableSnake(root, new THREE.Vector3(-2.3, 0, -1.0), new THREE.Vector3(-6.8, 0, -2.5), 0x10b981);
+
+    // Subtle glowing emerald indicator strip at Tap Glass position (cx, 0, cz + 2.8)
+    const tapIndicator = new THREE.Mesh(new THREE.RingGeometry(0.45, 0.65, 16), emeraldGlowMat);
+    tapIndicator.rotation.x = -Math.PI * 0.5;
+    tapIndicator.position.set(0, 0.055, 2.8);
+    root.add(tapIndicator);
+
+    this.getEarthParent().add(root);
+
+    // 7. Three Outdoor-Style Hazmat Scientists inspecting consoles & clipboards around the Stasis Tank!
+    const hazmatScientists: WorkingScientistRecord[] = [
+      this.spawnWorkingScientist(
+        new THREE.Vector3(cx - 4.0, groundY, cz + 1.8),
+        Math.atan2(4.0, -1.8),
+        'cthulhu',
+        'clipboard',
+        true
+      ),
+      this.spawnWorkingScientist(
+        new THREE.Vector3(cx + 4.4, groundY, cz + 1.6),
+        Math.atan2(-4.4, -1.6),
+        'cthulhu',
+        'clipboard',
+        true
+      ),
+      this.spawnWorkingScientist(
+        new THREE.Vector3(cx + 6.2, groundY, cz - 1.9),
+        Math.PI - 0.95,
+        'cthulhu',
+        'typing',
+        true
+      ),
+    ];
+
+    this.cthulhuHangar = {
+      centerX: cx,
+      centerZ: cz,
+      groundY,
+      tapPos: new THREE.Vector3(cx, groundY, cz + 2.8),
+      buttonPos,
+      tankRoot,
+      glassCylinder,
+      fluidCylinder,
+      shatteredTankGroup,
+      tankGlassBody,
+      bubbles,
+      previewBinGroup,
+      cthulhuRig,
+      cthulhuPos,
+      cthulhuVelY: 0,
+      cthulhuYaw: 0.16,
+      intactRoofPanel,
+      roofHoleEdgesGroup,
+      roofDebris,
+      klaxonPivots,
+      klaxonLightMats,
+      klaxonCones,
+      buttonDomeMat,
+      hazmatScientists,
+      glassShattered: false,
+      roofSmashed: false,
+      escapePhase: 'contained',
+      escapeTimer: 0,
+      klaxonTimer: 0,
+      tankShakeTimer: 0,
+      cthulhuBubble: null,
+    };
+  }
+
+  private panicCthulhuScientists(quote: string, duration = 6.5): void {
+    const ch = this.cthulhuHangar;
+    if (!ch) return;
+    for (let i = 0; i < ch.hazmatScientists.length; i++) {
+      const sci = ch.hazmatScientists[i];
+      if (sci.knockedOut || sci.state === 'hoppered' || sci.state === 'grabbed') continue;
+      const b = sci.entity.body;
+      const dx = b.position.x - ch.centerX;
+      const dz = b.position.z - ch.centerZ;
+      const d = Math.max(0.01, Math.hypot(dx, dz));
+      sci.state = 'panicking';
+      sci.panicTimer = Math.max(sci.panicTimer, duration);
+      sci.panicAwayX = dx / d;
+      sci.panicAwayZ = dz / d;
+      this.scientistSpeak(sci, quote, 'panic', 3.4, true);
+    }
+  }
+
+  private triggerCthulhuBigRedButton(): void {
+    const ch = this.cthulhuHangar;
+    if (!ch) return;
+    ch.klaxonTimer = 9.0;
+    ch.tankShakeTimer = 5.5;
+    this.emitSparkBurst(
+      new THREE.Vector3(ch.buttonPos.x, ch.groundY + 1.35, ch.buttonPos.z),
+      14,
+      COLOR_SPARK_RED,
+      COLOR_SPARK_YELLOW,
+      2.6,
+      7.2,
+      0.85,
+      9.0
+    );
+    this.panicCthulhuScientists('WHO PRESSED THE BIG RED BUTTON?! EVACUATE HANGAR 09!!', 6.0);
+    if (!ch.glassShattered) {
+      ch.cthulhuBubble = {
+        id: `cthulhu_alarm_${++this.bubbleCounter}`,
+        text: '*ANGRY TENTACLE THUMPING ON GLASS!*',
+        worldPos: new THREE.Vector3(ch.cthulhuPos.x, ch.cthulhuPos.y + 3.0, ch.cthulhuPos.z),
+        mood: 'panic',
+        ttl: 3.4,
+        maxTtl: 3.4,
+      };
+    }
+  }
+
+  private triggerCthulhuEscape(): void {
+    const ch = this.cthulhuHangar;
+    if (!ch || ch.glassShattered) return;
+
+    ch.glassShattered = true;
+    ch.escapePhase = 'roar_rise';
+    ch.escapeTimer = 0;
+    ch.cthulhuVelY = 0;
+    ch.klaxonTimer = 14.0;
+    ch.tankShakeTimer = 0;
+    ch.tankRoot.position.set(0, 0, 0);
+
+    // 1. Shatter glass cylinder, hide bubbles, show shattered rim & emerald fluid spill, remove collider!
+    ch.glassCylinder.visible = false;
+    ch.fluidCylinder.visible = false;
+    for (let i = 0; i < ch.bubbles.length; i++) {
+      ch.bubbles[i].mesh.visible = false;
+    }
+    ch.shatteredTankGroup.visible = true;
+    ch.tankGlassBody.collisionFilterMask = 0;
+    ch.tankGlassBody.position.set(ch.centerX, -80, ch.centerZ);
+
+    // 2. Hide visual preview bin & spawn the REAL collectible wheelie bin right inside the shattered tank!
+    ch.previewBinGroup.visible = false;
+    const binSpawnPos = new THREE.Vector3(ch.centerX + 0.6, ch.groundY + 0.56, ch.centerZ + 0.4);
+    this.callbacks.onCthulhuEscaped?.(binSpawnPos);
+
+    // 3. Massive emerald stasis fluid & shattered glass burst!
+    const burstOrigin = new THREE.Vector3(ch.centerX, ch.groundY + 2.1, ch.centerZ);
+    this.emitSparkBurst(burstOrigin, 28, COLOR_PLASMA_MINT, COLOR_OOZE_A, 4.5, 12.5, 1.25, 11.5);
+    this.emitSparkBurst(burstOrigin, 18, COLOR_PLASMA_CYAN, COLOR_SPARK_YELLOW, 3.8, 10.5, 1.0, 12.5);
+
+    // 4. Roar, panic scientists & launch Cthulhu escape!
+    this.callbacks.onCthulhuRoar?.();
+    this.panicCthulhuScientists('STASIS BREACH!! CTHULHU IS GOING THROUGH THE ROOF!!', 8.5);
+    ch.cthulhuBubble = {
+      id: `cthulhu_escape_${++this.bubbleCounter}`,
+      text: "PH'NGLUI!! FREE AT LAST!! *ROOOAAAR!!*",
+      worldPos: new THREE.Vector3(ch.cthulhuPos.x, ch.cthulhuPos.y + 3.0, ch.cthulhuPos.z),
+      mood: 'panic',
+      ttl: 4.5,
+      maxTtl: 4.5,
+    };
+  }
+
+  private updateCthulhuHangar(dt: number): void {
+    const ch = this.cthulhuHangar;
+    if (!ch) return;
+
+    const t = this.elapsed;
+
+    // 1. Update Crimson Klaxon Strobe Beacons & Big Red Button pulse
+    if (ch.klaxonTimer > 0) {
+      ch.klaxonTimer = Math.max(0, ch.klaxonTimer - dt);
+      const strobe = Math.sin(t * 18.0) > 0;
+      ch.buttonDomeMat.color.setHex(strobe ? 0xff4455 : 0xaa0e1a);
+      for (let i = 0; i < ch.klaxonPivots.length; i++) {
+        ch.klaxonPivots[i].rotation.y += dt * 7.5;
+        ch.klaxonLightMats[i].color.setHex(strobe ? 0xff1e2d : 0x7f1d1d);
+        ch.klaxonCones[i].visible = true;
+      }
+    } else {
+      ch.buttonDomeMat.color.setHex(0xff1e2d);
+      for (let i = 0; i < ch.klaxonPivots.length; i++) {
+        ch.klaxonLightMats[i].color.setHex(0x551118);
+        ch.klaxonCones[i].visible = false;
+      }
+    }
+
+    // 2. Update Stasis Tank Bubbles & Alarm Shake while intact
+    if (!ch.glassShattered) {
+      if (ch.tankShakeTimer > 0) {
+        ch.tankShakeTimer = Math.max(0, ch.tankShakeTimer - dt);
+        const amp = Math.min(1, ch.tankShakeTimer * 0.4) * 0.14;
+        ch.tankRoot.position.set(
+          Math.sin(t * 58) * amp,
+          0,
+          Math.cos(t * 64) * amp
+        );
+      } else {
+        ch.tankRoot.position.set(0, 0, 0);
+      }
+
+      for (let i = 0; i < ch.bubbles.length; i++) {
+        const b = ch.bubbles[i];
+        b.y += b.speed * dt * (ch.tankShakeTimer > 0 ? 2.4 : 1.0);
+        if (b.y > 3.78) b.y = 0.62;
+        const wobble = Math.sin(t * 3.0 + b.phase) * 0.08;
+        b.mesh.position.set(
+          Math.cos(b.angle) * b.radius + wobble,
+          b.y,
+          Math.sin(b.angle) * b.radius - wobble
+        );
+      }
+
+      // Gently bob preview wheelie bin inside the stasis fluid
+      ch.previewBinGroup.position.y = 0.46 + Math.sin(t * 2.1 + 1.0) * 0.06;
+    }
+
+    // 3. Animate Cthulhu (Contained Stasis -> Roar & Rise -> Rocket Straight UP through Roof -> Sky Vanish!)
+    const rig = ch.cthulhuRig;
+    if (ch.escapePhase === 'contained') {
+      const shakeBoost = ch.tankShakeTimer > 0 ? 1 : 0;
+      const vibX = shakeBoost ? Math.sin(t * 48) * 0.12 : 0;
+      ch.cthulhuPos.set(
+        ch.centerX - 0.38 + vibX,
+        ch.groundY + 0.72 + Math.sin(t * 1.7) * 0.14,
+        ch.centerZ - 0.14
+      );
+      rig.root.position.copy(ch.cthulhuPos);
+      rig.root.rotation.y = ch.cthulhuYaw + Math.sin(t * 0.9) * 0.08;
+
+      const rate = shakeBoost ? 10.5 : 2.6;
+      const amp = shakeBoost ? 0.48 : 0.18;
+      rig.leftWingPivot.rotation.set(0.1, 0.55, 0.15 + Math.sin(t * rate) * amp * 0.5);
+      rig.rightWingPivot.rotation.set(0.1, -0.55, -0.15 - Math.sin(t * rate) * amp * 0.5);
+      rig.leftArmPivot.rotation.set(-0.35 + Math.sin(t * rate) * amp, 0, -0.2);
+      rig.rightArmPivot.rotation.set(-0.35 - Math.sin(t * rate) * amp, 0, 0.2);
+      rig.leftLegPivot.rotation.x = Math.sin(t * 1.8) * 0.12;
+      rig.rightLegPivot.rotation.x = -Math.sin(t * 1.8) * 0.12;
+      for (let i = 0; i < rig.tentacles.length; i++) {
+        const tc = rig.tentacles[i];
+        const w = Math.sin(t * rate + tc.phase) * amp;
+        tc.basePivot.rotation.x = tc.baseRotX + w * 0.8;
+        tc.basePivot.rotation.z = tc.baseRotZ + Math.cos(t * rate * 0.85 + tc.phase) * amp * 0.7;
+        tc.midPivot.rotation.x = w * 1.25;
+        tc.tipPivot.rotation.x = -w * 1.45;
+      }
+    } else if (ch.escapePhase === 'roar_rise' || ch.escapePhase === 'flying') {
+      ch.escapeTimer += dt;
+
+      if (ch.escapePhase === 'roar_rise') {
+        // 0.0 -> 0.55s: Spread bat wings wide, rear back roaring & lift off tank floor (y = 0.72 -> 2.1m)
+        const p = Math.min(1, ch.escapeTimer / 0.55);
+        ch.cthulhuPos.x = THREE.MathUtils.lerp(ch.cthulhuPos.x, ch.centerX, dt * 6);
+        ch.cthulhuPos.z = THREE.MathUtils.lerp(ch.cthulhuPos.z, ch.centerZ, dt * 6);
+        ch.cthulhuPos.y = ch.groundY + THREE.MathUtils.lerp(0.72, 2.2, p * p);
+        rig.bodyPivot.rotation.x = -0.22 * p;
+        if (ch.escapeTimer >= 0.55) {
+          ch.escapePhase = 'flying';
+          ch.cthulhuVelY = 9.5;
+        }
+      } else {
+        // Rocket STRAIGHT UP (y = 2.2m -> 9m -> 85m) accelerating fiercely!
+        ch.cthulhuVelY = Math.min(34.0, ch.cthulhuVelY + dt * 16.5);
+        ch.cthulhuPos.y += ch.cthulhuVelY * dt;
+        const aboveRoof = Math.max(0, ch.cthulhuPos.y - (ch.groundY + 10));
+        if (aboveRoof > 0) {
+          // Slight theatrical swoop & spin once clear of the shattered roof hole
+          ch.cthulhuYaw += dt * 1.35;
+          ch.cthulhuPos.x = ch.centerX + Math.sin(ch.escapeTimer * 1.6) * Math.min(6.0, aboveRoof * 0.14);
+          ch.cthulhuPos.z = ch.centerZ + Math.cos(ch.escapeTimer * 1.4) * Math.min(6.0, aboveRoof * 0.14);
+        } else {
+          ch.cthulhuPos.x = ch.centerX;
+          ch.cthulhuPos.z = ch.centerZ;
+        }
+        rig.bodyPivot.rotation.x = -0.18;
+
+        // THE INSTANT Cthulhu hits y >= groundY + 8.2m -> SMASH GIANT JAGGED HOLE THROUGH THE ROOF!
+        if (!ch.roofSmashed && ch.cthulhuPos.y >= ch.groundY + 8.2) {
+          ch.roofSmashed = true;
+          ch.intactRoofPanel.visible = false;
+          ch.roofHoleEdgesGroup.visible = true;
+
+          const smashPos = new THREE.Vector3(ch.centerX, ch.groundY + 8.8, ch.centerZ);
+          this.emitSparkBurst(smashPos, 30, COLOR_ORANGE_FIRE, COLOR_SPARK_YELLOW, 5.5, 16.0, 1.35, 11.0);
+          this.emitSparkBurst(smashPos, 20, COLOR_SMOKE_GREY, COLOR_PLASMA_MINT, 4.0, 12.0, 1.5, 4.5);
+
+          // Launch 16 flying tumbling steel roof debris chunks across Hangar 09 & the yard!
+          for (let d = 0; d < ch.roofDebris.length; d++) {
+            const chunk = ch.roofDebris[d];
+            const angle = (d / ch.roofDebris.length) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+            const horizSpeed = 5.5 + Math.random() * 11.5;
+            chunk.active = true;
+            chunk.settled = false;
+            chunk.pos.set(
+              ch.centerX + Math.cos(angle) * (1.2 + Math.random() * 3.0),
+              ch.groundY + 8.8 + Math.random() * 0.8,
+              ch.centerZ + Math.sin(angle) * (1.2 + Math.random() * 3.0)
+            );
+            chunk.vel.set(
+              Math.cos(angle) * horizSpeed,
+              7.5 + Math.random() * 10.5,
+              Math.sin(angle) * horizSpeed
+            );
+            chunk.rotVel.set(
+              (Math.random() - 0.5) * 9.0,
+              (Math.random() - 0.5) * 9.0,
+              (Math.random() - 0.5) * 9.0
+            );
+            chunk.mesh.position.copy(chunk.pos);
+            chunk.mesh.visible = true;
+          }
+
+          ch.cthulhuBubble = {
+            id: `cthulhu_roof_smash_${++this.bubbleCounter}`,
+            text: '*CRASH!!* SEE YA, EARTHLINGS!!',
+            worldPos: new THREE.Vector3(ch.cthulhuPos.x, ch.cthulhuPos.y + 3.1, ch.cthulhuPos.z),
+            mood: 'panic',
+            ttl: 3.2,
+            maxTtl: 3.2,
+          };
+        }
+
+        // Vanish high overhead once y >= groundY + 85m!
+        if (ch.cthulhuPos.y >= ch.groundY + 85.0) {
+          ch.escapePhase = 'escaped';
+          rig.root.visible = false;
+          ch.cthulhuBubble = null;
+        }
+      }
+
+      if (rig.root.visible) {
+        rig.root.position.copy(ch.cthulhuPos);
+        rig.root.rotation.y = ch.cthulhuYaw;
+
+        // Fierce wing flapping & frantic tentacle waving while soaring skyward!
+        const flap = Math.sin(t * 17.5);
+        rig.leftWingPivot.rotation.set(-0.2, -0.15 + flap * 0.55, -0.35 + flap * 0.72);
+        rig.rightWingPivot.rotation.set(-0.2, 0.15 - flap * 0.55, 0.35 - flap * 0.72);
+        rig.leftArmPivot.rotation.set(-2.2 + Math.sin(t * 14) * 0.45, 0, -0.55);
+        rig.rightArmPivot.rotation.set(-2.2 - Math.sin(t * 14) * 0.45, 0, 0.55);
+        rig.leftLegPivot.rotation.x = 0.35 + Math.sin(t * 12) * 0.25;
+        rig.rightLegPivot.rotation.x = 0.35 - Math.sin(t * 12) * 0.25;
+
+        for (let i = 0; i < rig.tentacles.length; i++) {
+          const tc = rig.tentacles[i];
+          const w = Math.sin(t * 15.0 + tc.phase) * 0.65;
+          tc.basePivot.rotation.x = tc.baseRotX + w;
+          tc.basePivot.rotation.z = tc.baseRotZ + Math.cos(t * 13.0 + tc.phase) * 0.55;
+          tc.midPivot.rotation.x = w * 1.3;
+          tc.tipPivot.rotation.x = -w * 1.5;
+        }
+      }
+    }
+
+    // 4. Update Flying Tumbling Steel Roof Debris Chunks
+    if (ch.roofSmashed) {
+      for (let d = 0; d < ch.roofDebris.length; d++) {
+        const chunk = ch.roofDebris[d];
+        if (!chunk.active || chunk.settled) continue;
+        chunk.vel.y -= 24.0 * dt;
+        chunk.pos.addScaledVector(chunk.vel, dt);
+        chunk.mesh.rotation.x += chunk.rotVel.x * dt;
+        chunk.mesh.rotation.y += chunk.rotVel.y * dt;
+        chunk.mesh.rotation.z += chunk.rotVel.z * dt;
+
+        const floorY = this.getGroundY(chunk.pos.x, chunk.pos.z) + 0.14;
+        if (chunk.pos.y <= floorY) {
+          chunk.pos.y = floorY;
+          if (Math.abs(chunk.vel.y) > 2.6) {
+            chunk.vel.y = -chunk.vel.y * 0.34;
+            chunk.vel.x *= 0.62;
+            chunk.vel.z *= 0.62;
+            chunk.rotVel.multiplyScalar(0.55);
+          } else {
+            chunk.vel.set(0, 0, 0);
+            chunk.rotVel.set(0, 0, 0);
+            chunk.settled = true;
+          }
+        }
+        chunk.mesh.position.copy(chunk.pos);
+      }
+    }
+
+    // 5. Update Cthulhu Speech Bubble
+    if (ch.cthulhuBubble) {
+      ch.cthulhuBubble.ttl -= dt;
+      ch.cthulhuBubble.worldPos.set(
+        ch.cthulhuPos.x,
+        ch.cthulhuPos.y + 3.0,
+        ch.cthulhuPos.z
+      );
+      if (ch.cthulhuBubble.ttl <= 0) {
+        ch.cthulhuBubble = null;
+      }
+    }
   }
 }

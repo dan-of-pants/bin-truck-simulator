@@ -248,7 +248,7 @@ export const OUTFIT_CATALOG: readonly OutfitDefinition[] = [
   },
 ] as const;
 
-export const APP_VERSION = '0.8.0';
+export const APP_VERSION = '0.9.0';
 export const GAME_VERSION = APP_VERSION;
 export const JAIL_ARREST_FINE = 200;
 export const HOSPITAL_MEDICAL_BILL = 120;

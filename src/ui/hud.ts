@@ -19,11 +19,8 @@ import type {
 } from '../types';
 import {
   NEIGHBORHOOD_CATALOG,
-  OUTFIT_CATALOG,
   UPGRADE_CATALOG,
-  getOutfitDefinition,
   getUpgradeRequirementLock,
-  type OutfitDefinition,
 } from '../game/progression';
 
 export interface WardrobeModalData {
@@ -58,12 +55,6 @@ export interface HudCallbacks {
   onResetSave?: () => void;
   onStartNextShift?: () => void;
   onSetWaypoint?: (pos: { x: number; z: number } | null) => void;
-}
-
-interface OutfitCardRefs {
-  cardEl: HTMLDivElement;
-  statusEl: HTMLSpanElement;
-  actionBtn: HTMLButtonElement;
 }
 
 interface BubbleDomEntry {
@@ -4435,13 +4426,7 @@ export class HudOverlay {
   private readonly interiorBannerEl: HTMLDivElement;
   private readonly interiorFadeEl: HTMLDivElement;
   private readonly drunkOverlayEl: HTMLDivElement;
-  private readonly radiationOverlayEl: HTMLDivElement;
-  private readonly radiationGrainCanvas: HTMLCanvasElement;
-  private readonly radiationGrainCtx: CanvasRenderingContext2D | null;
-  private readonly radiationGrainImageData: ImageData | null;
-  private readonly radiationGrainPixels: Uint32Array | null;
   private readonly drunkPillEl: HTMLDivElement;
-  private readonly radiationPillEl: HTMLDivElement;
   private readonly activityPillEl: HTMLDivElement;
   private readonly skiLiftBannerEl: HTMLDivElement;
   private readonly ufoBannerEl: HTMLDivElement;
@@ -4579,11 +4564,7 @@ export class HudOverlay {
   private readonly depotBackdropEl: HTMLDivElement;
   private readonly depotBankCashEl: HTMLSpanElement;
   private readonly depotDebtEl: HTMLSpanElement;
-  private readonly depotTabUpgradesBtn: HTMLButtonElement;
-  private readonly depotTabWardrobeBtn: HTMLButtonElement;
-  private readonly depotBodyEl: HTMLDivElement;
   private readonly depotUpgradesPaneEl: HTMLDivElement;
-  private readonly depotWardrobePaneEl: HTMLDivElement;
   private readonly depotRepairValEl: HTMLSpanElement;
   private readonly depotRepairFillEl: HTMLDivElement;
   private readonly depotRepairBtn: HTMLButtonElement;
@@ -4591,7 +4572,6 @@ export class HudOverlay {
   private readonly depotBinsNoteEl: HTMLSpanElement;
   private readonly depotCloseBtn: HTMLButtonElement;
   private readonly depotEndShiftBtn: HTMLButtonElement;
-  private depotActiveTab: 'upgrades' | 'wardrobe' = 'upgrades';
   private readonly depotUpgradeCards = new Map<
     UpgradeId,
     {
@@ -4601,17 +4581,6 @@ export class HudOverlay {
       buyBtn: HTMLButtonElement;
     }
   >();
-  private readonly depotOutfitCards = new Map<OutfitId, OutfitCardRefs>();
-
-  // Standalone Change Room Wardrobe modal elements
-  private readonly wardrobeBackdropEl: HTMLDivElement;
-  private readonly wardrobeTitleEl: HTMLHeadingElement;
-  private readonly wardrobeBankCashEl: HTMLSpanElement;
-  private readonly wardrobeEquippedPillEl: HTMLSpanElement;
-  private readonly wardrobeCloseBtn: HTMLButtonElement;
-  private readonly wardrobeOutfitCards = new Map<OutfitId, OutfitCardRefs>();
-  private wardrobeModalOpen = false;
-  private lastWardrobeSig = '';
 
   // In-Game Pause Menu modal elements (Two-Column + Full Neighbourhood Map)
   private readonly pauseBackdropEl: HTMLDivElement;
@@ -4631,7 +4600,7 @@ export class HudOverlay {
   private lastMinimapData: MinimapState | null = null;
 
   // Modal gamepad/keyboard focus state
-  private activeModalKind: 'pause' | 'tip' | 'depot' | 'wardrobe' | 'shop' | 'summary' | null = null;
+  private activeModalKind: 'pause' | 'tip' | 'depot' | 'shop' | 'summary' | null = null;
   private modalFocusIndex = 0;
   private focusedModalBtn: HTMLButtonElement | null = null;
 
@@ -4640,11 +4609,7 @@ export class HudOverlay {
   private lastDebt = -1;
   private lastDrunkPillSig = '';
   private lastDrunkOverlayActive = false;
-  private lastRadiationActive = false;
-  private lastRadiationGrainMs = 0;
-  private lastRadiationPillSig = '';
   private lastServoHudSig = '';
-  private lastChangeRoomPrompt = '';
   private lastWheelBinPromptSig = '';
   private lastActivityLabel = '';
   private lastAudioMuted: boolean | null = null;
@@ -4735,24 +4700,6 @@ export class HudOverlay {
     this.drunkOverlayEl = document.createElement('div');
     this.drunkOverlayEl.className = 'bts-drunk-overlay';
     this.container.appendChild(this.drunkOverlayEl);
-
-    // 0d. Radiation Screen Filter (gritty 128x128 TV static grain + sickly green-amber vignette + ghosted pulse)
-    this.radiationOverlayEl = document.createElement('div');
-    this.radiationOverlayEl.id = 'radiation-overlay';
-    this.radiationOverlayEl.className = 'bts-radiation-overlay';
-    this.radiationGrainCanvas = document.createElement('canvas');
-    this.radiationGrainCanvas.className = 'bts-radiation-grain';
-    this.radiationGrainCanvas.width = 128;
-    this.radiationGrainCanvas.height = 128;
-    this.radiationGrainCtx = this.radiationGrainCanvas.getContext('2d');
-    this.radiationGrainImageData = this.radiationGrainCtx
-      ? this.radiationGrainCtx.createImageData(128, 128)
-      : null;
-    this.radiationGrainPixels = this.radiationGrainImageData
-      ? new Uint32Array(this.radiationGrainImageData.data.buffer)
-      : null;
-    this.radiationOverlayEl.appendChild(this.radiationGrainCanvas);
-    this.container.appendChild(this.radiationOverlayEl);
 
     // 1. Speech Bubble Layer + 3D World Score Popup Layer
     this.bubbleLayer = document.createElement('div');
@@ -4938,9 +4885,6 @@ export class HudOverlay {
     this.drunkPillEl = document.createElement('div');
     this.drunkPillEl.className = 'bts-drunk-pill';
 
-    this.radiationPillEl = document.createElement('div');
-    this.radiationPillEl.className = 'bts-radiation-pill';
-
     this.skiLiftBannerEl = document.createElement('div');
     this.skiLiftBannerEl.className = 'bts-skilift-banner';
     this.skiLiftBannerEl.textContent =
@@ -5006,7 +4950,6 @@ export class HudOverlay {
       this.drivingBannerEl,
       this.interiorBannerEl,
       this.drunkPillEl,
-      this.radiationPillEl,
       this.skiLiftBannerEl,
       this.ufoBannerEl,
       this.iceBannerEl,
@@ -5101,6 +5044,7 @@ export class HudOverlay {
 
     this.changeRoomPromptEl = document.createElement('div');
     this.changeRoomPromptEl.className = 'bts-secondary-prompt mode-changeroom';
+    this.changeRoomPromptEl.style.display = 'none';
 
     this.wheelBinPromptEl = document.createElement('div');
     this.wheelBinPromptEl.className = 'bts-secondary-prompt mode-wheelbin';
@@ -5716,34 +5660,12 @@ export class HudOverlay {
     depotMetaRow.append(this.depotBankCashEl, this.depotDebtEl);
     depotBanner.append(depotTitle, depotMetaRow);
 
-    // Depot Mode Toggle Tab Bar (Truck Upgrades | Driver Wardrobe)
-    const depotTabs = document.createElement('div');
-    depotTabs.className = 'bts-depot-tabs';
-
-    this.depotTabUpgradesBtn = document.createElement('button');
-    this.depotTabUpgradesBtn.type = 'button';
-    this.depotTabUpgradesBtn.className = 'bts-depot-tab-btn active';
-    this.depotTabUpgradesBtn.textContent = '🔧 TRUCK UPGRADES';
-    this.depotTabUpgradesBtn.addEventListener('click', () => {
-      this.setDepotTab('upgrades');
-    });
-
-    this.depotTabWardrobeBtn = document.createElement('button');
-    this.depotTabWardrobeBtn.type = 'button';
-    this.depotTabWardrobeBtn.className = 'bts-depot-tab-btn wardrobe-tab';
-    this.depotTabWardrobeBtn.textContent = '🧥 DRIVER WARDROBE';
-    this.depotTabWardrobeBtn.addEventListener('click', () => {
-      this.setDepotTab('wardrobe');
-    });
-
-    depotTabs.append(this.depotTabUpgradesBtn, this.depotTabWardrobeBtn);
-
+    // Depot body strictly shows Truck Upgrades panel (Wearable Outfits / Wardrobe disabled in v0.9.0)
     const depotBody = document.createElement('div');
     depotBody.className = 'bts-shop-body bts-depot-body';
     depotBody.addEventListener('wheel', (e: WheelEvent) => {
       e.stopPropagation();
     }, { passive: true });
-    this.depotBodyEl = depotBody;
 
     this.depotUpgradesPaneEl = document.createElement('div');
     this.depotUpgradesPaneEl.className = 'bts-depot-pane';
@@ -5861,22 +5783,7 @@ export class HudOverlay {
 
     this.depotUpgradesPaneEl.appendChild(depotGrid);
 
-    // Driver Wardrobe Pane inside Council Depot (all 9 outfits from OUTFIT_CATALOG)
-    this.depotWardrobePaneEl = document.createElement('div');
-    this.depotWardrobePaneEl.className = 'bts-depot-pane hidden';
-    const depotOutfitGrid = document.createElement('div');
-    depotOutfitGrid.className = 'bts-outfit-grid';
-    depotOutfitGrid.addEventListener('wheel', (e: WheelEvent) => {
-      e.stopPropagation();
-    }, { passive: true });
-    for (const def of OUTFIT_CATALOG) {
-      const refs = this.buildOutfitCard(def);
-      depotOutfitGrid.appendChild(refs.cardEl);
-      this.depotOutfitCards.set(def.id, refs);
-    }
-    this.depotWardrobePaneEl.appendChild(depotOutfitGrid);
-
-    depotBody.append(this.depotUpgradesPaneEl, this.depotWardrobePaneEl);
+    depotBody.append(this.depotUpgradesPaneEl);
 
     const depotFooter = document.createElement('div');
     depotFooter.className = 'bts-shop-footer';
@@ -5908,75 +5815,9 @@ export class HudOverlay {
 
     depotFooterRight.append(this.depotCloseBtn, this.depotEndShiftBtn);
     depotFooter.append(depotFooterLeft, depotFooterRight);
-    depotCard.append(depotBanner, depotTabs, depotBody, depotFooter);
+    depotCard.append(depotBanner, depotBody, depotFooter);
     this.depotBackdropEl.appendChild(depotCard);
     this.container.appendChild(this.depotBackdropEl);
-
-    // 10c. Standalone Change Room Outfit Modal (Beach / Ski Base / Decontamination Lockers)
-    this.wardrobeBackdropEl = document.createElement('div');
-    this.wardrobeBackdropEl.className = 'bts-modal-backdrop';
-    this.wardrobeBackdropEl.addEventListener('click', (e: MouseEvent) => {
-      if (e.target === this.wardrobeBackdropEl && this.wardrobeModalOpen) {
-        this.closeWardrobeModal();
-        this.callbacks.onCloseWardrobe?.();
-      }
-    });
-
-    const wardrobeCard = document.createElement('div');
-    wardrobeCard.className = 'bts-wardrobe-card';
-
-    const wardrobeBanner = document.createElement('div');
-    wardrobeBanner.className = 'bts-wardrobe-banner';
-    this.wardrobeTitleEl = document.createElement('h2');
-    this.wardrobeTitleEl.className = 'bts-shop-title';
-    this.wardrobeTitleEl.textContent = '🧥 CHANGE ROOM — DRIVER WARDROBE';
-    const wardrobeMetaRow = document.createElement('div');
-    wardrobeMetaRow.className = 'bts-shop-meta-row';
-    this.wardrobeBankCashEl = document.createElement('span');
-    this.wardrobeBankCashEl.className = 'bts-shop-bank-pill';
-    this.wardrobeBankCashEl.textContent = 'Banked Cash: $0';
-    this.wardrobeEquippedPillEl = document.createElement('span');
-    this.wardrobeEquippedPillEl.className = 'bts-wardrobe-equipped-pill';
-    this.wardrobeEquippedPillEl.textContent = 'Wearing: 🦺 Council Hi-Vis Classic';
-    wardrobeMetaRow.append(this.wardrobeBankCashEl, this.wardrobeEquippedPillEl);
-    wardrobeBanner.append(this.wardrobeTitleEl, wardrobeMetaRow);
-
-    const wardrobeBody = document.createElement('div');
-    wardrobeBody.className = 'bts-shop-body bts-depot-body';
-    wardrobeBody.addEventListener('wheel', (e: WheelEvent) => {
-      e.stopPropagation();
-    }, { passive: true });
-
-    const wardrobeGrid = document.createElement('div');
-    wardrobeGrid.className = 'bts-outfit-grid';
-    wardrobeGrid.addEventListener('wheel', (e: WheelEvent) => {
-      e.stopPropagation();
-    }, { passive: true });
-    for (const def of OUTFIT_CATALOG) {
-      const refs = this.buildOutfitCard(def);
-      wardrobeGrid.appendChild(refs.cardEl);
-      this.wardrobeOutfitCards.set(def.id, refs);
-    }
-    wardrobeBody.appendChild(wardrobeGrid);
-
-    const wardrobeFooter = document.createElement('div');
-    wardrobeFooter.className = 'bts-shop-footer';
-    const wardrobeFooterNote = document.createElement('span');
-    wardrobeFooterNote.className = 'bts-depot-bins-note';
-    wardrobeFooterNote.textContent = '🧥 Swap outfits anytime — functional suits apply instantly!';
-    this.wardrobeCloseBtn = document.createElement('button');
-    this.wardrobeCloseBtn.type = 'button';
-    this.wardrobeCloseBtn.className = 'bts-btn bts-btn-depot-road';
-    this.wardrobeCloseBtn.textContent = '✕ Close Change Room [ESC]';
-    this.wardrobeCloseBtn.addEventListener('click', () => {
-      this.closeWardrobeModal();
-      this.callbacks.onCloseWardrobe?.();
-    });
-    wardrobeFooter.append(wardrobeFooterNote, this.wardrobeCloseBtn);
-
-    wardrobeCard.append(wardrobeBanner, wardrobeBody, wardrobeFooter);
-    this.wardrobeBackdropEl.appendChild(wardrobeCard);
-    this.container.appendChild(this.wardrobeBackdropEl);
 
     // 11. In-Game Pause Menu Modal (Two-Column Layout + Full Neighbourhood Map)
     this.pauseBackdropEl = document.createElement('div');
@@ -6227,7 +6068,6 @@ export class HudOverlay {
       this.tipBackdropEl,
       this.shopBackdropEl,
       this.depotBackdropEl,
-      this.wardrobeBackdropEl,
       this.pauseBackdropEl,
     ]) {
       backdrop.addEventListener('wheel', stopModalWheelBubble, { passive: true });
@@ -6236,15 +6076,11 @@ export class HudOverlay {
     // Mount into host root
     this.rootElement.appendChild(this.container);
 
-    // Tab shortcut to toggle Shift Checklist + Escape to close standalone Change Room modal
+    // Tab shortcut to toggle Shift Checklist
     this.onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Tab') {
         e.preventDefault();
         this.toggleChecklist();
-      } else if (e.key === 'Escape' && this.wardrobeModalOpen) {
-        e.preventDefault();
-        this.closeWardrobeModal();
-        this.callbacks.onCloseWardrobe?.();
       }
     };
     window.addEventListener('keydown', this.onKeyDown);
@@ -6294,14 +6130,8 @@ export class HudOverlay {
     }
 
     // 1c. Progressive Drunk Screen Overlay & Status Pill
+    // (Radiation overlay & Geiger warning pill removed in v0.9.0; state.radiationLevel / state.geigerActive safely ignored)
     this.updateDrunkVisuals(state.drunkLevel ?? 0, Boolean(state.isVomiting));
-
-    // 1c-ii. Radiation Screen Filter (TV static grain + green-amber vignette) & Geiger Warning Pill
-    this.updateRadiationVisuals(
-      state.radiationLevel ?? 0,
-      Boolean(state.geigerActive),
-      state.equippedOutfit,
-    );
 
     // 1d. Indoor Activity Pose Hint Pill
     const actLabel = state.indoorActivityLabel ?? '';
@@ -6779,16 +6609,8 @@ export class HudOverlay {
       }
     }
 
-    const changeRoomText = state.changeRoomPrompt ?? '';
-    if (changeRoomText !== this.lastChangeRoomPrompt) {
-      this.lastChangeRoomPrompt = changeRoomText;
-      if (changeRoomText) {
-        this.changeRoomPromptEl.textContent = changeRoomText;
-        this.changeRoomPromptEl.classList.add('visible');
-      } else {
-        this.changeRoomPromptEl.classList.remove('visible');
-      }
-    }
+    // Change Room prompt intentionally hidden in v0.9.0 (wearable outfits disabled)
+    this.changeRoomPromptEl.classList.remove('visible');
 
     const wheelBinText = state.wheelBinPrompt ?? '';
     const isWheeling = Boolean(state.isWheelingBin);
@@ -7024,49 +6846,20 @@ export class HudOverlay {
     this.checklistToggleLabelEl.textContent = this.checklistCollapsed ? 'TAB ▸' : 'TAB ▾';
   }
 
-  public openWardrobeModal(data: WardrobeModalData): void {
-    const wasHidden = !this.wardrobeModalOpen;
-    this.wardrobeModalOpen = true;
-    this.lastWardrobeSig = '';
-    this.updateWardrobeModal(data);
-    this.wardrobeBackdropEl.classList.add('visible');
-    this.syncModalFocus('wardrobe', wasHidden);
+  public openWardrobeModal(_data: WardrobeModalData): void {
+    // Wearable outfits UI disabled in v0.9.0 (clean no-op)
   }
 
-  public updateWardrobeModal(data: WardrobeModalData): void {
-    const owned = data.ownedOutfits ?? ['default'];
-    const equipped = data.equippedOutfit ?? 'default';
-    const roomLabel = (data.roomLabel || 'Change Room').trim();
-    const sig = `${Math.round(data.bankCash)}|${equipped}|${owned.join(',')}|${roomLabel}`;
-    if (sig === this.lastWardrobeSig) {
-      return;
-    }
-    this.lastWardrobeSig = sig;
-
-    const eqDef = getOutfitDefinition(equipped);
-    this.wardrobeTitleEl.textContent = `🧥 ${roomLabel.toUpperCase()} — DRIVER WARDROBE`;
-    this.wardrobeBankCashEl.textContent = `Banked Cash: ${formatMoney(data.bankCash)}`;
-    this.wardrobeEquippedPillEl.textContent = `Wearing: ${eqDef.icon} ${eqDef.name}`;
-    this.syncOutfitCards(this.wardrobeOutfitCards, data.bankCash, owned, equipped);
-    if (this.wardrobeModalOpen) {
-      this.syncModalFocus('wardrobe', false);
-    }
+  public updateWardrobeModal(_data: WardrobeModalData): void {
+    // Wearable outfits UI disabled in v0.9.0 (clean no-op)
   }
 
   public closeWardrobeModal(): void {
-    if (!this.wardrobeModalOpen && !this.wardrobeBackdropEl.classList.contains('visible')) {
-      return;
-    }
-    this.wardrobeModalOpen = false;
-    this.lastWardrobeSig = '';
-    this.wardrobeBackdropEl.classList.remove('visible');
-    if (this.activeModalKind === 'wardrobe') {
-      this.clearModalFocus();
-    }
+    // Wearable outfits UI disabled in v0.9.0 (clean no-op)
   }
 
   public isWardrobeModalOpen(): boolean {
-    return this.wardrobeModalOpen;
+    return false;
   }
 
   public handleModalGamepad(
@@ -7127,10 +6920,6 @@ export class HudOverlay {
       } else if (activeKind === 'depot') {
         if (!this.depotCloseBtn.disabled) {
           this.depotCloseBtn.click();
-        }
-      } else if (activeKind === 'wardrobe') {
-        if (!this.wardrobeCloseBtn.disabled) {
-          this.wardrobeCloseBtn.click();
         }
       } else if (activeKind === 'shop') {
         if (!this.shopNextShiftBtn.disabled) {
@@ -10100,7 +9889,7 @@ export class HudOverlay {
     const ufoTractorStolen = Boolean(modal.ufoTractorBlueprintsStolen);
     const ownedOutfits = modal.ownedOutfits ?? ['default'];
     const equippedOutfit = modal.equippedOutfit ?? 'default';
-    const sig = `${Math.round(modal.bankCash)}|${depotDebt}|${hp}/${maxHp}|${repairCost}|${modal.binsCollected}/${modal.totalTownBins}|${modal.allBinsCollected ? 1 : 0}|${Math.round(modal.projectedShiftPay)}|${modal.earlyPenaltyApplies ? 1 : 0}|${modal.tipClosedForNight ? 1 : 0}|${blueprintsStolen ? 1 : 0}|${energyTechStolen ? 1 : 0}|${ufoTractorStolen ? 1 : 0}|${equippedOutfit}|${ownedOutfits.join(',')}|${this.depotActiveTab}|${upgradeSig}`;
+    const sig = `${Math.round(modal.bankCash)}|${depotDebt}|${hp}/${maxHp}|${repairCost}|${modal.binsCollected}/${modal.totalTownBins}|${modal.allBinsCollected ? 1 : 0}|${Math.round(modal.projectedShiftPay)}|${modal.earlyPenaltyApplies ? 1 : 0}|${modal.tipClosedForNight ? 1 : 0}|${blueprintsStolen ? 1 : 0}|${energyTechStolen ? 1 : 0}|${ufoTractorStolen ? 1 : 0}|${upgradeSig}`;
 
     if (sig === this.lastDepotModalSig) {
       return;
@@ -10252,9 +10041,6 @@ export class HudOverlay {
         refs.buyBtn.textContent = `Buy (${formatMoney(nextCost)})`;
       }
     }
-
-    // Sync Driver Wardrobe tab outfits inside Depot
-    this.syncOutfitCards(this.depotOutfitCards, modal.bankCash, ownedOutfits, equippedOutfit);
 
     // Depot Footer Status & Buttons
     if (modal.tipClosedForNight) {
@@ -10456,7 +10242,6 @@ export class HudOverlay {
   private updatePauseModal(state: GameHudState): void {
     const showPause =
       state.isPaused &&
-      !this.wardrobeModalOpen &&
       !state.tipDumpModal &&
       !state.depotModal &&
       !state.upgradeShopModal &&
@@ -10516,9 +10301,8 @@ export class HudOverlay {
     }
   }
 
-  private getActiveModalKind(): 'pause' | 'tip' | 'depot' | 'wardrobe' | 'shop' | 'summary' | null {
+  private getActiveModalKind(): 'pause' | 'tip' | 'depot' | 'shop' | 'summary' | null {
     if (this.tipBackdropEl.classList.contains('visible')) return 'tip';
-    if (this.wardrobeBackdropEl.classList.contains('visible')) return 'wardrobe';
     if (this.depotBackdropEl.classList.contains('visible')) return 'depot';
     if (this.shopBackdropEl.classList.contains('visible')) return 'shop';
     if (this.modalBackdropEl.classList.contains('visible')) return 'summary';
@@ -10527,7 +10311,7 @@ export class HudOverlay {
   }
 
   private getEnabledModalButtons(
-    kind: 'pause' | 'tip' | 'depot' | 'wardrobe' | 'shop' | 'summary',
+    kind: 'pause' | 'tip' | 'depot' | 'shop' | 'summary',
   ): HTMLButtonElement[] {
     if (kind === 'pause') {
       return [
@@ -10553,37 +10337,16 @@ export class HudOverlay {
       return list;
     }
 
-    if (kind === 'wardrobe') {
-      const list: HTMLButtonElement[] = [];
-      for (const def of OUTFIT_CATALOG) {
-        const refs = this.wardrobeOutfitCards.get(def.id);
-        if (refs) {
-          list.push(refs.actionBtn);
-        }
-      }
-      if (!this.wardrobeCloseBtn.disabled) list.push(this.wardrobeCloseBtn);
-      return list;
-    }
-
     if (kind === 'depot') {
-      const list: HTMLButtonElement[] = [this.depotTabUpgradesBtn, this.depotTabWardrobeBtn];
-      if (this.depotActiveTab === 'upgrades') {
-        if (this.depotRepairBtn.style.display !== 'none') {
-          list.push(this.depotRepairBtn);
-        }
-        // Include ALL upgrades in catalog order (including unaffordable, locked, and maxed)
-        for (const def of UPGRADE_CATALOG) {
-          const refs = this.depotUpgradeCards.get(def.id);
-          if (refs) {
-            list.push(refs.buyBtn);
-          }
-        }
-      } else {
-        for (const def of OUTFIT_CATALOG) {
-          const refs = this.depotOutfitCards.get(def.id);
-          if (refs) {
-            list.push(refs.actionBtn);
-          }
+      const list: HTMLButtonElement[] = [];
+      if (this.depotRepairBtn.style.display !== 'none') {
+        list.push(this.depotRepairBtn);
+      }
+      // Include ALL upgrades in catalog order (including unaffordable, locked, and maxed)
+      for (const def of UPGRADE_CATALOG) {
+        const refs = this.depotUpgradeCards.get(def.id);
+        if (refs) {
+          list.push(refs.buyBtn);
         }
       }
       if (!this.depotCloseBtn.disabled) list.push(this.depotCloseBtn);
@@ -10613,7 +10376,7 @@ export class HudOverlay {
   }
 
   private syncModalFocus(
-    kind: 'pause' | 'tip' | 'depot' | 'wardrobe' | 'shop' | 'summary',
+    kind: 'pause' | 'tip' | 'depot' | 'shop' | 'summary',
     resetToFirst: boolean,
   ): void {
     const buttons = this.getEnabledModalButtons(kind);
@@ -10653,169 +10416,6 @@ export class HudOverlay {
     this.modalFocusIndex = 0;
   }
 
-  private setDepotTab(tab: 'upgrades' | 'wardrobe'): void {
-    if (this.depotActiveTab === tab) {
-      return;
-    }
-    this.depotActiveTab = tab;
-    this.depotTabUpgradesBtn.classList.toggle('active', tab === 'upgrades');
-    this.depotTabWardrobeBtn.classList.toggle('active', tab === 'wardrobe');
-    this.depotUpgradesPaneEl.classList.toggle('hidden', tab !== 'upgrades');
-    this.depotWardrobePaneEl.classList.toggle('hidden', tab !== 'wardrobe');
-    this.depotBodyEl.scrollTop = 0;
-    if (this.depotBackdropEl.classList.contains('visible')) {
-      this.syncModalFocus('depot', false);
-    }
-  }
-
-  private buildOutfitCard(def: OutfitDefinition): OutfitCardRefs {
-    const cardEl = document.createElement('div');
-    cardEl.className = 'bts-outfit-card';
-
-    const topEl = document.createElement('div');
-    topEl.className = 'bts-outfit-top';
-
-    const iconEl = document.createElement('div');
-    iconEl.className = 'bts-outfit-icon';
-    iconEl.textContent = def.icon;
-
-    const titleWrap = document.createElement('div');
-    titleWrap.className = 'bts-outfit-title-wrap';
-
-    const nameEl = document.createElement('div');
-    nameEl.className = 'bts-outfit-name';
-    nameEl.textContent = def.name;
-
-    const badgesEl = document.createElement('div');
-    badgesEl.className = 'bts-outfit-badges';
-
-    const typeBadgeEl = document.createElement('span');
-    typeBadgeEl.className = def.functional
-      ? 'bts-outfit-type-badge functional'
-      : 'bts-outfit-type-badge cosmetic';
-    typeBadgeEl.textContent = def.functional ? '★ FUNCTIONAL' : 'COSMETIC';
-
-    const statusEl = document.createElement('span');
-    statusEl.className = 'bts-outfit-status-pill';
-    statusEl.textContent = def.cost > 0 ? formatMoney(def.cost) : 'OWNED';
-
-    badgesEl.append(typeBadgeEl, statusEl);
-    titleWrap.append(nameEl, badgesEl);
-    topEl.append(iconEl, titleWrap);
-
-    cardEl.appendChild(topEl);
-
-    if (def.functional) {
-      const perksEl = document.createElement('div');
-      perksEl.className = 'bts-outfit-perks';
-      const chips: Array<{ text: string; isCon: boolean }> = [];
-      if (def.radiationImmune) chips.push({ text: '☢️ Rad Immune', isCon: false });
-      if (def.swimSpeedMult > 1.01) {
-        chips.push({ text: `🏊 ${def.swimSpeedMult}× Swim`, isCon: false });
-      }
-      if (def.iceAndSlopeGrip) chips.push({ text: '❄️ Ice & Slope Grip', isCon: false });
-      if (def.speedMult > 1.01) {
-        chips.push({ text: `🏃 +${Math.round((def.speedMult - 1) * 100)}% Speed`, isCon: false });
-      } else if (def.speedMult < 0.99) {
-        chips.push({ text: `🚶 ${Math.round(def.speedMult * 100)}% Walk`, isCon: true });
-      }
-      if (def.hpOffset < 0) chips.push({ text: `❤️ ${def.hpOffset} Max HP`, isCon: true });
-      if (def.sprintStaminaMult > 1.05) {
-        chips.push({
-          text: `⚡ +${Math.round((def.sprintStaminaMult - 1) * 100)}% Sprint Use`,
-          isCon: true,
-        });
-      }
-      for (const chip of chips) {
-        const chipEl = document.createElement('span');
-        chipEl.className = chip.isCon
-          ? 'bts-outfit-perk-chip perk-con'
-          : 'bts-outfit-perk-chip';
-        chipEl.textContent = chip.text;
-        perksEl.appendChild(chipEl);
-      }
-      if (chips.length > 0) {
-        cardEl.appendChild(perksEl);
-      }
-    }
-
-    const descEl = document.createElement('div');
-    descEl.className = 'bts-outfit-desc';
-    descEl.textContent = def.description;
-
-    const actionBtn = document.createElement('button');
-    actionBtn.type = 'button';
-    actionBtn.className = 'bts-outfit-action-btn is-buy';
-    actionBtn.dataset.state = 'buy';
-    actionBtn.addEventListener('click', () => {
-      const state = actionBtn.dataset.state;
-      if (state === 'equipped') {
-        this.showToast(`${def.icon} ${def.name} is already equipped!`, 'info');
-        return;
-      }
-      if (state === 'unaffordable') {
-        this.showToast(`Need ${formatMoney(def.cost)} to buy ${def.name}!`, 'info');
-        return;
-      }
-      this.callbacks.onSelectOutfit?.(def.id);
-    });
-
-    cardEl.append(descEl, actionBtn);
-    return { cardEl, statusEl, actionBtn };
-  }
-
-  private syncOutfitCards(
-    map: Map<OutfitId, OutfitCardRefs>,
-    bankCash: number,
-    ownedOutfits: OutfitId[],
-    equippedOutfit: OutfitId,
-  ): void {
-    const ownedSet = new Set<OutfitId>(ownedOutfits);
-    ownedSet.add('default');
-
-    for (const def of OUTFIT_CATALOG) {
-      const refs = map.get(def.id);
-      if (!refs) continue;
-
-      const isEquipped = equippedOutfit === def.id;
-      const isOwned = ownedSet.has(def.id) || def.cost <= 0;
-      const canAfford = bankCash >= def.cost;
-
-      refs.cardEl.classList.toggle('is-equipped', isEquipped);
-      refs.cardEl.classList.toggle('is-owned', isOwned && !isEquipped);
-
-      if (isEquipped) {
-        refs.statusEl.textContent = '✓ EQUIPPED';
-        refs.actionBtn.disabled = false;
-        refs.actionBtn.setAttribute('aria-disabled', 'true');
-        refs.actionBtn.dataset.state = 'equipped';
-        refs.actionBtn.className = 'bts-outfit-action-btn is-equipped';
-        refs.actionBtn.textContent = '✓ EQUIPPED';
-      } else if (isOwned) {
-        refs.statusEl.textContent = 'OWNED';
-        refs.actionBtn.disabled = false;
-        refs.actionBtn.removeAttribute('aria-disabled');
-        refs.actionBtn.dataset.state = 'equip';
-        refs.actionBtn.className = 'bts-outfit-action-btn is-equip';
-        refs.actionBtn.textContent = '🧥 EQUIP';
-      } else if (canAfford) {
-        refs.statusEl.textContent = formatMoney(def.cost);
-        refs.actionBtn.disabled = false;
-        refs.actionBtn.removeAttribute('aria-disabled');
-        refs.actionBtn.dataset.state = 'buy';
-        refs.actionBtn.className = 'bts-outfit-action-btn is-buy';
-        refs.actionBtn.textContent = `💰 BUY ${formatMoney(def.cost)}`;
-      } else {
-        refs.statusEl.textContent = formatMoney(def.cost);
-        refs.actionBtn.disabled = false;
-        refs.actionBtn.setAttribute('aria-disabled', 'true');
-        refs.actionBtn.dataset.state = 'unaffordable';
-        refs.actionBtn.className = 'bts-outfit-action-btn is-unaffordable';
-        refs.actionBtn.textContent = `🔒 BUY ${formatMoney(def.cost)}`;
-      }
-    }
-  }
-
   private updateServoHud(state: GameHudState): void {
     const beamMode: ArmBeamMode = state.armBeamMode ?? 'none';
     const inTruck =
@@ -10827,10 +10427,9 @@ export class HudOverlay {
     const multiDeployed = state.armMultiDeployed !== false;
     const aiming = Boolean(state.armBeamAiming);
     const quadClimbing = Boolean(state.quadClimbing);
-    const gp = Boolean(state.gamepadConnected);
 
     const sig = showBar
-      ? `1|${state.armTier}|${beamMode}|${multiDeployed ? 1 : 0}|${aiming ? 1 : 0}|${quadClimbing ? 1 : 0}|${gp ? 1 : 0}`
+      ? `1|${state.armTier}|${beamMode}|${multiDeployed ? 1 : 0}|${aiming ? 1 : 0}|${quadClimbing ? 1 : 0}`
       : '0';
     if (sig === this.lastServoHudSig) {
       return;
@@ -10841,21 +10440,21 @@ export class HudOverlay {
       return;
     }
 
-    const beamKey = gp ? 'D-←' : 'T';
-    const aimHint = gp ? 'Hold LT Aim • RT Fire' : 'Hold RMB/Z Aim • LMB Fire';
     if (beamMode === 'tractor') {
       this.servoBeamPillEl.className = aiming
         ? 'bts-servo-pill beam-tractor is-aiming visible'
         : 'bts-servo-pill beam-tractor visible';
-      this.servoBeamPillEl.textContent = `🛸 [${beamKey}] GRAVITON TRACTOR (${aimHint})`;
+      this.servoBeamPillEl.textContent =
+        '🛸 [T/D-Left] GRAVITON TRACTOR • Hold [RMB/Z/X] Aim • [LMB/E/A] Fire';
     } else if (beamMode === 'laser') {
       this.servoBeamPillEl.className = aiming
         ? 'bts-servo-pill beam-laser is-aiming visible'
         : 'bts-servo-pill beam-laser visible';
-      this.servoBeamPillEl.textContent = `☀️ [${beamKey}] SOLAR-LANCE MELTER (${aimHint})`;
+      this.servoBeamPillEl.textContent =
+        '☀️ [T/D-Left] SOLAR-LANCE MELTER • Hold [RMB/Z/X] Aim • [LMB/E/A] Fire';
     } else {
       this.servoBeamPillEl.className = 'bts-servo-pill beam-off visible';
-      this.servoBeamPillEl.textContent = `🦾 [${beamKey}] BEAM: OFF`;
+      this.servoBeamPillEl.textContent = '🦾 [T/D-Left] ARM BEAM: OFF';
     }
 
     if (state.armTier >= 4) {
@@ -10863,11 +10462,11 @@ export class HudOverlay {
         ? state.armTier >= 5
           ? 'ALL (QUAD)'
           : 'ALL (DUAL)'
-        : 'SINGLE';
+        : 'SINGLE (RETRACTED)';
       this.servoMultiPillEl.className = multiDeployed
         ? 'bts-servo-pill multi-arms is-all visible'
         : 'bts-servo-pill multi-arms visible';
-      this.servoMultiPillEl.textContent = `🦾 [B] ARMS: ${armsLabel}`;
+      this.servoMultiPillEl.textContent = `🦾 [B/L3] ARMS: ${armsLabel}`;
     } else {
       this.servoMultiPillEl.className = 'bts-servo-pill multi-arms';
     }
@@ -10875,128 +10474,14 @@ export class HudOverlay {
     if (state.armTier >= 5) {
       if (quadClimbing) {
         this.servoQuadPillEl.className = 'bts-servo-pill quad-climbing visible';
-        this.servoQuadPillEl.textContent = '🕷️ WALL CLIMBING!';
+        this.servoQuadPillEl.textContent = '🕷️ CLIMBING WALL!';
       } else {
         this.servoQuadPillEl.className = 'bts-servo-pill quad-jump visible';
-        this.servoQuadPillEl.textContent = '🕷️ [J/RB] SPIDER JUMP';
+        this.servoQuadPillEl.textContent = '🕷️ [J/RB] SPIDER JUMP • WALL CLIMB';
       }
     } else {
       this.servoQuadPillEl.className = 'bts-servo-pill quad-jump';
     }
-  }
-
-  private updateRadiationVisuals(
-    rawRadiationLevel: number,
-    geigerActive: boolean,
-    equippedOutfit?: OutfitId,
-  ): void {
-    const level = Math.max(0, Math.min(100, Number.isFinite(rawRadiationLevel) ? rawRadiationLevel : 0));
-    const rounded = Math.round(level);
-    const wearingHazmat = equippedOutfit === 'hazmat';
-
-    // 1. Geiger / Radiation Warning Pill (Top-Center)
-    const showPill = geigerActive || level >= 10;
-    let pillText = '';
-    let pillClass = '';
-    if (showPill) {
-      if (wearingHazmat) {
-        pillText =
-          rounded >= 10
-            ? `☣️ HAZMAT SUIT ACTIVE — SHIELDED (${rounded}%)`
-            : '☣️ HAZMAT SUIT ACTIVE';
-        pillClass = 'mode-hazmat';
-      } else {
-        pillText = `☢️ RADIATION ${rounded}% — GEIGER CLICKING!`;
-        pillClass = level >= 50 ? 'level-high' : 'level-warn';
-      }
-    }
-    const pillSig = `${pillText}|${pillClass}`;
-    if (pillSig !== this.lastRadiationPillSig) {
-      this.lastRadiationPillSig = pillSig;
-      if (pillText) {
-        this.radiationPillEl.textContent = pillText;
-        this.radiationPillEl.className = `bts-radiation-pill visible ${pillClass}`;
-      } else {
-        this.radiationPillEl.className = 'bts-radiation-pill';
-      }
-    }
-
-    // 2. Full-Screen Radiation Filter (zero CPU when radiationLevel <= 1)
-    if (level <= 1) {
-      if (this.lastRadiationActive) {
-        this.lastRadiationActive = false;
-        this.radiationOverlayEl.classList.remove('active');
-        this.radiationOverlayEl.style.opacity = '0';
-        this.radiationOverlayEl.style.background = 'none';
-        this.radiationOverlayEl.style.boxShadow = 'none';
-        this.radiationOverlayEl.style.transform = 'none';
-      }
-      return;
-    }
-
-    if (!this.lastRadiationActive) {
-      this.lastRadiationActive = true;
-      this.radiationOverlayEl.classList.add('active');
-    }
-
-    const t = Math.max(0, Math.min(1, level / 100));
-    const nowMs = performance.now();
-    const nowSec = nowMs * 0.001;
-
-    // Redraw 128x128 static-grain canvas at ~15fps ONLY while irradiated
-    if (
-      this.radiationGrainCtx &&
-      this.radiationGrainImageData &&
-      this.radiationGrainPixels &&
-      nowMs - this.lastRadiationGrainMs >= 66
-    ) {
-      this.lastRadiationGrainMs = nowMs;
-      const pixels = this.radiationGrainPixels;
-      const len = pixels.length;
-      // Fast LCG pseudo-random TV static with sickly green-amber phosphor tint + scanline bands
-      let seed = ((nowMs * 2654435761) ^ (rounded * 40503)) >>> 0;
-      const scanRowA = (Math.floor(nowSec * 38) & 127);
-      const scanRowB = (scanRowA + 53) & 127;
-      for (let i = 0; i < len; i++) {
-        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-        const row = i >>> 7;
-        const v = seed >>> 24;
-        if (row === scanRowA || row === scanRowB) {
-          // Gritty horizontal static interference streak
-          const bright = Math.min(255, v + 72);
-          const r = (bright * 0.78) | 0;
-          const g = bright;
-          const b = (bright * 0.25) | 0;
-          pixels[i] = (0xff << 24) | (b << 16) | (g << 8) | r;
-        } else if (v > 142) {
-          const r = (v * 0.72) | 0;
-          const g = Math.min(255, (v * 1.05) | 0);
-          const b = (v * 0.22) | 0;
-          pixels[i] = (0xff << 24) | (b << 16) | (g << 8) | r;
-        } else {
-          // Dark speckled grain trough
-          const d = v >>> 2;
-          pixels[i] = (0xff << 24) | ((d >>> 2) << 16) | ((d + 6) << 8) | (d >>> 1);
-        }
-      }
-      this.radiationGrainCtx.putImageData(this.radiationGrainImageData, 0, 0);
-    }
-
-    const pulse = 0.5 + 0.5 * Math.sin(nowSec * (6.2 + t * 5.8));
-    const grainOpacity = (0.08 + t * 0.26).toFixed(3);
-    this.radiationGrainCanvas.style.opacity = grainOpacity;
-
-    const greenAlpha = (0.14 + t * 0.34 + pulse * 0.08 * t).toFixed(3);
-    const amberAlpha = (0.12 + t * 0.28 + (1 - pulse) * 0.08 * t).toFixed(3);
-    const hazeSpread = Math.round(28 + t * 72 + pulse * 20);
-    const jitterX = (Math.sin(nowSec * 29) * t * 2.2).toFixed(1);
-    const jitterY = (Math.cos(nowSec * 23) * t * 1.6).toFixed(1);
-    const ghostScale = (1.0 + t * 0.012 + pulse * 0.008 * t).toFixed(4);
-
-    this.radiationOverlayEl.style.opacity = (0.55 + t * 0.45).toFixed(3);
-    this.radiationOverlayEl.style.background = `radial-gradient(ellipse at center, rgba(163, 230, 53, 0) ${Math.round(56 - t * 18)}%, rgba(132, 204, 22, ${greenAlpha}) 84%, rgba(180, 118, 12, ${amberAlpha}) 100%)`;
-    this.radiationOverlayEl.style.boxShadow = `inset 0 0 ${hazeSpread}px rgba(132, 204, 22, ${(0.22 + t * 0.42).toFixed(3)}), inset 0 0 ${Math.round(hazeSpread * 0.55)}px rgba(245, 158, 11, ${(0.18 + t * 0.34 * pulse).toFixed(3)})`;
-    this.radiationOverlayEl.style.transform = `translate3d(${jitterX}px, ${jitterY}px, 0) scale(${ghostScale})`;
   }
 
   private updateDrunkVisuals(rawDrunkLevel: number, isVomiting: boolean): void {

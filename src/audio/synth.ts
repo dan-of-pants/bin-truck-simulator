@@ -202,10 +202,8 @@ export class ProceduralAudioSynth implements AudioSynth {
   private beamMode: ArmBeamMode = 'none';
   private beamFiring = false;
 
-  // Procedural Geiger-Müller counter click scheduler
-  private geigerRateHz = 0;
+  // Geiger counter timer (disabled in v0.9.0)
   private geigerTimer: number | null = null;
-  private geigerNextFireMs = 0;
 
   // Track continuous scheduled sources for clean disposal
   private continuousSources: AudioScheduledSourceNode[] = [];
@@ -355,9 +353,6 @@ export class ProceduralAudioSynth implements AudioSynth {
       if (this.beamFiring && this.beamMode !== 'none') {
         this.setBeamHum(this.beamMode, true);
       }
-      if (this.geigerRateHz > 0.1 && !this.muted) {
-        this.scheduleNextGeigerTick(true);
-      }
       if (this.turboActive && this.turboGain && this.turboSpoolOsc && this.turboNoiseFilter) {
         const now = ctx.currentTime;
         this.turboGain.gain.cancelScheduledValues(now);
@@ -406,11 +401,7 @@ export class ProceduralAudioSynth implements AudioSynth {
       this.beamTractorGain.gain.setTargetAtTime(tractorTarget, now, 0.04);
       this.beamLaserGain.gain.setTargetAtTime(laserTarget, now, 0.04);
     }
-    if (muted) {
-      this.stopGeigerLoop();
-    } else if (this.geigerRateHz > 0.1 && this.initialized) {
-      this.scheduleNextGeigerTick(true);
-    }
+    this.stopGeigerLoop();
   }
 
   public isMuted(): boolean {
@@ -4892,30 +4883,9 @@ export class ProceduralAudioSynth implements AudioSynth {
     }
   }
 
-  public setGeigerRate(rateHz: number): void {
-    const clampedRate = Number.isFinite(rateHz) ? clamp(rateHz, 0, 35) : 0;
-    this.geigerRateHz = clampedRate;
-
-    if (clampedRate <= 0.1 || this.muted) {
-      this.stopGeigerLoop();
-      return;
-    }
-
-    if (!this.initialized || !this.ctx) {
-      return;
-    }
-
-    if (this.geigerTimer === null) {
-      this.scheduleNextGeigerTick(true);
-      return;
-    }
-
-    // If radiation spiked sharply higher, shorten any long pending wait immediately
-    const expectedMeanMs = 1000 / clampedRate;
-    const nowMs = performance.now();
-    if (this.geigerNextFireMs - nowMs > expectedMeanMs * 1.45) {
-      this.scheduleNextGeigerTick(false);
-    }
+  public setGeigerRate(_rateHz: number): void {
+    // Geiger counter audio clicks disabled in v0.9.0
+    this.stopGeigerLoop();
   }
 
   public setBeamHum(mode: ArmBeamMode, firing: boolean): void {
@@ -5251,8 +5221,6 @@ export class ProceduralAudioSynth implements AudioSynth {
     this.beamLaserGain = null;
     this.beamMode = 'none';
     this.beamFiring = false;
-    this.geigerRateHz = 0;
-    this.geigerNextFireMs = 0;
     this.initialized = false;
   }
 
@@ -5880,84 +5848,6 @@ export class ProceduralAudioSynth implements AudioSynth {
       window.clearTimeout(this.geigerTimer);
       this.geigerTimer = null;
     }
-    this.geigerNextFireMs = 0;
-  }
-
-  private scheduleNextGeigerTick(fireImmediately: boolean): void {
-    this.stopGeigerLoop();
-    if (!this.initialized || !this.ctx || this.muted || this.geigerRateHz <= 0.1) {
-      return;
-    }
-
-    if (fireImmediately) {
-      this.triggerGeigerClick();
-    }
-
-    // Authentic Poisson-like random interval around 1 / rateHz
-    const rate = Math.max(0.15, this.geigerRateHz);
-    const u = Math.max(0.06, Math.random());
-    const poissonSec = -Math.log(u) / rate;
-    const delayMs = clamp(poissonSec * 1000, 18, Math.max(120, (2400 / rate)));
-    this.geigerNextFireMs = performance.now() + delayMs;
-
-    this.geigerTimer = window.setTimeout(() => {
-      this.geigerTimer = null;
-      if (this.muted || this.geigerRateHz <= 0.1 || !this.initialized) {
-        return;
-      }
-      this.triggerGeigerClick();
-      this.scheduleNextGeigerTick(false);
-    }, delayMs);
-  }
-
-  private triggerGeigerClick(): void {
-    if (!this.canPlay() || !this.ctx || !this.compressor || !this.whiteNoiseBuffer) {
-      return;
-    }
-    if (this.ctx.state !== 'running') {
-      return;
-    }
-
-    const ctx = this.ctx;
-    const dest = this.compressor;
-    const now = ctx.currentTime;
-    const dur = 0.0024 + Math.random() * 0.0016; // crisp 2.4–4.0ms Geiger tube click
-    const amp = 0.14 + Math.random() * 0.09;
-
-    // 1. Ultra-short high-passed noise impulse
-    const tick = ctx.createBufferSource();
-    tick.buffer = this.whiteNoiseBuffer;
-
-    const hp = ctx.createBiquadFilter();
-    hp.type = 'highpass';
-    hp.frequency.setValueAtTime(3400 + Math.random() * 2000, now);
-    hp.Q.setValueAtTime(1.5, now);
-
-    const env = ctx.createGain();
-    env.gain.setValueAtTime(0.0001, now);
-    env.gain.linearRampToValueAtTime(amp, now + 0.0005);
-    env.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-
-    tick.connect(hp);
-    hp.connect(env);
-    env.connect(dest);
-    tick.start(now, Math.random() * 1.6, dur + 0.004);
-
-    // 2. Sharp crisp piezo snap transient (~2ms)
-    const snap = ctx.createOscillator();
-    snap.type = 'triangle';
-    snap.frequency.setValueAtTime(4800 + Math.random() * 1400, now);
-    snap.frequency.exponentialRampToValueAtTime(1400, now + 0.0022);
-
-    const sEnv = ctx.createGain();
-    sEnv.gain.setValueAtTime(0.0001, now);
-    sEnv.gain.linearRampToValueAtTime(amp * 0.5, now + 0.0004);
-    sEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.0024);
-
-    snap.connect(sEnv);
-    sEnv.connect(dest);
-    snap.start(now);
-    snap.stop(now + 0.004);
   }
 
   private setupWoodChipper(ctx: AudioContext, dest: AudioNode): void {

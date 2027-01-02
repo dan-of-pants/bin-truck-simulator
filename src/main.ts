@@ -41,7 +41,6 @@ import {
   importSaveCode,
   loadProgress,
   loadUserSettings,
-  purchaseOrEquipOutfit,
   saveProgress,
   saveUserSettings,
   unlockAllNeighborhoods,
@@ -396,7 +395,8 @@ function bootstrap(): void {
     truckController.setAmphibiousMode(saveData.upgrades.amphibiousUnlocked >= 1);
     mechController.setJetpackUnlocked(saveData.upgrades.mechJetpackUnlocked >= 1);
     onFootPlayer.setMaxHp(getPlayerMaxHp(saveData.upgrades.vestTier));
-    onFootPlayer.setOutfit(saveData.equippedOutfit ?? 'default');
+    saveData.equippedOutfit = 'default';
+    onFootPlayer.setOutfit('default');
     onFootPlayer.applyStaminaUpgrade(saveData.upgrades.staminaTier);
     onFootPlayer.applyCombatUpgrade(saveData.upgrades.combatTier);
   }
@@ -410,13 +410,11 @@ function bootstrap(): void {
     audio.setJukeboxMusic(false);
     onFootPlayer.clearActivityPose();
     drunkLevel = 0;
-    radiationLevel = 0;
-    stargateRadTimer = 0;
+    portalDrunkTimer = 0;
     vomitTimer = 0;
     audio.setGeigerRate(0);
     audio.setBeamHum('none', false);
     onFootPlayer.setDrunkLevel(0);
-    onFootPlayer.setRadiationLevel(0);
     truckController.setDrunkLevel(0);
     hud.closeWardrobeModal();
     depotModal = null;
@@ -615,24 +613,8 @@ function bootstrap(): void {
       refreshDepotModal();
       refreshShopModal();
     },
-    onSelectOutfit: (outfitId: OutfitId) => {
-      const res = purchaseOrEquipOutfit(saveData, outfitId);
-      if (!res.ok) {
-        hud.showToast(res.message, 'info');
-        return;
-      }
-      onFootPlayer.setOutfit(saveData.equippedOutfit ?? 'default');
-      audio.playCashRegister();
-      hud.showToast(res.message, res.bought ? 'cash' : 'info');
-      refreshDepotModal();
-      if (hud.isWardrobeModalOpen()) {
-        hud.updateWardrobeModal({
-          bankCash: saveData.bankCash,
-          ownedOutfits: [...(saveData.ownedOutfits ?? ['default'])],
-          equippedOutfit: saveData.equippedOutfit ?? 'default',
-          roomLabel: activeWardrobeRoomLabel,
-        });
-      }
+    onSelectOutfit: (_outfitId: OutfitId) => {
+      // Outfits temporarily disabled
     },
     onCloseWardrobe: () => {
       hud.closeWardrobeModal();
@@ -749,63 +731,17 @@ function bootstrap(): void {
     return false;
   }
 
-  // Radiation, Stargate sickness, Wardrobe & Interior-Wheeled-Bin state
-  let radiationLevel = 0;
-  let stargateRadTimer = 0;
-  let radDamageAccum = 0;
-  let radVomitCooldown = 0;
-  let hopperHasRadioactive = false;
-  let activeWardrobeRoomLabel = 'Outfit Lockers';
-  let carriedInteriorBin: {
-    binId: string;
-    kind: 'bin_red' | 'bin_yellow' | 'bin_green';
-    exteriorEntity?: GrabbableEntity;
-  } | null = null;
+  // Stargate 5-second max temporary drunk sickness timer
+  let portalDrunkTimer = 0;
 
   function teleportFromInterior(pos: THREE.Vector3, yaw?: number): void {
     onFootPlayer.clearActivityPose();
     const exitingOutdoors = pos.y > -20;
-
-    if (!exitingOutdoors) {
-      // Entering an interior: if player is wheeling an exterior bin, carry it cleanly inside!
-      const extBin = onFootPlayer.getWheeledBin();
-      if (extBin) {
-        onFootPlayer.releaseWheeledBin(new THREE.Vector3(0, -240, 0));
-        extBin.mesh.visible = false;
-        extBin.body.type = CANNON.Body.KINEMATIC;
-        extBin.body.collisionFilterMask = 0;
-        extBin.body.position.set(0, -240, 0);
-        const binKind =
-          extBin.kind === 'bin_red' || extBin.kind === 'bin_yellow' || extBin.kind === 'bin_green'
-            ? extBin.kind
-            : 'bin_green';
-        carriedInteriorBin = { binId: extBin.id, kind: binKind, exteriorEntity: extBin };
-      }
-      onFootPlayer.teleportTo(pos, yaw, false);
-    } else {
-      // Exiting outdoors: if player is carrying a bin from inside (e.g. Cthulhu tank bin!), bring it straight out!
-      onFootPlayer.teleportTo(pos, yaw, true);
-      if (carriedInteriorBin) {
-        const carried = carriedInteriorBin;
-        carriedInteriorBin = null;
-        const binSpawn = new THREE.Vector3(pos.x, Math.max(0.6, pos.y + 0.5), pos.z);
-        let realBin: GrabbableEntity | null = carried.exteriorEntity ?? null;
-        if (!realBin) {
-          realBin =
-            propsManager.releaseSpecialBinAt(carried.binId, binSpawn) ??
-            propsManager.findBinById(carried.binId);
-        } else {
-          realBin.mesh.visible = true;
-          realBin.body.type = CANNON.Body.DYNAMIC;
-          realBin.body.position.set(binSpawn.x, binSpawn.y, binSpawn.z);
-          realBin.body.wakeUp();
-        }
-        if (realBin) {
-          onFootPlayer.attachWheeledBin(realBin);
-          hud.showToast(`🗑️ Wheeled ${realBin.label} straight outside!`, 'cash');
-        }
-      }
+    if (!exitingOutdoors && onFootPlayer.isWheelingBin()) {
+      // Release any outdoor wheeled bin cleanly outside before stepping inside
+      onFootPlayer.releaseWheeledBin();
     }
+    onFootPlayer.teleportTo(pos, yaw, exitingOutdoors);
   }
 
   function chargeFine(amount: number, reason: string, popupPos?: THREE.Vector3): void {
@@ -1228,22 +1164,37 @@ function bootstrap(): void {
     onPortalTeleport: (destPos, _destYaw, destGateId) => {
       audio.playPortalWhoosh();
       truckController.triggerCameraShake(0.55, 0.35);
-      // Stargate Radiation Sickness spike (wears off after ~7.5 seconds; Hazmat Suit grants immunity!)
-      stargateRadTimer = 7.5;
-      radiationLevel = Math.max(radiationLevel, 90);
-      if (!onFootPlayer.isRadiationImmune()) {
-        vomitTimer = 2.4;
-        audio.playVomit();
-        onFootPlayer.triggerVomit();
-        hud.showToast('☢️🤮 STARGATE RADIATION SICKNESS! Wears off in ~7s (Hazmat Suit blocks this!)', 'menace');
-      }
+      // Temporary 5-second max extreme drunk effect with vomiting on Stargate transit!
+      portalDrunkTimer = 5.0;
+      drunkLevel = Math.max(drunkLevel, 9.5);
+      vomitTimer = 2.2;
+      audio.playVomit();
+      onFootPlayer.triggerVomit();
+      onFootPlayer.setDrunkLevel(drunkLevel);
+      truckController.setDrunkLevel(drunkLevel);
       if (destGateId === 'B') {
         spawnWorldPopup('🪐 PLANET XENON-9!', destPos, 'cyan');
-        hud.showToast('🪐 WARPED TO PLANET XENON-9! Collect alien bins, smuggle aliens home, & hunt hidden UFO Blueprints!', 'cash');
+        hud.showToast('🪐🤮 WARPED TO PLANET XENON-9! Wormhole dizziness wears off in 5s!', 'cash');
       } else {
         spawnWorldPopup('🌀 SECTOR 51 — HANGAR 51!', destPos, 'cyan');
-        hud.showToast('🏜️ RETURNED TO SECTOR 51 — HANGAR 51!', 'info');
+        hud.showToast('🏜️🤮 RETURNED TO HANGAR 51! Wormhole dizziness wears off in 5s!', 'info');
       }
+    },
+    onCthulhuRoar: () => {
+      audio.playCthulhuRoar();
+      truckController.triggerCameraShake(0.9, 0.55);
+    },
+    onCthulhuEscaped: (binSpawnPos) => {
+      const releasedBin = propsManager.releaseSpecialBinAt('area51_cthulhu_tank_bin', binSpawnPos);
+      audio.playExplosion();
+      adjustMenace(18);
+      spawnWorldPopup('🐙 CTHULHU ESCAPED!!', binSpawnPos, 'red');
+      hud.showToast(
+        releasedBin
+          ? '🐙💥 CTHULHU SMASHED STRAIGHT THROUGH THE HANGAR ROOF! Wheelie bin exposed on the floor!'
+          : '🐙💥 CTHULHU SMASHED THROUGH THE ROOF AND ESCAPED!',
+        'menace'
+      );
     },
     onGarbageBinConsumed: (binEntity) => {
       if (propsManager.markBinCollectedExternally(binEntity)) {
@@ -2196,9 +2147,6 @@ function bootstrap(): void {
         }
       },
       onBinEmptied: (entity) => {
-        if (propsManager.isEntityRadioactive(entity)) {
-          hopperHasRadioactive = true;
-        }
         binsEmptied += 1;
         bumpChaosCombo();
         adjustMenace(-6);
@@ -2216,9 +2164,6 @@ function bootstrap(): void {
         audio.playRubbishSpill();
       },
       onEntityHoppered: (entity) => {
-        if (propsManager.isEntityRadioactive(entity) || entity.kind === 'radioactive_barrel') {
-          hopperHasRadioactive = true;
-        }
         audio.playBinClatter(0.95);
         if (entity.kind === 'vehicle') {
           bumpChaosCombo();
@@ -2328,6 +2273,9 @@ function bootstrap(): void {
       },
       onSolarLanceScorch: (pos) => {
         area51Manager.spawnScorchMark(pos, 0.95);
+      },
+      onSolarLanceScorchEnd: () => {
+        area51Manager.resetScorchTrail();
       },
     },
     hopperContents
@@ -2768,84 +2716,49 @@ function bootstrap(): void {
             Boolean(saveData.ufoTractorBlueprintsStolen)
           )
         : null;
-    const nearbyChangeRoom =
-      onFootPlayer.isActive() && !insideBuilding && !jailedInside && layout.changeRooms
-        ? layout.changeRooms.find((cr) => {
-            const fp = onFootPlayer.getWorldPosition();
-            return Math.hypot(fp.x - cr.pos.x, fp.z - cr.pos.z) <= 3.6;
-          }) ?? null
-        : null;
-    const interiorLooseBinPos =
-      onFootPlayer.isActive() && insideBuilding ? interiorManager.getInteriorLooseBinPos() : null;
-    const nearInteriorBin =
-      interiorLooseBinPos !== null &&
-      Math.hypot(
-        onFootPlayer.getWorldPosition().x - interiorLooseBinPos.x,
-        onFootPlayer.getWorldPosition().z - interiorLooseBinPos.z
-      ) <= 2.9;
     const outdoorBinAction =
       onFootPlayer.isActive() && !insideBuilding && !jailedInside
         ? onFootPlayer.getNearbyBinAction(combinedGrabbables)
         : null;
-    const wheelBinPrompt: string | null = !onFootPlayer.isActive() || jailedInside
-      ? null
-      : insideBuilding
-        ? carriedInteriorBin
-          ? '🗑️ [V]/[Y] Set Wheelie Bin Down Inside'
-          : nearInteriorBin
-            ? '🗑️ [V]/[Y] Wheel Bin Behind You (Carry Outside!)'
-            : null
+    const wheelBinPrompt: string | null =
+      !onFootPlayer.isActive() || jailedInside || insideBuilding
+        ? null
         : outdoorBinAction?.prompt ?? null;
 
-    // --- On-Foot Right Tipped Bin / Wheel Upright Bin ([V] / Gamepad Y) ---
-    if (!modalOpen && onFootPlayer.isActive() && !jailedInside && input.wheelBinPressed) {
-      if (insideBuilding) {
-        if (carriedInteriorBin) {
-          const fp = onFootPlayer.getWorldPosition();
-          interiorManager.dropInteriorBin(carriedInteriorBin.binId, carriedInteriorBin.kind, fp);
-          carriedInteriorBin = null;
-          audio.playBinClatter(0.5);
-          hud.showToast('🗑️ Set wheelie bin down inside.', 'info');
-        } else if (nearInteriorBin) {
-          const picked = interiorManager.pickupInteriorBin();
-          if (picked) {
-            carriedInteriorBin = { binId: picked.binId, kind: picked.kind };
-            audio.playGrabClank();
-            hud.showToast('🗑️ Grabbed wheelie bin! Walk out the door [E] to wheel it outside!', 'cash');
-          }
-        }
-      } else {
-        const res = onFootPlayer.rightOrWheelBin(combinedGrabbables);
-        if (res) {
-          audio.playGrabClank();
-          if (res.action === 'righted') {
-            hud.showToast(`🗑️ Stood ${res.bin.label} back upright! Press [V]/[Y] again to wheel it!`, 'info');
-          } else if (res.action === 'wheeled') {
-            hud.showToast(`🗑️ Wheeling ${res.bin.label}! Press [V]/[Y] to release, or [E] to bring indoors!`, 'info');
-          } else {
-            hud.showToast(`🗑️ Released ${res.bin.label}.`, 'info');
-          }
+    // --- On-Foot Right Tipped Bin / Wheel Upright Bin Outdoors ([V] / Gamepad Y) ---
+    if (!modalOpen && onFootPlayer.isActive() && !jailedInside && !insideBuilding && input.wheelBinPressed) {
+      const res = onFootPlayer.rightOrWheelBin(combinedGrabbables);
+      if (res) {
+        audio.playGrabClank();
+        if (res.action === 'righted') {
+          hud.showToast(`🗑️ Stood ${res.bin.label} back upright! Press [V]/[Y] again to wheel it!`, 'info');
+        } else if (res.action === 'wheeled') {
+          hud.showToast(`🗑️ Wheeling ${res.bin.label}! Press [V]/[Y] again to release!`, 'info');
+        } else {
+          hud.showToast(`🗑️ Released ${res.bin.label}.`, 'info');
         }
       }
     }
 
-    // --- Truck Servo-Tendril Beam Cycle ([T] / D-Pad Left) & Multi-Arm Toggle ([B]) ---
-    if (
-      !modalOpen &&
+    // --- Truck Servo-Tendril Beam Cycle ([T] / D-Pad Left) & Multi-Arm Retract/Extend Toggle ([B] / L3) ---
+    const isInTruckPre =
       !onFootPlayer.isActive() &&
       !mechController.isActive() &&
       !borrowedVehicle.isActive() &&
-      !flyableUfo.isActive()
-    ) {
+      !flyableUfo.isActive();
+    truckController.setArmBeamModeActive(isInTruckPre && armSystem.getBeamMode() !== 'none');
+
+    if (!modalOpen && isInTruckPre) {
       if (input.armBeamCyclePressed) {
         if (saveData.upgrades.armTractorUnlocked >= 1 || saveData.upgrades.armLaserUnlocked >= 1) {
           const nextBeam = armSystem.cycleBeamMode();
+          truckController.setArmBeamModeActive(nextBeam !== 'none');
           audio.playComboChime(nextBeam === 'none' ? 1 : nextBeam === 'tractor' ? 4 : 6);
           const label =
             nextBeam === 'tractor'
-              ? '🛸 GRAVITON TRACTOR BEAM DEPLOYED! (Cyan LEDs — Hold [RMB/Z/LT] Aim + [LMB] Fire)'
+              ? '🛸 GRAVITON TRACTOR BEAM DEPLOYED! (Cyan LEDs — Hold [RMB/Z/X] Aim + [LMB/E/A] Fire)'
               : nextBeam === 'laser'
-                ? '☀️ SOLAR-LANCE MELTER BEAM DEPLOYED! (Orange-Red LEDs — Hold [RMB/Z/LT] Aim + [LMB] Fire)'
+                ? '☀️ SOLAR-LANCE MELTER BEAM DEPLOYED! (Orange-Red LEDs — Hold [RMB/Z/X] Aim + [LMB/E/A] Fire)'
                 : '🦾 Arm Beam Disengaged (Standard Grabber Mode)';
           hud.showToast(label, nextBeam === 'none' ? 'info' : 'cash');
         } else {
@@ -2858,9 +2771,9 @@ function bootstrap(): void {
         hud.showToast(
           allOn
             ? saveData.upgrades.armTier >= 5
-              ? '🕷️ QUAD SERVO-TENDRILS DEPLOYED! ([J/RB] Jump • Boost Spider-Sprint • Climb Walls!)'
-              : '🦾 DUAL SERVO-TENDRILS DEPLOYED!'
-            : '🦾 Classic Single Servo Arm Mode',
+              ? '🕷️ QUAD SERVO-TENDRILS EXTENDED! ([J/RB] Jump • Boost Spider-Sprint • Climb Walls!)'
+              : '🦾 DUAL SERVO-TENDRILS EXTENDED!'
+            : '🦾 Extra Arms Retracted — Classic Single Servo Arm Mode',
           'info'
         );
       }
@@ -3486,16 +3399,6 @@ function bootstrap(): void {
           suppressOnFootJump = true;
           armInput = { ...armInput, armActionPressed: false };
         }
-      } else if (nearbyChangeRoom) {
-        activeWardrobeRoomLabel = nearbyChangeRoom.label;
-        hud.openWardrobeModal({
-          bankCash: saveData.bankCash,
-          ownedOutfits: [...(saveData.ownedOutfits ?? ['default'])],
-          equippedOutfit: saveData.equippedOutfit ?? 'default',
-          roomLabel: nearbyChangeRoom.label,
-        });
-        suppressOnFootJump = true;
-        armInput = { ...armInput, armActionPressed: false };
       } else if (nearbyDoorway) {
         interiorManager.beginEnter(nearbyDoorway);
         suppressOnFootJump = true;
@@ -3609,8 +3512,11 @@ function bootstrap(): void {
     );
 
     if (!isPaused) {
-      // Gradual sobering up over time (~9 minutes from 10 drinks so drunk effects last much longer)
-      if (drunkLevel > 0) {
+      // Stargate 5-second max temporary drunk effect wears off rapidly; tavern drinks wear off slowly
+      if (portalDrunkTimer > 0) {
+        portalDrunkTimer = Math.max(0, portalDrunkTimer - dt);
+        drunkLevel = (portalDrunkTimer / 5.0) * 9.5;
+      } else if (drunkLevel > 0) {
         drunkLevel = Math.max(0, drunkLevel - 0.018 * dt);
       }
       if (vomitTimer > 0) {
@@ -3683,26 +3589,38 @@ function bootstrap(): void {
       for (let i = 0; i < houseGrabbables.length; i++) combinedGrabbables.push(houseGrabbables[i]);
     }
 
-    // 5. Update Hydraulic Arm (with camera for Graviton Tractor / Solar-Lance aim reticle!)
-    const armEffectiveInput =
-      onFootTelemetry.active || mechController.isActive() || borrowedVehicle.isActive() || flyableUfo.isActive()
-        ? {
-            ...armInput,
-            armActionPressed: false,
-            yeetPressed: false,
-            compactPressed: false,
-            armBeamAimHeld: false,
-            armBeamFireHeld: false,
-            quadJumpPressed: false,
-          }
-        : armInput;
-    const armTelemetry = armSystem.update(dt, armEffectiveInput, combinedGrabbables, camera);
-    if (armTelemetry.hopperFill <= 1) {
-      hopperHasRadioactive = false;
-    }
+    // 5. Update Hydraulic Arm (strictly neutralize ALL driving/boost/jump/beam inputs when NOT in Bin Truck!)
+    const isDrivingTruckNow =
+      !onFootTelemetry.active &&
+      !mechController.isActive() &&
+      !borrowedVehicle.isActive() &&
+      !flyableUfo.isActive();
+    const armEffectiveInput = !isDrivingTruckNow
+      ? {
+          ...armInput,
+          throttle: 0,
+          steer: 0,
+          brake: false,
+          boost: false,
+          horn: false,
+          armActionPressed: false,
+          yeetPressed: false,
+          compactPressed: false,
+          armBeamAimHeld: false,
+          armBeamFireHeld: false,
+          quadJumpPressed: false,
+        }
+      : armInput;
+    const armTelemetry = armSystem.update(
+      dt,
+      armEffectiveInput,
+      combinedGrabbables,
+      camera,
+      isDrivingTruckNow
+    );
     audio.setBeamHum(
-      !isPaused && isDrivingBinTruck ? armSystem.getBeamMode() : 'none',
-      !isPaused && isDrivingBinTruck && armSystem.isBeamFiring()
+      !isPaused && isDrivingTruckNow ? armSystem.getBeamMode() : 'none',
+      !isPaused && isDrivingTruckNow && armSystem.isBeamFiring()
     );
 
     // 6. Update World Systems (BEFORE hopperContents.update!)
@@ -3845,71 +3763,6 @@ function bootstrap(): void {
         isTruckBoosting,
         onFootTelemetry.active && !insideBuilding ? onFootPlayer.getBody() : null
       );
-
-      // --- Radiation Exposure, Geiger Counter & Hazmat Protection ---
-      if (stargateRadTimer > 0) {
-        stargateRadTimer = Math.max(0, stargateRadTimer - dt);
-      }
-      if (radVomitCooldown > 0) {
-        radVomitCooldown = Math.max(0, radVomitCooldown - dt);
-      }
-      const curHopperManifest = hopperContents.getManifest();
-      const hazmatCountInHopper = curHopperManifest.hazmatScientists ?? 0;
-      let radSourceRate = 0;
-      let geigerRateHz = 0;
-      if (isDrivingBinTruck && hazmatCountInHopper > 0) {
-        radSourceRate += 14 * hazmatCountInHopper;
-        geigerRateHz = Math.max(geigerRateHz, 8 + hazmatCountInHopper * 4);
-      }
-      if (isDrivingBinTruck && hopperHasRadioactive) {
-        radSourceRate += 12;
-        geigerRateHz = Math.max(geigerRateHz, 9);
-      }
-      if (!insideBuilding && layout.area51?.enabled) {
-        for (let i = 0; i < combinedGrabbables.length; i++) {
-          const g = combinedGrabbables[i];
-          if (g.isInHopper || !g.mesh.visible) continue;
-          if (g.kind === 'radioactive_barrel' || propsManager.isEntityRadioactive(g)) {
-            const dSq =
-              (g.body.position.x - focusX) * (g.body.position.x - focusX) +
-              (g.body.position.z - focusZ) * (g.body.position.z - focusZ);
-            if (dSq < 20.25) {
-              radSourceRate += 10;
-              geigerRateHz = Math.max(geigerRateHz, 11);
-              break;
-            }
-          }
-        }
-      }
-      if (stargateRadTimer > 0) {
-        geigerRateHz = Math.max(geigerRateHz, 16 + (stargateRadTimer / 7.5) * 12);
-        radiationLevel = Math.max(radiationLevel, 45 + (stargateRadTimer / 7.5) * 45);
-      } else if (radSourceRate > 0) {
-        radiationLevel = Math.min(100, radiationLevel + radSourceRate * dt);
-      } else {
-        radiationLevel = Math.max(0, radiationLevel - 14 * dt);
-      }
-      audio.setGeigerRate(isPaused ? 0 : geigerRateHz);
-      onFootPlayer.setRadiationLevel(radiationLevel);
-
-      if (!onFootPlayer.isRadiationImmune() && radiationLevel >= 40 && !modalOpen && !shiftEndedByCurfewOrWreck) {
-        const intensity = (radiationLevel - 35) / 65;
-        radDamageAccum += (2.4 + intensity * 4.2) * dt;
-        if (radDamageAccum >= 4.0) {
-          const dmg = Math.floor(radDamageAccum);
-          radDamageAccum -= dmg;
-          onFootPlayer.takeDamage(dmg, 'Radiation Sickness');
-        }
-        if (radiationLevel >= 68 && radVomitCooldown <= 0) {
-          radVomitCooldown = 9.0;
-          vomitTimer = 2.2;
-          audio.playVomit();
-          onFootPlayer.triggerVomit();
-          hud.showToast('☢️🤮 RADIATION SICKNESS! Put on a Hazmat Suit at the Depot or Change Room!', 'menace');
-        }
-      } else {
-        radDamageAccum = 0;
-      }
 
       // Rip nearby static fences, streetlamps, trees & houses into flying debris toward the singularity!
       const activeHoles = blackHole.getActiveHoles();
@@ -4487,8 +4340,8 @@ function bootstrap(): void {
       cash: saveData.bankCash,
       debt: saveData.debt,
       drunkLevel,
-      radiationLevel,
-      geigerActive: radiationLevel >= 10 || stargateRadTimer > 0 || hopperHasRadioactive || (manifest.hazmatScientists ?? 0) > 0,
+      radiationLevel: 0,
+      geigerActive: false,
       isVomiting: vomitTimer > 0,
       indoorActivityLabel: onFootTelemetry.active ? onFootPlayer.getActivityLabel() : null,
       menace,
@@ -4547,9 +4400,9 @@ function bootstrap(): void {
       armBeamAiming: armSystem.isBeamAiming(),
       quadClimbing: armSystem.isQuadClimbing(),
       wheelBinPrompt,
-      isWheelingBin: onFootPlayer.isWheelingBin() || carriedInteriorBin !== null,
-      changeRoomPrompt: nearbyChangeRoom ? `🧥 [E] Open ${nearbyChangeRoom.label}` : null,
-      equippedOutfit: saveData.equippedOutfit ?? 'default',
+      isWheelingBin: onFootPlayer.isWheelingBin(),
+      changeRoomPrompt: null,
+      equippedOutfit: 'default',
       ridingSkiLift: alpineManager.isTruckRidingLift(),
       onIce,
       inServoZone,

@@ -28,11 +28,13 @@ export interface ArmCallbacks {
   onQuadJump?: () => void;
   onSolarLanceHit?: (worldPos: THREE.Vector3, entity: GrabbableEntity | null) => void;
   onSolarLanceScorch?: (worldPos: THREE.Vector3) => void;
+  onSolarLanceScorchEnd?: () => void;
 }
 
 interface RearDocOckArm {
   side: -1 | 1;
   baseGroup: THREE.Group;
+  limbGroup: THREE.Group;
   segments: THREE.Group[];
   ringMats: THREE.MeshStandardMaterial[];
   head: THREE.Group;
@@ -65,11 +67,13 @@ const RETICLE_Y = 0.06;
 const HOPPER_CAPACITY_MULTIPLIERS = [1.0, 1.35, 1.75, 2.25] as const;
 const COMPACTED_FLOOR_FRACTIONS = [0.48, 0.34, 0.22, 0.14] as const;
 const COMPACTOR_SQUISH_BY_TIER = [32, 42, 52, 64] as const;
-const ARM_REACH_RADII = [2.6, 3.6, 4.7, 6.4, 6.8, 7.8] as const;
-const RETICLE_X_OFFSETS = [3.2, 3.6, 4.1, 4.8, 4.9, 5.4] as const;
+// Tier 3/4/5 all share identical grab reach — Dual/Quad arms expand flank coverage, not reach length!
+const ARM_REACH_RADII = [2.6, 3.6, 4.7, 6.4, 6.4, 6.4] as const;
+const RETICLE_X_OFFSETS = [3.2, 3.6, 4.1, 4.8, 4.8, 4.8] as const;
 const ARM_CYCLE_SPEED_MULTS = [1.0, 1.18, 1.35, 1.55, 1.72, 1.92] as const;
-const ARM_MAX_EXT_X_BY_TIER = [1.45, 2.45, 3.65, 6.6, 7.0, 7.8] as const;
+const ARM_MAX_EXT_X_BY_TIER = [1.45, 2.45, 3.65, 6.6, 6.6, 6.6] as const;
 const DOC_OCK_SEGMENTS = 6;
+const TRUCK_BODY_CENTER_Y = 0.95;
 
 const BOOM_LENGTH = 1.85;
 const FOREARM_LENGTH = 1.75;
@@ -182,6 +186,7 @@ export class HydraulicArmSystem {
 
   // Dual Doc-Ock Tier 4 Secondary Right-Side (+X) Tentacle Arm & Independent State Machine
   private readonly leftBaseGroup: THREE.Group;
+  private readonly leftLimbGroup: THREE.Group;
   private readonly leftDocOckSegments: THREE.Group[] = [];
   private readonly leftDocOckRingMats: THREE.MeshStandardMaterial[] = [];
   private readonly leftClawPivot: THREE.Group;
@@ -195,14 +200,19 @@ export class HydraulicArmSystem {
   private readonly rearLeftArm: RearDocOckArm;
   private readonly rearRightArm: RearDocOckArm;
 
-  // Multi-Arm Toggle ([B]) & Quad Spider Mobility state
+  // Multi-Arm Toggle ([B] / L3) & Quad Spider Mobility state
   private multiArmDeployed = true;
+  private multiArmDeployBlend = 1.0;
   private quadJumpCooldown = 0;
   private quadJumpAnimTimer = 0;
   private quadSprintActive = false;
   private quadSprintPhase = 0;
   private quadClimbing = false;
   private quadClimbPhase = 0;
+  private quadClimbWallNormalX = 0;
+  private quadClimbWallNormalZ = 1;
+  private quadClimbWallTopY = 0;
+  private quadCrestTimer = 0;
 
   // Primary Servo-Tendril Beam Upgrades (Graviton Tractor & Solar-Lance Melter)
   private tractorUnlocked = false;
@@ -210,6 +220,7 @@ export class HydraulicArmSystem {
   private beamMode: ArmBeamMode = 'none';
   private beamAiming = false;
   private beamFiring = false;
+  private wasSolarLanceFiring = false;
   private readonly beamTargetPos = new THREE.Vector3();
   private readonly beamEmitterWorldPos = new THREE.Vector3();
   private solarLanceHitCooldown = 0;
@@ -376,6 +387,7 @@ export class HydraulicArmSystem {
   private readonly tmpWallQuatInv = new THREE.Quaternion();
   private readonly tmpWallShapeOffset = new THREE.Vector3();
   private readonly tmpWallShapeQuat = new THREE.Quaternion();
+  private readonly tmpWallNormal = new THREE.Vector3();
 
   constructor(
     scene: THREE.Scene,
@@ -662,6 +674,7 @@ export class HydraulicArmSystem {
     this.truckRig.bodyGroup.add(this.leftBaseGroup);
 
     const leftBuilt = this.buildLeftDocOckTentacle();
+    this.leftLimbGroup = leftBuilt.limbGroup;
     this.leftDocOckSegments = leftBuilt.segments;
     this.leftDocOckRingMats = leftBuilt.ringMats;
     this.leftClawPivot = leftBuilt.clawPivot;
@@ -1255,6 +1268,19 @@ export class HydraulicArmSystem {
     socketRing.position.set(0.12, 0.04, 0);
     baseGroup.add(socketRing);
 
+    const socketIrisCap = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.22, 0.22, 0.04, 12),
+      darkJointMat,
+    );
+    socketIrisCap.rotation.z = -Math.PI / 2;
+    socketIrisCap.position.set(0.115, 0.04, 0);
+    baseGroup.add(socketIrisCap);
+
+    // Moving rear tendril limb group (telescopes cleanly into the circular mounting plate when retracted!)
+    const limbGroup = new THREE.Group();
+    limbGroup.name = side < 0 ? 'rearLeftDocOckLimb' : 'rearRightDocOckLimb';
+    baseGroup.add(limbGroup);
+
     const segments: THREE.Group[] = [];
     const ringMats: THREE.MeshStandardMaterial[] = [socketGlowMat];
 
@@ -1301,7 +1327,7 @@ export class HydraulicArmSystem {
       powerRing.position.set(0, 0, 0.44);
       seg.add(powerRing);
 
-      baseGroup.add(seg);
+      limbGroup.add(seg);
       segments.push(seg);
     }
 
@@ -1368,11 +1394,12 @@ export class HydraulicArmSystem {
       prongs.push(prongPivot);
     }
 
-    baseGroup.add(head);
+    limbGroup.add(head);
 
     return {
       side,
       baseGroup,
+      limbGroup,
       segments,
       ringMats,
       head,
@@ -1580,6 +1607,7 @@ export class HydraulicArmSystem {
 
   private buildLeftDocOckTentacle(): {
     group: THREE.Group;
+    limbGroup: THREE.Group;
     segments: THREE.Group[];
     ringMats: THREE.MeshStandardMaterial[];
     clawPivot: THREE.Group;
@@ -1634,6 +1662,19 @@ export class HydraulicArmSystem {
     socketRing.rotation.y = Math.PI / 2;
     socketRing.position.set(0.13, 0.08, 0.15);
     group.add(socketRing);
+
+    const socketIrisCap = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.24, 0.24, 0.04, 12),
+      darkJointMat,
+    );
+    socketIrisCap.rotation.z = -Math.PI / 2;
+    socketIrisCap.position.set(0.125, 0.08, 0.15);
+    group.add(socketIrisCap);
+
+    // Moving secondary limb group (telescopes cleanly into the circular mounting plate when retracted!)
+    const limbGroup = new THREE.Group();
+    limbGroup.name = 'leftDocOckLimb';
+    group.add(limbGroup);
 
     // 6-segment articulated dark-titanium spine with alternating neon-cyan & amber power rings
     const segments: THREE.Group[] = [];
@@ -1693,7 +1734,7 @@ export class HydraulicArmSystem {
       powerRing.position.set(0, 0, 0.45);
       seg.add(powerRing);
 
-      group.add(seg);
+      limbGroup.add(seg);
       segments.push(seg);
     }
 
@@ -1788,10 +1829,11 @@ export class HydraulicArmSystem {
     grabAnchor.position.set(GRAB_ANCHOR_X, 0, 0);
     clawPivot.add(grabAnchor);
 
-    group.add(clawPivot);
+    limbGroup.add(clawPivot);
 
     return {
       group,
+      limbGroup,
       segments,
       ringMats,
       clawPivot,
@@ -1803,11 +1845,18 @@ export class HydraulicArmSystem {
   }
 
   private isDualArmActive(): boolean {
-    return this.armTier >= 4 && this.multiArmDeployed;
+    return this.armTier >= 4 && this.multiArmDeployed && this.multiArmDeployBlend >= 0.75;
   }
 
   private isQuadArmActive(): boolean {
-    return this.armTier >= 5 && this.multiArmDeployed;
+    return this.armTier >= 5 && this.multiArmDeployed && this.multiArmDeployBlend >= 0.75;
+  }
+
+  private endSolarLanceScorchIfNeeded(): void {
+    if (this.wasSolarLanceFiring) {
+      this.wasSolarLanceFiring = false;
+      this.callbacks.onSolarLanceScorchEnd?.();
+    }
   }
 
   public setPhysicsWorld(world: CANNON.World): void {
@@ -1826,6 +1875,7 @@ export class HydraulicArmSystem {
     if (!this.isQuadArmActive()) {
       this.quadClimbing = false;
       this.quadSprintActive = false;
+      this.quadCrestTimer = 0;
     }
     this.refreshMultiArmVisibility();
     return this.multiArmDeployed;
@@ -1842,6 +1892,7 @@ export class HydraulicArmSystem {
   public cycleBeamMode(): ArmBeamMode {
     if (this.armTier < 3) {
       this.beamMode = 'none';
+      this.endSolarLanceScorchIfNeeded();
       this.applyBeamLedColors();
       this.hideBeamVisuals();
       return this.beamMode;
@@ -1852,6 +1903,9 @@ export class HydraulicArmSystem {
     const idx = order.indexOf(this.beamMode);
     this.beamMode = order[(idx + 1) % order.length];
     this.applyBeamLedColors();
+    if (this.beamMode !== 'laser') {
+      this.endSolarLanceScorchIfNeeded();
+    }
     if (this.beamMode === 'none') {
       this.beamAiming = false;
       this.beamFiring = false;
@@ -1922,7 +1976,7 @@ export class HydraulicArmSystem {
   private refreshMultiArmVisibility(): void {
     const isDocOck = this.armTier >= 3;
     const isDualActive = this.isDualArmActive();
-    const isQuadActive = this.isQuadArmActive();
+    const showRetractableLimbs = this.multiArmDeployBlend > 0.04;
 
     for (let i = 0; i < this.standardArmMeshes.length; i++) {
       this.standardArmMeshes[i].visible = !isDocOck;
@@ -1930,10 +1984,19 @@ export class HydraulicArmSystem {
     this.docOckGroup.visible = isDocOck;
     this.reticleFullGroup.visible = !isDualActive;
     this.reticleDualArcGroup.visible = isDualActive;
-    this.leftBaseGroup.visible = this.isVisible && isDualActive;
+
+    // Circular mounting plates stay ALWAYS visible on the truck body once unlocked;
+    // only the telescoping arm limbs hide cleanly inside the sockets when retracted!
+    this.leftBaseGroup.visible = this.isVisible && this.armTier >= 4;
+    this.leftLimbGroup.visible = this.isVisible && this.armTier >= 4 && showRetractableLimbs;
     this.leftReticleGroup.visible = this.isVisible && isDualActive && this.showRangeCircles;
-    this.rearLeftArm.baseGroup.visible = this.isVisible && isQuadActive;
-    this.rearRightArm.baseGroup.visible = this.isVisible && isQuadActive;
+
+    this.rearLeftArm.baseGroup.visible = this.isVisible && this.armTier >= 5;
+    this.rearRightArm.baseGroup.visible = this.isVisible && this.armTier >= 5;
+    this.rearLeftArm.limbGroup.visible =
+      this.isVisible && this.armTier >= 5 && showRetractableLimbs;
+    this.rearRightArm.limbGroup.visible =
+      this.isVisible && this.armTier >= 5 && showRetractableLimbs;
 
     if (!this.isVisible) {
       this.lockRingGroup.visible = false;
@@ -1972,6 +2035,7 @@ export class HydraulicArmSystem {
       this.beamMode = 'none';
       this.beamAiming = false;
       this.beamFiring = false;
+      this.endSolarLanceScorchIfNeeded();
       this.hideBeamVisuals();
     }
     this.applyBeamLedColors();
@@ -1989,6 +2053,7 @@ export class HydraulicArmSystem {
     if (!isQuadActive) {
       this.quadClimbing = false;
       this.quadSprintActive = false;
+      this.quadCrestTimer = 0;
     }
 
     this.refreshMultiArmVisibility();
@@ -1997,11 +2062,11 @@ export class HydraulicArmSystem {
       this.truckRig.root.updateMatrixWorld(true);
       this.updateDocOckTentacle(0);
     }
-    if (isDualActive) {
+    if (armTier >= 4) {
       this.truckRig.root.updateMatrixWorld(true);
       this.updateLeftDocOckTentacle(0);
     }
-    if (isQuadActive) {
+    if (armTier >= 5) {
       this.truckRig.root.updateMatrixWorld(true);
       this.updateRearDocOckArm(this.rearLeftArm, 0);
       this.updateRearDocOckArm(this.rearRightArm, 0);
@@ -2015,8 +2080,10 @@ export class HydraulicArmSystem {
     if (!visible) {
       this.beamAiming = false;
       this.beamFiring = false;
+      this.endSolarLanceScorchIfNeeded();
       this.quadClimbing = false;
       this.quadSprintActive = false;
+      this.quadCrestTimer = 0;
     }
     this.refreshMultiArmVisibility();
   }
@@ -2101,6 +2168,7 @@ export class HydraulicArmSystem {
     input: TruckInputState,
     grabbables: GrabbableEntity[],
     camera?: THREE.Camera,
+    isDrivingTruck = true,
   ): ArmTelemetry {
     const stepDt = Math.min(Math.max(dt, 0.0001), 0.05);
     this.elapsed += stepDt;
@@ -2118,6 +2186,77 @@ export class HydraulicArmSystem {
       this.solarLanceScorchCooldown = Math.max(0, this.solarLanceScorchCooldown - stepDt);
     }
 
+    // Smoothly animate multi-arm hydraulic retract/extend blend (~0.3s) even while on foot!
+    const deployTarget = this.multiArmDeployed ? 1.0 : 0.0;
+    if (this.multiArmDeployBlend !== deployTarget) {
+      const blendStep = 3.4 * stepDt;
+      if (this.multiArmDeployBlend < deployTarget) {
+        this.multiArmDeployBlend = Math.min(deployTarget, this.multiArmDeployBlend + blendStep);
+      } else {
+        this.multiArmDeployBlend = Math.max(deployTarget, this.multiArmDeployBlend - blendStep);
+      }
+      this.refreshMultiArmVisibility();
+    }
+
+    // When driver is on foot / in mech / in another vehicle, NEVER move the truck, climb walls,
+    // fire beams, or grab items — only finish arm retract/extend & passive animations cleanly!
+    if (!isDrivingTruck) {
+      this.quadClimbing = false;
+      this.quadSprintActive = false;
+      this.quadCrestTimer = 0;
+      this.quadJumpAnimTimer = 0;
+      this.beamAiming = false;
+      this.beamFiring = false;
+      this.endSolarLanceScorchIfNeeded();
+      this.hideBeamVisuals();
+      this.reticleGroup.visible = false;
+      this.lockRingGroup.visible = false;
+      this.leftReticleGroup.visible = false;
+      this.leftLockRingGroup.visible = false;
+      this.targetedEntity = null;
+      this.leftTargetedEntity = null;
+
+      this.stepStateMachine(stepDt);
+      this.applyPose(this.currentPose);
+      if (this.armTier >= 4) {
+        this.stepLeftStateMachine(stepDt);
+      }
+      this.truckRig.root.updateMatrixWorld(true);
+      if (this.docOckGroup.visible) {
+        this.updateDocOckTentacle(stepDt);
+      }
+      if (this.armTier >= 4 && this.isVisible) {
+        this.updateLeftDocOckTentacle(stepDt);
+      }
+      if (this.armTier >= 5 && this.isVisible) {
+        this.updateRearDocOckArm(this.rearLeftArm, stepDt);
+        this.updateRearDocOckArm(this.rearRightArm, stepDt);
+      }
+      if (this.heldEntity !== null) {
+        this.syncHeldEntityToClaw();
+      }
+      if (this.leftHeldEntity !== null) {
+        this.syncLeftHeldEntityToClaw();
+      }
+      this.updateCompactor(stepDt);
+      this.updateHopperFillVisual(stepDt);
+
+      return {
+        phase: this.phase !== 'idle' ? this.phase : this.leftPhase,
+        isMoving: this.phase !== 'idle' || this.leftPhase !== 'idle',
+        heldEntity: this.heldEntity,
+        targetedEntity: null,
+        leftHeldEntity: this.leftHeldEntity,
+        leftTargetedEntity: null,
+        hopperFill: this.hopperFill,
+        compactedFloor: this.compactedFloor,
+        compactedDensity: this.compactorTier >= 3 ? Math.min(100, this.compactedDensity) : 0,
+        isFullyCompacted: this.hopperFill > 5 && this.hopperFill - this.compactedFloor < 2,
+        isCompacting: this.isCompacting,
+        reticleWorldPos: this.reticleWorldPos.clone(),
+      };
+    }
+
     const dualEnabled = this.isDualArmActive();
     const quadEnabled = this.isQuadArmActive();
 
@@ -2127,6 +2266,7 @@ export class HydraulicArmSystem {
     } else {
       this.quadSprintActive = false;
       this.quadClimbing = false;
+      this.quadCrestTimer = 0;
     }
 
     // 0b. Pre-compute Primary Servo-Tendril Beam Aim Target & state
@@ -2242,12 +2382,14 @@ export class HydraulicArmSystem {
     if (this.docOckGroup.visible) {
       this.updateDocOckTentacle(stepDt);
     }
-    if (dualEnabled) {
+    if (this.armTier >= 4 && this.isVisible) {
       this.updateLeftDocOckTentacle(stepDt);
-      this.leftBaseGroup.updateMatrixWorld(true);
-      this.updateLeftGrabVelocity(stepDt);
+      if (dualEnabled) {
+        this.leftBaseGroup.updateMatrixWorld(true);
+        this.updateLeftGrabVelocity(stepDt);
+      }
     }
-    if (quadEnabled && this.isVisible) {
+    if (this.armTier >= 5 && this.isVisible) {
       this.updateRearDocOckArm(this.rearLeftArm, stepDt);
       this.updateRearDocOckArm(this.rearRightArm, stepDt);
     }
@@ -2255,6 +2397,7 @@ export class HydraulicArmSystem {
       this.truckRig.root.updateMatrixWorld(true);
       this.updateBeamEffectsAndVisuals(stepDt, grabbables);
     } else {
+      this.endSolarLanceScorchIfNeeded();
       this.hideBeamVisuals();
     }
     this.updateGrabVelocity(stepDt);
@@ -2367,8 +2510,10 @@ export class HydraulicArmSystem {
     this.skiLiftRideAnchor = null;
     this.beamAiming = false;
     this.beamFiring = false;
+    this.endSolarLanceScorchIfNeeded();
     this.quadClimbing = false;
     this.quadSprintActive = false;
+    this.quadCrestTimer = 0;
     this.hideBeamVisuals();
     if (this.heldEntity !== null) {
       const entity = this.heldEntity;
@@ -2511,13 +2656,14 @@ export class HydraulicArmSystem {
           : this.reachScanRadius;
       if (horizDist > effectiveReach) continue;
 
+      const reachTier = Math.min(this.armTier, 3);
       const maxVert = isSkiLiftChair
-        ? 5.5 + this.armTier * 0.45
+        ? 5.5 + reachTier * 0.45
         : this.isLargeHeavy(entity)
           ? 6.0
           : isWoodTree
-            ? 5.2 + this.armTier * 0.45
-            : MAX_VERTICAL_REACH + this.armTier * 0.45;
+            ? 5.2 + reachTier * 0.45
+            : MAX_VERTICAL_REACH + reachTier * 0.45;
       const refY = Math.max(reticlePos.y, this.truckBody.position.y - 0.95);
       const vertDist = Math.abs(entity.body.position.y - refY);
       if (vertDist >= maxVert) continue;
@@ -2769,14 +2915,15 @@ export class HydraulicArmSystem {
           grabY - this.tmpVecA.y,
           entity.body.position.z - this.tmpVecA.z,
         );
+        const grabTier = Math.min(this.armTier, 3);
         const grabTol =
           entity.kind === 'ski_lift_chair'
             ? 4.8
             : this.isLargeHeavy(entity)
               ? 3.6
               : entity.mesh.userData?.chipperMaterial === 'wood'
-                ? 2.8 + this.armTier * 0.55
-                : 1.45 + this.armTier * 0.55;
+                ? 2.8 + grabTier * 0.55
+                : 1.45 + grabTier * 0.55;
         if (dist <= grabTol) {
           if (entity.kind === 'ski_lift_chair') {
             // Clamp onto the moving overhead ski lift chair without moving its body or dumping it!
@@ -3511,9 +3658,9 @@ export class HydraulicArmSystem {
         this.docOckHead.quaternion.slerp(this.tmpQuatA, aimAlpha);
       }
     } else if (isSpiderOverride) {
-      // Point claw downward toward road when sprinting/jumping, or forward into wall when climbing
+      // Point claw downward toward road when sprinting/jumping, or inward onto wall face when climbing
       const spiderEuler = this.quadClimbing
-        ? this.tmpEuler.set(0, -Math.PI * 0.45, 0.25, 'YXZ')
+        ? this.tmpEuler.set(0, -Math.PI * 0.25, -Math.PI * 0.42, 'YXZ')
         : this.tmpEuler.set(0, 0, -Math.PI * 0.46, 'YXZ');
       this.tmpQuatA.setFromEuler(spiderEuler);
       const spAlpha = dt > 0 ? Math.min(1, dt * 16) : 1;
@@ -4165,14 +4312,15 @@ export class HydraulicArmSystem {
           grabY - this.tmpVecA.y,
           entity.body.position.z - this.tmpVecA.z,
         );
+        const grabTier = Math.min(this.armTier, 3);
         const grabTol =
           entity.kind === 'ski_lift_chair'
             ? 4.8
             : this.isLargeHeavy(entity)
               ? 3.8
               : entity.mesh.userData?.chipperMaterial === 'wood'
-                ? 2.9 + this.armTier * 0.55
-                : 1.55 + this.armTier * 0.55;
+                ? 2.9 + grabTier * 0.55
+                : 1.55 + grabTier * 0.55;
         if (dist <= grabTol) {
           if (entity.kind === 'ski_lift_chair') {
             entity.isGrabbed = false;
@@ -4512,6 +4660,22 @@ export class HydraulicArmSystem {
   }
 
   private updateLeftDocOckTentacle(dt: number): void {
+    const rawBlend = this.multiArmDeployBlend;
+    const deployBlend = smoothstep(rawBlend);
+    const limbsVisible = this.isVisible && this.armTier >= 4 && rawBlend > 0.04;
+    this.leftLimbGroup.visible = limbsVisible;
+
+    const t = this.elapsed;
+    // Circular mounting socket ring stays gently lit even when retracted into the hull!
+    if (this.leftDocOckRingMats.length > 0) {
+      const socketWave = 0.5 + 0.5 * Math.sin(t * 4.2 + 1.2);
+      this.leftDocOckRingMats[0].emissiveIntensity =
+        lerp(0.55, 1.35, deployBlend) + socketWave * lerp(0.2, 0.75, deployBlend);
+    }
+    if (!limbsVisible) {
+      return;
+    }
+
     const isSpiderOverride =
       this.leftPhase === 'idle' &&
       this.isQuadArmActive() &&
@@ -4521,9 +4685,8 @@ export class HydraulicArmSystem {
     this.leftDocOckIdleBlend = lerp(this.leftDocOckIdleBlend, targetIdle, blendRate);
 
     // Shoulder mount origin in leftBaseGroup (right-side +X) local space
-    const p0 = this.tmpVecA.set(0.14, 0.08, 0.15);
+    const p0 = this.tmpVecA.set(0.1, 0.08, 0.15);
 
-    const t = this.elapsed;
     const idleTip = this.tmpVecC;
     this.getLeftIdleTipPos(idleTip);
 
@@ -4533,24 +4696,26 @@ export class HydraulicArmSystem {
       this.tmpVecB.copy(this.leftTipPos);
     }
 
+    // Pull tip smoothly inward into the circular mounting socket as deployBlend -> 0
     const p3 = this.tmpVecD.lerpVectors(this.tmpVecB, idleTip, this.leftDocOckIdleBlend);
+    p3.lerpVectors(p0, p3, deployBlend);
 
-    // Cubic Bezier S-curve arching high on the +X right side of the truck
+    // Cubic Bezier S-curve arching high on the +X right side of the truck (scaled by deployBlend)
     const span = p0.distanceTo(p3);
-    const archLift = Math.max(0.85, Math.min(2.6, span * 0.48));
-    const swayZ = Math.sin(t * 2.4 + 1.3) * (0.18 + 0.22 * this.leftDocOckIdleBlend);
-    const swayY = Math.cos(t * 2.9 + 0.9) * (0.12 + 0.16 * this.leftDocOckIdleBlend);
+    const archLift = Math.max(0.85, Math.min(2.6, span * 0.48)) * deployBlend;
+    const swayZ = Math.sin(t * 2.4 + 1.3) * (0.18 + 0.22 * this.leftDocOckIdleBlend) * deployBlend;
+    const swayY = Math.cos(t * 2.9 + 0.9) * (0.12 + 0.16 * this.leftDocOckIdleBlend) * deployBlend;
 
     const p1 = this.tmpVecE.set(
-      lerp(p0.x, p3.x, 0.28) + 0.18,
+      lerp(p0.x, p3.x, 0.28) + 0.18 * deployBlend,
       Math.max(p0.y, p3.y) + archLift + swayY,
-      lerp(p0.z, p3.z, 0.25) - 0.35 + swayZ,
+      lerp(p0.z, p3.z, 0.25) - 0.35 * deployBlend + swayZ,
     );
 
     const p2 = this.tmpVecF.set(
-      lerp(p0.x, p3.x, 0.72) + 0.24,
+      lerp(p0.x, p3.x, 0.72) + 0.24 * deployBlend,
       lerp(p0.y, p3.y, 0.65) + archLift * 0.65 - swayY * 0.8,
-      lerp(p0.z, p3.z, 0.75) + 0.32 - swayZ,
+      lerp(p0.z, p3.z, 0.75) + 0.32 * deployBlend - swayZ,
     );
 
     const segStart = this.tmpSegStart;
@@ -4558,6 +4723,7 @@ export class HydraulicArmSystem {
     const segMid = this.tmpVecG;
     const segDir = this.tmpSegDir;
     const zAxis = this.tmpZAxis;
+    const radialScale = Math.max(0.001, deployBlend);
 
     for (let i = 0; i < DOC_OCK_SEGMENTS; i++) {
       const u0 = i / DOC_OCK_SEGMENTS;
@@ -4567,22 +4733,28 @@ export class HydraulicArmSystem {
 
       segMid.addVectors(segStart, segEnd).multiplyScalar(0.5);
       segDir.subVectors(segEnd, segStart);
-      const segLen = Math.max(0.12, segDir.length());
-      segDir.multiplyScalar(1 / segLen);
+      const rawLen = segDir.length();
+      const segLen = Math.max(0.001, rawLen);
+      if (rawLen > 1e-5) {
+        segDir.multiplyScalar(1 / rawLen);
+      } else {
+        segDir.set(1, 0, 0);
+      }
 
       const seg = this.leftDocOckSegments[i];
       seg.position.copy(segMid);
       this.tmpQuatA.setFromUnitVectors(zAxis, segDir);
       seg.quaternion.copy(this.tmpQuatA);
-      seg.scale.set(1, 1, segLen / 0.86);
+      seg.scale.set(radialScale, radialScale, Math.max(0.001, segLen / 0.86));
     }
 
-    // Position and orient right twin glowing pincer claw pivot
+    // Position, orient & telescope-scale right twin glowing pincer claw pivot
     this.leftClawPivot.position.copy(p3);
+    this.leftClawPivot.scale.setScalar(radialScale);
 
     if (isSpiderOverride) {
       const spiderEuler = this.quadClimbing
-        ? this.tmpEuler.set(0, Math.PI * 0.45, 0.25, 'YXZ')
+        ? this.tmpEuler.set(0, Math.PI * 0.25, -Math.PI * 0.42, 'YXZ')
         : this.tmpEuler.set(0, 0, -Math.PI * 0.46, 'YXZ');
       this.tmpQuatA.setFromEuler(spiderEuler);
       const spAlpha = dt > 0 ? Math.min(1, dt * 16) : 1;
@@ -4617,7 +4789,7 @@ export class HydraulicArmSystem {
     const alertBoost = this.leftHeldEntity !== null || this.leftTargetedEntity !== null ? 0.8 : 0;
     this.leftEyeMat.emissiveIntensity = 1.75 + eyePulse * 0.95 + alertBoost;
 
-    for (let r = 0; r < this.leftDocOckRingMats.length; r++) {
+    for (let r = 1; r < this.leftDocOckRingMats.length; r++) {
       const wave = 0.5 + 0.5 * Math.sin(t * 5.2 - r * 0.75 + 1.2);
       this.leftDocOckRingMats[r].emissiveIntensity = 1.2 + wave * 0.85 + alertBoost * 0.45;
     }
@@ -4713,7 +4885,8 @@ export class HydraulicArmSystem {
     }
 
     if (this.quadClimbing) {
-      // Alternating 4-arm hand-over-hand wall climb pulling up vertical faces
+      // Truck is pitched ~72 deg nose-UP so underside (-Y local) faces the wall & forward (-Z truck) points UP the wall!
+      // Alternating 4-arm hand-over-hand spider climb gripping the wall surface beside the wheels
       const phaseOffset = isRear
         ? side < 0
           ? Math.PI * 0.5
@@ -4722,12 +4895,12 @@ export class HydraulicArmSystem {
           ? 0
           : Math.PI;
       const c = this.quadClimbPhase + phaseOffset;
-      const reachY = Math.sin(c);
-      const pullOut = Math.max(0, Math.cos(c));
+      const climbStride = Math.sin(c);
+      const liftOffWall = Math.max(0, Math.cos(c));
       out.set(
-        0.92 + pullOut * 0.45,
-        1.05 + reachY * 1.45,
-        fwdZSign * ((isRear ? 3.85 : 2.65) - pullOut * 0.28),
+        1.45 + liftOffWall * 0.35,
+        -1.15 + liftOffWall * 0.72,
+        fwdZSign * ((isRear ? -0.15 : 0.48) + climbStride * 1.35),
       );
       return out;
     }
@@ -4759,30 +4932,45 @@ export class HydraulicArmSystem {
   }
 
   private updateRearDocOckArm(arm: RearDocOckArm, dt: number): void {
+    const rawBlend = this.multiArmDeployBlend;
+    const deployBlend = smoothstep(rawBlend);
+    const limbsVisible = this.isVisible && this.armTier >= 5 && rawBlend > 0.04;
+    arm.limbGroup.visible = limbsVisible;
+
     const t = this.elapsed;
-    const p0 = this.tmpVecA.set(0.12, 0.04, 0);
+    const swayPhase = arm.side < 0 ? 1.8 : 4.2;
+    if (arm.ringMats.length > 0) {
+      const socketWave = 0.5 + 0.5 * Math.sin(t * 4.0 + swayPhase);
+      arm.ringMats[0].emissiveIntensity =
+        lerp(0.55, 1.35, deployBlend) + socketWave * lerp(0.2, 0.7, deployBlend);
+    }
+    if (!limbsVisible) {
+      return;
+    }
+
+    const p0 = this.tmpVecA.set(0.1, 0.04, 0);
 
     this.computeSpiderLegLocalTip(arm.side, true, this.tmpVecB);
     const blend = dt > 0 ? Math.min(1, dt * 14) : 1;
     arm.tipPos.lerp(this.tmpVecB, blend);
-    const p3 = this.tmpVecD.copy(arm.tipPos);
+    const p3 = this.tmpVecD.lerpVectors(p0, arm.tipPos, deployBlend);
 
     const isAction = this.quadClimbing || this.quadSprintActive || this.quadJumpAnimTimer > 0;
     const span = p0.distanceTo(p3);
-    const archLift = isAction
-      ? Math.max(0.7, Math.min(2.1, span * 0.42))
-      : Math.max(0.95, Math.min(2.3, span * 0.5));
-    const swayPhase = arm.side < 0 ? 1.8 : 4.2;
-    const swayZ = Math.sin(t * 2.3 + swayPhase) * (isAction ? 0.08 : 0.24);
-    const swayY = Math.cos(t * 2.7 + swayPhase) * (isAction ? 0.06 : 0.16);
+    const archLift =
+      (isAction
+        ? Math.max(0.7, Math.min(2.1, span * 0.42))
+        : Math.max(0.95, Math.min(2.3, span * 0.5))) * deployBlend;
+    const swayZ = Math.sin(t * 2.3 + swayPhase) * (isAction ? 0.08 : 0.24) * deployBlend;
+    const swayY = Math.cos(t * 2.7 + swayPhase) * (isAction ? 0.06 : 0.16) * deployBlend;
 
     const p1 = this.tmpVecE.set(
-      lerp(p0.x, p3.x, 0.3) + 0.22,
+      lerp(p0.x, p3.x, 0.3) + 0.22 * deployBlend,
       Math.max(p0.y, p3.y) + archLift + swayY,
       lerp(p0.z, p3.z, 0.28) + swayZ,
     );
     const p2 = this.tmpVecF.set(
-      lerp(p0.x, p3.x, 0.72) + 0.25,
+      lerp(p0.x, p3.x, 0.72) + 0.25 * deployBlend,
       lerp(p0.y, p3.y, 0.65) + archLift * 0.62 - swayY * 0.7,
       lerp(p0.z, p3.z, 0.74) - swayZ,
     );
@@ -4792,6 +4980,7 @@ export class HydraulicArmSystem {
     const segMid = this.tmpVecG;
     const segDir = this.tmpSegDir;
     const zAxis = this.tmpZAxis;
+    const radialScale = Math.max(0.001, deployBlend);
 
     for (let i = 0; i < DOC_OCK_SEGMENTS; i++) {
       const u0 = i / DOC_OCK_SEGMENTS;
@@ -4801,19 +4990,25 @@ export class HydraulicArmSystem {
 
       segMid.addVectors(segStart, segEnd).multiplyScalar(0.5);
       segDir.subVectors(segEnd, segStart);
-      const segLen = Math.max(0.12, segDir.length());
-      segDir.multiplyScalar(1 / segLen);
+      const rawLen = segDir.length();
+      const segLen = Math.max(0.001, rawLen);
+      if (rawLen > 1e-5) {
+        segDir.multiplyScalar(1 / rawLen);
+      } else {
+        segDir.set(1, 0, 0);
+      }
 
       const seg = arm.segments[i];
       seg.position.copy(segMid);
       this.tmpQuatA.setFromUnitVectors(zAxis, segDir);
       seg.quaternion.copy(this.tmpQuatA);
-      seg.scale.set(1, 1, segLen / 0.84);
+      seg.scale.set(radialScale, radialScale, Math.max(0.001, segLen / 0.84));
     }
 
     arm.head.position.copy(p3);
+    arm.head.scale.setScalar(radialScale);
     if (this.quadClimbing) {
-      this.tmpEuler.set(0, arm.side < 0 ? -Math.PI * 0.45 : Math.PI * 0.45, 0.25, 'YXZ');
+      this.tmpEuler.set(0, arm.side < 0 ? -Math.PI * 0.25 : Math.PI * 0.25, -Math.PI * 0.42, 'YXZ');
     } else if (this.quadSprintActive || this.quadJumpAnimTimer > 0) {
       this.tmpEuler.set(0, 0, -Math.PI * 0.46, 'YXZ');
     } else {
@@ -4837,7 +5032,7 @@ export class HydraulicArmSystem {
 
     const pulse = 0.5 + 0.5 * Math.sin(t * (isAction ? 11.0 : 5.2) + swayPhase);
     arm.eyeMat.emissiveIntensity = 1.65 + pulse * 0.9 + (isAction ? 0.7 : 0);
-    for (let r = 0; r < arm.ringMats.length; r++) {
+    for (let r = 1; r < arm.ringMats.length; r++) {
       const wave = 0.5 + 0.5 * Math.sin(t * 5.0 - r * 0.75 + swayPhase);
       arm.ringMats[r].emissiveIntensity = 1.15 + wave * 0.8 + (isAction ? 0.5 : 0);
     }
@@ -4856,20 +5051,56 @@ export class HydraulicArmSystem {
   }
 
   /**
-   * Probes COLLISION_GROUPS.STATIC CANNON.Box walls/buildings/hangars/mesas within 3.6m
-   * directly ahead of the truck nose (excluding ground plane & low curbs < 1.4m tall).
-   * Returns { hit: true, nearRoofLip } when a tall climbable wall is right ahead.
+   * Probes COLLISION_GROUPS.STATIC CANNON.Box walls/buildings/hangars/mesas ahead of the truck
+   * using TWO probes along -wallNormal (3.4m ahead):
+   * - lower-bumper probe (y = truckPos.y - 0.4)
+   * - upper-cab probe (y = truckPos.y + 1.8)
+   * Returns exact horizontal outward wall normal (pointing from wall -> truck) and wallTopY.
    */
   private detectTallWallAhead(
-    fwdX: number,
-    fwdZ: number,
-  ): { hit: boolean; nearRoofLip: boolean } {
-    if (!this.physicsWorld) return { hit: false, nearRoofLip: false };
+    probeDirX: number,
+    probeDirZ: number,
+  ): {
+    hit: boolean;
+    lowerHit: boolean;
+    upperHit: boolean;
+    wallNx: number;
+    wallNz: number;
+    wallTopY: number;
+  } {
+    const empty = {
+      hit: false,
+      lowerHit: false,
+      upperHit: false,
+      wallNx: 0,
+      wallNz: 1,
+      wallTopY: 0,
+    };
+    if (!this.physicsWorld) return empty;
 
     const truckX = this.truckBody.position.x;
     const truckY = this.truckBody.position.y;
     const truckZ = this.truckBody.position.z;
     const bodies = this.physicsWorld.bodies;
+
+    const probeInsideBox = (
+      wx: number,
+      wy: number,
+      wz: number,
+      he: CANNON.Vec3,
+      padXZ: number,
+      padTopY: number,
+    ): boolean => {
+      this.tmpWallLocal
+        .set(wx - this.tmpWallPos.x, wy - this.tmpWallPos.y, wz - this.tmpWallPos.z)
+        .applyQuaternion(this.tmpWallQuatInv);
+      return (
+        Math.abs(this.tmpWallLocal.x) <= he.x + padXZ &&
+        Math.abs(this.tmpWallLocal.z) <= he.z + padXZ &&
+        this.tmpWallLocal.y >= -he.y - 0.6 &&
+        this.tmpWallLocal.y <= he.y + padTopY
+      );
+    };
 
     for (let b = 0; b < bodies.length; b++) {
       const body = bodies[b];
@@ -4919,42 +5150,138 @@ export class HydraulicArmSystem {
         }
 
         // Skip roofs / floors we are already sitting on top of
-        const boxTopY = this.tmpWallPos.y + he.y;
-        if (boxTopY <= truckY - 0.35) continue;
+        const wallTopY = this.tmpWallPos.y + he.y;
+        if (wallTopY <= truckY - 0.55) continue;
 
         // Quick horizontal bounding-radius rejection
-        const maxRad = Math.hypot(he.x, he.z) + 4.4;
-        const dxCenter = truckX + fwdX * 3.0 - this.tmpWallPos.x;
-        const dzCenter = truckZ + fwdZ * 3.0 - this.tmpWallPos.z;
+        const maxRad = Math.hypot(he.x, he.z) + 4.8;
+        const dxCenter = truckX + probeDirX * 2.8 - this.tmpWallPos.x;
+        const dzCenter = truckZ + probeDirZ * 2.8 - this.tmpWallPos.z;
         if (dxCenter * dxCenter + dzCenter * dzCenter > maxRad * maxRad) continue;
 
         this.tmpWallQuatInv.copy(this.tmpWallQuat).invert();
 
-        // Check two probes directly ahead of the front bumper (2.6m and 3.6m)
-        for (const probeDist of [2.6, 3.6]) {
-          this.tmpWallLocal
-            .set(
-              truckX + fwdX * probeDist - this.tmpWallPos.x,
-              truckY - 0.1 - this.tmpWallPos.y,
-              truckZ + fwdZ * probeDist - this.tmpWallPos.z,
-            )
-            .applyQuaternion(this.tmpWallQuatInv);
+        // Compute outward horizontal wall normal (wall -> truck) from closest vertical face
+        this.tmpWallLocal
+          .set(
+            truckX - this.tmpWallPos.x,
+            truckY - this.tmpWallPos.y,
+            truckZ - this.tmpWallPos.z,
+          )
+          .applyQuaternion(this.tmpWallQuatInv);
+        const penX = Math.abs(this.tmpWallLocal.x) - he.x;
+        const penZ = Math.abs(this.tmpWallLocal.z) - he.z;
+        if (penX >= penZ) {
+          this.tmpWallNormal.set(this.tmpWallLocal.x >= 0 ? 1 : -1, 0, 0);
+        } else {
+          this.tmpWallNormal.set(0, 0, this.tmpWallLocal.z >= 0 ? 1 : -1);
+        }
+        this.tmpWallNormal.applyQuaternion(this.tmpWallQuat);
+        this.tmpWallNormal.y = 0;
+        const nLen = Math.hypot(this.tmpWallNormal.x, this.tmpWallNormal.z);
+        if (nLen < 1e-4) continue;
+        const wallNx = this.tmpWallNormal.x / nLen;
+        const wallNz = this.tmpWallNormal.z / nLen;
 
-          const padXZ = 0.65;
-          if (
-            Math.abs(this.tmpWallLocal.x) <= he.x + padXZ &&
-            Math.abs(this.tmpWallLocal.z) <= he.z + padXZ &&
-            this.tmpWallLocal.y >= -he.y - 0.6 &&
-            this.tmpWallLocal.y <= he.y + 0.55
-          ) {
-            const nearRoofLip = this.tmpWallLocal.y > he.y - 0.45;
-            return { hit: true, nearRoofLip };
-          }
+        // Must be driving toward this vertical face
+        if (wallNx * probeDirX + wallNz * probeDirZ > -0.2) continue;
+
+        const intoX = -wallNx;
+        const intoZ = -wallNz;
+
+        // Lower-bumper probe (y = truckPos.y - 0.4) at 2.4m & 3.4m ahead along -wallNormal
+        const lowerHit =
+          probeInsideBox(
+            truckX + intoX * 3.4,
+            truckY - 0.4,
+            truckZ + intoZ * 3.4,
+            he,
+            0.7,
+            0.2,
+          ) ||
+          probeInsideBox(
+            truckX + intoX * 2.4,
+            truckY - 0.4,
+            truckZ + intoZ * 2.4,
+            he,
+            0.7,
+            0.2,
+          ) ||
+          probeInsideBox(
+            truckX + intoX * 3.4,
+            truckY + 0.15,
+            truckZ + intoZ * 3.4,
+            he,
+            0.7,
+            0.2,
+          );
+
+        // Upper-cab probe (y = truckPos.y + 1.8) at 3.4m ahead along -wallNormal
+        const upperHit =
+          probeInsideBox(
+            truckX + intoX * 3.4,
+            truckY + 1.8,
+            truckZ + intoZ * 3.4,
+            he,
+            0.7,
+            0.0,
+          ) ||
+          probeInsideBox(
+            truckX + intoX * 2.4,
+            truckY + 1.8,
+            truckZ + intoZ * 2.4,
+            he,
+            0.7,
+            0.0,
+          );
+
+        if (lowerHit || (this.quadClimbing && upperHit)) {
+          return {
+            hit: true,
+            lowerHit,
+            upperHit,
+            wallNx,
+            wallNz,
+            wallTopY,
+          };
         }
       }
     }
 
-    return { hit: false, nearRoofLip: false };
+    return empty;
+  }
+
+  private applyWallClimbOrientation(targetPitchRad: number, slerpRate: number, dt: number): void {
+    // Truck local -Z faces -wallNormal = (-wallNx, 0, -wallNz) => yaw = atan2(wallNx, wallNz)
+    // Positive local X pitch (+1.22 rad ~ 70-72 deg) lifts the nose UP so underside & wheels face the wall!
+    const faceYaw = Math.atan2(this.quadClimbWallNormalX, this.quadClimbWallNormalZ);
+    this.tmpEuler.set(targetPitchRad, faceYaw, 0, 'YXZ');
+    this.tmpQuatB.setFromEuler(this.tmpEuler);
+
+    this.tmpQuatA.set(
+      this.truckBody.quaternion.x,
+      this.truckBody.quaternion.y,
+      this.truckBody.quaternion.z,
+      this.truckBody.quaternion.w,
+    );
+    this.tmpQuatA.slerp(this.tmpQuatB, Math.min(1, dt * slerpRate));
+
+    this.truckBody.quaternion.set(
+      this.tmpQuatA.x,
+      this.tmpQuatA.y,
+      this.tmpQuatA.z,
+      this.tmpQuatA.w,
+    );
+    this.truckBody.angularVelocity.set(0, 0, 0);
+
+    // Immediately sync visual rig root so chassis & tentacles stay rock-solid with zero wobble
+    this.truckRig.root.quaternion.copy(this.tmpQuatA);
+    this.tmpVecC.set(0, -TRUCK_BODY_CENTER_Y, 0).applyQuaternion(this.tmpQuatA);
+    this.truckRig.root.position.set(
+      this.truckBody.position.x + this.tmpVecC.x,
+      this.truckBody.position.y + this.tmpVecC.y,
+      this.truckBody.position.z + this.tmpVecC.z,
+    );
   }
 
   private updateQuadSpiderMobility(dt: number, input: TruckInputState): void {
@@ -4978,32 +5305,89 @@ export class HydraulicArmSystem {
       this.quadJumpCooldown = 1.35;
       this.quadClimbing = false;
       this.quadSprintActive = false;
+      this.quadCrestTimer = 0;
       this.callbacks.onQuadJump?.();
       this.callbacks.onTruckBounce?.(1.1);
       return;
     }
 
-    // 2. Vertical Wall Climbing (drive nose into tall wall with throttle > 0.25)
+    // 2a. Rooftop Cresting Maneuver (0.65s): smoothly level pitch 72 deg -> 0 deg & roll right onto the roof!
+    if (this.quadCrestTimer > 0) {
+      if (input.throttle < -0.25) {
+        this.quadCrestTimer = 0;
+        this.quadClimbing = false;
+      } else {
+        this.quadCrestTimer = Math.max(0, this.quadCrestTimer - dt);
+        this.quadClimbing = this.quadCrestTimer > 0;
+        this.quadSprintActive = false;
+        this.quadClimbPhase += dt * 10.0;
+
+        this.applyWallClimbOrientation(0, 9.0, dt);
+
+        const intoX = -this.quadClimbWallNormalX;
+        const intoZ = -this.quadClimbWallNormalZ;
+        const roofCenterY = this.quadClimbWallTopY + TRUCK_BODY_CENTER_Y;
+        const riseNeeded = roofCenterY - this.truckBody.position.y;
+        const crestVy =
+          riseNeeded > 0.08
+            ? Math.min(9.5, Math.max(2.5, riseNeeded * 5.0 + 2.5))
+            : 2.5;
+        this.truckBody.velocity.set(intoX * 8.5, crestVy, intoZ * 8.5);
+        return;
+      }
+    }
+
+    // 2b. Vertical Wall Climbing (drive nose into tall wall with throttle > 0.25)
     if (input.throttle > 0.25 && this.physicsWorld) {
-      const wall = this.detectTallWallAhead(fwdX, fwdZ);
+      const probeDirX = this.quadClimbing ? -this.quadClimbWallNormalX : fwdX;
+      const probeDirZ = this.quadClimbing ? -this.quadClimbWallNormalZ : fwdZ;
+      const wall = this.detectTallWallAhead(probeDirX, probeDirZ);
+
       if (wall.hit) {
+        this.quadClimbWallNormalX = wall.wallNx;
+        this.quadClimbWallNormalZ = wall.wallNz;
+        this.quadClimbWallTopY = wall.wallTopY;
+
+        // Moment upper-cab probe clears wall top (or truck reaches wallTopY - 0.35), crest onto rooftop!
+        if (
+          this.quadClimbing &&
+          (!wall.upperHit || this.truckBody.position.y >= wall.wallTopY - 0.35)
+        ) {
+          this.quadCrestTimer = 0.65;
+          this.quadSprintActive = false;
+          this.applyWallClimbOrientation(0, 9.0, dt);
+          const intoX = -wall.wallNx;
+          const intoZ = -wall.wallNz;
+          const riseNeeded = wall.wallTopY + TRUCK_BODY_CENTER_Y - this.truckBody.position.y;
+          const crestVy =
+            riseNeeded > 0.08
+              ? Math.min(9.5, Math.max(2.5, riseNeeded * 5.0 + 2.5))
+              : 2.5;
+          this.truckBody.velocity.set(intoX * 8.5, crestVy, intoZ * 8.5);
+          return;
+        }
+
         this.quadClimbing = true;
         this.quadSprintActive = false;
         this.quadClimbPhase += dt * 9.0;
 
-        // Cancel downward gravity & drive smoothly upward along wall
-        this.truckBody.velocity.y = 9.2;
+        // Angle truck nose-UP (+1.22 rad ~ 70-72 deg) facing -wallNormal so wheels press against the wall!
+        this.applyWallClimbOrientation(1.22, 9.5, dt);
 
-        // Gentle forward cling (stronger right at roof edge so truck rolls onto rooftop cleanly!)
-        const targetCling = wall.nearRoofLip ? 4.6 : 2.5;
-        const curFwd = this.truckBody.velocity.x * fwdX + this.truckBody.velocity.z * fwdZ;
-        const deltaFwd = (targetCling - curFwd) * Math.min(1, dt * 10);
-        this.truckBody.velocity.x += fwdX * deltaFwd;
-        this.truckBody.velocity.z += fwdZ * deltaFwd;
-
-        // Keep chassis stable while scaling vertical facades
-        this.truckBody.angularVelocity.x *= Math.exp(-8 * dt);
-        this.truckBody.angularVelocity.z *= Math.exp(-8 * dt);
+        // Cancel downward gravity & climb smoothly upward while clinging lightly into the wall face
+        this.truckBody.velocity.set(-wall.wallNx * 2.4, 9.4, -wall.wallNz * 2.4);
+        return;
+      } else if (
+        this.quadClimbing &&
+        this.truckBody.position.y >= this.quadClimbWallTopY - 2.0
+      ) {
+        // Just cleared the top lip between frames: kick into Rooftop Cresting instead of stalling!
+        this.quadCrestTimer = 0.65;
+        this.quadSprintActive = false;
+        this.applyWallClimbOrientation(0, 9.0, dt);
+        const intoX = -this.quadClimbWallNormalX;
+        const intoZ = -this.quadClimbWallNormalZ;
+        this.truckBody.velocity.set(intoX * 8.5, 2.5, intoZ * 8.5);
         return;
       }
     }
@@ -5069,54 +5453,55 @@ export class HydraulicArmSystem {
       this.tmpBeamDir.set(0, -0.08, -1).applyQuaternion(this.tmpQuatA).normalize();
     }
 
-    const camToTruck = Math.hypot(
-      truckX - this.tmpBeamOrigin.x,
-      truckY - this.tmpBeamOrigin.y,
-      truckZ - this.tmpBeamOrigin.z,
-    );
-    const minT = Math.max(4.0, camToTruck + 3.0);
-    const maxT = camToTruck + 27.0;
-    const defaultT = camToTruck + 23.0;
-    const floorY = Math.max(0.4, truckY - 0.95 + 0.4);
+    // Project truck center along camera forward ray so reticle ALWAYS lands 6..32m ahead of truck (never behind!)
+    const truckRayProj =
+      (truckX - this.tmpBeamOrigin.x) * this.tmpBeamDir.x +
+      (truckY - this.tmpBeamOrigin.y) * this.tmpBeamDir.y +
+      (truckZ - this.tmpBeamOrigin.z) * this.tmpBeamDir.z;
+    const minT = Math.max(4.0, truckRayProj + 6.0);
+    const maxT = Math.max(minT + 1.0, truckRayProj + 32.0);
+    const defaultT = clamp(truckRayProj + 22.0, minT, maxT);
+    const groundY = 0.35;
 
-    // Intersect aim ray with ground plane or clamp ~22-27m ahead of truck
+    // Intersect camera forward ray with ground plane y = 0.35, clamped 6..32m ahead of truck
     let targetT = defaultT;
-    if (this.tmpBeamDir.y < -0.03) {
-      const hitT = (floorY - this.tmpBeamOrigin.y) / this.tmpBeamDir.y;
-      if (hitT >= minT && hitT <= maxT) {
-        targetT = hitT;
-      } else if (hitT > maxT) {
-        targetT = maxT;
-      }
+    if (this.tmpBeamDir.y < -0.015) {
+      const hitT = (groundY - this.tmpBeamOrigin.y) / this.tmpBeamDir.y;
+      targetT = clamp(hitT, minT, maxT);
     }
     this.beamTargetPos
       .copy(this.tmpBeamOrigin)
       .addScaledVector(this.tmpBeamDir, targetT);
-    this.beamTargetPos.y = Math.max(0.4, this.beamTargetPos.y);
+    this.beamTargetPos.y = Math.max(groundY, this.beamTargetPos.y);
 
-    // Snap cleanly to any grabbable entity near the aim ray!
+    // Intersect nearest grabbable along camera forward ray within 34m of the truck (never behind!)
     let bestEntity: GrabbableEntity | null = null;
-    let bestPerp = 2.65;
+    let bestProj = Infinity;
     for (let i = 0; i < grabbables.length; i++) {
       const entity = grabbables[i];
       if (entity.isInHopper || entity.isGrabbed) continue;
 
       const ex = entity.body.position.x;
-      const ey = Math.max(0.4, entity.body.position.y + (entity.grabOffsetY ?? 0));
+      const ey = Math.max(groundY, entity.body.position.y + (entity.grabOffsetY ?? 0));
       const ez = entity.body.position.z;
+
+      const distFromTruck = Math.hypot(ex - truckX, ey - truckY, ez - truckZ);
+      if (distFromTruck > 34.0) continue;
 
       const rx = ex - this.tmpBeamOrigin.x;
       const ry = ey - this.tmpBeamOrigin.y;
       const rz = ez - this.tmpBeamOrigin.z;
       const proj = rx * this.tmpBeamDir.x + ry * this.tmpBeamDir.y + rz * this.tmpBeamDir.z;
-      if (proj < minT - 2.0 || proj > maxT + 2.0) continue;
+      if (proj < Math.max(2.0, truckRayProj + 1.5) || proj > maxT + 2.0) continue;
 
       const px = rx - this.tmpBeamDir.x * proj;
       const py = ry - this.tmpBeamDir.y * proj;
       const pz = rz - this.tmpBeamDir.z * proj;
       const perpDist = Math.hypot(px, py, pz);
-      if (perpDist < bestPerp) {
-        bestPerp = perpDist;
+      const snapRadius =
+        entity.kind === 'vehicle' || entity.kind === 'house_chunk' ? 3.2 : 2.55;
+      if (perpDist <= snapRadius && proj < bestProj) {
+        bestProj = proj;
         bestEntity = entity;
       }
     }
@@ -5124,7 +5509,7 @@ export class HydraulicArmSystem {
     if (bestEntity !== null) {
       this.beamTargetPos.set(
         bestEntity.body.position.x,
-        Math.max(0.4, bestEntity.body.position.y + (bestEntity.grabOffsetY ?? 0)),
+        Math.max(groundY, bestEntity.body.position.y + (bestEntity.grabOffsetY ?? 0)),
         bestEntity.body.position.z,
       );
     }
@@ -5220,6 +5605,7 @@ export class HydraulicArmSystem {
     this.beamReticleHalo.scale.setScalar(0.85 + 0.25 * Math.sin(this.elapsed * 10));
 
     if (!this.beamFiring) {
+      this.endSolarLanceScorchIfNeeded();
       this.tractorBeamGroup.visible = false;
       this.laserBeamGroup.visible = false;
       this.laserImpactGroup.visible = false;
@@ -5231,6 +5617,7 @@ export class HydraulicArmSystem {
     const beamDist = Math.max(0.5, this.beamEmitterWorldPos.distanceTo(this.beamTargetPos));
 
     if (isTractor) {
+      this.endSolarLanceScorchIfNeeded();
       this.laserBeamGroup.visible = false;
       this.laserImpactGroup.visible = false;
 
@@ -5380,12 +5767,14 @@ export class HydraulicArmSystem {
         }
       }
 
+      this.wasSolarLanceFiring = true;
+
       if (this.solarLanceHitCooldown <= 0) {
-        this.solarLanceHitCooldown = 0.16;
+        this.solarLanceHitCooldown = 0.06;
         this.callbacks.onSolarLanceHit?.(this.beamTargetPos.clone(), closestHit);
       }
       if (this.solarLanceScorchCooldown <= 0) {
-        this.solarLanceScorchCooldown = 0.14;
+        this.solarLanceScorchCooldown = 0.06;
         this.callbacks.onSolarLanceScorch?.(this.beamTargetPos.clone());
       }
     }

@@ -134,6 +134,7 @@ interface GamepadButtonSnapshot {
   toggleMech: boolean;
   toggleChipper: boolean;
   armBeamCycle: boolean;
+  armMultiToggle: boolean;
   quadJump: boolean;
 }
 
@@ -188,9 +189,11 @@ export class TruckController {
     toggleMech: false,
     toggleChipper: false,
     armBeamCycle: false,
+    armMultiToggle: false,
     quadJump: false,
   };
   private gamepadConnected = false;
+  private armBeamModeActive = false;
 
   // User mouse / right-stick camera orbit & beam aim/fire button state
   private userCamYawOffset = 0;
@@ -677,6 +680,11 @@ export class TruckController {
       if (e.button === 2) this.mouseRightHeld = true;
     }
 
+    if (this.armBeamModeActive && e.button === 0 && this.mouseRightHeld) {
+      // Pressing LMB to fire beam while holding RMB to aim: never disrupt right-click camera aim!
+      return;
+    }
+
     if (!this.isDraggingCamera) {
       this.isDraggingCamera = true;
       this.activePointerId = e.pointerId;
@@ -687,7 +695,7 @@ export class TruckController {
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
     } else if (e.button === 0 && this.pointerDownButton !== 0) {
-      // Pressing LMB while already holding RMB to aim: keep camera orbit smooth without jumping
+      // Pressing LMB while already holding RMB: keep camera orbit smooth without jumping
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
     }
@@ -699,8 +707,20 @@ export class TruckController {
       if ((e.buttons & 2) === 0) this.mouseRightHeld = false;
     }
 
-    if (!this.isDraggingCamera) return;
-    if (this.activePointerId !== null && e.pointerId !== this.activePointerId) return;
+    const isRightClickBeamAim = this.armBeamModeActive && this.mouseRightHeld;
+    if (!this.isDraggingCamera) {
+      if (!isRightClickBeamAim) return;
+      // Smoothly latch right-click beam aim movement even if pointerdown occurred earlier
+      this.isDraggingCamera = true;
+      this.activePointerId = e.pointerId;
+      this.pointerDownButton = 2;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+      return;
+    }
+    if (!isRightClickBeamAim && this.activePointerId !== null && e.pointerId !== this.activePointerId) {
+      return;
+    }
 
     const dx = e.clientX - this.lastPointerX;
     const dy = e.clientY - this.lastPointerY;
@@ -709,9 +729,11 @@ export class TruckController {
 
     if (dx !== 0 || dy !== 0) {
       this.pointerTotalDrag += Math.hypot(dx, dy);
-      this.userCamYawOffset = wrapAngleRad(this.userCamYawOffset - dx * 0.0055);
+      const yawSens = isRightClickBeamAim ? 0.0046 : 0.0055;
+      const pitchSens = isRightClickBeamAim ? 0.0038 : 0.0045;
+      this.userCamYawOffset = wrapAngleRad(this.userCamYawOffset - dx * yawSens);
       this.userCamPitchOffset = THREE.MathUtils.clamp(
-        this.userCamPitchOffset + dy * 0.0045,
+        this.userCamPitchOffset + dy * pitchSens,
         CAM_PITCH_MIN,
         CAM_PITCH_MAX,
       );
@@ -732,7 +754,12 @@ export class TruckController {
     }
 
     if (this.activePointerId === null || e.pointerId === this.activePointerId) {
-      if (e.type === 'pointerup' && e.button === 0 && this.pointerDownButton === 0) {
+      if (
+        e.type === 'pointerup' &&
+        e.button === 0 &&
+        this.pointerDownButton === 0 &&
+        !(this.armBeamModeActive && this.mouseRightHeld)
+      ) {
         const netDrag = Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY);
         if (this.pointerTotalDrag <= PUNCH_CLICK_MAX_DRAG_PX && netDrag <= PUNCH_CLICK_MAX_DRAG_PX) {
           this.pendingEdges.punch = true;
@@ -799,6 +826,10 @@ export class TruckController {
     return this.gamepadConnected;
   }
 
+  public setArmBeamModeActive(active: boolean): void {
+    this.armBeamModeActive = active;
+  }
+
   public pollInput(): TruckInputState {
     // --- Keyboard axes ---
     const kbForward = this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp') ? 1 : 0;
@@ -828,7 +859,7 @@ export class TruckController {
     let dumpHopperComboPressed = this.pendingEdges.dumpHopperCombo;
     let wheelBinPressed = this.pendingEdges.wheelBin;
     let armBeamCyclePressed = this.pendingEdges.armBeamCycle;
-    const armMultiTogglePressed = this.pendingEdges.armMultiToggle;
+    let armMultiTogglePressed = this.pendingEdges.armMultiToggle;
     let quadJumpPressed = this.pendingEdges.quadJump;
     let pausePressed = this.pendingEdges.pause;
     let uiConfirmPressed = this.pendingEdges.uiConfirm;
@@ -908,19 +939,17 @@ export class TruckController {
         camOrbitY = Math.sign(rawCamY) * Math.min(1, mag);
       }
 
-      // RT forward, LT reverse/brake (LT > 0.35 also aims Servo-Tendril beams; RT > 0.35 fires while aiming)
+      // RT forward, LT reverse/brake (strictly driving only — NEVER reused for beam weapons!)
       const rt = pad.buttons[7]?.value ?? 0;
       const lt = pad.buttons[6]?.value ?? 0;
       gpThrottle = THREE.MathUtils.clamp(rt - lt, -1, 1);
-      gpBeamAimHeld = lt > 0.35;
-      gpBeamFireHeld = gpBeamAimHeld && rt > 0.35;
 
       // LB dedicated Turbo Nitro Boost; LT brakes when moving forward
       gpBoost = Boolean(pad.buttons[4]?.pressed);
       gpBrake = lt > 0.35 && this.prevForwardSpeed > 0.8;
 
-      // RB or L3 Air Horn (RB rising edge also triggers Quad Spider Jump!)
-      gpHorn = Boolean(pad.buttons[5]?.pressed || pad.buttons[10]?.pressed);
+      // RB Air Horn (RB rising edge also triggers Quad Spider Jump when driving the truck)
+      gpHorn = Boolean(pad.buttons[5]?.pressed);
 
       const currArm = Boolean(pad.buttons[0]?.pressed);
       const currCompact = Boolean(pad.buttons[1]?.pressed);
@@ -928,6 +957,7 @@ export class TruckController {
       const currCamera = Boolean(pad.buttons[3]?.pressed);
       const currReset = Boolean(pad.buttons[8]?.pressed);
       const currPause = Boolean(pad.buttons[9]?.pressed);
+      const currArmMultiToggle = Boolean(pad.buttons[10]?.pressed);
       const currRecenter = Boolean(pad.buttons[11]?.pressed);
       const currToggleOnFoot = Boolean(pad.buttons[12]?.pressed);
       const currToggleMech = Boolean(pad.buttons[13]?.pressed);
@@ -935,16 +965,22 @@ export class TruckController {
       const currToggleChipper = Boolean(pad.buttons[15]?.pressed);
       const currQuadJump = Boolean(pad.buttons[5]?.pressed);
 
+      // Conflict-free Gamepad Beam Controls: Hold X (button 2) to Aim + Hold A (button 0) to Fire when armBeamModeActive!
+      const holdingShoulder = Boolean(pad.buttons[4]?.pressed || pad.buttons[5]?.pressed);
+      gpBeamAimHeld = this.armBeamModeActive && currYeet && !holdingShoulder;
+      gpBeamFireHeld = gpBeamAimHeld && currArm;
+
       if (currArm && !this.prevGamepadButtons.arm) {
-        armActionPressed = true;
+        if (!gpBeamAimHeld) {
+          armActionPressed = true;
+        }
         uiConfirmPressed = true;
       }
       if (currYeet && !this.prevGamepadButtons.yeet) {
-        const holdingShoulder = Boolean(pad.buttons[4]?.pressed || pad.buttons[5]?.pressed);
         if (holdingShoulder) {
           dumpHopperComboPressed = true;
           yeetPressed = false;
-        } else {
+        } else if (!this.armBeamModeActive) {
           yeetPressed = true;
         }
         punchPressed = true;
@@ -960,6 +996,9 @@ export class TruckController {
       }
       if (currReset && !this.prevGamepadButtons.reset) resetPressed = true;
       if (currPause && !this.prevGamepadButtons.pause) pausePressed = true;
+      if (currArmMultiToggle && !this.prevGamepadButtons.armMultiToggle) {
+        armMultiTogglePressed = true;
+      }
       if (currRecenter && !this.prevGamepadButtons.recenter) camRecenterPressed = true;
       if (currToggleOnFoot && !this.prevGamepadButtons.toggleOnFoot) toggleOnFootPressed = true;
       if (currToggleMech && !this.prevGamepadButtons.toggleMech) toggleMechPressed = true;
@@ -979,6 +1018,7 @@ export class TruckController {
         toggleMech: currToggleMech,
         toggleChipper: currToggleChipper,
         armBeamCycle: currArmBeamCycle,
+        armMultiToggle: currArmMultiToggle,
         quadJump: currQuadJump,
       };
     } else {
@@ -994,6 +1034,7 @@ export class TruckController {
         toggleMech: false,
         toggleChipper: false,
         armBeamCycle: false,
+        armMultiToggle: false,
         quadJump: false,
       };
     }
@@ -1043,10 +1084,14 @@ export class TruckController {
     const armBeamAimHeld =
       this.keysDown.has('KeyZ') || this.mouseRightHeld || gpBeamAimHeld;
     const armBeamFireHeld =
-      (this.mouseLeftHeld &&
-        (armBeamAimHeld || this.pointerTotalDrag <= PUNCH_CLICK_MAX_DRAG_PX)) ||
-      (armBeamAimHeld && this.keysDown.has('KeyE')) ||
-      gpBeamFireHeld;
+      armBeamAimHeld &&
+      (this.mouseLeftHeld || this.keysDown.has('KeyE') || gpBeamFireHeld);
+
+    // Suppress normal claw-grab & yeet while actively aiming a deployed beam weapon!
+    if (this.armBeamModeActive && armBeamAimHeld) {
+      armActionPressed = false;
+      yeetPressed = false;
+    }
 
     return {
       throttle,
@@ -2387,6 +2432,8 @@ export class TruckController {
     }
 
     // Apply right-stick camera orbit
+    const isBeamCameraAiming =
+      this.armBeamModeActive && (this.mouseRightHeld || Boolean(input.armBeamAimHeld));
     const hasStickOrbit = Math.abs(input.camOrbitX) > 0.001 || Math.abs(input.camOrbitY) > 0.001;
     if (hasStickOrbit) {
       this.userCamYawOffset = wrapAngleRad(this.userCamYawOffset - input.camOrbitX * 2.3 * dt);
@@ -2397,7 +2444,7 @@ export class TruckController {
       );
       this.timeSinceCamInput = 0;
       this.isRecenteringCamera = false;
-    } else if (this.isDraggingCamera) {
+    } else if (this.isDraggingCamera || isBeamCameraAiming) {
       this.timeSinceCamInput = 0;
     } else {
       this.timeSinceCamInput += dt;
@@ -2496,7 +2543,7 @@ export class TruckController {
       this.camLookTarget.copy(this.tmpDesiredLook);
       this.cameraInitialized = true;
     } else {
-      const userOrbiting = this.isDraggingCamera || hasStickOrbit;
+      const userOrbiting = this.isDraggingCamera || hasStickOrbit || isBeamCameraAiming;
       const posLambda = userOrbiting ? 14.0 : this.cameraMode === 'arm' ? 7.0 : 6.2;
       const lookLambda = userOrbiting ? 12.0 : 9.0;
       const posAlpha = 1 - Math.exp(-posLambda * dt);

@@ -714,8 +714,29 @@ export class SuburbanSpecialsManager {
   }
 
   // =========================================================================
-  // 1. Pressurized Fire Hydrants (~8 at street corners/kerbs)
+  // 1. Pressurized Fire Hydrants (~8 at street corners/kerbs, strictly clear of roads)
   // =========================================================================
+
+  private isTooCloseToAnyRoad(x: number, z: number, extraMargin = 1.4): boolean {
+    const segments = this.layout.roadSegments;
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      const dx = seg.x2 - seg.x1;
+      const dz = seg.z2 - seg.z1;
+      const lenSq = dx * dx + dz * dz;
+      let t = 0;
+      if (lenSq > 1e-6) {
+        t = Math.max(0, Math.min(1, ((x - seg.x1) * dx + (z - seg.z1) * dz) / lenSq));
+      }
+      const closestX = seg.x1 + dx * t;
+      const closestZ = seg.z1 + dz * t;
+      const dist = Math.hypot(x - closestX, z - closestZ);
+      if (dist < seg.width * 0.5 + extraMargin) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   private spawnFireHydrants(): void {
     // Harmonized roughness/metalness so each hydrant base & cap merges into 1 draw call
@@ -744,17 +765,30 @@ export class SuburbanSpecialsManager {
       opacity: 0.9,
     });
 
-    // 8 intersection kerb corners, well clear of road lanes & existing cones
-    const hydrantCoords: [number, number][] = [
-      [83.4, 8.2],
-      [68.8, 68.8],
-      [68.8, -8.2],
-      [-68.8, -68.8],
-      [-68.8, 8.2],
-      [8.2, 68.8],
-      [-8.2, -68.8],
-      [8.2, 8.2],
-    ];
+    // 8 intersection kerb-verge footpath corners, strictly clear of every road centerline & asphalt edge
+    const hydrantCoords: [number, number][] =
+      this.layout.neighborhoodId === 'area51'
+        ? [
+            // Outer Desert Military Town footpaths only (roads at x=-80,0,80 and z=26,70,114)
+            [-72.0, 34.0],
+            [-8.0, 34.0],
+            [8.0, 34.0],
+            [72.0, 34.0],
+            [-72.0, 78.0],
+            [-8.0, 78.0],
+            [8.0, 106.0],
+            [72.0, 106.0],
+          ]
+        : [
+            [83.6, 8.2],
+            [68.4, 68.4],
+            [68.4, -8.2],
+            [-68.4, -68.4],
+            [-68.4, 8.2],
+            [8.2, 68.4],
+            [-8.2, -68.4],
+            [8.2, 8.2],
+          ];
 
     const outerJetGeo = new THREE.CylinderGeometry(0.55, 0.22, 7.2, 8, 1, true);
     const innerJetGeo = new THREE.CylinderGeometry(0.24, 0.14, 7.4, 6);
@@ -763,6 +797,9 @@ export class SuburbanSpecialsManager {
 
     for (let i = 0; i < hydrantCoords.length; i++) {
       const [hx, hz] = hydrantCoords[i];
+      if (this.isTooCloseToAnyRoad(hx, hz, 1.4)) {
+        continue;
+      }
       const pos = new THREE.Vector3(hx, 0, hz);
 
       const root = new THREE.Group();
@@ -1078,6 +1115,11 @@ export class SuburbanSpecialsManager {
   // =========================================================================
 
   private spawnTrampolines(): void {
+    // Sector 51 Secret Base has zero backyard trampolines
+    if (this.layout.neighborhoodId === 'area51') {
+      return;
+    }
+
     const radius = 2.3;
     const deckY = 0.62;
 

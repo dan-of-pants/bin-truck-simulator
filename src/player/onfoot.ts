@@ -980,9 +980,8 @@ export class OnFootPlayerController {
   private forcedCrouch = false;
   private lastInteriorFloorY: number | null = null;
 
-  // Drunk / radiation sickness sway & vomiting animation + particle pool
+  // Drunk sway & vomiting animation + particle pool
   private drunkLevel = 0;
-  private radiationLevel = 0;
   private vomitTimer = 0;
   private vomitSpawnAccum = 0;
   private readonly vomitGeo: THREE.BufferGeometry;
@@ -1491,10 +1490,11 @@ export class OnFootPlayerController {
     }
   }
 
-  public setOutfit(outfitId: OutfitId): void {
-    this.outfitId = outfitId;
-    this.outfitDef = getOutfitDefinition(outfitId);
-    this.applyOutfitVisuals(this.outfitId);
+  public setOutfit(_outfitId: OutfitId): void {
+    // Wearable outfits disabled in v0.9.0: always lock cleanly to classic Council Hi-Vis ('default')
+    this.outfitId = 'default';
+    this.outfitDef = getOutfitDefinition('default');
+    this.applyOutfitVisuals('default');
     this.recomputeEffectiveMaxHp(false);
   }
 
@@ -1506,11 +1506,11 @@ export class OnFootPlayerController {
     return Boolean(this.outfitDef.radiationImmune);
   }
 
-  private applyOutfitVisuals(outfitId: OutfitId): void {
+  private applyOutfitVisuals(_outfitId: OutfitId): void {
     const m = this.rig.materials;
     const p = this.rig.parts;
 
-    // 1. Hide all optional accessory groups first (zero allocations)
+    // 1. Always hide all optional outfit accessory groups (locked to classic Council Hi-Vis)
     p.hazmatHelmetGroup.visible = false;
     p.hazmatPackGroup.visible = false;
     p.swimGogglesGroup.visible = false;
@@ -1526,7 +1526,7 @@ export class OnFootPlayerController {
     p.alienMaskGroup.visible = false;
     p.tinfoilHatGroup.visible = false;
 
-    // 2. Restore base visibility defaults
+    // 2. Restore base visibility defaults for classic Council Hi-Vis Driver
     p.capGroup.visible = true;
     p.faceDetailsGroup.visible = true;
     p.vestZip.visible = true;
@@ -1538,186 +1538,18 @@ export class OnFootPlayerController {
     for (let i = 0; i < p.steelToeMeshes.length; i++) p.steelToeMeshes[i].visible = true;
     for (let i = 0; i < p.soleMeshes.length; i++) p.soleMeshes[i].visible = true;
 
-    // 3. Apply outfit-specific material colors & accessories
-    switch (outfitId) {
-      case 'hazmat': {
-        p.capGroup.visible = false;
-        p.strapsGroup.visible = false;
-        p.stripeLow.visible = false;
-        p.stripeHigh.visible = false;
-        for (let i = 0; i < p.steelToeMeshes.length; i++) p.steelToeMeshes[i].visible = false;
-        p.hazmatHelmetGroup.visible = true;
-        p.hazmatPackGroup.visible = true;
-
-        this.setMatStyle(m.vest, 0xfacc15, { emissive: 0x422006, emissiveIntensity: 0.12, roughness: 0.48, metalness: 0.08 });
-        this.setMatStyle(m.pant, 0xfacc15, { emissive: 0x422006, emissiveIntensity: 0.1, roughness: 0.5, metalness: 0.08 });
-        this.setMatStyle(m.sleeve, 0xfacc15, { emissive: 0x422006, emissiveIntensity: 0.1, roughness: 0.5, metalness: 0.08 });
-        this.setMatStyle(m.forearm, 0xfacc15, { emissive: 0x422006, emissiveIntensity: 0.1, roughness: 0.5, metalness: 0.08 });
-        this.setMatStyle(m.glove, 0x1f2937, { roughness: 0.65, metalness: 0.05 });
-        this.setMatStyle(m.boot, 0x1f2937, { roughness: 0.72, metalness: 0.05 });
-        this.setMatStyle(m.belt, 0x1f2937, { roughness: 0.8, metalness: 0.05 });
-        this.setMatStyle(m.skin, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
-        break;
-      }
-
-      case 'swimwear': {
-        p.capGroup.visible = false;
-        p.strapsGroup.visible = false;
-        p.stripeLow.visible = false;
-        p.stripeHigh.visible = false;
-        p.vestZip.visible = false;
-        p.beltGroup.visible = false;
-        for (let i = 0; i < p.bootMeshes.length; i++) p.bootMeshes[i].visible = false;
-        for (let i = 0; i < p.steelToeMeshes.length; i++) p.steelToeMeshes[i].visible = false;
-        for (let i = 0; i < p.soleMeshes.length; i++) p.soleMeshes[i].visible = false;
-        p.swimGogglesGroup.visible = true;
-        p.swimWaistGroup.visible = true;
-        for (let i = 0; i < p.swimLowerLegs.length; i++) p.swimLowerLegs[i].visible = true;
-        for (let i = 0; i < p.swimFlippers.length; i++) p.swimFlippers[i].visible = true;
-
-        this.setMatStyle(m.skin, 0xe6ab80, { roughness: 0.72, metalness: 0.02 });
-        this.setMatStyle(m.vest, 0xe6ab80, { roughness: 0.72, metalness: 0.02 });
-        this.setMatStyle(m.sleeve, 0xe6ab80, { roughness: 0.72, metalness: 0.02 });
-        this.setMatStyle(m.forearm, 0xe6ab80, { roughness: 0.72, metalness: 0.02 });
-        this.setMatStyle(m.glove, 0xe6ab80, { roughness: 0.72, metalness: 0.02 });
-        this.setMatStyle(m.pant, 0x06b6d4, { emissive: 0x083344, emissiveIntensity: 0.1, roughness: 0.68, metalness: 0.04 });
-        break;
-      }
-
-      case 'cold_gear': {
-        p.capGroup.visible = false;
-        p.strapsGroup.visible = false;
-        p.stripeLow.visible = false;
-        p.stripeHigh.visible = false;
-        p.vestZip.visible = false;
-        for (let i = 0; i < p.steelToeMeshes.length; i++) p.steelToeMeshes[i].visible = false;
-        p.parkaGroup.visible = true;
-        p.beanieGroup.visible = true;
-        p.beaniePomMesh.visible = true;
-        for (let i = 0; i < p.crampons.length; i++) p.crampons[i].visible = true;
-
-        this.setMatStyle(m.beanie, 0xdc2626, { roughness: 0.9, metalness: 0.02 });
-        this.setMatStyle(m.vest, 0x1e3a8a, { roughness: 0.74, metalness: 0.04 });
-        this.setMatStyle(m.sleeve, 0x1e3a8a, { roughness: 0.74, metalness: 0.04 });
-        this.setMatStyle(m.forearm, 0x1e3a8a, { roughness: 0.74, metalness: 0.04 });
-        this.setMatStyle(m.glove, 0x111827, { roughness: 0.85, metalness: 0.05 });
-        this.setMatStyle(m.pant, 0x334155, { roughness: 0.8, metalness: 0.05 });
-        this.setMatStyle(m.boot, 0x1f2937, { roughness: 0.82, metalness: 0.08 });
-        this.setMatStyle(m.belt, 0x0f172a, { roughness: 0.85, metalness: 0.05 });
-        this.setMatStyle(m.skin, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
-        break;
-      }
-
-      case 'hivis_orange': {
-        p.capGroup.visible = false;
-        p.beanieGroup.visible = true;
-        p.beaniePomMesh.visible = false;
-
-        this.setMatStyle(m.beanie, 0x1e293b, { roughness: 0.9, metalness: 0.02 });
-        this.setMatStyle(m.vest, 0xff5500, { emissive: 0x661f00, emissiveIntensity: 0.22, roughness: 0.62, metalness: 0.04 });
-        this.setMatStyle(m.strap, 0xd4ff00, { emissive: 0x2d3b00, emissiveIntensity: 0.12, roughness: 0.62, metalness: 0.04 });
-        this.setMatStyle(m.pant, 0x1e293b, { roughness: 0.84, metalness: 0.05 });
-        this.setMatStyle(m.sleeve, 0x1e293b, { roughness: 0.84, metalness: 0.05 });
-        this.setMatStyle(m.forearm, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
-        this.setMatStyle(m.glove, 0xff7a1a, { roughness: 0.78, metalness: 0.05 });
-        this.setMatStyle(m.boot, 0x3b281c, { roughness: 0.85, metalness: 0.05 });
-        this.setMatStyle(m.belt, 0x141b26, { roughness: 0.85, metalness: 0.05 });
-        this.setMatStyle(m.skin, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
-        break;
-      }
-
-      case 'hivis_pink': {
-        p.shadesGroup.visible = true;
-
-        this.setMatStyle(m.vest, 0xff2e93, { emissive: 0x6b0b3c, emissiveIntensity: 0.22, roughness: 0.6, metalness: 0.04 });
-        this.setMatStyle(m.strap, 0xf8fafc, { roughness: 0.45, metalness: 0.2 });
-        this.setMatStyle(m.pant, 0x1b2a41, { roughness: 0.84, metalness: 0.05 });
-        this.setMatStyle(m.sleeve, 0x1b2a41, { roughness: 0.84, metalness: 0.05 });
-        this.setMatStyle(m.forearm, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
-        this.setMatStyle(m.glove, 0xff2e93, { roughness: 0.72, metalness: 0.05 });
-        this.setMatStyle(m.boot, 0x2b2019, { roughness: 0.84, metalness: 0.05 });
-        this.setMatStyle(m.cap, 0x1e293b, { roughness: 0.75, metalness: 0.05 });
-        this.setMatStyle(m.capBadge, 0xff2e93, { emissive: 0x6b0b3c, emissiveIntensity: 0.2, roughness: 0.55, metalness: 0.05 });
-        this.setMatStyle(m.belt, 0x141b26, { roughness: 0.85, metalness: 0.05 });
-        this.setMatStyle(m.skin, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
-        break;
-      }
-
-      case 'mib_suit': {
-        p.capGroup.visible = false;
-        p.strapsGroup.visible = false;
-        p.stripeLow.visible = false;
-        p.stripeHigh.visible = false;
-        p.vestZip.visible = false;
-        for (let i = 0; i < p.steelToeMeshes.length; i++) p.steelToeMeshes[i].visible = false;
-        p.shadesGroup.visible = true;
-        p.mibTieGroup.visible = true;
-
-        this.setMatStyle(m.vest, 0x111827, { roughness: 0.6, metalness: 0.12 });
-        this.setMatStyle(m.pant, 0x111827, { roughness: 0.64, metalness: 0.1 });
-        this.setMatStyle(m.sleeve, 0x111827, { roughness: 0.62, metalness: 0.12 });
-        this.setMatStyle(m.forearm, 0x111827, { roughness: 0.62, metalness: 0.12 });
-        this.setMatStyle(m.glove, 0xf2c19d, { roughness: 0.76, metalness: 0.04 });
-        this.setMatStyle(m.boot, 0x090d14, { roughness: 0.24, metalness: 0.35 });
-        this.setMatStyle(m.belt, 0x090d14, { roughness: 0.5, metalness: 0.15 });
-        this.setMatStyle(m.skin, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
-        break;
-      }
-
-      case 'alien_disguise': {
-        p.capGroup.visible = false;
-        p.faceDetailsGroup.visible = false;
-        p.strapsGroup.visible = false;
-        p.stripeLow.visible = false;
-        p.stripeHigh.visible = false;
-        for (let i = 0; i < p.steelToeMeshes.length; i++) p.steelToeMeshes[i].visible = false;
-        p.alienMaskGroup.visible = true;
-
-        this.setMatStyle(m.vest, 0x94a3b8, { emissive: 0x1e293b, emissiveIntensity: 0.1, roughness: 0.34, metalness: 0.45 });
-        this.setMatStyle(m.pant, 0x94a3b8, { emissive: 0x1e293b, emissiveIntensity: 0.08, roughness: 0.36, metalness: 0.42 });
-        this.setMatStyle(m.sleeve, 0x94a3b8, { emissive: 0x1e293b, emissiveIntensity: 0.08, roughness: 0.36, metalness: 0.42 });
-        this.setMatStyle(m.forearm, 0x94a3b8, { emissive: 0x1e293b, emissiveIntensity: 0.08, roughness: 0.36, metalness: 0.42 });
-        this.setMatStyle(m.glove, 0xb8c4d0, { roughness: 0.38, metalness: 0.25 });
-        this.setMatStyle(m.boot, 0x475569, { roughness: 0.36, metalness: 0.48 });
-        this.setMatStyle(m.belt, 0x334155, { roughness: 0.45, metalness: 0.4 });
-        this.setMatStyle(m.skin, 0xb8c4d0, { roughness: 0.38, metalness: 0.22 });
-        break;
-      }
-
-      case 'tinfoil_hat': {
-        p.capGroup.visible = false;
-        p.strapsGroup.visible = false;
-        p.stripeLow.visible = false;
-        p.stripeHigh.visible = false;
-        p.tinfoilHatGroup.visible = true;
-
-        this.setMatStyle(m.vest, 0x4d5d33, { roughness: 0.86, metalness: 0.04 });
-        this.setMatStyle(m.sleeve, 0x4d5d33, { roughness: 0.86, metalness: 0.04 });
-        this.setMatStyle(m.forearm, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
-        this.setMatStyle(m.glove, 0x3f4a2b, { roughness: 0.84, metalness: 0.04 });
-        this.setMatStyle(m.pant, 0x6b5b3e, { roughness: 0.88, metalness: 0.04 });
-        this.setMatStyle(m.boot, 0x3b281c, { roughness: 0.85, metalness: 0.05 });
-        this.setMatStyle(m.belt, 0x2d2418, { roughness: 0.86, metalness: 0.05 });
-        this.setMatStyle(m.skin, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
-        break;
-      }
-
-      case 'default':
-      default: {
-        this.setMatStyle(m.vest, 0xd4ff00, { emissive: 0x3b4d00, emissiveIntensity: 0.16, roughness: 0.65, metalness: 0.04 });
-        this.setMatStyle(m.strap, 0xff6b00, { roughness: 0.62, metalness: 0.05 });
-        this.setMatStyle(m.pant, 0x1b2a41, { roughness: 0.84, metalness: 0.05 });
-        this.setMatStyle(m.sleeve, 0x1b2a41, { roughness: 0.84, metalness: 0.05 });
-        this.setMatStyle(m.forearm, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
-        this.setMatStyle(m.glove, 0xff7a1a, { roughness: 0.78, metalness: 0.05 });
-        this.setMatStyle(m.boot, 0x3b281c, { roughness: 0.85, metalness: 0.05 });
-        this.setMatStyle(m.cap, 0x0f766e, { roughness: 0.75, metalness: 0.05 });
-        this.setMatStyle(m.capBadge, 0xd4ff00, { emissive: 0x3b4d00, emissiveIntensity: 0.16, roughness: 0.6, metalness: 0.05 });
-        this.setMatStyle(m.belt, 0x141b26, { roughness: 0.85, metalness: 0.05 });
-        this.setMatStyle(m.skin, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
-        break;
-      }
-    }
+    // 3. Always apply classic 'default' Council Hi-Vis material styles
+    this.setMatStyle(m.vest, 0xd4ff00, { emissive: 0x3b4d00, emissiveIntensity: 0.16, roughness: 0.65, metalness: 0.04 });
+    this.setMatStyle(m.strap, 0xff6b00, { roughness: 0.62, metalness: 0.05 });
+    this.setMatStyle(m.pant, 0x1b2a41, { roughness: 0.84, metalness: 0.05 });
+    this.setMatStyle(m.sleeve, 0x1b2a41, { roughness: 0.84, metalness: 0.05 });
+    this.setMatStyle(m.forearm, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
+    this.setMatStyle(m.glove, 0xff7a1a, { roughness: 0.78, metalness: 0.05 });
+    this.setMatStyle(m.boot, 0x3b281c, { roughness: 0.85, metalness: 0.05 });
+    this.setMatStyle(m.cap, 0x0f766e, { roughness: 0.75, metalness: 0.05 });
+    this.setMatStyle(m.capBadge, 0xd4ff00, { emissive: 0x3b4d00, emissiveIntensity: 0.16, roughness: 0.6, metalness: 0.05 });
+    this.setMatStyle(m.belt, 0x141b26, { roughness: 0.85, metalness: 0.05 });
+    this.setMatStyle(m.skin, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
   }
 
   // --- On-Foot Wheelie Bin Righting & Wheeling ---
@@ -2115,19 +1947,14 @@ export class OnFootPlayerController {
     this.drunkLevel = Math.max(0, Number.isFinite(level) ? level : 0);
   }
 
-  public setRadiationLevel(level: number): void {
-    this.radiationLevel = Math.max(0, Number.isFinite(level) ? level : 0);
+  public setRadiationLevel(_level: number): void {
+    // Radiation wobble disabled in v0.9.0 (clean no-op)
   }
 
   private getSicknessWobble(): { wobbleNorm: number; drunkNorm: number; radNorm: number } {
     const drunkNorm =
       this.drunkLevel > 0.3 ? THREE.MathUtils.clamp((this.drunkLevel - 0.3) / 7.5, 0, 1) : 0;
-    const radNorm =
-      !this.outfitDef.radiationImmune && this.radiationLevel >= 35
-        ? THREE.MathUtils.clamp((this.radiationLevel - 35) / 65, 0, 1)
-        : 0;
-    const wobbleNorm = Math.min(1, Math.max(drunkNorm, radNorm * 0.92));
-    return { wobbleNorm, drunkNorm, radNorm };
+    return { wobbleNorm: drunkNorm, drunkNorm, radNorm: 0 };
   }
 
   public triggerVomit(): void {
