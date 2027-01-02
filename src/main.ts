@@ -1006,26 +1006,34 @@ function bootstrap(): void {
 
   const flyableUfo = new FlyableUfoController(scene, layout, {
     onBeamBlast: (groundPos, _radius) => {
-      audio.playLaserZap();
-      truckController.triggerCameraShake(0.38, 0.24);
+      audio.playBeamUp();
       bumpChaosCombo();
-      adjustMenace(7);
-      spawnWorldPopup('🛸 PLASMA BEAM!', groundPos, 'cyan');
+      adjustMenace(5);
+      spawnWorldPopup('🛸 TRACTOR BEAM!', groundPos, 'cyan');
+    },
+    onBeamUpEntity: (entity) => {
+      audio.playAlienChatter();
+      spawnWorldPopup(`🛸 BEAMED UP ${entity.label.toUpperCase()}!`, new THREE.Vector3(entity.body.position.x, entity.body.position.y + 1.2, entity.body.position.z), 'cyan');
     },
     onBoarded: () => {
       audio.playAlienChatter();
       hud.showToast(
-        '🛸 FLYABLE UFO BOARDED! [WASD] Fly • [Space] Up • [C] Down • [F] Plasma Beam • [G] Land!',
+        '🛸 FLYABLE UFO BOARDED! [WASD] Fly • [Space] Up • [C] Down • [F] Tractor Beam-Up • [G] Smooth Land!',
         'cash'
       );
     },
     onExited: () => {
       hud.showToast('🦺 Landed UFO! Walk up & press [G] anytime to fly again!', 'info');
     },
+    onLandingComplete: (landPos) => {
+      onFootPlayer.enterOnFoot(landPos, new THREE.Vector3(1, 0, 0));
+      onFootPlayer.teleportTo(new THREE.Vector3(landPos.x, Math.max(0.2, landPos.y), landPos.z));
+      audio.setUfoHum(0);
+    },
     onHonk: () => {
       audio.playAlienChatter();
     },
-  });
+  }, world);
 
   const borrowedVehicle = new BorrowedVehicleController(scene, {
     onBloodyTireMark: (pos, yaw) => {
@@ -1097,22 +1105,55 @@ function bootstrap(): void {
       audio.playTaxiBell();
       hud.showToast('🚧 CHECKPOINT GATE RAISED! Omega Bin Truck Clearance Verified!', 'cash');
     },
-    onPortalTeleport: (destPos) => {
+    onPortalTeleport: (destPos, _destYaw, destGateId) => {
       audio.playPortalWhoosh();
       truckController.triggerCameraShake(0.55, 0.35);
-      spawnWorldPopup('🌀 STARGATE WARP!', destPos, 'cyan');
-      hud.showToast('🌀 TELEPORTED THROUGH STARGATE!', 'info');
+      if (destGateId === 'B') {
+        spawnWorldPopup('🪐 PLANET XENON-9!', destPos, 'cyan');
+        hud.showToast('🪐 WARPED TO PLANET XENON-9! Collect the alien kerbside bins & warp back via the Stargate!', 'cash');
+      } else {
+        spawnWorldPopup('🌀 SECTOR 51 — HANGAR 51!', destPos, 'cyan');
+        hud.showToast('🏜️ RETURNED TO SECTOR 51 — HANGAR 51!', 'info');
+      }
     },
     onEnergyBeamHit: (pos, isOnFoot) => {
       audio.playLaserZap();
       truckController.triggerCameraShake(0.6, 0.35);
       adjustMenace(8);
-      spawnWorldPopup('⚡ ENERGY BEAM!', pos, 'red');
+      spawnWorldPopup('🔥⚡ SUPERHEATED BEAM!', pos, 'red');
       if (isOnFoot && onFootPlayer.isActive() && !interiorManager.isInside()) {
         onFootPlayer.takeDamage(25, 'Experimental Energy Beam');
       } else if (!onFootPlayer.isActive() && !mechController.isActive() && !borrowedVehicle.isActive() && !flyableUfo.isActive()) {
         truckController.takeDamage(18, 'Experimental Energy Beam');
       }
+    },
+    onEnergyWeaponOvercharge: (pos) => {
+      audio.playLaserZap();
+      truckController.triggerCameraShake(0.7, 0.45);
+      adjustMenace(22);
+      spawnWorldPopup('🔥 OVERCHARGE!!', pos, 'red');
+      hud.showToast('🔥⚡ ENERGY WEAPON OVERCHARGED! Turret out of control — WATCH OUT FOR FIRE!!', 'menace');
+    },
+    onEnergyTargetShattered: (pos) => {
+      audio.playExplosion();
+      truckController.triggerCameraShake(0.65, 0.38);
+      bumpChaosCombo();
+      spawnWorldPopup('💥 SHIELD SHATTERED!', pos, 'gold');
+    },
+    onFireIgnite: (pos, radius) => {
+      localsManager.igniteLocalsNear(pos, radius);
+      sideJobsManager.ignitePassengersNear(pos, radius);
+    },
+    onStealEnergyWeaponTech: (pos) => {
+      saveData.energyWeaponTechStolen = true;
+      saveProgress(saveData);
+      audio.playCashRegister();
+      adjustMenace(16);
+      spawnWorldPopup('⚡ WEAPON TECH STOLEN!', pos, 'gold');
+      hud.showToast(
+        '⚡ STOLE ENERGY WEAPON CORE TECH! Saved for future Energy Beam Arm upgrade!',
+        'cash'
+      );
     },
     onActivateBlackHoleGenerator: (pos) => {
       blackHole.spawnLooseAt(pos);
@@ -1144,6 +1185,7 @@ function bootstrap(): void {
     },
   });
   area51Manager.setBlueprintsStolen(Boolean(saveData.singularityBlueprintsStolen));
+  area51Manager.setEnergyWeaponTechStolen(Boolean(saveData.energyWeaponTechStolen));
 
   const tipWorkers = new TipWorkersManager(scene, world, layout, propMaterial, {
     onWorkerSpeak: () => {
@@ -2523,7 +2565,8 @@ function bootstrap(): void {
       onFootPlayer.isActive() && !insideBuilding && !jailedInside
         ? area51Manager.getInteractPrompt(
             onFootPlayer.getWorldPosition(),
-            Boolean(saveData.singularityBlueprintsStolen)
+            Boolean(saveData.singularityBlueprintsStolen),
+            Boolean(saveData.energyWeaponTechStolen)
           )
         : null;
     const nearbyDoorway =
@@ -2542,10 +2585,16 @@ function bootstrap(): void {
     // --- Toggle On-Foot / Enter-Exit Bin Truck, Flyable UFO, or Neighbourhood Car [G] ---
     if (!modalOpen && !insideBuilding && !interiorTransitioning && !skiLiftJustReleased && !alpineManager.isTruckRidingLift() && input.toggleOnFootPressed) {
       if (flyableUfo.isActive()) {
-        const landPos = flyableUfo.exitUfo();
-        onFootPlayer.enterOnFoot(landPos, new THREE.Vector3(1, 0, 0));
-        onFootPlayer.teleportTo(new THREE.Vector3(landPos.x, Math.max(0.2, landPos.y), landPos.z));
-        audio.setUfoHum(0);
+        if (!flyableUfo.isLanding()) {
+          const landPos = flyableUfo.beginLanding();
+          if (landPos) {
+            onFootPlayer.enterOnFoot(landPos, new THREE.Vector3(1, 0, 0));
+            onFootPlayer.teleportTo(new THREE.Vector3(landPos.x, Math.max(0.2, landPos.y), landPos.z));
+            audio.setUfoHum(0);
+          } else {
+            hud.showToast('🛸 Descending to land saucer smoothly...', 'info');
+          }
+        }
       } else if (mechController.isActive()) {
         hud.showToast('Transform back to Truck [M] before hopping out!', 'info');
       } else if (borrowedVehicle.isActive()) {
@@ -3148,7 +3197,8 @@ function bootstrap(): void {
       } else if (
         area51Manager.tryInteract(
           onFootPlayer.getWorldPosition(),
-          Boolean(saveData.singularityBlueprintsStolen)
+          Boolean(saveData.singularityBlueprintsStolen),
+          Boolean(saveData.energyWeaponTechStolen)
         )
       ) {
         suppressOnFootJump = true;
@@ -3281,7 +3331,9 @@ function bootstrap(): void {
     const focusX = onFootTelemetry.active ? onFootTelemetry.worldPosition.x : activeTelemetry.worldPosition.x;
     const focusZ = onFootTelemetry.active ? onFootTelemetry.worldPosition.z : activeTelemetry.worldPosition.z;
     const focusPos = onFootTelemetry.active ? onFootTelemetry.worldPosition : activeTelemetry.worldPosition;
+    const isOnAlienPlanet = Boolean(layout.area51?.alienPlanet && focusZ < -340);
 
+    atmosphere.setAlienPlanetMode(isOnAlienPlanet);
     const atmo = atmosphere.update(dt, focusPos);
     truckController.setHeadlightIntensity(atmo.headlightFactor);
     destructiblesManager.setNightLightFactor(atmo.headlightFactor);
@@ -3375,6 +3427,14 @@ function bootstrap(): void {
             borrowedVehicle.isActive() && borrowedVehicle.getBody()
               ? [borrowedVehicle.getBody()!]
               : undefined,
+          truckInput:
+            !onFootTelemetry.active &&
+            !mechController.isActive() &&
+            !borrowedVehicle.isActive() &&
+            !flyableUfo.isActive() &&
+            !modalOpen
+              ? { throttle: input.throttle, steer: input.steer, boost: input.boost }
+              : undefined,
         }
       );
 
@@ -3409,7 +3469,7 @@ function bootstrap(): void {
         truckVelTmp,
         onFootTelemetry.active ? onFootTelemetry.speedKmh : activeTelemetry.speedKmh,
         menace,
-        mechController.isActive() || modalOpen || jailedInside || insideBuilding,
+        mechController.isActive() || flyableUfo.isActive() || modalOpen || jailedInside || insideBuilding,
         onFootTelemetry.active,
         cullActors + 18
       );
@@ -4074,6 +4134,8 @@ function bootstrap(): void {
       ufoAltitude: flyableUfo.isActive() ? Math.round(flyableUfo.getAltitude()) : undefined,
       area51Prompt: area51InteractPrompt,
       singularityBlueprintsStolen: Boolean(saveData.singularityBlueprintsStolen),
+      energyWeaponTechStolen: Boolean(saveData.energyWeaponTechStolen),
+      isOnAlienPlanet,
       ridingSkiLift: alpineManager.isTruckRidingLift(),
       onIce,
       inServoZone,
@@ -4119,7 +4181,7 @@ function bootstrap(): void {
       armTier: saveData.upgrades.armTier,
       binsCollected: binsEmptied,
       totalTownBins,
-      neighborhoodName: layout.neighborhoodName,
+      neighborhoodName: isOnAlienPlanet ? '🪐 Planet Xenon-9 (Stargate)' : layout.neighborhoodName,
       policeActive: trafficManager.isPoliceActive(),
       policeCount: trafficManager.getPoliceCount(),
       policeForceRemaining: policeForce.remaining,
@@ -4179,6 +4241,12 @@ function bootstrap(): void {
         stargateBZ: layout.area51?.stargateB.z,
         blackHoleGenX: layout.area51?.blackHoleGenPos.x,
         blackHoleGenZ: layout.area51?.blackHoleGenPos.z,
+        energyLabX: layout.area51?.energyBeamPos.x,
+        energyLabZ: layout.area51?.energyBeamPos.z,
+        onAlienPlanet: isOnAlienPlanet,
+        alienPlanetCenterX: layout.area51?.alienPlanet?.centerX,
+        alienPlanetCenterZ: layout.area51?.alienPlanet?.centerZ,
+        alienPlanetHalfExtent: layout.area51?.alienPlanet?.halfExtent,
         ufoX: layout.area51?.enabled ? flyableUfo.getWorldPosition().x : undefined,
         ufoZ: layout.area51?.enabled ? flyableUfo.getWorldPosition().z : undefined,
         securityFenceZ: layout.area51?.enabled ? layout.area51.securityFenceZ : undefined,

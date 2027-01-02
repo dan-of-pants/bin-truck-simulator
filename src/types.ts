@@ -350,6 +350,18 @@ export interface Area51LaserGateSpawn {
   cyclePeriod: number;
 }
 
+export interface Area51AlienPlanetInfo {
+  centerX: number;
+  centerZ: number;
+  halfExtent: number;
+  stargatePos: THREE.Vector3;
+  stargateYaw: number;
+  /** Collectible wheelie bin spawns on the Alien Planet */
+  binSpawns: Array<{ x: number; z: number; yaw: number }>;
+  /** Alien resident spawn centers on the Alien Planet */
+  alienSpawns: Array<{ x: number; z: number }>;
+}
+
 export interface Area51Info {
   enabled: boolean;
   hangars: Area51HangarInfo[];
@@ -358,15 +370,19 @@ export interface Area51Info {
   miniUfoSpawns: Array<{ x: number; z: number }>;
   /** Z coordinate of the fortified perimeter fence dividing Outer Town (+Z) from Classified Base (-Z) */
   securityFenceZ: number;
+  /** Bounding box of the fenced Classified Secure Facility (only bins inside here are radioactive!) */
+  secureZoneBounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   /** Main security checkpoint gate center (raises automatically for the Bin Truck!) */
   checkpointPos: THREE.Vector3;
-  /** Paired drive-through Stargate teleportation portals */
+  /** Paired drive-through Stargate teleportation portals (A = inside Hangar 51, B = Alien Planet!) */
   stargateA: THREE.Vector3;
   stargateB: THREE.Vector3;
   stargateAYaw: number;
   stargateBYaw: number;
-  /** Destructive orbital/turret energy beam test rig */
+  /** Destructive turret energy beam test rig inside Hangar 23 */
   energyBeamPos: THREE.Vector3;
+  /** Aimed shielded target inside Hangar 23 */
+  energyBeamTargetPos?: THREE.Vector3;
   /** Anti-gravity levitation test pad */
   antiGravPadPos: THREE.Vector3;
   /** Experimental Black Hole Generator & stealable Singularity Blueprints */
@@ -377,6 +393,10 @@ export interface Area51Info {
   smuggleDropZone: TipZoneInfo;
   /** Security turn-in zone for snitching on Conspiracy Nutters ($120, -25 Menace) */
   securityDropZone: TipZoneInfo;
+  /** Dedicated radioactive kerbside wheelie bins placed inside the Secure Facility */
+  facilityBinSpawns?: Array<{ x: number; z: number; yaw: number }>;
+  /** Isolated Alien Planet mini-neighbourhood reachable via Hangar 51's Stargate */
+  alienPlanet?: Area51AlienPlanetInfo;
 }
 
 export type InteriorKind =
@@ -544,6 +564,12 @@ export interface MinimapState {
   stargateBZ?: number;
   blackHoleGenX?: number;
   blackHoleGenZ?: number;
+  energyLabX?: number;
+  energyLabZ?: number;
+  onAlienPlanet?: boolean;
+  alienPlanetCenterX?: number;
+  alienPlanetCenterZ?: number;
+  alienPlanetHalfExtent?: number;
   ufoX?: number;
   ufoZ?: number;
   securityFenceZ?: number;
@@ -628,6 +654,8 @@ export interface SaveProgressData {
   startInJailNextShift: boolean;
   /** Prerequisite blueprints stolen from Area 51's Black Hole Generator (unlocks Compactor Tier 3) */
   singularityBlueprintsStolen?: boolean;
+  /** Experimental Energy Weapon tech stolen from Hangar 23 (prerequisite for future Energy Beam Arm upgrade) */
+  energyWeaponTechStolen?: boolean;
 }
 
 export interface TipDumpModalData {
@@ -759,6 +787,8 @@ export interface GameHudState {
   ufoAltitude?: number;
   area51Prompt?: string | null;
   singularityBlueprintsStolen?: boolean;
+  energyWeaponTechStolen?: boolean;
+  isOnAlienPlanet?: boolean;
   ridingSkiLift?: boolean;
   onIce?: boolean;
   inServoZone: boolean;

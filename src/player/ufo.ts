@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import {
+  COLLISION_GROUPS,
   type GrabbableEntity,
   type SuburbLayout,
   type TruckInputState,
@@ -10,8 +11,10 @@ import { mergeStaticChildren } from '../utils/optimize';
 
 export interface FlyableUfoCallbacks {
   onBeamBlast?: (groundPos: THREE.Vector3, radius: number) => void;
+  onBeamUpEntity?: (entity: GrabbableEntity) => void;
   onBoarded?: () => void;
   onExited?: () => void;
+  onLandingComplete?: (landPos: THREE.Vector3) => void;
   onHonk?: () => void;
 }
 
@@ -25,11 +28,22 @@ interface WarpTrailOrb {
 }
 
 const SAUCER_RADIUS = 2.5;
+const UFO_COLLISION_RADIUS = 2.65;
+const UFO_COLLISION_HALF_HEIGHT = 0.85;
+const UFO_COLLISION_RESTITUTION = 0.25;
+const UFO_COLLISION_SKIP_DIST = 70.0;
+
 const PARK_ALTITUDE = 1.8;
 const MIN_ALTITUDE = 1.8;
-const MAX_ALTITUDE = 48.0;
+const MAX_ALTITUDE = 34.0;
 const BOARD_DISTANCE = 5.5;
 const BOARD_MAX_ALTITUDE = 6.2;
+
+const LANDING_INSTANT_MAX_ALT = 2.8;
+const LANDING_MAX_DESCENT_SPEED = 13.5;
+const LANDING_MIN_DESCENT_SPEED = 2.4;
+const LANDING_TOUCHDOWN_EPS = 0.08;
+const LANDING_SAFETY_TIMEOUT = 6.5;
 
 const CRUISE_MAX_SPEED = 24.5; // ~88 km/h
 const WARP_MAX_SPEED = 42.5; // ~153 km/h (blazing 140+ km/h!)
@@ -45,9 +59,17 @@ const VERT_DRAG = 4.6;
 const BOOST_DRAIN_RATE = 20.0;
 const BOOST_RECHARGE_RATE = 28.0;
 
-const BEAM_PULSE_DURATION = 1.5;
-const BEAM_RADIUS = 8.5;
-const BEAM_BLAST_CALLBACK_INTERVAL = 0.45;
+const BEAM_TAP_PULSE_DURATION = 0.48;
+const BEAM_HOLD_KEEPALIVE = 0.06;
+const BEAM_RADIUS = 7.5;
+const BEAM_BLAST_CALLBACK_INTERVAL = 0.6;
+const BEAM_RING_COUNT = 5;
+const BEAM_HOLD_TARGET_OFFSET_Y = 2.45;
+const BEAM_ABDUCT_PROXIMITY = 1.8;
+const BEAM_ABDUCT_NOTIFY_TIME = 0.35;
+const EARTH_MIN_Z = -186;
+const EARTH_MAX_Z = 155;
+const ALIEN_PLANET_Z_THRESHOLD = -340;
 
 const CAM_DISTANCE = 11.8;
 const CAM_HEIGHT = 4.8;
@@ -91,8 +113,11 @@ export class FlyableUfoController {
   private readonly layout: SuburbLayout;
   private readonly callbacks: FlyableUfoCallbacks;
   private readonly enabled: boolean;
+  private world: CANNON.World | null = null;
 
   private active = false;
+  private landing = false;
+  private landingElapsed = 0;
   private elapsed = 0;
 
   // World kinematic state
@@ -111,10 +136,16 @@ export class FlyableUfoController {
   private prevHornDown = false;
   private tapAscendTimer = 0;
 
-  // Downward Tractor / Plasma Zapper Beam state
+  // Classic Abduction Tractor Beam state
   private beamTimer = 0;
   private beamCallbackCooldown = 0;
   private beamAnimPhase = 0;
+  private wasBeamHeld = false;
+  private beamHeldDuration = 0;
+  private mouseLeftHoldTime = 0;
+  private readonly beamHoldTimes = new Map<string, number>();
+  private readonly beamedNotifiedIds = new Set<string>();
+  private readonly beamActiveIdsScratch = new Set<string>();
 
   // Camera orbit state
   private camYaw = 0;
@@ -150,13 +181,14 @@ export class FlyableUfoController {
   private groundGlowOuterMat!: THREE.MeshBasicMaterial;
   private groundGlowInnerMat!: THREE.MeshBasicMaterial;
 
-  // Downward Plasma / Tractor Zapper Beam meshes
+  // Classic Emerald-Cyan Abduction Tractor Beam meshes
   private readonly beamGroup = new THREE.Group();
   private beamOuterCone!: THREE.Mesh;
   private beamInnerCone!: THREE.Mesh;
   private beamOuterMat!: THREE.MeshBasicMaterial;
   private beamInnerMat!: THREE.MeshBasicMaterial;
   private readonly beamPulseRings: THREE.Mesh[] = [];
+  private readonly beamPulseRingMats: THREE.MeshBasicMaterial[] = [];
 
   // Pooled cyan warp exhaust trail orbs
   private readonly trailGroup = new THREE.Group();
@@ -174,6 +206,19 @@ export class FlyableUfoController {
   private readonly tmpColorA = new THREE.Color(0x00f5ff);
   private readonly tmpColorB = new THREE.Color(0x39ff14);
   private readonly tmpColorMix = new THREE.Color();
+  private readonly tmpColorWhite = new THREE.Color(0xffffff);
+  private readonly tmpBoxCenter = new THREE.Vector3();
+  private readonly tmpShapeOffset = new THREE.Vector3();
+  private readonly tmpBodyQuat = new THREE.Quaternion();
+  private readonly tmpShapeQuat = new THREE.Quaternion();
+  private readonly tmpBoxQuat = new THREE.Quaternion();
+  private readonly tmpInvBoxQuat = new THREE.Quaternion();
+  private readonly tmpRelPos = new THREE.Vector3();
+  private readonly tmpLocalPos = new THREE.Vector3();
+  private readonly tmpClosestLocal = new THREE.Vector3();
+  private readonly tmpDiffLocal = new THREE.Vector3();
+  private readonly tmpDiffWorld = new THREE.Vector3();
+  private readonly tmpNormal = new THREE.Vector3();
 
   // Bound event listeners
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
@@ -187,11 +232,13 @@ export class FlyableUfoController {
   constructor(
     scene: THREE.Scene,
     layout: SuburbLayout,
-    callbacks: FlyableUfoCallbacks = {}
+    callbacks: FlyableUfoCallbacks = {},
+    world?: CANNON.World
   ) {
     this.scene = scene;
     this.layout = layout;
     this.callbacks = callbacks;
+    this.world = world ?? null;
     this.enabled = Boolean(layout.area51?.enabled);
 
     this.onKeyDownBound = this.handleKeyDown.bind(this);
@@ -218,7 +265,7 @@ export class FlyableUfoController {
 
     this.buildSaucerVisuals();
     this.buildGroundGlowRing();
-    this.buildZapperBeam();
+    this.buildTractorBeam();
     this.buildWarpTrailPool();
 
     this.root.position.copy(this.position);
@@ -483,54 +530,57 @@ export class FlyableUfoController {
     this.groundGlowGroup.add(innerDisc);
   }
 
-  private buildZapperBeam(): void {
-    this.beamGroup.name = 'UfoTractorZapperBeam';
+  private buildTractorBeam(): void {
+    this.beamGroup.name = 'UfoAbductionTractorBeam';
     this.beamGroup.visible = false;
 
+    // Classic luminous emerald-cyan outer abduction cone
     this.beamOuterMat = new THREE.MeshBasicMaterial({
-      color: 0x00ffb7,
+      color: 0x00ffaa,
       transparent: true,
-      opacity: 0.34,
+      opacity: 0.32,
       side: THREE.DoubleSide,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       toneMapped: false,
     });
     // Unit-height open cone (scaled in Y to match exact altitude down to ground)
-    const outerGeo = new THREE.CylinderGeometry(0.55, 3.8, 1.0, 18, 1, true);
+    const outerGeo = new THREE.CylinderGeometry(0.58, 4.9, 1.0, 22, 1, true);
     outerGeo.translate(0, -0.5, 0);
     this.beamOuterCone = new THREE.Mesh(outerGeo, this.beamOuterMat);
     this.beamGroup.add(this.beamOuterCone);
 
+    // Bright cyan-mint inner abduction core
     this.beamInnerMat = new THREE.MeshBasicMaterial({
-      color: 0x80ffea,
+      color: 0x88fff0,
       transparent: true,
-      opacity: 0.52,
+      opacity: 0.48,
       side: THREE.DoubleSide,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       toneMapped: false,
     });
-    const innerGeo = new THREE.CylinderGeometry(0.24, 1.45, 1.0, 12, 1, true);
+    const innerGeo = new THREE.CylinderGeometry(0.28, 2.25, 1.0, 16, 1, true);
     innerGeo.translate(0, -0.5, 0);
     this.beamInnerCone = new THREE.Mesh(innerGeo, this.beamInnerMat);
     this.beamGroup.add(this.beamInnerCone);
 
-    // 4 animated plasma wave rings travelling along the tractor beam
-    const ringGeo = new THREE.TorusGeometry(1.0, 0.065, 6, 18);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0x39ff14,
-      transparent: true,
-      opacity: 0.78,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      toneMapped: false,
-    });
-    for (let i = 0; i < 4; i++) {
+    // 5 luminous rising upward tractor energy rings sweeping from ground into saucer underside
+    const ringGeo = new THREE.TorusGeometry(1.0, 0.06, 6, 22);
+    for (let i = 0; i < BEAM_RING_COUNT; i++) {
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: i % 2 === 0 ? 0x39ff9c : 0x52fff8,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        toneMapped: false,
+      });
       const ring = new THREE.Mesh(ringGeo, ringMat);
       ring.rotation.x = Math.PI * 0.5;
       this.beamGroup.add(ring);
       this.beamPulseRings.push(ring);
+      this.beamPulseRingMats.push(ringMat);
     }
   }
 
@@ -598,6 +648,7 @@ export class FlyableUfoController {
     }
     if (e.button === 0) {
       this.mouseLeftDown = true;
+      this.mouseLeftHoldTime = 0;
     }
     if (e.button === 0 || e.button === 2) {
       this.isDraggingCamera = true;
@@ -632,6 +683,7 @@ export class FlyableUfoController {
   private handlePointerUp(e: PointerEvent): void {
     if (e.button === 0) {
       this.mouseLeftDown = false;
+      this.mouseLeftHoldTime = 0;
     }
     if (this.activePointerId === null || e.pointerId === this.activePointerId) {
       this.isDraggingCamera = false;
@@ -655,6 +707,7 @@ export class FlyableUfoController {
     this.keysDown.clear();
     this.shiftHeld = false;
     this.mouseLeftDown = false;
+    this.mouseLeftHoldTime = 0;
     this.isDraggingCamera = false;
     this.activePointerId = null;
   }
@@ -663,8 +716,16 @@ export class FlyableUfoController {
   // Public API
   // ============================================================================
 
+  public setPhysicsWorld(world: CANNON.World): void {
+    this.world = world;
+  }
+
   public isActive(): boolean {
     return this.enabled && this.active;
+  }
+
+  public isLanding(): boolean {
+    return this.enabled && this.active && this.landing;
   }
 
   public isEnabled(): boolean {
@@ -677,18 +738,22 @@ export class FlyableUfoController {
     if (distXZ > BOARD_DISTANCE) return false;
     const groundY = this.getGroundY(this.position.x, this.position.z);
     const altitude = this.position.y - groundY;
-    return altitude <= BOARD_MAX_ALTITUDE && Math.abs(playerPos.y - groundY) <= 4.2;
+    const nearGroundBoard = altitude <= BOARD_MAX_ALTITUDE && Math.abs(playerPos.y - groundY) <= 4.2;
+    const nearSaucerHeight = Math.abs(this.position.y - PARK_ALTITUDE - playerPos.y) <= 4.5;
+    return nearGroundBoard || nearSaucerHeight;
   }
 
   public enterUfo(): void {
     if (!this.enabled || this.active) return;
     this.active = true;
+    this.landing = false;
+    this.landingElapsed = 0;
     this.pilotGroup.visible = true;
     this.cameraInitialized = false;
     this.camPitch = 0.24;
     this.camZoom = 1.0;
     this.tapAscendTimer = 0;
-    this.beamTimer = 0;
+    this.stopTractorBeam();
     this.beamCallbackCooldown = 0;
     this.prevHornDown = false;
     this.airTimeSeconds = 0;
@@ -696,37 +761,53 @@ export class FlyableUfoController {
     this.callbacks.onBoarded?.();
   }
 
+  /**
+   * Begins a smooth animated descent-to-land sequence when pressing [G].
+   * - If the saucer is already low (<= 2.8m above ground), exits immediately and returns the safe disembark position.
+   * - If higher in the air, engages smooth auto-descent (~11-14 m/s) and returns null;
+   *   when touchdown completes, calls callbacks.onLandingComplete(safeExitPos).
+   */
+  public beginLanding(): THREE.Vector3 | null {
+    if (!this.enabled || !this.active) return null;
+    if (this.landing) return null;
+
+    const groundY = this.getGroundY(this.position.x, this.position.z);
+    if (this.position.y <= groundY + LANDING_INSTANT_MAX_ALT) {
+      return this.finishLandingImmediate(groundY, false);
+    }
+
+    // Engage smooth animated auto-landing descent
+    this.landing = true;
+    this.landingElapsed = 0;
+    this.isBoosting = false;
+    this.tapAscendTimer = 0;
+    this.stopTractorBeam();
+    return null;
+  }
+
+  /**
+   * Immediate fallback exit (kept for backward compatibility).
+   */
   public exitUfo(): THREE.Vector3 {
     const groundY = this.getGroundY(this.position.x, this.position.z);
-    const maxExtent = this.layout.worldHalfExtent - 7;
-    const sideAngle = this.yaw + Math.PI * 0.5;
-    const exitX = THREE.MathUtils.clamp(
-      this.position.x + Math.sin(sideAngle) * 3.6,
-      -maxExtent,
-      maxExtent
-    );
-    const exitZ = THREE.MathUtils.clamp(
-      this.position.z + Math.cos(sideAngle) * 3.6,
-      -maxExtent,
-      maxExtent
-    );
-    const exitGroundY = this.getGroundY(exitX, exitZ);
+    const landedOnElevatedSurface = this.position.y > groundY + LANDING_INSTANT_MAX_ALT + 1.0;
+    const exitPos = this.computeSafeExitPosition(groundY, false);
 
     if (this.active) {
       this.active = false;
+      this.landing = false;
+      this.landingElapsed = 0;
       this.pilotGroup.visible = false;
       this.isBoosting = false;
-      this.beamTimer = 0;
-      this.beamGroup.visible = false;
+      this.stopTractorBeam();
       this.velocity.set(this.velocity.x * 0.2, 0, this.velocity.z * 0.2);
-      // Cap very high altitudes slightly on bail-out so smooth drop-to-park finishes promptly
-      if (this.position.y > groundY + 14) {
+      if (landedOnElevatedSurface && this.position.y > groundY + 14) {
         this.position.y = groundY + 14;
       }
       this.callbacks.onExited?.();
     }
 
-    return new THREE.Vector3(exitX, exitGroundY, exitZ);
+    return exitPos;
   }
 
   public getWorldPosition(): THREE.Vector3 {
@@ -745,11 +826,11 @@ export class FlyableUfoController {
   public teleportTo(pos: THREE.Vector3, yaw?: number, newVel?: THREE.Vector3): void {
     if (!this.enabled) return;
     const groundY = this.getGroundY(pos.x, pos.z);
-    const maxExtent = this.layout.worldHalfExtent - 6;
+    const bounds = this.getActiveZoneBounds(pos.z);
     this.position.set(
-      THREE.MathUtils.clamp(pos.x, -maxExtent, maxExtent),
+      THREE.MathUtils.clamp(pos.x, bounds.minX, bounds.maxX),
       THREE.MathUtils.clamp(pos.y, groundY + MIN_ALTITUDE, groundY + MAX_ALTITUDE),
-      THREE.MathUtils.clamp(pos.z, -maxExtent, maxExtent)
+      THREE.MathUtils.clamp(pos.z, bounds.minZ, bounds.maxZ)
     );
     if (typeof yaw === 'number' && Number.isFinite(yaw)) {
       // Align UFO forward (-Z local) and chase camera with exit yaw (sin(yaw), 0, cos(yaw))
@@ -768,10 +849,12 @@ export class FlyableUfoController {
     } else if (newVel) {
       this.velocity.copy(newVel);
     }
+    this.landing = false;
+    this.landingElapsed = 0;
     this.root.position.copy(this.position);
     this.root.rotation.set(0, this.yaw, 0);
     this.cameraInitialized = false;
-    this.syncGroundGlow(0);
+    this.syncGroundGlow(0, false);
   }
 
   /**
@@ -792,10 +875,6 @@ export class FlyableUfoController {
     this.position.x += this.velocity.x * safeDt;
     this.position.z += this.velocity.z * safeDt;
 
-    const maxExtent = this.layout.worldHalfExtent - 6;
-    this.position.x = THREE.MathUtils.clamp(this.position.x, -maxExtent, maxExtent);
-    this.position.z = THREE.MathUtils.clamp(this.position.z, -maxExtent, maxExtent);
-
     if (Math.abs(this.position.y - targetY) > 0.02) {
       const diff = targetY - this.position.y;
       const maxDropStep = Math.max(4.5, Math.abs(diff) * 2.4) * safeDt;
@@ -803,6 +882,10 @@ export class FlyableUfoController {
     } else {
       this.position.y = targetY;
     }
+
+    // Keep parked saucer clear of solid roofs/walls and strictly inside active zone bounds
+    this.resolveStaticCollisions(true);
+    this.clampToActiveZoneBounds();
 
     this.bankPitch += (0 - this.bankPitch) * Math.min(1, safeDt * 6);
     this.bankRoll += (0 - this.bankRoll) * Math.min(1, safeDt * 6);
@@ -815,8 +898,8 @@ export class FlyableUfoController {
     this.rimSpinGroup.rotation.y = this.rimSpinAngle;
 
     this.beamGroup.visible = false;
-    this.updateRimLights(false, false);
-    this.syncGroundGlow(0);
+    this.updateRimLights(false, false, false);
+    this.syncGroundGlow(0, false);
     this.updateWarpTrail(safeDt);
   }
 
@@ -855,7 +938,12 @@ export class FlyableUfoController {
       this.camZoom = 1.0;
     }
 
-    // 2. Poll held gamepad auxiliary buttons (if connected) alongside keyboard + TruckInputState
+    // 2. Smooth Animated Descent-to-Land Sequence (ignores thrust/beam input until touchdown!)
+    if (this.landing) {
+      return this.updateAutoLanding(safeDt, camera);
+    }
+
+    // 3. Poll held gamepad auxiliary buttons (if connected) alongside keyboard + TruckInputState
     let gpAscend = false;
     let gpDescend = false;
     let gpBoost = false;
@@ -873,12 +961,18 @@ export class FlyableUfoController {
       }
     }
 
-    // 3. Determine Flight Actions
+    // 4. Determine Flight Actions
     if (input.armActionPressed) {
       this.tapAscendTimer = 0.28;
     }
     if (this.tapAscendTimer > 0) {
       this.tapAscendTimer = Math.max(0, this.tapAscendTimer - safeDt);
+    }
+
+    if (this.mouseLeftDown) {
+      this.mouseLeftHoldTime += safeDt;
+    } else {
+      this.mouseLeftHoldTime = 0;
     }
 
     const kbShift =
@@ -890,7 +984,7 @@ export class FlyableUfoController {
       this.keysDown.has('ControlRight');
     const kbF = this.keysDown.has('KeyF');
 
-    // Turbo Warp boost: Shift OR Gamepad LB (avoid triggering warp just from pressing F for Zapper Beam)
+    // Turbo Warp boost: Shift OR Gamepad LB (avoid triggering warp just from pressing F for Tractor Beam)
     const wantsBoost = kbShift || gpBoost || (input.boost && !kbF);
     if (wantsBoost && this.boostLevel > 2.5) {
       this.isBoosting = true;
@@ -909,7 +1003,7 @@ export class FlyableUfoController {
     }
     this.prevHornDown = input.horn;
 
-    // 4. Camera-Relative Omnidirectional Horizontal Thrust (W/S/A/D)
+    // 5. Camera-Relative Omnidirectional Horizontal Thrust (W/S/A/D)
     // Camera sits behind at +sin(camYaw), +cos(camYaw), so camera forward is (-sin(camYaw), 0, -cos(camYaw))
     this.tmpForward.set(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
     this.tmpRight.set(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw));
@@ -946,7 +1040,7 @@ export class FlyableUfoController {
       this.velocity.z *= scale;
     }
 
-    // 5. Vertical Altitude Physics (Space / C / Ctrl)
+    // 6. Vertical Altitude Physics (Space / C / Ctrl)
     let vertDir = 0;
     if (ascendInput) vertDir += 1;
     if (descendInput) vertDir -= 1;
@@ -960,24 +1054,10 @@ export class FlyableUfoController {
       if (Math.abs(this.velocity.y) < 0.05) this.velocity.y = 0;
     }
 
-    // 6. Integrate Position & Clamp Altitude + World Bounds
+    // 7. Integrate Position, Solid Static Collisions & Strict Active Zone Bounds
     this.position.addScaledVector(this.velocity, safeDt);
-
-    const maxExtent = this.layout.worldHalfExtent - 6;
-    if (this.position.x < -maxExtent) {
-      this.position.x = -maxExtent;
-      this.velocity.x = Math.max(0, this.velocity.x);
-    } else if (this.position.x > maxExtent) {
-      this.position.x = maxExtent;
-      this.velocity.x = Math.min(0, this.velocity.x);
-    }
-    if (this.position.z < -maxExtent) {
-      this.position.z = -maxExtent;
-      this.velocity.z = Math.max(0, this.velocity.z);
-    } else if (this.position.z > maxExtent) {
-      this.position.z = maxExtent;
-      this.velocity.z = Math.min(0, this.velocity.z);
-    }
+    this.resolveStaticCollisions(false);
+    this.clampToActiveZoneBounds();
 
     const groundY = this.getGroundY(this.position.x, this.position.z);
     const minY = groundY + MIN_ALTITUDE;
@@ -998,7 +1078,7 @@ export class FlyableUfoController {
       this.airTimeSeconds = 0;
     }
 
-    // 7. Visual Yaw, Banking Tilt & Smooth Rim Spin
+    // 8. Visual Yaw, Banking Tilt & Smooth Rim Spin
     // Pilot dome faces camera forward smoothly so steering feels super intuitive
     const yawDiff = wrapAngleRad(this.camYaw - this.yaw);
     this.yaw = wrapAngleRad(this.yaw + yawDiff * Math.min(1, safeDt * 7.5));
@@ -1022,17 +1102,30 @@ export class FlyableUfoController {
     this.bodyTiltGroup.rotation.set(this.bankPitch, 0, this.bankRoll);
     this.rimSpinGroup.rotation.y = this.rimSpinAngle;
 
-    // 8. Downward Alien Plasma / Tractor Zapper Beam (F / Left-Click / punchPressed / Gamepad X)
-    const beamTriggered =
-      input.punchPressed ||
-      input.yeetPressed ||
-      kbF ||
-      gpBeam ||
-      (this.mouseLeftDown && !this.isActivelyDraggingCamera());
+    // 9. Classic Abduction Tractor Beam ([F] / Left-Click / Gamepad X)
+    const mouseBeamHold =
+      this.mouseLeftDown && !this.isActivelyDraggingCamera() && this.mouseLeftHoldTime > 0.14;
+    const beamHeld = kbF || gpBeam || mouseBeamHold;
 
-    if (beamTriggered) {
-      this.beamTimer = Math.max(this.beamTimer, BEAM_PULSE_DURATION);
+    if (beamHeld) {
+      this.beamHeldDuration += safeDt;
+      this.beamTimer = Math.max(this.beamTimer, BEAM_HOLD_KEEPALIVE);
+      this.wasBeamHeld = true;
+    } else if (this.wasBeamHeld) {
+      if (this.beamHeldDuration >= 0.18) {
+        // Released after holding to carry: drop/release caught entities immediately!
+        this.beamTimer = 0;
+      } else {
+        // Short tap: emit a brief visible pulse
+        this.beamTimer = Math.max(this.beamTimer, BEAM_TAP_PULSE_DURATION);
+      }
+      this.wasBeamHeld = false;
+      this.beamHeldDuration = 0;
+    } else if (input.punchPressed || input.yeetPressed) {
+      // Quick click / rising-edge tap
+      this.beamTimer = Math.max(this.beamTimer, BEAM_TAP_PULSE_DURATION);
     }
+
     if (this.beamCallbackCooldown > 0) {
       this.beamCallbackCooldown = Math.max(0, this.beamCallbackCooldown - safeDt);
     }
@@ -1040,14 +1133,14 @@ export class FlyableUfoController {
     const beamActive = this.beamTimer > 0;
     if (beamActive) {
       this.beamTimer = Math.max(0, this.beamTimer - safeDt);
-      this.updateZapperBeam(safeDt, groundY, grabbables);
+      this.updateTractorBeam(safeDt, groundY, grabbables);
     } else {
-      this.beamGroup.visible = false;
+      this.stopTractorBeam();
     }
 
-    // 9. Rim Lights, Ground Glow Ring & Cyan Turbo Warp Trail
-    this.updateRimLights(this.isBoosting, beamActive);
-    this.syncGroundGlow(beamActive ? 1 : 0);
+    // 10. Rim Lights, Ground Glow Ring & Cyan Turbo Warp Trail
+    this.updateRimLights(this.isBoosting, beamActive, false);
+    this.syncGroundGlow(beamActive ? 1 : 0, false);
 
     if (this.isBoosting || curHorizSpeed > 26) {
       this.trailEmitAccum += safeDt * (this.isBoosting ? 42 : 16);
@@ -1058,7 +1151,7 @@ export class FlyableUfoController {
     }
     this.updateWarpTrail(safeDt);
 
-    // 10. Smooth Third-Person UFO Follow Camera + Dynamic Warp FOV
+    // 11. Smooth Third-Person UFO Follow Camera + Dynamic Warp FOV
     this.updateCamera(safeDt, camera);
 
     return this.buildTelemetry(input.horn);
@@ -1078,8 +1171,322 @@ export class FlyableUfoController {
   }
 
   // ============================================================================
-  // Internal Visual & Physics Helpers
+  // Internal Visual, Landing, Collision & Tractor Beam Helpers
   // ============================================================================
+
+  private stopTractorBeam(): void {
+    this.beamTimer = 0;
+    this.wasBeamHeld = false;
+    this.beamHeldDuration = 0;
+    this.beamGroup.visible = false;
+    if (this.beamHoldTimes.size > 0) this.beamHoldTimes.clear();
+    if (this.beamedNotifiedIds.size > 0) this.beamedNotifiedIds.clear();
+  }
+
+  private getActiveZoneBounds(zPos: number): {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  } {
+    const alienPlanet = this.layout.area51?.alienPlanet;
+    if (alienPlanet && zPos < ALIEN_PLANET_Z_THRESHOLD) {
+      const margin = Math.max(4, alienPlanet.halfExtent - 6);
+      return {
+        minX: alienPlanet.centerX - margin,
+        maxX: alienPlanet.centerX + margin,
+        minZ: alienPlanet.centerZ - margin,
+        maxZ: alienPlanet.centerZ + margin,
+      };
+    }
+
+    const xHalf = Math.max(20, this.layout.worldHalfExtent - 10);
+    return {
+      minX: -xHalf,
+      maxX: xHalf,
+      minZ: EARTH_MIN_Z,
+      maxZ: EARTH_MAX_Z,
+    };
+  }
+
+  private clampToActiveZoneBounds(): void {
+    const bounds = this.getActiveZoneBounds(this.position.z);
+    if (this.position.x < bounds.minX) {
+      this.position.x = bounds.minX;
+      if (this.velocity.x < 0) this.velocity.x = 0;
+    } else if (this.position.x > bounds.maxX) {
+      this.position.x = bounds.maxX;
+      if (this.velocity.x > 0) this.velocity.x = 0;
+    }
+    if (this.position.z < bounds.minZ) {
+      this.position.z = bounds.minZ;
+      if (this.velocity.z < 0) this.velocity.z = 0;
+    } else if (this.position.z > bounds.maxZ) {
+      this.position.z = bounds.maxZ;
+      if (this.velocity.z > 0) this.velocity.z = 0;
+    }
+  }
+
+  private computeSafeExitPosition(groundY: number, landedOnRoof: boolean): THREE.Vector3 {
+    const bounds = this.getActiveZoneBounds(this.position.z);
+    const sideAngle = this.yaw + Math.PI * 0.5;
+    const padX = Math.min(2.0, (bounds.maxX - bounds.minX) * 0.15);
+    const padZ = Math.min(2.0, (bounds.maxZ - bounds.minZ) * 0.15);
+    const exitX = THREE.MathUtils.clamp(
+      this.position.x + Math.sin(sideAngle) * 3.4,
+      bounds.minX + padX,
+      bounds.maxX - padX
+    );
+    const exitZ = THREE.MathUtils.clamp(
+      this.position.z + Math.cos(sideAngle) * 3.4,
+      bounds.minZ + padZ,
+      bounds.maxZ - padZ
+    );
+    const exitGroundY = this.getGroundY(exitX, exitZ);
+    const exitY = landedOnRoof
+      ? Math.max(exitGroundY, this.position.y - UFO_COLLISION_HALF_HEIGHT)
+      : Math.max(exitGroundY, groundY);
+    return new THREE.Vector3(exitX, exitY, exitZ);
+  }
+
+  private finishLandingImmediate(groundY: number, landedOnRoof: boolean): THREE.Vector3 {
+    if (!landedOnRoof) {
+      this.position.y = Math.max(groundY + PARK_ALTITUDE, Math.min(this.position.y, groundY + LANDING_INSTANT_MAX_ALT));
+    }
+    this.landing = false;
+    this.landingElapsed = 0;
+    this.active = false;
+    this.pilotGroup.visible = false;
+    this.isBoosting = false;
+    this.isAirborne = false;
+    this.airTimeSeconds = 0;
+    this.stopTractorBeam();
+    this.velocity.set(0, 0, 0);
+    this.bankPitch = 0;
+    this.bankRoll = 0;
+    this.root.position.copy(this.position);
+    this.root.rotation.set(0, this.yaw, 0);
+    this.bodyTiltGroup.rotation.set(0, 0, 0);
+    this.syncGroundGlow(0, false);
+
+    const safeExitPos = this.computeSafeExitPosition(groundY, landedOnRoof);
+    this.callbacks.onExited?.();
+    return safeExitPos;
+  }
+
+  private updateAutoLanding(
+    safeDt: number,
+    camera: THREE.PerspectiveCamera
+  ): TruckTelemetry {
+    this.landingElapsed += safeDt;
+    this.isBoosting = false;
+    this.boostLevel = Math.min(100, this.boostLevel + BOOST_RECHARGE_RATE * safeDt);
+    this.stopTractorBeam();
+
+    // Smoothly bleed horizontal momentum to zero
+    const horizDamp = Math.exp(-5.5 * safeDt);
+    this.velocity.x *= horizDamp;
+    this.velocity.z *= horizDamp;
+
+    // Smooth eased downward descent (~11-14 m/s high up, feathering softly near touchdown)
+    const groundY = this.getGroundY(this.position.x, this.position.z);
+    const targetParkY = groundY + PARK_ALTITUDE;
+    const heightAbovePark = Math.max(0, this.position.y - targetParkY);
+    const targetDescentSpeed = THREE.MathUtils.clamp(
+      heightAbovePark * 2.5 + LANDING_MIN_DESCENT_SPEED,
+      LANDING_MIN_DESCENT_SPEED,
+      LANDING_MAX_DESCENT_SPEED
+    );
+    this.velocity.y += (-targetDescentSpeed - this.velocity.y) * Math.min(1, safeDt * 8.5);
+
+    this.position.addScaledVector(this.velocity, safeDt);
+    const col = this.resolveStaticCollisions(true);
+    this.clampToActiveZoneBounds();
+
+    const postGroundY = this.getGroundY(this.position.x, this.position.z);
+    const postParkY = postGroundY + PARK_ALTITUDE;
+    if (this.position.y < postParkY) {
+      this.position.y = postParkY;
+      this.velocity.y = 0;
+    }
+
+    // Smoothly level saucer pitch/roll & spin rim calmly during landing
+    const yawDiff = wrapAngleRad(this.camYaw - this.yaw);
+    this.yaw = wrapAngleRad(this.yaw + yawDiff * Math.min(1, safeDt * 5.0));
+    this.bankPitch += (0 - this.bankPitch) * Math.min(1, safeDt * 7.5);
+    this.bankRoll += (0 - this.bankRoll) * Math.min(1, safeDt * 7.5);
+    this.rimSpinAngle += safeDt * 3.4;
+
+    this.root.position.copy(this.position);
+    this.root.rotation.set(0, this.yaw, 0);
+    this.bodyTiltGroup.rotation.set(this.bankPitch, 0, this.bankRoll);
+    this.rimSpinGroup.rotation.y = this.rimSpinAngle;
+
+    this.updateRimLights(false, false, true);
+    this.syncGroundGlow(0, true);
+    this.updateWarpTrail(safeDt);
+    this.updateCamera(safeDt, camera);
+
+    const touchedGround = this.position.y <= postParkY + LANDING_TOUCHDOWN_EPS;
+    const touchedRoof =
+      col.landedOnTop && Math.abs(this.velocity.y) < 0.45 && this.landingElapsed > 0.15;
+    const timedOut = this.landingElapsed >= LANDING_SAFETY_TIMEOUT;
+
+    if (touchedGround || touchedRoof || timedOut) {
+      const landedOnRoof = touchedRoof && !touchedGround;
+      if (!landedOnRoof) {
+        this.position.y = postParkY;
+      }
+      const safeExitPos = this.finishLandingImmediate(postGroundY, landedOnRoof);
+      this.callbacks.onLandingComplete?.(safeExitPos);
+    }
+
+    return this.buildTelemetry(false);
+  }
+
+  /**
+   * Fast saucer-ellipsoid (radius 2.65m, halfHeight 0.85m) vs OBB collision
+   * against all static physics boxes (fences, perimeter walls, hangars, roofs, buildings, mesas).
+   */
+  private resolveStaticCollisions(noBounce: boolean): { hitStatic: boolean; landedOnTop: boolean } {
+    if (!this.world) return { hitStatic: false, landedOnTop: false };
+
+    const bodies = this.world.bodies;
+    const R = UFO_COLLISION_RADIUS;
+    const H = UFO_COLLISION_HALF_HEIGHT;
+    const restitution = noBounce ? 0.0 : UFO_COLLISION_RESTITUTION;
+
+    let anyHit = false;
+    let landedOnTop = false;
+
+    for (let pass = 0; pass < 2; pass++) {
+      let hitThisPass = false;
+
+      for (let i = 0; i < bodies.length; i++) {
+        const body = bodies[i];
+        if ((body.collisionFilterGroup & COLLISION_GROUPS.STATIC) === 0) continue;
+        if (body.collisionFilterMask === 0 || !body.collisionResponse) continue;
+
+        const shapes = body.shapes;
+        if (!shapes || shapes.length === 0) continue;
+        if (shapes.length === 1 && shapes[0] instanceof CANNON.Plane) continue;
+
+        this.tmpBodyQuat.set(
+          body.quaternion.x,
+          body.quaternion.y,
+          body.quaternion.z,
+          body.quaternion.w
+        );
+
+        for (let s = 0; s < shapes.length; s++) {
+          const shape = shapes[s];
+          if (!(shape instanceof CANNON.Box)) continue;
+
+          const hx = shape.halfExtents.x;
+          const hy = shape.halfExtents.y;
+          const hz = shape.halfExtents.z;
+
+          const offset = body.shapeOffsets[s];
+          if (offset && (offset.x !== 0 || offset.y !== 0 || offset.z !== 0)) {
+            this.tmpShapeOffset.set(offset.x, offset.y, offset.z).applyQuaternion(this.tmpBodyQuat);
+            this.tmpBoxCenter.set(
+              body.position.x + this.tmpShapeOffset.x,
+              body.position.y + this.tmpShapeOffset.y,
+              body.position.z + this.tmpShapeOffset.z
+            );
+          } else {
+            this.tmpBoxCenter.set(body.position.x, body.position.y, body.position.z);
+          }
+
+          // Fast broadphase skip (>70m away, safely accounting for long fences/mesa walls)
+          const dx = this.position.x - this.tmpBoxCenter.x;
+          const dy = this.position.y - this.tmpBoxCenter.y;
+          const dz = this.position.z - this.tmpBoxCenter.z;
+          const skipDist = Math.max(UFO_COLLISION_SKIP_DIST, Math.max(hx, hy, hz) + R + 4.0);
+          if (dx * dx + dy * dy + dz * dz > skipDist * skipDist) continue;
+
+          const shapeOri = body.shapeOrientations[s];
+          if (
+            shapeOri &&
+            (shapeOri.x !== 0 || shapeOri.y !== 0 || shapeOri.z !== 0 || shapeOri.w !== 1)
+          ) {
+            this.tmpShapeQuat.set(shapeOri.x, shapeOri.y, shapeOri.z, shapeOri.w);
+            this.tmpBoxQuat.copy(this.tmpBodyQuat).multiply(this.tmpShapeQuat);
+          } else {
+            this.tmpBoxQuat.copy(this.tmpBodyQuat);
+          }
+
+          this.tmpInvBoxQuat.copy(this.tmpBoxQuat).invert();
+
+          // Transform UFO position into OBB local space
+          this.tmpRelPos.set(dx, dy, dz);
+          this.tmpLocalPos.copy(this.tmpRelPos).applyQuaternion(this.tmpInvBoxQuat);
+
+          // Closest point on OBB in local space
+          this.tmpClosestLocal.set(
+            THREE.MathUtils.clamp(this.tmpLocalPos.x, -hx, hx),
+            THREE.MathUtils.clamp(this.tmpLocalPos.y, -hy, hy),
+            THREE.MathUtils.clamp(this.tmpLocalPos.z, -hz, hz)
+          );
+
+          this.tmpDiffLocal.subVectors(this.tmpLocalPos, this.tmpClosestLocal);
+          const diffLocalLenSq = this.tmpDiffLocal.lengthSq();
+
+          let penetration = 0;
+
+          if (diffLocalLenSq > 1e-8) {
+            this.tmpDiffWorld.copy(this.tmpDiffLocal).applyQuaternion(this.tmpBoxQuat);
+            const ex = this.tmpDiffWorld.x / R;
+            const ey = this.tmpDiffWorld.y / H;
+            const ez = this.tmpDiffWorld.z / R;
+            const ellipDistSq = ex * ex + ey * ey + ez * ez;
+            if (ellipDistSq >= 1.0) continue;
+
+            const ellipDist = Math.sqrt(ellipDistSq);
+            const worldDist = Math.sqrt(diffLocalLenSq);
+            this.tmpNormal.copy(this.tmpDiffWorld).divideScalar(worldDist);
+            penetration = (1.0 - ellipDist) * (worldDist / Math.max(1e-5, ellipDist));
+          } else {
+            // Center inside box: eject along shallowest face
+            const penX = hx - Math.abs(this.tmpLocalPos.x) + R;
+            const penY = hy - Math.abs(this.tmpLocalPos.y) + H;
+            const penZ = hz - Math.abs(this.tmpLocalPos.z) + R;
+
+            if (penY <= penX && penY <= penZ) {
+              this.tmpNormal.set(0, this.tmpLocalPos.y >= 0 ? 1 : -1, 0);
+              penetration = penY;
+            } else if (penX <= penZ) {
+              this.tmpNormal.set(this.tmpLocalPos.x >= 0 ? 1 : -1, 0, 0);
+              penetration = penX;
+            } else {
+              this.tmpNormal.set(0, 0, this.tmpLocalPos.z >= 0 ? 1 : -1);
+              penetration = penZ;
+            }
+            this.tmpNormal.applyQuaternion(this.tmpBoxQuat).normalize();
+          }
+
+          if (penetration <= 1e-5) continue;
+
+          // Push saucer cleanly out & bounce/cancel inward velocity
+          this.position.addScaledVector(this.tmpNormal, penetration);
+          const vn = this.velocity.dot(this.tmpNormal);
+          if (vn < 0) {
+            this.velocity.addScaledVector(this.tmpNormal, -(1.0 + restitution) * vn);
+          }
+
+          if (this.tmpNormal.y > 0.65) {
+            landedOnTop = true;
+          }
+          anyHit = true;
+          hitThisPass = true;
+        }
+      }
+
+      if (!hitThisPass) break;
+    }
+
+    return { hitStatic: anyHit, landedOnTop };
+  }
 
   private isActivelyDraggingCamera(): boolean {
     if (!this.isDraggingCamera) return false;
@@ -1090,19 +1497,21 @@ export class FlyableUfoController {
     return this.layout.getTerrainHeightAt ? this.layout.getTerrainHeightAt(x, z) : 0;
   }
 
-  private updateRimLights(boosting: boolean, beaming: boolean): void {
-    const chaseSpeed = boosting ? 14.0 : beaming ? 10.0 : 4.2;
+  private updateRimLights(boosting: boolean, beaming: boolean, landing = false): void {
+    const chaseSpeed = boosting ? 14.0 : beaming ? 10.0 : landing ? 8.5 : 4.2;
     for (let i = 0; i < this.rimLightMats.length; i++) {
       const wave = 0.5 + 0.5 * Math.sin(this.elapsed * chaseSpeed - i * 0.65);
       this.tmpColorMix.copy(this.tmpColorA).lerp(this.tmpColorB, wave);
-      if (boosting) {
-        this.tmpColorMix.lerp(new THREE.Color(0xffffff), 0.35);
+      if (boosting || landing) {
+        this.tmpColorMix.lerp(this.tmpColorWhite, boosting ? 0.35 : 0.25);
       }
       this.rimLightMats[i].color.copy(this.tmpColorMix);
     }
 
     if (beaming) {
-      this.emitterLensMat.color.setHex(0x80ffea);
+      this.emitterLensMat.color.setHex(0x88fff0);
+    } else if (landing) {
+      this.emitterLensMat.color.setHex(0x00f5ff);
     } else if (boosting) {
       this.emitterLensMat.color.setHex(0x00f5ff);
     } else {
@@ -1112,29 +1521,56 @@ export class FlyableUfoController {
 
     this.warpRingMat.opacity = boosting
       ? 0.88
-      : beaming
-        ? 0.62
-        : 0.24 + 0.1 * Math.sin(this.elapsed * 4.0);
+      : landing
+        ? 0.58 + 0.22 * Math.sin(this.elapsed * 12.0)
+        : beaming
+          ? 0.68
+          : 0.24 + 0.1 * Math.sin(this.elapsed * 4.0);
     this.warpRingMesh.scale.setScalar(boosting ? 1.06 + Math.sin(this.elapsed * 22) * 0.03 : 1.0);
   }
 
-  private syncGroundGlow(beamIntensity: number): void {
+  private syncGroundGlow(beamIntensity: number, landing = false): void {
     const groundY = this.getGroundY(this.position.x, this.position.z);
     const altitude = Math.max(0, this.position.y - groundY);
     this.groundGlowGroup.position.set(this.position.x, groundY, this.position.z);
 
-    const altFade = THREE.MathUtils.clamp(1 - altitude / 42, 0.18, 1.0);
-    const pulse = 1.0 + Math.sin(this.elapsed * 4.4) * 0.06;
-    const beamBoostScale = 1.0 + beamIntensity * 1.45;
-    const scale = (0.9 + Math.min(altitude, 24) * 0.035) * pulse * beamBoostScale;
+    const altFade = THREE.MathUtils.clamp(1 - altitude / 36, 0.2, 1.0);
+    const landingPulse = landing ? 1.0 + Math.sin(this.elapsed * 11.0) * 0.16 : 1.0;
+    const idlePulse = 1.0 + Math.sin(this.elapsed * 4.4) * 0.06;
+    const beamBoostScale = 1.0 + beamIntensity * 1.65;
+    const scale =
+      (0.9 + Math.min(altitude, 24) * 0.035) * (landing ? landingPulse * 1.18 : idlePulse) * beamBoostScale;
 
     this.groundGlowGroup.scale.set(scale, 1, scale);
-    this.groundGlowOuterMat.opacity = beamIntensity > 0 ? 0.78 : 0.4 * altFade;
-    this.groundGlowOuterMat.color.setHex(beamIntensity > 0 ? 0x39ff14 : 0x00f5ff);
-    this.groundGlowInnerMat.opacity = beamIntensity > 0 ? 0.48 : 0.22 * altFade;
+    if (beamIntensity > 0) {
+      this.groundGlowOuterMat.opacity = 0.82;
+      this.groundGlowOuterMat.color.setHex(0x00ffaa);
+      this.groundGlowInnerMat.opacity = 0.52;
+      this.groundGlowInnerMat.color.setHex(0x88fff0);
+    } else if (landing) {
+      const flash = 0.55 + 0.35 * Math.sin(this.elapsed * 11.0);
+      this.groundGlowOuterMat.opacity = flash;
+      this.groundGlowOuterMat.color.setHex(0x00f5ff);
+      this.groundGlowInnerMat.opacity = flash * 0.65;
+      this.groundGlowInnerMat.color.setHex(0x39ff14);
+    } else {
+      this.groundGlowOuterMat.opacity = 0.4 * altFade;
+      this.groundGlowOuterMat.color.setHex(0x00f5ff);
+      this.groundGlowInnerMat.opacity = 0.22 * altFade;
+      this.groundGlowInnerMat.color.setHex(0x39ff14);
+    }
   }
 
-  private updateZapperBeam(
+  /**
+   * Classic emerald-cyan Abduction Tractor Beam:
+   * - Projects luminous translucent downward cone + rising energy rings straight to ground.
+   * - Smoothly lifts, centers, spins in zero-G, and suspends ALL caught grabbables
+   *   (bins, props, people, aliens, security officers, barrels, cars) beneath the saucer
+   *   so you can carry them through the sky and drop/fling them on release!
+   * - Never destroys collectible bins! Fires optional onBeamUpEntity callback once an
+   *   entity has been beamed up close to the underside for > 0.35s.
+   */
+  private updateTractorBeam(
     dt: number,
     groundY: number,
     grabbables?: GrabbableEntity[]
@@ -1146,32 +1582,39 @@ export class FlyableUfoController {
     this.beamGroup.visible = true;
     this.beamGroup.position.set(this.position.x, emitterY, this.position.z);
 
-    const pulseScale = 1.0 + Math.sin(this.elapsed * 26) * 0.08;
+    const pulseScale = 1.0 + Math.sin(this.elapsed * 14) * 0.05;
     this.beamOuterCone.scale.set(pulseScale, beamHeight, pulseScale);
     this.beamInnerCone.scale.set(pulseScale, beamHeight, pulseScale);
-    this.beamOuterMat.opacity = 0.28 + Math.sin(this.elapsed * 18) * 0.08;
-    this.beamInnerMat.opacity = 0.46 + Math.cos(this.elapsed * 22) * 0.1;
+    this.beamOuterMat.opacity = 0.28 + Math.sin(this.elapsed * 10) * 0.06;
+    this.beamInnerMat.opacity = 0.45 + Math.cos(this.elapsed * 12) * 0.08;
 
-    // Animate ascending tractor rings swirling upward from ground into saucer!
+    // Animate rising upward energy rings travelling from ground straight into the saucer underside
     for (let i = 0; i < this.beamPulseRings.length; i++) {
       const ring = this.beamPulseRings[i];
-      const frac = ((this.beamAnimPhase * 1.35 + i / this.beamPulseRings.length) % 1.0);
+      const frac = (this.beamAnimPhase * 1.15 + i / this.beamPulseRings.length) % 1.0;
       const yOff = -(1.0 - frac) * beamHeight;
-      const rScale = THREE.MathUtils.lerp(3.4, 0.58, frac);
+      const rScale = THREE.MathUtils.lerp(4.6, 0.62, frac);
       ring.position.set(0, yOff, 0);
       ring.scale.set(rScale, rScale, 1);
+      // Smooth fade-in at ground and fade-out into emitter lens
+      const fade = Math.sin(frac * Math.PI);
+      this.beamPulseRingMats[i].opacity = 0.25 + fade * 0.65;
     }
 
-    // Fire callback on ground blast area
+    // Fire gentle ground-beam callback on cooldown (sound / menace / feedback)
     this.tmpGroundPos.set(this.position.x, groundY + 0.3, this.position.z);
     if (this.beamCallbackCooldown <= 0) {
       this.beamCallbackCooldown = BEAM_BLAST_CALLBACK_INTERVAL;
       this.callbacks.onBeamBlast?.(this.tmpGroundPos.clone(), BEAM_RADIUS);
     }
 
-    // Lift & fling any dynamic grabbables inside the 8.5m tractor zapper zone!
+    // Real Tractor Beam-Up Physics: pull, center, levitate & carry entities smoothly beneath saucer!
+    this.beamActiveIdsScratch.clear();
+
     if (grabbables && grabbables.length > 0) {
       const radiusSq = BEAM_RADIUS * BEAM_RADIUS;
+      const holdTargetY = Math.max(groundY + 0.85, this.position.y - BEAM_HOLD_TARGET_OFFSET_Y);
+
       for (let i = 0; i < grabbables.length; i++) {
         const g = grabbables[i];
         if (g.isInHopper || g.isGrabbed) continue;
@@ -1182,35 +1625,100 @@ export class FlyableUfoController {
         const dz = body.position.z - this.position.z;
         const distSq = dx * dx + dz * dz;
         if (distSq > radiusSq) continue;
-        if (body.position.y > this.position.y + 1.0) continue;
+        if (body.position.y > this.position.y + 0.6) continue;
 
-        const dist = Math.max(0.35, Math.sqrt(distSq));
-        const proximity = 1.0 - dist / BEAM_RADIUS;
-        const liftAccel = (26.0 + proximity * 24.0) * (body.mass > 180 ? 0.65 : 1.0);
+        this.beamActiveIdsScratch.add(g.id);
 
         body.wakeUp();
         if (body.angularFactor.x === 0 && body.angularFactor.z === 0) {
           body.angularFactor.set(1, 1, 1);
         }
 
-        // Swirling upward vortex + occasional playful outward fling once lifted!
-        const tangX = -dz / dist;
-        const tangZ = dx / dist;
-        const pullX = -dx / dist;
-        const pullZ = -dz / dist;
+        const isHeavy = body.mass > 180;
+        const responseRate = isHeavy ? 6.2 : 9.2;
+        const blend = 1.0 - Math.exp(-responseRate * dt);
 
-        const liftedHeight = body.position.y - groundY;
-        const radialFactor = liftedHeight > 4.2 ? -6.5 : 4.2;
+        // Give each caught entity a subtle unique offset in the column so multiple carried items orbit cleanly
+        const slotAngle = this.elapsed * 1.45 + (body.id % 12) * 0.52;
+        const orbitRadius = isHeavy ? 0.25 : 0.65;
+        const targetX = this.position.x + Math.cos(slotAngle) * orbitRadius;
+        const targetZ = this.position.z + Math.sin(slotAngle) * orbitRadius;
+        const targetY = isHeavy ? Math.max(groundY + 1.15, holdTargetY - 0.55) : holdTargetY;
 
-        body.velocity.x += (tangX * 14.0 + pullX * radialFactor) * dt;
-        body.velocity.z += (tangZ * 14.0 + pullZ * radialFactor) * dt;
-        body.velocity.y = Math.min(18.5, body.velocity.y + liftAccel * dt);
+        const errX = targetX - body.position.x;
+        const errZ = targetZ - body.position.z;
+        const errY = targetY - body.position.y;
 
-        body.angularVelocity.set(
-          body.angularVelocity.x + (Math.random() - 0.5) * 14 * dt,
-          body.angularVelocity.y + 12 * dt,
-          body.angularVelocity.z + (Math.random() - 0.5) * 14 * dt
+        const dist = Math.sqrt(distSq);
+        const swirlMag = dist > 0.25 ? Math.min(2.2, dist * 0.45) : 0;
+        const tangX = dist > 0.25 ? -dz / dist : 0;
+        const tangZ = dist > 0.25 ? dx / dist : 0;
+
+        // Match UFO flight velocity + centering spring + upward tractor lift (with gravity compensation!)
+        const desiredVx =
+          this.velocity.x * 0.94 +
+          THREE.MathUtils.clamp(errX * 4.6, -15.0, 15.0) +
+          tangX * swirlMag;
+        const desiredVz =
+          this.velocity.z * 0.94 +
+          THREE.MathUtils.clamp(errZ * 4.6, -15.0, 15.0) +
+          tangZ * swirlMag;
+        // Feedforward +1.55 m/s offsets Cannon world gravity (-14.5 m/s^2) so held objects hover rock-solid!
+        const desiredVy =
+          this.velocity.y * 0.88 +
+          THREE.MathUtils.clamp(errY * 5.2, -9.0, isHeavy ? 12.5 : 16.0) +
+          1.55;
+
+        body.velocity.x = THREE.MathUtils.lerp(body.velocity.x, desiredVx, blend);
+        body.velocity.z = THREE.MathUtils.lerp(body.velocity.z, desiredVz, blend);
+        body.velocity.y = THREE.MathUtils.clamp(
+          THREE.MathUtils.lerp(body.velocity.y, desiredVy, blend),
+          -12.0,
+          18.5
         );
+
+        // Gentle zero-G floating tumble/spin inside the tractor column
+        const spinBlend = Math.min(1, dt * 4.2);
+        const spinScale = isHeavy ? 0.45 : 1.0;
+        body.angularVelocity.set(
+          THREE.MathUtils.lerp(
+            body.angularVelocity.x,
+            Math.sin(this.elapsed * 2.1 + body.id) * 1.35 * spinScale,
+            spinBlend
+          ),
+          THREE.MathUtils.lerp(body.angularVelocity.y, 2.4 * spinScale, spinBlend),
+          THREE.MathUtils.lerp(
+            body.angularVelocity.z,
+            Math.cos(this.elapsed * 1.7 + body.id) * 1.35 * spinScale,
+            spinBlend
+          )
+        );
+
+        // Track entities held right up beneath the saucer underside (within 1.8m) for >0.35s
+        const distToUnderside = Math.hypot(
+          body.position.x - this.position.x,
+          body.position.y - holdTargetY,
+          body.position.z - this.position.z
+        );
+        if (distToUnderside <= BEAM_ABDUCT_PROXIMITY) {
+          const nextHold = (this.beamHoldTimes.get(g.id) ?? 0) + dt;
+          this.beamHoldTimes.set(g.id, nextHold);
+          if (nextHold >= BEAM_ABDUCT_NOTIFY_TIME && !this.beamedNotifiedIds.has(g.id)) {
+            this.beamedNotifiedIds.add(g.id);
+            this.callbacks.onBeamUpEntity?.(g);
+          }
+        } else {
+          this.beamHoldTimes.delete(g.id);
+        }
+      }
+    }
+
+    // Prune hold timers for entities that left the beam column
+    if (this.beamHoldTimes.size > 0) {
+      for (const id of this.beamHoldTimes.keys()) {
+        if (!this.beamActiveIdsScratch.has(id)) {
+          this.beamHoldTimes.delete(id);
+        }
       }
     }
   }

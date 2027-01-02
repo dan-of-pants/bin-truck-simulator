@@ -2214,12 +2214,14 @@ export class TrafficAndPoliceManager {
     const alpineSlopeMaxX = this.layout.alpine?.enabled ? this.layout.alpine.slopeStartX - 2 : null;
     const edges: Array<{ from: RoadNode; to: RoadNode }> = [];
     for (const node of nodes) {
+      if (this.isArea51 && node.z < -260) continue;
       if (alpineSlopeMaxX !== null && node.x > alpineSlopeMaxX) continue;
       for (const nId of node.neighbors) {
         const neighbor = this.nodeMap.get(nId);
         if (
           neighbor &&
           neighbor.id !== node.id &&
+          (!this.isArea51 || neighbor.z >= -260) &&
           (alpineSlopeMaxX === null || neighbor.x <= alpineSlopeMaxX) &&
           !this.isEdgeBlockedByArea51Fence(node, neighbor)
         ) {
@@ -2687,12 +2689,14 @@ export class TrafficAndPoliceManager {
     for (let i = 0; i < nodes.length; i++) {
       const node = nodes[i];
       if (node.neighbors.length === 0) continue;
+      if (this.isArea51 && node.z < -260) continue;
       if (alpineSlopeMaxX !== null && node.x > alpineSlopeMaxX) continue;
       const distTruck = Math.hypot(node.x - truckPos.x, node.z - truckPos.z);
       if (distTruck < 42) continue;
 
       const neighbor = this.nodeMap.get(pickRandom(node.neighbors));
       if (!neighbor) continue;
+      if (this.isArea51 && neighbor.z < -260) continue;
       if (alpineSlopeMaxX !== null && neighbor.x > alpineSlopeMaxX) continue;
       if (this.isEdgeBlockedByArea51Fence(node, neighbor)) continue;
 
@@ -2732,10 +2736,11 @@ export class TrafficAndPoliceManager {
     const nodes = this.layout.roadNodes ?? [];
     if (nodes.length < 2) return;
 
-    let nearest: RoadNode = nodes[0];
+    let nearest: RoadNode | null = null;
     let nearestDistSq = Infinity;
     for (let i = 0; i < nodes.length; i++) {
       const n = nodes[i];
+      if (this.isArea51 && n.z < -260) continue;
       const dx = n.x - car.body.position.x;
       const dz = n.z - car.body.position.z;
       const dSq = dx * dx + dz * dz;
@@ -2744,7 +2749,7 @@ export class TrafficAndPoliceManager {
         nearest = n;
       }
     }
-    if (nearest.neighbors.length > 0) {
+    if (nearest && nearest.neighbors.length > 0) {
       car.prevNodeId = nearest.id;
       car.targetNodeId = pickRandom(nearest.neighbors);
     }
@@ -3103,6 +3108,11 @@ export class TrafficAndPoliceManager {
       return;
     }
 
+    // Never dispatch Earth security cruisers onto the isolated Alien Planet (z < -260)!
+    if (this.isArea51 && truckPos.z < -260) {
+      return;
+    }
+
     // Respect cooldown after evading or neutralizing all police cruisers
     if (this.policeDispatchCooldown > 0) {
       return;
@@ -3202,6 +3212,7 @@ export class TrafficAndPoliceManager {
       const alpineSlopeMaxX = this.layout.alpine?.enabled ? this.layout.alpine.slopeStartX - 2 : null;
       for (let i = 0; i < nodes.length; i++) {
         const n = nodes[i];
+        if (this.isArea51 && n.z < -260) continue;
         if (alpineSlopeMaxX !== null && n.x > alpineSlopeMaxX) continue;
         const distTruck = Math.hypot(n.x - truckPos.x, n.z - truckPos.z);
 
@@ -4190,9 +4201,11 @@ export class TrafficAndPoliceManager {
         }
       }
 
-      // On-Foot Officer Deployment when close & truck is slow
+      // On-Foot Officer Deployment when close & truck is slow (never while hovering mid-air in UFO!)
+      const altitudeDiff = Math.abs(truckPos.y - body.position.y);
       if (
         !cruiser.disengaging &&
+        altitudeDiff <= 4.2 &&
         distToTruck < 11.0 &&
         truckSpeedKmh < 14.0 &&
         cruiser.officerDeployCooldown <= 0
@@ -4201,9 +4214,11 @@ export class TrafficAndPoliceManager {
       }
 
       // Police Pull-Out check: pinned within 8.5m while truckSpeedKmh < 7.0 for 3.5s
-      // (disabled while player is on foot, in Mech mode, or already arrested!)
+      // (disabled while player is on foot, in Mech mode, already arrested, or flying > 4.2m overhead!)
       if (isMechOrArrested || isPlayerOnFoot) {
         cruiser.pinTimer = 0;
+      } else if (altitudeDiff > 4.2) {
+        cruiser.pinTimer = Math.max(0, cruiser.pinTimer - dt * 2.0);
       } else if (
         !cruiser.disengaging &&
         distToTruck < 8.5 &&
@@ -4611,25 +4626,26 @@ export class TrafficAndPoliceManager {
       return;
     }
 
-    // Count how many active pursuing Police Officers are within 2.35m of playerPos
+    // Count how many active pursuing Police Officers are within 2.35m of playerPos (ignoring altitude mismatch > 3.2m)
     let grabbingOfficers = 0;
     const officerRangeSq = 2.35 * 2.35;
     for (let i = 0; i < officerPositions.length; i++) {
       const op = officerPositions[i];
+      if (Math.abs(op.y - playerPos.y) > 3.2) continue;
       const dx = op.x - playerPos.x;
       const dz = op.z - playerPos.z;
-      const dy = Math.abs(op.y - playerPos.y);
-      if (dy < 2.2 && dx * dx + dz * dz <= officerRangeSq) {
+      if (dx * dx + dz * dz <= officerRangeSq) {
         grabbingOfficers++;
       }
     }
 
-    // Check if any active pursuing Police Cruiser is within 4.5m while moving slowly
+    // Check if any active pursuing Police Cruiser is within 4.5m while moving slowly (same altitude band)
     let closeSlowCruiser = false;
     const cruiserRangeSq = 4.5 * 4.5;
     for (let i = 0; i < this.policeCars.length; i++) {
       const c = this.policeCars[i];
       if (!this.isCruiserPursuing(c) || c.stunTimer > 0) continue;
+      if (Math.abs(c.body.position.y - playerPos.y) > 3.2) continue;
       const dx = c.body.position.x - playerPos.x;
       const dz = c.body.position.z - playerPos.z;
       if (dx * dx + dz * dz <= cruiserRangeSq) {

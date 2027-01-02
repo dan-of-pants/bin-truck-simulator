@@ -147,6 +147,11 @@ interface LocalAgent {
   reportDumpPos: THREE.Vector3;
   reportLastWholeSec: number;
   isDistanceCulled: boolean;
+  fireTimer: number;
+  fireFlameGroup?: THREE.Group;
+  fireTickAccum: number;
+  fireZigzagTimer: number;
+  fireRunYaw: number;
 }
 
 interface PooledProjectile {
@@ -799,6 +804,57 @@ const DYNAMIC_SHIRT_COLORS = [0x3b82f6, 0xef4444, 0x10b981, 0xf59e0b, 0x8b5cf6, 
 const DYNAMIC_PANTS_COLORS = [0x1f2937, 0x334155, 0x3f3f46, 0x1e3a5f];
 const DYNAMIC_SKIN_COLORS = [0xf4c29f, 0xffd5b8, 0xe8b490, 0xc68642, 0xf7caa8];
 const DYNAMIC_HEADWEAR: HeadwearStyle[] = ['cap', 'beanie', 'sunhat', 'bald'];
+
+const QUOTES_ON_FIRE: readonly string[] = [
+  "I'M ON FIRE!! AHHH!!",
+  'STOP DROP AND ROLL!!',
+  'MY PANTS ARE MELTING!!',
+  'HOT!! HOT!! TOO HOT!!',
+];
+
+const SHARED_FLAME_OUTER_GEO = new THREE.ConeGeometry(0.24, 0.76, 5);
+const SHARED_FLAME_MID_GEO = new THREE.ConeGeometry(0.18, 0.58, 5);
+const SHARED_FLAME_INNER_GEO = new THREE.ConeGeometry(0.12, 0.44, 5);
+const SHARED_FLAME_OUTER_MAT = new THREE.MeshBasicMaterial({
+  color: 0xff5500,
+  transparent: true,
+  opacity: 0.88,
+});
+const SHARED_FLAME_MID_MAT = new THREE.MeshBasicMaterial({
+  color: 0xff9900,
+  transparent: true,
+  opacity: 0.92,
+});
+const SHARED_FLAME_INNER_MAT = new THREE.MeshBasicMaterial({
+  color: 0xffe066,
+  transparent: true,
+  opacity: 0.96,
+});
+
+function createLocalFlameGroup(): THREE.Group {
+  const group = new THREE.Group();
+  group.position.set(0, 0.08, 0);
+
+  const outer = new THREE.Mesh(SHARED_FLAME_OUTER_GEO, SHARED_FLAME_OUTER_MAT);
+  outer.position.set(0, 0.28, 0);
+  outer.castShadow = false;
+  outer.receiveShadow = false;
+
+  const mid = new THREE.Mesh(SHARED_FLAME_MID_GEO, SHARED_FLAME_MID_MAT);
+  mid.position.set(-0.12, 0.22, 0.11);
+  mid.rotation.set(0.18, 0.4, 0.2);
+  mid.castShadow = false;
+  mid.receiveShadow = false;
+
+  const inner = new THREE.Mesh(SHARED_FLAME_INNER_GEO, SHARED_FLAME_INNER_MAT);
+  inner.position.set(0.11, 0.24, -0.09);
+  inner.rotation.set(-0.15, -0.5, -0.18);
+  inner.castShadow = false;
+  inner.receiveShadow = false;
+
+  group.add(outer, mid, inner);
+  return group;
+}
 
 function flatMat(color: number, roughness = 0.82): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({
@@ -1564,14 +1620,14 @@ export class LocalsManager {
           },
           walkSpeed: 1.25,
           waypoints: [
+            [checkpointX - 24, fenceZ + 6.4],
             [checkpointX - 18, fenceZ + 6.4],
-            [checkpointX - 11.5, fenceZ + 6.4],
-            [checkpointX - 15, fenceZ + 8.6],
+            [checkpointX - 21, fenceZ + 8.6],
           ],
           lookAtPoints: {
-            0: [checkpointX - 16, fenceZ - 18],
-            1: [checkpointX - 8, fenceZ - 18],
-            2: [checkpointX - 15, fenceZ - 18],
+            0: [checkpointX - 22, fenceZ - 18],
+            1: [checkpointX - 18, fenceZ - 18],
+            2: [checkpointX - 21, fenceZ - 18],
           },
         },
         {
@@ -1590,14 +1646,14 @@ export class LocalsManager {
           },
           walkSpeed: 1.22,
           waypoints: [
-            [checkpointX + 12, fenceZ + 6.6],
-            [checkpointX + 19.5, fenceZ + 6.6],
-            [checkpointX + 16, fenceZ + 8.8],
+            [checkpointX + 18, fenceZ + 6.6],
+            [checkpointX + 24.5, fenceZ + 6.6],
+            [checkpointX + 21, fenceZ + 8.8],
           ],
           lookAtPoints: {
-            0: [checkpointX + 12, fenceZ - 18],
-            1: [checkpointX + 20, fenceZ - 18],
-            2: [checkpointX + 16, fenceZ - 18],
+            0: [checkpointX + 18, fenceZ - 18],
+            1: [checkpointX + 24, fenceZ - 18],
+            2: [checkpointX + 21, fenceZ - 18],
           },
         },
         {
@@ -1656,7 +1712,10 @@ export class LocalsManager {
 
       for (let i = 0; i < baseSpecs.length; i++) {
         const spec = baseSpecs[i];
-        const waypoints = spec.waypoints.map(([wx, wz]) => new THREE.Vector3(wx, 0.86, wz));
+        // Strictly keep all Earth ambient walkers on Earth (z > -180, never near the Alien Planet z < -300!)
+        const waypoints = spec.waypoints.map(
+          ([wx, wz]) => new THREE.Vector3(wx, 0.86, Math.max(-172, wz))
+        );
         const startWp = waypoints[0];
         const nextWp = waypoints[1 % waypoints.length];
         const spawnPos = startWp.clone();
@@ -1842,6 +1901,11 @@ export class LocalsManager {
       reportDumpPos: new THREE.Vector3(),
       reportLastWholeSec: 7,
       isDistanceCulled: false,
+      fireTimer: 0,
+      fireFlameGroup: undefined,
+      fireTickAccum: 0,
+      fireZigzagTimer: 0,
+      fireRunYaw: initialYaw,
     };
 
     // Ragdoll tumble if bumped hard by the truck or traffic vehicle!
@@ -2233,9 +2297,83 @@ export class LocalsManager {
     agent.rig.koHaloGroup.visible = false;
     agent.rig.phoneMesh.visible = false;
     agent.rig.wateringCan.visible = false;
+    agent.fireTimer = 0;
+    if (agent.fireFlameGroup) {
+      agent.fireFlameGroup.visible = false;
+    }
     if (agent.isReportingDump) {
       this.cancelWitnessReport(agent, 'hit');
     }
+  }
+
+  public igniteLocalsNear(pos: THREE.Vector3, radius: number): number {
+    const radiusSq = radius * radius;
+    let ignited = 0;
+
+    for (let i = 0; i < this.agents.length; i++) {
+      const agent = this.agents[i];
+      if (
+        this.isPermanentlyDead(agent) ||
+        agent.state === 'dead' ||
+        agent.knockedOut ||
+        agent.state === 'hoppered' ||
+        agent.entity.isInHopper ||
+        agent.state === 'grabbed' ||
+        agent.entity.isGrabbed ||
+        agent.rig.root.userData.blackHoleAbsorbed
+      ) {
+        continue;
+      }
+
+      const { body } = agent.entity;
+      if (Math.abs(body.position.y - pos.y) > 5.0) continue;
+
+      const dx = body.position.x - pos.x;
+      const dz = body.position.z - pos.z;
+      if (dx * dx + dz * dz > radiusSq) continue;
+
+      if (!agent.fireFlameGroup) {
+        agent.fireFlameGroup = createLocalFlameGroup();
+        agent.rig.root.add(agent.fireFlameGroup);
+      }
+      agent.fireFlameGroup.visible = true;
+      agent.fireFlameGroup.scale.set(1, 1, 1);
+
+      const wasBurning = agent.fireTimer > 0;
+      agent.fireTimer = 6.5;
+
+      if (agent.isReportingDump) {
+        this.cancelWitnessReport(agent, 'hit');
+      }
+      agent.throwWindup = 0;
+      agent.throwFollowThrough = 0;
+      agent.meleeSwingTimer = 0;
+      agent.fireAnimTimer = 0;
+
+      if (agent.isDistanceCulled) {
+        agent.rig.root.visible = true;
+        agent.isDistanceCulled = false;
+      }
+
+      if (!wasBurning) {
+        const awayYaw =
+          dx * dx + dz * dz > 0.04
+            ? Math.atan2(dx, dz) + (Math.random() - 0.5) * 1.1
+            : Math.random() * Math.PI * 2;
+        agent.fireRunYaw = awayYaw;
+        agent.fireZigzagTimer = 0.35 + Math.random() * 0.4;
+        agent.fireTickAccum = 0;
+        if (agent.state === 'idle') {
+          agent.state = 'annoyed';
+          agent.angerTimer = Math.max(agent.angerTimer, 10.0);
+        }
+        this.speak(agent, pickRandom(QUOTES_ON_FIRE), 'panic', true, 2.4, true);
+      }
+
+      ignited++;
+    }
+
+    return ignited;
   }
 
   private speak(
@@ -2816,7 +2954,8 @@ export class LocalsManager {
         agent.state !== 'grabbed' &&
         agent.state !== 'hoppered' &&
         !agent.isReportingDump &&
-        !agent.persona.isPolice;
+        !agent.persona.isPolice &&
+        agent.fireTimer <= 0;
 
       if (canDistanceCull) {
         const cdx = body.position.x - activeTargetPos.x;
@@ -2936,9 +3075,89 @@ export class LocalsManager {
         rig.phoneMesh.visible = false;
       }
 
+      // Burning / On-Fire visual & burn damage tick
+      let isBurningPanic = false;
+      if (agent.fireTimer > 0) {
+        if (
+          agent.state === 'dead' ||
+          agent.state === 'hoppered' ||
+          agent.entity.isInHopper
+        ) {
+          agent.fireTimer = 0;
+          if (agent.fireFlameGroup) agent.fireFlameGroup.visible = false;
+        } else if (agent.knockedOut) {
+          // Linger & fizzle out for 1.2s after fire knockout
+          agent.fireTimer = Math.max(0, agent.fireTimer - clampedDt);
+          if (agent.fireFlameGroup) {
+            if (agent.fireTimer > 0) {
+              const fade = Math.min(1, agent.fireTimer / 1.2);
+              this.animateFlameGroup(agent.fireFlameGroup, agent.animTime, fade);
+            } else {
+              agent.fireFlameGroup.visible = false;
+            }
+          }
+        } else {
+          const water = this.layout.getWaterDepthAt?.(body.position.x, body.position.z);
+          if (water && water.inWater && water.depth > 0.45) {
+            agent.fireTimer = 0;
+            if (agent.fireFlameGroup) agent.fireFlameGroup.visible = false;
+            this.speak(agent, 'PHEW!! WATER!!', 'panic', false, 2.2, true);
+          } else {
+            agent.fireTimer = Math.max(0, agent.fireTimer - clampedDt);
+            if (agent.fireFlameGroup) {
+              if (agent.fireTimer > 0) {
+                this.animateFlameGroup(agent.fireFlameGroup, agent.animTime, 1.0);
+              } else {
+                agent.fireFlameGroup.visible = false;
+              }
+            }
+
+            // Deal ~8.5 HP/sec burn damage
+            agent.hp = Math.max(0, agent.hp - 8.5 * clampedDt);
+            agent.fireTickAccum += clampedDt;
+
+            if (agent.hp <= 0) {
+              // Knock out / incapacitate cleanly and extinguish flames after 1.2s
+              agent.knockedOut = true;
+              agent.koTimer = 999;
+              agent.state = 'tumbled';
+              agent.tumbleTimer = 0;
+              agent.throwWindup = 0;
+              agent.throwFollowThrough = 0;
+              agent.meleeSwingTimer = 0;
+              agent.fireAnimTimer = 0;
+              agent.fireTimer = 1.2;
+              rig.koHaloGroup.visible = true;
+              body.material = this.propMaterial;
+              body.linearDamping = 0.25;
+              body.angularFactor.set(1, 1, 1);
+              body.wakeUp();
+              body.velocity.set(body.velocity.x * 0.35, 1.5, body.velocity.z * 0.35);
+              body.angularVelocity.set(
+                (Math.random() - 0.5) * 4.5,
+                (Math.random() - 0.5) * 2.5,
+                (Math.random() - 0.5) * 4.5
+              );
+              const koPos = new THREE.Vector3(body.position.x, body.position.y, body.position.z);
+              this.speak(agent, '*COUGH*... TOASTED...', 'panic', true, 3.8, true);
+              if (agent.persona.isPolice) {
+                this.callbacks.onOfficerKnockedOut?.(agent.entity.id, koPos);
+              }
+            } else if (
+              agent.fireTimer > 0 &&
+              (agent.state === 'idle' || agent.state === 'annoyed')
+            ) {
+              isBurningPanic = true;
+            }
+          }
+        }
+      }
+
       // State machine
       if (agent.state === 'dead') {
         this.updateDead(agent, clampedDt);
+      } else if (isBurningPanic) {
+        this.updateOnFirePanic(agent, clampedDt, movedSpeed);
       } else if (agent.isReportingDump && (agent.state === 'idle' || agent.state === 'annoyed')) {
         this.updateReportingDump(agent, clampedDt, movedSpeed);
       } else if (agent.state === 'idle') {
@@ -3979,6 +4198,76 @@ export class LocalsManager {
       rig.rightArmPivot.rotation.z = 0.25;
     }
     rig.headGroup.rotation.y = Math.sin(agent.animTime * 10) * 0.14;
+  }
+
+  private animateFlameGroup(group: THREE.Group, animTime: number, intensity = 1.0): void {
+    group.visible = true;
+    const f1 = Math.sin(animTime * 27.0);
+    const f2 = Math.cos(animTime * 34.0);
+    group.rotation.y = animTime * 6.5 + f1 * 0.35;
+    group.scale.set(
+      (0.88 + 0.22 * Math.abs(f2)) * intensity,
+      (0.82 + 0.52 * (0.5 + 0.5 * f1)) * intensity,
+      (0.88 + 0.22 * Math.abs(f1)) * intensity
+    );
+    for (let c = 0; c < group.children.length; c++) {
+      const cone = group.children[c];
+      const wave = Math.sin(animTime * (24 + c * 7) + c * 2.1);
+      cone.scale.y = 0.78 + 0.45 * (0.5 + 0.5 * wave);
+      cone.rotation.y = animTime * (4.5 + c * 2.0) * (c % 2 === 0 ? 1 : -1);
+    }
+  }
+
+  private updateOnFirePanic(agent: LocalAgent, dt: number, movedSpeed: number): void {
+    const { body } = agent.entity;
+    const { rig } = agent;
+    const water = this.layout.getWaterDepthAt?.(body.position.x, body.position.z);
+    if (this.updateSwimToShore(agent, dt, water)) return;
+
+    body.angularFactor.set(0, 1, 0);
+    body.angularVelocity.set(0, 0, 0);
+    body.wakeUp();
+
+    agent.fireZigzagTimer -= dt;
+    const hitObstacle = movedSpeed < 1.35 && agent.fireZigzagTimer < 0.35;
+    const limit = Math.max(85, this.layout.worldHalfExtent - 10);
+    const outOfBounds =
+      Math.abs(body.position.x) > limit ||
+      body.position.z > limit ||
+      body.position.z < (this.isArea51 ? -175 : -limit);
+
+    if (outOfBounds) {
+      agent.fireRunYaw = Math.atan2(-body.position.x, (this.isArea51 ? -40 : 0) - body.position.z);
+      agent.fireZigzagTimer = 0.6;
+    } else if (hitObstacle) {
+      agent.fireRunYaw += Math.PI * (0.65 + Math.random() * 0.7);
+      agent.fireZigzagTimer = 0.42 + Math.random() * 0.4;
+    } else if (agent.fireZigzagTimer <= 0) {
+      const turnDir = Math.random() < 0.5 ? -1 : 1;
+      agent.fireRunYaw += turnDir * (0.65 + Math.random() * 1.15);
+      agent.fireZigzagTimer = 0.4 + Math.random() * 0.5;
+    }
+
+    agent.yaw += shortestAngleDiff(agent.yaw, agent.fireRunYaw) * Math.min(1, dt * 13);
+    body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), agent.yaw);
+
+    const panicSpeed = 6.2;
+    body.velocity.x = Math.sin(agent.yaw) * panicSpeed;
+    body.velocity.z = Math.cos(agent.yaw) * panicSpeed;
+
+    // Frantic sprinting legs & wild overhead flailing arms!
+    this.animateLegsFromSpeed(agent, Math.max(movedSpeed, 4.8), dt, 18, 1.05);
+    const flail = agent.animTime * 22.0;
+    rig.leftArmPivot.rotation.x = -2.75 + Math.sin(flail) * 0.65;
+    rig.rightArmPivot.rotation.x = -2.75 + Math.cos(flail * 1.13) * 0.65;
+    rig.leftArmPivot.rotation.z = -0.58 + Math.sin(flail * 0.7) * 0.35;
+    rig.rightArmPivot.rotation.z = 0.58 + Math.cos(flail * 0.75) * 0.35;
+    rig.headGroup.rotation.y = Math.sin(flail * 0.6) * 0.45;
+
+    if (agent.fireTickAccum >= 2.1) {
+      agent.fireTickAccum = 0;
+      this.speak(agent, pickRandom(QUOTES_ON_FIRE), 'panic', true, 2.2, true);
+    }
   }
 
   private updateGrabbed(agent: LocalAgent, dt: number): void {

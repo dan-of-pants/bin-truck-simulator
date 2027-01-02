@@ -162,6 +162,12 @@ interface PassengerAgent {
   isBuriedInDrift?: boolean;
   buriedDriftMesh?: THREE.Group | null;
   isDistanceCulled: boolean;
+  hp: number;
+  fireTimer: number;
+  fireFlameGroup?: THREE.Group;
+  fireTickAccum: number;
+  fireZigzagTimer: number;
+  fireRunYaw: number;
 }
 
 interface SnowPopParticle {
@@ -197,6 +203,69 @@ const TARGET_WAITING_ROSWELL_ALIENS = 4;
 const TARGET_WAITING_HAZMAT_SCIENTISTS = 3;
 const TARGET_WAITING_CONSPIRACY_NUTTERS = 4;
 const RESPAWN_DELAY_SEC = 10.0;
+
+const PASSENGER_FIRE_QUOTES: readonly string[] = [
+  "I'M ON FIRE!! AHHH!!",
+  'STOP DROP AND ROLL!!',
+  'HOT!! HOT!! TOO HOT!!',
+  'MY SUIT IS MELTING!!',
+];
+
+const SHARED_PASSENGER_FLAME_OUTER_GEO = new THREE.ConeGeometry(0.22, 0.7, 5);
+const SHARED_PASSENGER_FLAME_MID_GEO = new THREE.ConeGeometry(0.16, 0.54, 5);
+const SHARED_PASSENGER_FLAME_INNER_GEO = new THREE.ConeGeometry(0.11, 0.4, 5);
+const SHARED_PASSENGER_FLAME_OUTER_MAT = new THREE.MeshBasicMaterial({
+  color: 0xff5500,
+  transparent: true,
+  opacity: 0.88,
+});
+const SHARED_PASSENGER_FLAME_MID_MAT = new THREE.MeshBasicMaterial({
+  color: 0xff9900,
+  transparent: true,
+  opacity: 0.92,
+});
+const SHARED_PASSENGER_FLAME_INNER_MAT = new THREE.MeshBasicMaterial({
+  color: 0xffe066,
+  transparent: true,
+  opacity: 0.96,
+});
+
+function createPassengerFlameGroup(isChild: boolean): THREE.Group {
+  const group = new THREE.Group();
+  group.position.set(0, isChild ? 0.04 : 0.08, 0);
+
+  const outer = new THREE.Mesh(
+    SHARED_PASSENGER_FLAME_OUTER_GEO,
+    SHARED_PASSENGER_FLAME_OUTER_MAT
+  );
+  outer.position.set(0, 0.25, 0);
+  outer.castShadow = false;
+  outer.receiveShadow = false;
+
+  const mid = new THREE.Mesh(
+    SHARED_PASSENGER_FLAME_MID_GEO,
+    SHARED_PASSENGER_FLAME_MID_MAT
+  );
+  mid.position.set(-0.11, 0.2, 0.1);
+  mid.rotation.set(0.16, 0.4, 0.2);
+  mid.castShadow = false;
+  mid.receiveShadow = false;
+
+  const inner = new THREE.Mesh(
+    SHARED_PASSENGER_FLAME_INNER_GEO,
+    SHARED_PASSENGER_FLAME_INNER_MAT
+  );
+  inner.position.set(0.1, 0.22, -0.08);
+  inner.rotation.set(-0.14, -0.5, -0.18);
+  inner.castShadow = false;
+  inner.receiveShadow = false;
+
+  group.add(outer, mid, inner);
+  if (isChild) {
+    group.scale.setScalar(0.82);
+  }
+  return group;
+}
 
 const KID_STYLES: KidStyle[] = [
   {
@@ -2615,16 +2684,35 @@ export class SideJobsManager {
     }
 
     // 5. Area 51 (Sector 51) Exclusive Side Jobs:
-    //    - Classified North Base (z < securityFenceZ): Roswell Grey Aliens + Hazmat Scientists
-    //    - Outer Town South of Security Fence (z = securityFenceZ + 6..+22): Conspiracy Nutters!
+    //    - Classified North Base tarmac concourses (z = -34..-152, x = -105..+105): Roswell Grey Aliens + Hazmat Scientists
+    //    - Outer Frontage Road South of Security Fence (z = +18..+22, x = -65..+65, clear of x = -16..+16): Conspiracy Nutters!
     if (isArea51) {
+      const hangars = this.layout.area51?.hangars ?? [];
+      const isInsideAnyHangar = (x: number, z: number, margin = 3.2): boolean => {
+        for (let i = 0; i < hangars.length; i++) {
+          const h = hangars[i];
+          const halfX = (h.roadAxis === 'x' ? h.length : h.width) * 0.5 + margin;
+          const halfZ = (h.roadAxis === 'x' ? h.width : h.length) * 0.5 + margin;
+          if (Math.abs(x - h.centerX) <= halfX && Math.abs(z - h.centerZ) <= halfZ) {
+            return true;
+          }
+        }
+        return false;
+      };
+
       const addUniqueSpot = (
         target: SpawnSpot[],
         pos: THREE.Vector3,
         roadNormal: THREE.Vector3,
         houseIndex = -1,
-        minSep = 10
+        minSep = 10,
+        requireNorthBase = false
       ): void => {
+        if (pos.z < -300) return; // NEVER spawn on the Alien Planet!
+        if (requireNorthBase) {
+          if (pos.z > -34 || pos.z < -152 || Math.abs(pos.x) > 105) return;
+          if (isInsideAnyHangar(pos.x, pos.z, 3.2)) return;
+        }
         if (!this.isClearOfZones(pos.x, pos.z)) return;
         for (let k = 0; k < target.length; k++) {
           const dx = target[k].pos.x - pos.x;
@@ -2647,121 +2735,156 @@ export class SideJobsManager {
         });
       };
 
-      const hangars = this.layout.area51?.hangars ?? [];
-      const hasFence = this.layout.area51?.securityFenceZ !== undefined;
-      const fenceZ = this.layout.area51?.securityFenceZ ?? -40;
-      const checkpointX = this.layout.area51?.checkpointPos?.x ?? 0;
-
-      // 5A. Roswell Grey Aliens inside the Classified North Base (near hangars, pads & north barracks!)
+      // 5A. Roswell Grey Aliens inside the Classified North Base tarmac concourses (z = -34..-152, x = -105..+105)
       for (let i = 0; i < hangars.length; i++) {
         const h = hangars[i];
-        if (hasFence && h.centerZ > fenceZ - 2) continue;
+        if (h.centerZ > -34 || h.centerZ < -160) continue;
         if (h.roadAxis === 'x') {
           addUniqueSpot(
             this.roswellAlienSpots,
-            new THREE.Vector3(h.centerX - h.length * 0.5 - 3.0, 0, h.centerZ + 6.9),
-            new THREE.Vector3(0, 0, -1)
+            new THREE.Vector3(h.centerX - h.length * 0.5 - 4.2, 0, h.centerZ + 6.9),
+            new THREE.Vector3(0, 0, -1),
+            -1,
+            10,
+            true
           );
           addUniqueSpot(
             this.roswellAlienSpots,
-            new THREE.Vector3(h.centerX + h.length * 0.5 + 3.0, 0, h.centerZ - 6.9),
-            new THREE.Vector3(0, 0, 1)
+            new THREE.Vector3(h.centerX + h.length * 0.5 + 4.2, 0, h.centerZ - 6.9),
+            new THREE.Vector3(0, 0, 1),
+            -1,
+            10,
+            true
           );
         } else {
           addUniqueSpot(
             this.roswellAlienSpots,
-            new THREE.Vector3(h.centerX + 6.9, 0, h.centerZ - h.length * 0.5 - 3.0),
-            new THREE.Vector3(-1, 0, 0)
+            new THREE.Vector3(h.centerX + 6.9, 0, h.centerZ - h.length * 0.5 - 4.2),
+            new THREE.Vector3(-1, 0, 0),
+            -1,
+            10,
+            true
           );
           addUniqueSpot(
             this.roswellAlienSpots,
-            new THREE.Vector3(h.centerX - 6.9, 0, h.centerZ + h.length * 0.5 + 3.0),
-            new THREE.Vector3(1, 0, 0)
+            new THREE.Vector3(h.centerX - 6.9, 0, h.centerZ + h.length * 0.5 + 4.2),
+            new THREE.Vector3(1, 0, 0),
+            -1,
+            10,
+            true
           );
         }
       }
-      for (let i = 0; i < this.layout.houses.length; i++) {
-        const house = this.layout.houses[i];
-        if (hasFence && house.kerbPos.z > fenceZ - 4) continue;
-        const spotPos = house.kerbPos
-          .clone()
-          .addScaledVector(house.streetTangent, -4.1)
-          .addScaledVector(house.lotNormal, 0.35);
-        const roadNormal = house.lotNormal.clone().negate().normalize();
-        addUniqueSpot(this.roswellAlienSpots, spotPos, roadNormal, house.index);
-      }
 
-      const northBaseAlienAprons: Array<{ x: number; z: number; nx: number; nz: number }> = [
-        { x: -6.9, z: fenceZ - 16, nx: 1, nz: 0 },
-        { x: 6.9, z: fenceZ - 26, nx: -1, nz: 0 },
-        { x: -28, z: fenceZ - 32, nx: 0, nz: 1 },
-        { x: 32, z: fenceZ - 36, nx: 0, nz: -1 },
-        { x: -69.1, z: fenceZ - 22, nx: 1, nz: 0 },
-        { x: 69.1, z: fenceZ - 28, nx: -1, nz: 0 },
+      const northBaseAlienConcourses: Array<{ x: number; z: number; nx: number; nz: number }> = [
+        { x: -12, z: -38, nx: 1, nz: 0 },
+        { x: 12, z: -46, nx: -1, nz: 0 },
+        { x: -36, z: -56, nx: 0, nz: 1 },
+        { x: 38, z: -62, nx: 0, nz: -1 },
+        { x: -84, z: -52, nx: 1, nz: 0 },
+        { x: 84, z: -58, nx: -1, nz: 0 },
+        { x: -16, z: -86, nx: 1, nz: 0 },
+        { x: 16, z: -94, nx: -1, nz: 0 },
+        { x: -44, z: -108, nx: 0, nz: 1 },
+        { x: 44, z: -112, nx: 0, nz: -1 },
+        { x: -96, z: -118, nx: 1, nz: 0 },
+        { x: 96, z: -124, nx: -1, nz: 0 },
+        { x: -22, z: -138, nx: 1, nz: 0 },
+        { x: 22, z: -144, nx: -1, nz: 0 },
+        { x: -64, z: -148, nx: 0, nz: 1 },
+        { x: 64, z: -148, nx: 0, nz: 1 },
       ];
-      for (const spec of northBaseAlienAprons) {
+      for (const spec of northBaseAlienConcourses) {
         addUniqueSpot(
           this.roswellAlienSpots,
           new THREE.Vector3(spec.x, 0, spec.z),
-          new THREE.Vector3(spec.nx, 0, spec.nz)
+          new THREE.Vector3(spec.nx, 0, spec.nz),
+          -1,
+          10,
+          true
         );
       }
 
-      // 5B. Hazmat Scientists inside the Classified North Base (near hangars, labs & desert pads!)
+      // 5B. Hazmat Scientists inside the Classified North Base tarmac concourses (z = -34..-152, x = -105..+105)
       for (let i = 0; i < hangars.length; i++) {
         const h = hangars[i];
-        if (hasFence && h.centerZ > fenceZ - 2) continue;
+        if (h.centerZ > -34 || h.centerZ < -160) continue;
         if (h.roadAxis === 'x') {
           addUniqueSpot(
             this.hazmatScientistSpots,
-            new THREE.Vector3(h.centerX + h.length * 0.5 + 3.4, 0, h.centerZ + 6.9),
-            new THREE.Vector3(0, 0, -1)
+            new THREE.Vector3(h.centerX + h.length * 0.5 + 4.4, 0, h.centerZ + 6.9),
+            new THREE.Vector3(0, 0, -1),
+            -1,
+            10,
+            true
           );
           addUniqueSpot(
             this.hazmatScientistSpots,
-            new THREE.Vector3(h.centerX - h.length * 0.5 - 3.4, 0, h.centerZ - 6.9),
-            new THREE.Vector3(0, 0, 1)
+            new THREE.Vector3(h.centerX - h.length * 0.5 - 4.4, 0, h.centerZ - 6.9),
+            new THREE.Vector3(0, 0, 1),
+            -1,
+            10,
+            true
           );
         } else {
           addUniqueSpot(
             this.hazmatScientistSpots,
-            new THREE.Vector3(h.centerX - 6.9, 0, h.centerZ - h.length * 0.5 - 3.4),
-            new THREE.Vector3(1, 0, 0)
+            new THREE.Vector3(h.centerX - 6.9, 0, h.centerZ - h.length * 0.5 - 4.4),
+            new THREE.Vector3(1, 0, 0),
+            -1,
+            10,
+            true
           );
           addUniqueSpot(
             this.hazmatScientistSpots,
-            new THREE.Vector3(h.centerX + 6.9, 0, h.centerZ + h.length * 0.5 + 3.4),
-            new THREE.Vector3(-1, 0, 0)
+            new THREE.Vector3(h.centerX + 6.9, 0, h.centerZ + h.length * 0.5 + 4.4),
+            new THREE.Vector3(-1, 0, 0),
+            -1,
+            10,
+            true
           );
         }
       }
 
-      const northBaseHazmatAprons: Array<{ x: number; z: number; nx: number; nz: number }> = [
-        { x: 6.9, z: fenceZ - 14, nx: -1, nz: 0 },
-        { x: -6.9, z: fenceZ - 32, nx: 1, nz: 0 },
-        { x: 26, z: fenceZ - 24, nx: 0, nz: 1 },
-        { x: -30, z: fenceZ - 20, nx: 0, nz: 1 },
-        { x: 69.1, z: fenceZ - 18, nx: -1, nz: 0 },
-        { x: -69.1, z: fenceZ - 38, nx: 1, nz: 0 },
+      const northBaseHazmatConcourses: Array<{ x: number; z: number; nx: number; nz: number }> = [
+        { x: 12, z: -36, nx: -1, nz: 0 },
+        { x: -12, z: -48, nx: 1, nz: 0 },
+        { x: 34, z: -52, nx: 0, nz: 1 },
+        { x: -38, z: -66, nx: 0, nz: 1 },
+        { x: 88, z: -48, nx: -1, nz: 0 },
+        { x: -88, z: -62, nx: 1, nz: 0 },
+        { x: 18, z: -82, nx: -1, nz: 0 },
+        { x: -18, z: -96, nx: 1, nz: 0 },
+        { x: 46, z: -102, nx: 0, nz: 1 },
+        { x: -46, z: -116, nx: 0, nz: 1 },
+        { x: 98, z: -110, nx: -1, nz: 0 },
+        { x: -98, z: -132, nx: 1, nz: 0 },
+        { x: 26, z: -134, nx: -1, nz: 0 },
+        { x: -26, z: -146, nx: 1, nz: 0 },
+        { x: 58, z: -142, nx: 0, nz: 1 },
+        { x: -58, z: -142, nx: 0, nz: 1 },
       ];
-      for (const spec of northBaseHazmatAprons) {
+      for (const spec of northBaseHazmatConcourses) {
         addUniqueSpot(
           this.hazmatScientistSpots,
           new THREE.Vector3(spec.x, 0, spec.z),
-          new THREE.Vector3(spec.nx, 0, spec.nz)
+          new THREE.Vector3(spec.nx, 0, spec.nz),
+          -1,
+          10,
+          true
         );
       }
 
-      // 5C. Conspiracy Nutters OUTSIDE the perimeter security fence (z = fenceZ + 6..+22, near Checkpoint Gate & outer town fence!)
+      // 5C. Conspiracy Nutters cleanly along the Outer Frontage Road (z = +18..+22, x = -65..+65, clear of x = -16..+16 checkpoint driveway!), peering North at the fence!
       const conspiracySpecs: Array<{ x: number; z: number; nx: number; nz: number }> = [
-        { x: checkpointX - 8.2, z: fenceZ + 7.5, nx: 1, nz: -0.35 },
-        { x: checkpointX + 8.4, z: fenceZ + 9.2, nx: -1, nz: -0.35 },
-        { x: -26, z: fenceZ + 11.5, nx: 0, nz: -1 },
-        { x: 28, z: fenceZ + 13.5, nx: 0, nz: -1 },
-        { x: -52, z: fenceZ + 10.0, nx: 0, nz: -1 },
-        { x: 54, z: fenceZ + 17.5, nx: 0, nz: -1 },
-        { x: checkpointX - 8.5, z: fenceZ + 19.5, nx: 1, nz: 0 },
-        { x: checkpointX + 8.5, z: fenceZ + 21.0, nx: -1, nz: 0 },
+        { x: -20, z: 18.5, nx: 0.1, nz: -1 },
+        { x: 20, z: 18.8, nx: -0.1, nz: -1 },
+        { x: -34, z: 19.8, nx: 0, nz: -1 },
+        { x: 34, z: 20.0, nx: 0, nz: -1 },
+        { x: -48, z: 19.2, nx: 0, nz: -1 },
+        { x: 48, z: 19.6, nx: 0, nz: -1 },
+        { x: -62, z: 21.4, nx: 0, nz: -1 },
+        { x: 62, z: 21.6, nx: 0, nz: -1 },
       ];
       for (const spec of conspiracySpecs) {
         addUniqueSpot(
@@ -2769,30 +2892,9 @@ export class SideJobsManager {
           new THREE.Vector3(spec.x, 0, spec.z),
           new THREE.Vector3(spec.nx, 0, spec.nz),
           -1,
-          8
+          8,
+          false
         );
-      }
-
-      // Guarantee generous fallback spots for all three Area 51 jobs
-      if (this.roswellAlienSpots.length < 4) {
-        for (let i = 0; i < this.layout.houses.length; i++) {
-          const h = this.layout.houses[i];
-          const pos = h.kerbPos
-            .clone()
-            .addScaledVector(h.streetTangent, -4.1)
-            .addScaledVector(h.lotNormal, 0.35);
-          addUniqueSpot(this.roswellAlienSpots, pos, h.lotNormal.clone().negate(), h.index);
-        }
-      }
-      if (this.hazmatScientistSpots.length < 4) {
-        for (let i = 0; i < this.layout.houses.length; i += 2) {
-          const h = this.layout.houses[i];
-          const pos = h.kerbPos
-            .clone()
-            .addScaledVector(h.streetTangent, 4.1)
-            .addScaledVector(h.lotNormal, 0.35);
-          addUniqueSpot(this.hazmatScientistSpots, pos, h.lotNormal.clone().negate(), h.index);
-        }
       }
     }
   }
@@ -3170,6 +3272,12 @@ export class SideJobsManager {
       isBuriedInDrift: isStrandedSkier,
       buriedDriftMesh,
       isDistanceCulled: false,
+      hp: 65,
+      fireTimer: 0,
+      fireFlameGroup: undefined,
+      fireTickAccum: 0,
+      fireZigzagTimer: 0,
+      fireRunYaw: spot.yaw,
     };
 
     // Ragdoll tumble if bumped by the truck, then recover upright so they stay scoopable!
@@ -3395,6 +3503,64 @@ export class SideJobsManager {
       }
     }
     this.syncBusStopPoleVisibility();
+  }
+
+  public ignitePassengersNear(pos: THREE.Vector3, radius: number): number {
+    const radiusSq = radius * radius;
+    let ignited = 0;
+
+    for (let i = 0; i < this.agents.length; i++) {
+      const agent = this.agents[i];
+      if (
+        this.isEntityDead(agent) ||
+        agent.state === 'dead' ||
+        agent.state === 'hoppered' ||
+        agent.state === 'grabbed' ||
+        agent.state === 'went_home' ||
+        agent.entity.isInHopper ||
+        agent.entity.isGrabbed ||
+        agent.kind === 'swimmer' ||
+        agent.isBuriedInDrift ||
+        agent.rig.root.userData.blackHoleAbsorbed
+      ) {
+        continue;
+      }
+
+      const { body } = agent.entity;
+      if (Math.abs(body.position.y - pos.y) > 5.0) continue;
+
+      const dx = body.position.x - pos.x;
+      const dz = body.position.z - pos.z;
+      if (dx * dx + dz * dz > radiusSq) continue;
+
+      if (!agent.fireFlameGroup) {
+        agent.fireFlameGroup = createPassengerFlameGroup(agent.kind === 'school_child');
+        agent.rig.bodyPivot.add(agent.fireFlameGroup);
+      }
+      agent.fireFlameGroup.visible = true;
+
+      const wasBurning = agent.fireTimer > 0;
+      agent.fireTimer = 6.0;
+
+      if (agent.isDistanceCulled) {
+        agent.rig.root.visible = true;
+        agent.isDistanceCulled = false;
+      }
+
+      if (!wasBurning) {
+        agent.fireRunYaw =
+          dx * dx + dz * dz > 0.04
+            ? Math.atan2(dx, dz) + (Math.random() - 0.5) * 1.0
+            : Math.random() * Math.PI * 2;
+        agent.fireZigzagTimer = 0.4 + Math.random() * 0.4;
+        agent.fireTickAccum = 0;
+        this.speak(agent, pickRandom(PASSENGER_FIRE_QUOTES), 'panic', true, 2.4, true);
+      }
+
+      ignited++;
+    }
+
+    return ignited;
   }
 
   private poseLimbsLifeless(rig: PassengerRig): void {
@@ -3822,7 +3988,8 @@ export class SideJobsManager {
         agent.state !== 'grabbed' &&
         agent.state !== 'hoppered' &&
         agent.state !== 'went_home' &&
-        agent.state !== 'going_home';
+        agent.state !== 'going_home' &&
+        agent.fireTimer <= 0;
 
       if (canDistanceCull) {
         const cdx = body.position.x - focusPos.x;
@@ -3911,9 +4078,74 @@ export class SideJobsManager {
         agent.speechCooldown = Math.max(0, agent.speechCooldown - stepDt);
       }
 
+      // Burning / On-Fire panic & burn damage on active ground passengers
+      let isBurningPanic = false;
+      if (agent.fireTimer > 0) {
+        if (
+          agent.state === 'hoppered' ||
+          agent.state === 'went_home' ||
+          agent.entity.isInHopper
+        ) {
+          agent.fireTimer = 0;
+          if (agent.fireFlameGroup) agent.fireFlameGroup.visible = false;
+        } else if (agent.state === 'dead') {
+          agent.fireTimer = Math.max(0, agent.fireTimer - stepDt);
+          if (agent.fireFlameGroup) {
+            if (agent.fireTimer > 0) {
+              const fade = Math.min(1, agent.fireTimer / 1.2);
+              this.animatePassengerFlame(agent.fireFlameGroup, agent.animTime, fade);
+            } else {
+              agent.fireFlameGroup.visible = false;
+            }
+          }
+        } else {
+          const water = this.layout.getWaterDepthAt?.(body.position.x, body.position.z);
+          if (water && water.inWater && water.depth > 0.45) {
+            agent.fireTimer = 0;
+            if (agent.fireFlameGroup) agent.fireFlameGroup.visible = false;
+          } else {
+            agent.fireTimer = Math.max(0, agent.fireTimer - stepDt);
+            if (agent.fireFlameGroup) {
+              if (agent.fireTimer > 0) {
+                this.animatePassengerFlame(agent.fireFlameGroup, agent.animTime, 1.0);
+              } else {
+                agent.fireFlameGroup.visible = false;
+              }
+            }
+
+            agent.hp = Math.max(0, agent.hp - 8.5 * stepDt);
+            agent.fireTickAccum += stepDt;
+
+            if (agent.hp <= 0) {
+              this.markPassengerDead(agent);
+              agent.state = 'dead';
+              agent.fireTimer = 1.2;
+              body.angularFactor.set(1, 1, 1);
+              body.wakeUp();
+              body.velocity.set(body.velocity.x * 0.3, 1.4, body.velocity.z * 0.3);
+              body.angularVelocity.set(
+                (Math.random() - 0.5) * 4,
+                (Math.random() - 0.5) * 2,
+                (Math.random() - 0.5) * 4
+              );
+              this.poseLimbsLifeless(rig);
+            } else if (
+              agent.fireTimer > 0 &&
+              (agent.state === 'waiting' ||
+                agent.state === 'homeless_angry' ||
+                agent.state === 'going_home')
+            ) {
+              isBurningPanic = true;
+            }
+          }
+        }
+      }
+
       if (agent.state === 'dead') {
         this.poseLimbsLifeless(rig);
         agent.activeBubble = null;
+      } else if (isBurningPanic) {
+        this.updateBurningPanic(agent, stepDt);
       } else if (agent.state === 'waiting') {
         this.updateWaiting(agent, stepDt, focusPos);
       } else if (agent.state === 'going_home') {
@@ -4373,6 +4605,76 @@ export class SideJobsManager {
       if (dist < 22 && agent.speechCooldown <= 0) {
         this.speak(agent, pickRandom(PATIENT_WAIT_QUOTES), 'panic', false, 3.2, false);
       }
+    }
+  }
+
+  private animatePassengerFlame(group: THREE.Group, animTime: number, intensity = 1.0): void {
+    group.visible = true;
+    const f1 = Math.sin(animTime * 26.0);
+    const f2 = Math.cos(animTime * 33.0);
+    group.rotation.y = animTime * 6.2 + f1 * 0.35;
+    group.scale.set(
+      (0.88 + 0.22 * Math.abs(f2)) * intensity,
+      (0.82 + 0.5 * (0.5 + 0.5 * f1)) * intensity,
+      (0.88 + 0.22 * Math.abs(f1)) * intensity
+    );
+    for (let c = 0; c < group.children.length; c++) {
+      const cone = group.children[c];
+      const wave = Math.sin(animTime * (24 + c * 7) + c * 2.1);
+      cone.scale.y = 0.78 + 0.45 * (0.5 + 0.5 * wave);
+      cone.rotation.y = animTime * (4.5 + c * 2.0) * (c % 2 === 0 ? 1 : -1);
+    }
+  }
+
+  private updateBurningPanic(agent: PassengerAgent, dt: number): void {
+    const { body } = agent.entity;
+    const { rig } = agent;
+    rig.beaconGroup.visible = false;
+    if (rig.splashRing) rig.splashRing.visible = false;
+
+    body.wakeUp();
+    body.angularFactor.set(0, 1, 0);
+    body.angularVelocity.set(0, 0, 0);
+
+    agent.fireZigzagTimer -= dt;
+    const limit = Math.max(85, this.layout.worldHalfExtent - 10);
+    const isArea51 = this.layout.neighborhoodId === 'area51';
+    const outOfBounds =
+      Math.abs(body.position.x) > limit ||
+      body.position.z > limit ||
+      body.position.z < (isArea51 ? -175 : -limit);
+
+    if (outOfBounds) {
+      agent.fireRunYaw = Math.atan2(-body.position.x, (isArea51 ? -40 : 0) - body.position.z);
+      agent.fireZigzagTimer = 0.55;
+    } else if (agent.fireZigzagTimer <= 0) {
+      const turnDir = Math.random() < 0.5 ? -1 : 1;
+      agent.fireRunYaw += turnDir * (0.65 + Math.random() * 1.15);
+      agent.fireZigzagTimer = 0.4 + Math.random() * 0.5;
+    }
+
+    agent.yaw += shortestAngleDiff(agent.yaw, agent.fireRunYaw) * Math.min(1, dt * 12);
+    body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), agent.yaw);
+
+    const runSpeed = 5.6;
+    body.velocity.x = Math.sin(agent.yaw) * runSpeed;
+    body.velocity.z = Math.cos(agent.yaw) * runSpeed;
+
+    const flail = agent.animTime * 21.0;
+    const stride = Math.sin(agent.animTime * 17.0);
+    rig.bodyPivot.position.y = Math.abs(stride) * 0.06;
+    rig.bodyPivot.rotation.set(0.12, 0, 0);
+    rig.leftLegPivot.rotation.x = stride * 0.95;
+    rig.rightLegPivot.rotation.x = -stride * 0.95;
+    rig.leftArmPivot.rotation.x = -2.75 + Math.sin(flail) * 0.65;
+    rig.rightArmPivot.rotation.x = -2.75 + Math.cos(flail * 1.12) * 0.65;
+    rig.leftArmPivot.rotation.z = -0.55 + Math.sin(flail * 0.7) * 0.3;
+    rig.rightArmPivot.rotation.z = 0.55 + Math.cos(flail * 0.75) * 0.3;
+    rig.headGroup.rotation.set(0, Math.sin(flail * 0.6) * 0.42, 0);
+
+    if (agent.fireTickAccum >= 2.1) {
+      agent.fireTickAccum = 0;
+      this.speak(agent, pickRandom(PASSENGER_FIRE_QUOTES), 'panic', true, 2.2, true);
     }
   }
 

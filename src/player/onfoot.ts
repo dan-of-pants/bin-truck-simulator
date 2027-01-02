@@ -787,9 +787,11 @@ export class OnFootPlayerController {
     }
 
     // Spawn cleanly just outside driver's door (-X side of truck)
-    const maxCoord = Math.max(20, this.layout.worldHalfExtent - 4);
-    const spawnX = THREE.MathUtils.clamp(truckPos.x - rightXZ.x * 2.4, -maxCoord, maxCoord);
-    const spawnZ = THREE.MathUtils.clamp(truckPos.z - rightXZ.z * 2.4, -maxCoord, maxCoord);
+    const rawSpawnX = truckPos.x - rightXZ.x * 2.4;
+    const rawSpawnZ = truckPos.z - rightXZ.z * 2.4;
+    const clampedSpawn = this.clampOutdoorXZ(rawSpawnX, rawSpawnZ, 4);
+    const spawnX = clampedSpawn.x;
+    const spawnZ = clampedSpawn.z;
     const spawnTerrainY = this.layout.getTerrainHeightAt?.(spawnX, spawnZ) ?? 0;
     const spawnY = Math.max(
       spawnTerrainY + PLAYER_HALF_HEIGHT + 0.04,
@@ -1138,13 +1140,46 @@ export class OnFootPlayerController {
     this.vomitSpawnAccum = 0;
   }
 
+  private getOutdoorBounds(zPos: number, margin: number): {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  } {
+    const ap = this.layout.area51?.alienPlanet;
+    if (ap && zPos < -340) {
+      const half = Math.max(12, ap.halfExtent - margin);
+      return {
+        minX: ap.centerX - half,
+        maxX: ap.centerX + half,
+        minZ: ap.centerZ - half,
+        maxZ: ap.centerZ + half,
+      };
+    }
+    const maxCoord = Math.max(20, this.layout.worldHalfExtent - margin);
+    return {
+      minX: -maxCoord,
+      maxX: maxCoord,
+      minZ: -maxCoord,
+      maxZ: maxCoord,
+    };
+  }
+
+  private clampOutdoorXZ(x: number, z: number, margin: number): { x: number; z: number } {
+    const b = this.getOutdoorBounds(z, margin);
+    return {
+      x: THREE.MathUtils.clamp(x, b.minX, b.maxX),
+      z: THREE.MathUtils.clamp(z, b.minZ, b.maxZ),
+    };
+  }
+
   public teleportTo(pos: THREE.Vector3, yaw?: number, snapCameraClearOfWall?: boolean): void {
     this.clearActivityPose();
 
     const isSubterranean = pos.y < -20;
-    const maxCoord = Math.max(20, this.layout.worldHalfExtent - 3);
-    const tx = isSubterranean ? pos.x : THREE.MathUtils.clamp(pos.x, -maxCoord, maxCoord);
-    const tz = isSubterranean ? pos.z : THREE.MathUtils.clamp(pos.z, -maxCoord, maxCoord);
+    const clamped = isSubterranean ? { x: pos.x, z: pos.z } : this.clampOutdoorXZ(pos.x, pos.z, 3);
+    const tx = clamped.x;
+    const tz = clamped.z;
 
     let ty: number;
     if (isSubterranean) {
@@ -1722,19 +1757,19 @@ export class OnFootPlayerController {
         if (this.body.velocity.y > 0) this.body.velocity.y = 0;
       }
     } else {
-      const maxExtent = Math.max(20, this.layout.worldHalfExtent - 3);
-      if (this.body.position.x > maxExtent) {
-        this.body.position.x = maxExtent;
+      const bounds = this.getOutdoorBounds(this.body.position.z, 3);
+      if (this.body.position.x > bounds.maxX) {
+        this.body.position.x = bounds.maxX;
         if (this.body.velocity.x > 0) this.body.velocity.x = 0;
-      } else if (this.body.position.x < -maxExtent) {
-        this.body.position.x = -maxExtent;
+      } else if (this.body.position.x < bounds.minX) {
+        this.body.position.x = bounds.minX;
         if (this.body.velocity.x < 0) this.body.velocity.x = 0;
       }
-      if (this.body.position.z > maxExtent) {
-        this.body.position.z = maxExtent;
+      if (this.body.position.z > bounds.maxZ) {
+        this.body.position.z = bounds.maxZ;
         if (this.body.velocity.z > 0) this.body.velocity.z = 0;
-      } else if (this.body.position.z < -maxExtent) {
-        this.body.position.z = -maxExtent;
+      } else if (this.body.position.z < bounds.minZ) {
+        this.body.position.z = bounds.minZ;
         if (this.body.velocity.z < 0) this.body.velocity.z = 0;
       }
 

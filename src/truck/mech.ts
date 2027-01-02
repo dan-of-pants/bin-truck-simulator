@@ -1120,12 +1120,30 @@ export class BipedalMechController {
     return this.jetpackFuel;
   }
 
-  private getPlayableBounds(layout?: SuburbLayout): {
+  private getPlayableBounds(layout?: SuburbLayout, currentZ = 0): {
     minX: number;
     maxX: number;
     minZ: number;
     maxZ: number;
   } {
+    const ap = layout?.area51?.alienPlanet;
+    if (ap && currentZ < -340) {
+      const half = Math.max(12, ap.halfExtent - 6);
+      return {
+        minX: ap.centerX - half,
+        maxX: ap.centerX + half,
+        minZ: ap.centerZ - half,
+        maxZ: ap.centerZ + half,
+      };
+    }
+    if (layout?.area51?.enabled) {
+      return {
+        minX: -175,
+        maxX: 175,
+        minZ: -186,
+        maxZ: 155,
+      };
+    }
     return {
       minX: MECH_BOUND_MIN_X,
       maxX: layout?.ocean?.enabled
@@ -1287,7 +1305,7 @@ export class BipedalMechController {
     this.userCamPitchOffset = 0;
 
     // Stand truckBody cleanly upright for kinematic-style physics collision sync
-    const bounds = this.getPlayableBounds(activeLayout);
+    const bounds = this.getPlayableBounds(activeLayout, truckBody.position.z);
     const posX = THREE.MathUtils.clamp(truckBody.position.x, bounds.minX, bounds.maxX);
     const posZ = THREE.MathUtils.clamp(truckBody.position.z, bounds.minZ, bounds.maxZ);
     const enterFloorY = this.getFloorYAt(posX, posZ, activeLayout);
@@ -1359,7 +1377,7 @@ export class BipedalMechController {
     // Restore truck visual and set physics body cleanly back upright above floor/seabed
     truckRig.root.visible = true;
 
-    const bounds = this.getPlayableBounds(activeLayout);
+    const bounds = this.getPlayableBounds(activeLayout, truckBody.position.z);
     const clampedX = THREE.MathUtils.clamp(truckBody.position.x, bounds.minX, bounds.maxX);
     const clampedZ = THREE.MathUtils.clamp(truckBody.position.z, bounds.minZ, bounds.maxZ);
     const exitFloorY = this.getFloorYAt(clampedX, clampedZ, activeLayout);
@@ -1396,7 +1414,7 @@ export class BipedalMechController {
       this.lastLayout = layout;
     }
     const activeLayout = layout ?? this.lastLayout;
-    const bounds = this.getPlayableBounds(activeLayout);
+    const bounds = this.getPlayableBounds(activeLayout, truckBody.position.z);
 
     // Clamp current XZ position strictly inside playable world boundaries
     truckBody.position.x = THREE.MathUtils.clamp(truckBody.position.x, bounds.minX, bounds.maxX);

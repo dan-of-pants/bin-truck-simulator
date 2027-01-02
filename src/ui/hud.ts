@@ -5375,9 +5375,20 @@ export class HudOverlay {
         }
       }
 
-      const maxExt = Math.max(10, this.lastMinimapData.worldHalfExtent);
-      const wx = Math.max(-maxExt, Math.min(maxExt, xform.toWorldX(px)));
-      const wz = Math.max(-maxExt, Math.min(maxExt, xform.toWorldZ(py)));
+      const isAlien = Boolean(
+        this.lastMinimapData.onAlienPlanet &&
+          this.lastMinimapData.alienPlanetHalfExtent !== undefined
+      );
+      const cx = isAlien ? (this.lastMinimapData.alienPlanetCenterX ?? 0) : 0;
+      const cz = isAlien ? (this.lastMinimapData.alienPlanetCenterZ ?? -560) : 0;
+      const maxExt = Math.max(
+        10,
+        isAlien
+          ? (this.lastMinimapData.alienPlanetHalfExtent ?? 84)
+          : this.lastMinimapData.worldHalfExtent
+      );
+      const wx = Math.max(cx - maxExt, Math.min(cx + maxExt, xform.toWorldX(px)));
+      const wz = Math.max(cz - maxExt, Math.min(cz + maxExt, xform.toWorldZ(py)));
       const nextWp = { x: wx, z: wz };
       this.callbacks.onSetWaypoint?.(nextWp);
       this.lastMinimapData = { ...this.lastMinimapData, waypoint: nextWp };
@@ -5873,7 +5884,7 @@ export class HudOverlay {
     if (ufoBannerSig !== this.lastUfoBannerSig) {
       this.lastUfoBannerSig = ufoBannerSig;
       if (isFlyingUfo) {
-        this.ufoBannerEl.textContent = `🛸 FLYING SAUCER • ALT ${ufoAlt}m • [WASD] Fly • [Space] Up • [C] Down • [F] Plasma Beam • [G] Land`;
+        this.ufoBannerEl.textContent = `🛸 FLYING SAUCER • ALT ${ufoAlt}m • [WASD] Fly • [Space] Up • [C] Down • [F] Tractor Beam-Up • [G] Smooth Land`;
         this.ufoBannerEl.classList.add('visible');
       } else {
         this.ufoBannerEl.classList.remove('visible');
@@ -6433,17 +6444,43 @@ export class HudOverlay {
 
     const size = 160;
     const pad = 10;
-    const span = Math.max(1, minimap.worldHalfExtent * 2);
+    const onAlien = Boolean(minimap.onAlienPlanet && minimap.alienPlanetHalfExtent !== undefined);
+    const originX = onAlien ? (minimap.alienPlanetCenterX ?? 0) : 0;
+    const originZ = onAlien ? (minimap.alienPlanetCenterZ ?? -560) : 0;
+    const span = Math.max(
+      1,
+      (onAlien ? (minimap.alienPlanetHalfExtent ?? 84) : minimap.worldHalfExtent) * 2
+    );
     const scale = (size - pad * 2) / span;
     const half = size * 0.5;
 
-    const toMapX = (wx: number): number => half + wx * scale;
-    const toMapY = (wz: number): number => half + wz * scale;
+    const toMapX = (wx: number): number => half + (wx - originX) * scale;
+    const toMapY = (wz: number): number => half + (wz - originZ) * scale;
 
-    // 1. Suburban turf backdrop
+    // 1. Suburban / Desert / Alien Planet backdrop
     ctx.clearRect(0, 0, size, size);
-    ctx.fillStyle = '#2d4f38';
+    ctx.fillStyle = onAlien ? '#20133a' : minimap.securityFenceZ !== undefined ? '#7b4d2c' : '#2d4f38';
     ctx.fillRect(0, 0, size, size);
+
+    if (onAlien) {
+      // Planet Xenon-9 glowing obsidian loop & arrival boulevard on minimap
+      ctx.save();
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.72)';
+      ctx.lineWidth = Math.max(3.5, 11 * scale);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeRect(
+        toMapX(originX - 46),
+        toMapY(originZ - 44),
+        92 * scale,
+        88 * scale
+      );
+      ctx.beginPath();
+      ctx.moveTo(toMapX(originX), toMapY(originZ + 68));
+      ctx.lineTo(toMapX(originX), toMapY(originZ));
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // 1b. Bayside Ocean Coastline (x > oceanShoreX is ocean)
     if (
@@ -6528,6 +6565,7 @@ export class HudOverlay {
     // 2. Road grid segments
     ctx.lineCap = 'round';
     for (const seg of minimap.roadSegments) {
+      if (onAlien) break;
       const x1 = toMapX(seg.x1);
       const y1 = toMapY(seg.z1);
       const x2 = toMapX(seg.x2);
@@ -7131,57 +7169,70 @@ export class HudOverlay {
       ctx.restore();
     };
 
-    drawMiniArea51Icon(
-      minimap.stargateAX,
-      minimap.stargateAZ,
-      '🌀',
-      '#1e1b4b',
-      '#22d3ee',
-      `rgba(34, 211, 238, ${(0.26 + pulse * 0.22).toFixed(2)})`,
-    );
-    drawMiniArea51Icon(
-      minimap.stargateBX,
-      minimap.stargateBZ,
-      '🌀',
-      '#1e1b4b',
-      '#a855f7',
-      `rgba(168, 85, 247, ${(0.26 + pulse * 0.22).toFixed(2)})`,
-    );
-    drawMiniArea51Icon(
-      minimap.smuggleDropX,
-      minimap.smuggleDropZ,
-      '🕵️',
-      '#581c87',
-      '#d8b4fe',
-      `rgba(168, 85, 247, ${(0.28 + pulse * 0.22).toFixed(2)})`,
-    );
-    drawMiniArea51Icon(
-      minimap.securityDropX,
-      minimap.securityDropZ,
-      '🕶️',
-      '#0f172a',
-      '#38bdf8',
-      `rgba(56, 189, 248, ${(0.26 + pulse * 0.2).toFixed(2)})`,
-    );
-    drawMiniArea51Icon(
-      minimap.blackHoleGenX,
-      minimap.blackHoleGenZ,
-      '🕳️',
-      '#2e1065',
-      '#e879f9',
-      `rgba(217, 70, 239, ${(0.28 + pulse * 0.24).toFixed(2)})`,
-    );
-    drawMiniArea51Icon(
-      minimap.ufoX,
-      minimap.ufoZ,
-      '🛸',
-      '#064e3b',
-      '#a3e635',
-      `rgba(74, 222, 128, ${(0.3 + pulse * 0.24).toFixed(2)})`,
-    );
+    if (onAlien) {
+      drawMiniArea51Icon(
+        minimap.stargateBX,
+        minimap.stargateBZ,
+        '🌀',
+        '#1e1b4b',
+        '#22d3ee',
+        `rgba(34, 211, 238, ${(0.28 + pulse * 0.24).toFixed(2)})`,
+      );
+    } else {
+      drawMiniArea51Icon(
+        minimap.stargateAX,
+        minimap.stargateAZ,
+        '🌀',
+        '#1e1b4b',
+        '#22d3ee',
+        `rgba(34, 211, 238, ${(0.26 + pulse * 0.22).toFixed(2)})`,
+      );
+      drawMiniArea51Icon(
+        minimap.energyLabX,
+        minimap.energyLabZ,
+        '⚡',
+        '#431407',
+        '#fb923c',
+        `rgba(251, 146, 60, ${(0.26 + pulse * 0.22).toFixed(2)})`,
+      );
+      drawMiniArea51Icon(
+        minimap.smuggleDropX,
+        minimap.smuggleDropZ,
+        '🕵️',
+        '#581c87',
+        '#d8b4fe',
+        `rgba(168, 85, 247, ${(0.28 + pulse * 0.22).toFixed(2)})`,
+      );
+      drawMiniArea51Icon(
+        minimap.securityDropX,
+        minimap.securityDropZ,
+        '🕶️',
+        '#0f172a',
+        '#38bdf8',
+        `rgba(56, 189, 248, ${(0.26 + pulse * 0.2).toFixed(2)})`,
+      );
+      drawMiniArea51Icon(
+        minimap.blackHoleGenX,
+        minimap.blackHoleGenZ,
+        '🕳️',
+        '#2e1065',
+        '#e879f9',
+        `rgba(217, 70, 239, ${(0.28 + pulse * 0.24).toFixed(2)})`,
+      );
+      drawMiniArea51Icon(
+        minimap.ufoX,
+        minimap.ufoZ,
+        '🛸',
+        '#064e3b',
+        '#a3e635',
+        `rgba(74, 222, 128, ${(0.3 + pulse * 0.24).toFixed(2)})`,
+      );
+    }
 
-    // 4. Wheelie bins (emptied faded, remaining bright orange)
+    // 4. Wheelie bins (emptied faded, remaining bright orange — filtered to active planet!)
     for (const bin of minimap.bins) {
+      const binIsAlien = bin.z < -340;
+      if (onAlien !== binIsAlien) continue;
       const bx = toMapX(bin.x);
       const by = toMapY(bin.z);
       ctx.beginPath();
@@ -7583,7 +7634,13 @@ export class HudOverlay {
     const height = 560;
     const padX = 28;
     const padY = 24;
-    const span = Math.max(1, minimap.worldHalfExtent * 2);
+    const onAlien = Boolean(minimap.onAlienPlanet && minimap.alienPlanetHalfExtent !== undefined);
+    const originX = onAlien ? (minimap.alienPlanetCenterX ?? 0) : 0;
+    const originZ = onAlien ? (minimap.alienPlanetCenterZ ?? -560) : 0;
+    const span = Math.max(
+      1,
+      (onAlien ? (minimap.alienPlanetHalfExtent ?? 84) : minimap.worldHalfExtent) * 2
+    );
     const scale = Math.min((width - padX * 2) / span, (height - padY * 2) / span);
     const centerX = width * 0.5;
     const centerY = height * 0.5;
@@ -7593,10 +7650,10 @@ export class HudOverlay {
       scale,
       centerX,
       centerY,
-      toMapX: (wx: number) => centerX + wx * scale,
-      toMapY: (wz: number) => centerY + wz * scale,
-      toWorldX: (px: number) => (px - centerX) / scale,
-      toWorldZ: (py: number) => (py - centerY) / scale,
+      toMapX: (wx: number) => centerX + (wx - originX) * scale,
+      toMapY: (wz: number) => centerY + (wz - originZ) * scale,
+      toWorldX: (px: number) => originX + (px - centerX) / scale,
+      toWorldZ: (py: number) => originZ + (py - centerY) / scale,
     };
   }
 
@@ -7606,13 +7663,37 @@ export class HudOverlay {
       return;
     }
 
+    const onAlien = Boolean(minimap.onAlienPlanet && minimap.alienPlanetHalfExtent !== undefined);
     const { width, height, scale, toMapX, toMapY } = this.getFullMapTransform(minimap);
     const pulse = 0.5 + 0.5 * Math.sin(nowMs * 0.007);
 
-    // 1. Lush suburban backdrop + subtle map grid
+    // 1. Lush suburban / desert / alien backdrop + subtle map grid
     ctx.clearRect(0, 0, width, height);
-    ctx.fillStyle = '#294c36';
+    ctx.fillStyle = onAlien ? '#1d1238' : minimap.securityFenceZ !== undefined ? '#7b4d2c' : '#294c36';
     ctx.fillRect(0, 0, width, height);
+
+    if (onAlien) {
+      const ox = minimap.alienPlanetCenterX ?? 0;
+      const oz = minimap.alienPlanetCenterZ ?? -560;
+      ctx.save();
+      ctx.strokeStyle = '#1b1730';
+      ctx.lineWidth = Math.max(12, 13 * scale);
+      ctx.lineJoin = 'round';
+      ctx.strokeRect(toMapX(ox - 46), toMapY(oz - 44), 92 * scale, 88 * scale);
+      ctx.beginPath();
+      ctx.moveTo(toMapX(ox), toMapY(oz + 68));
+      ctx.lineTo(toMapX(ox), toMapY(oz));
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.8)';
+      ctx.lineWidth = 2.4;
+      ctx.strokeRect(toMapX(ox - 46), toMapY(oz - 44), 92 * scale, 88 * scale);
+      ctx.beginPath();
+      ctx.moveTo(toMapX(ox), toMapY(oz + 68));
+      ctx.lineTo(toMapX(ox), toMapY(oz));
+      ctx.stroke();
+      ctx.restore();
+    }
 
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.07)';
     ctx.lineWidth = 1;
@@ -7722,6 +7803,7 @@ export class HudOverlay {
     // 2. Full Road Network
     ctx.lineCap = 'round';
     for (const seg of minimap.roadSegments) {
+      if (onAlien) break;
       const x1 = toMapX(seg.x1);
       const y1 = toMapY(seg.z1);
       const x2 = toMapX(seg.x2);
@@ -7843,6 +7925,8 @@ export class HudOverlay {
 
     // 3. Bins: Collected (dimmed) vs Uncollected (bright glowing lime with crisp white border)
     for (const bin of minimap.bins) {
+      const binIsAlien = bin.z < -340;
+      if (onAlien !== binIsAlien) continue;
       const bx = toMapX(bin.x);
       const by = toMapY(bin.z);
       if (bin.emptied) {
@@ -8109,68 +8193,59 @@ export class HudOverlay {
       'rgba(245, 158, 11, 0.42)',
     );
 
-    // Subtle wormhole link between Stargate A & B on the full map
-    if (
-      minimap.stargateAX !== undefined &&
-      minimap.stargateAZ !== undefined &&
-      minimap.stargateBX !== undefined &&
-      minimap.stargateBZ !== undefined &&
-      Number.isFinite(minimap.stargateAX) &&
-      Number.isFinite(minimap.stargateAZ) &&
-      Number.isFinite(minimap.stargateBX) &&
-      Number.isFinite(minimap.stargateBZ)
-    ) {
-      ctx.save();
-      ctx.strokeStyle = 'rgba(168, 85, 247, 0.52)';
-      ctx.lineWidth = 2.2;
-      ctx.setLineDash([6, 6]);
-      ctx.beginPath();
-      ctx.moveTo(toMapX(minimap.stargateAX), toMapY(minimap.stargateAZ));
-      ctx.lineTo(toMapX(minimap.stargateBX), toMapY(minimap.stargateBZ));
-      ctx.stroke();
-      ctx.restore();
+    if (onAlien) {
+      drawPin(
+        minimap.stargateBX,
+        minimap.stargateBZ,
+        '🌀',
+        'STARGATE → EARTH',
+        '#1e1b4b',
+        '#22d3ee',
+        '#ffffff',
+        'rgba(34, 211, 238, 0.48)',
+      );
+    } else {
+      drawPin(
+        minimap.stargateAX,
+        minimap.stargateAZ,
+        '🌀',
+        'STARGATE → XENON-9',
+        '#1e1b4b',
+        '#22d3ee',
+        '#ffffff',
+        'rgba(34, 211, 238, 0.46)',
+      );
+      drawPin(
+        minimap.energyLabX,
+        minimap.energyLabZ,
+        '⚡',
+        'ENERGY LAB',
+        '#7c2d12',
+        '#fb923c',
+        '#ffffff',
+        'rgba(251, 146, 60, 0.44)',
+      );
+      drawPin(
+        minimap.smuggleDropX,
+        minimap.smuggleDropZ,
+        '🕵️',
+        'SECRET DROP',
+        '#581c87',
+        '#d8b4fe',
+        '#ffffff',
+        'rgba(168, 85, 247, 0.44)',
+      );
+      drawPin(
+        minimap.securityDropX,
+        minimap.securityDropZ,
+        '🕶️',
+        'MP TURN-IN',
+        '#0f172a',
+        '#38bdf8',
+        '#ffffff',
+        'rgba(56, 189, 248, 0.4)',
+      );
     }
-
-    drawPin(
-      minimap.stargateAX,
-      minimap.stargateAZ,
-      '🌀',
-      'STARGATE A',
-      '#1e1b4b',
-      '#22d3ee',
-      '#ffffff',
-      'rgba(34, 211, 238, 0.42)',
-    );
-    drawPin(
-      minimap.stargateBX,
-      minimap.stargateBZ,
-      '🌀',
-      'STARGATE B',
-      '#1e1b4b',
-      '#a855f7',
-      '#ffffff',
-      'rgba(168, 85, 247, 0.42)',
-    );
-    drawPin(
-      minimap.smuggleDropX,
-      minimap.smuggleDropZ,
-      '🕵️',
-      'SECRET DROP',
-      '#581c87',
-      '#d8b4fe',
-      '#ffffff',
-      'rgba(168, 85, 247, 0.44)',
-    );
-    drawPin(
-      minimap.securityDropX,
-      minimap.securityDropZ,
-      '🕶️',
-      'SECURITY',
-      '#0f172a',
-      '#38bdf8',
-      '#ffffff',
-      'rgba(56, 189, 248, 0.4)',
-    );
     drawPin(
       minimap.blackHoleGenX,
       minimap.blackHoleGenZ,

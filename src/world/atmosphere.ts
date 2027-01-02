@@ -443,6 +443,62 @@ const AREA51_ATMOSPHERE_KEYFRAMES: readonly AtmosphereKeyframe[] = [
   },
 ];
 
+// Alien Planet Xenon-9 Twilight preset:
+// Deep cosmic indigo-violet zenith, eerie bioluminescent teal-magenta horizon,
+// bright lavender-cyan ambient hemisphere light (always crisp & readable!),
+// cool pale-cyan alien sun, dense bright starfield, and subtle turquoise-violet fog.
+const ALIEN_PLANET_PRESET: AtmospherePreset = {
+  skyColor: new THREE.Color(0x284e66),
+  skyTopColor: new THREE.Color(0x1b0b38),
+  skyHorizonColor: new THREE.Color(0x2d6b7c),
+  skyBottomColor: new THREE.Color(0x161233),
+  skyGlowColor: new THREE.Color(0xd966ff),
+  skyGlowIntensity: 0.88,
+  hemiSkyColor: new THREE.Color(0x9eeeff),
+  hemiGroundColor: new THREE.Color(0x382058),
+  hemiIntensity: 1.05,
+  sunColor: new THREE.Color(0xb8f6ff),
+  sunIntensity: 1.35,
+  sunOffset: new THREE.Vector3(-48, 72, -38),
+  envIntensity: 0.58,
+  exposure: 1.08,
+  headlightFactor: 0.42,
+  sunDiscColor: new THREE.Color(0xd2fbff),
+  sunHaloColor: new THREE.Color(0x66e8ff),
+  sunOpacity: 0.85,
+  sunScale: 0.88,
+  sunSkyPos: makeSkyPos(-58, 66, -42),
+  moonOpacity: 0.0,
+  moonSkyPos: makeSkyPos(80, -35, 50),
+  starOpacity: 0.9,
+};
+
+function copyAtmospherePreset(src: AtmospherePreset, out: AtmospherePreset): void {
+  out.skyColor.copy(src.skyColor);
+  out.skyTopColor.copy(src.skyTopColor);
+  out.skyHorizonColor.copy(src.skyHorizonColor);
+  out.skyBottomColor.copy(src.skyBottomColor);
+  out.skyGlowColor.copy(src.skyGlowColor);
+  out.skyGlowIntensity = src.skyGlowIntensity;
+  out.hemiSkyColor.copy(src.hemiSkyColor);
+  out.hemiGroundColor.copy(src.hemiGroundColor);
+  out.hemiIntensity = src.hemiIntensity;
+  out.sunColor.copy(src.sunColor);
+  out.sunIntensity = src.sunIntensity;
+  out.sunOffset.copy(src.sunOffset);
+  out.envIntensity = src.envIntensity;
+  out.exposure = src.exposure;
+  out.headlightFactor = src.headlightFactor;
+  out.sunDiscColor.copy(src.sunDiscColor);
+  out.sunHaloColor.copy(src.sunHaloColor);
+  out.sunOpacity = src.sunOpacity;
+  out.sunScale = src.sunScale;
+  out.sunSkyPos.copy(src.sunSkyPos);
+  out.moonOpacity = src.moonOpacity;
+  out.moonSkyPos.copy(src.moonSkyPos);
+  out.starOpacity = src.starOpacity;
+}
+
 function createPresetScratch(): AtmospherePreset {
   const base = ATMOSPHERE_KEYFRAMES[0];
   return {
@@ -671,6 +727,8 @@ export class AtmosphereController {
 
   private mode: TimeOfDayMode = 'day';
   private isArea51 = false;
+  private alienPlanetMode = false;
+  private alienPlanetBlend = 0;
   private elapsed = 0;
   private shiftHour = SHIFT_START_HOUR;
   private clockPaused = false;
@@ -730,6 +788,12 @@ export class AtmosphereController {
   private readonly moonGroup: THREE.Group;
   private readonly moonMat: THREE.MeshBasicMaterial;
   private readonly moonHaloMat: THREE.MeshBasicMaterial;
+
+  // Alien Planet Xenon-9 Giant Ringed Gas Giant + Twin Glowing Moons
+  private readonly alienCelestialGroup: THREE.Group;
+  private readonly alienRingGroup: THREE.Group;
+  private readonly alienTwinMoonsPivot: THREE.Group;
+  private readonly alienFadeMats: Array<{ mat: THREE.MeshBasicMaterial; baseOpacity: number }> = [];
 
   private readonly starPoints: THREE.Points;
   private readonly starMat: THREE.PointsMaterial;
@@ -891,6 +955,177 @@ export class AtmosphereController {
     this.moonGroup.add(moonHaloMesh);
     this.skyGroup.add(this.moonGroup);
 
+    // 2b. Alien Planet Xenon-9: Giant Ringed Gas Giant + Twin Glowing Moons (hidden on Earth!)
+    this.alienCelestialGroup = new THREE.Group();
+    this.alienCelestialGroup.name = 'AlienPlanetCelestials';
+    this.alienCelestialGroup.visible = false;
+
+    const registerAlienMat = (
+      mat: THREE.MeshBasicMaterial,
+      baseOpacity: number
+    ): THREE.MeshBasicMaterial => {
+      mat.opacity = 0;
+      this.alienFadeMats.push({ mat, baseOpacity });
+      return mat;
+    };
+
+    // Giant Ringed Gas Giant looming dramatically in the eastern-northern Xenon-9 sky
+    const gasGiantPivot = new THREE.Group();
+    gasGiantPivot.position.copy(makeSkyPos(112, 74, -128).multiplyScalar(0.95));
+
+    const planetBodyMat = registerAlienMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x6b3fa0,
+        transparent: true,
+        fog: false,
+        depthWrite: false,
+      }),
+      0.95
+    );
+    const planetBody = new THREE.Mesh(new THREE.IcosahedronGeometry(34, 2), planetBodyMat);
+    gasGiantPivot.add(planetBody);
+
+    // Stylized bioluminescent equatorial atmospheric band around the gas giant
+    const bandMat = registerAlienMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x45d9e8,
+        transparent: true,
+        fog: false,
+        depthWrite: false,
+      }),
+      0.52
+    );
+    const planetBand = new THREE.Mesh(
+      new THREE.CylinderGeometry(34.7, 34.7, 9.5, 24, 1, true),
+      bandMat
+    );
+    planetBand.rotation.z = 0.24;
+    gasGiantPivot.add(planetBand);
+
+    const upperBandMat = registerAlienMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xd85cff,
+        transparent: true,
+        fog: false,
+        depthWrite: false,
+      }),
+      0.4
+    );
+    const planetUpperBand = new THREE.Mesh(
+      new THREE.CylinderGeometry(31.2, 33.4, 6.2, 24, 1, true),
+      upperBandMat
+    );
+    planetUpperBand.position.y = 12.5;
+    planetUpperBand.rotation.z = 0.24;
+    gasGiantPivot.add(planetUpperBand);
+
+    // Soft violet-cyan planetary atmosphere halo
+    const planetHaloMat = registerAlienMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x8a5cff,
+        transparent: true,
+        fog: false,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+      0.24
+    );
+    const planetHalo = new THREE.Mesh(new THREE.IcosahedronGeometry(41.5, 1), planetHaloMat);
+    gasGiantPivot.add(planetHalo);
+
+    // Tilted dual Saturn-style glowing planetary rings
+    this.alienRingGroup = new THREE.Group();
+    this.alienRingGroup.rotation.set(1.18, 0.28, -0.34);
+
+    const outerRingMat = registerAlienMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x7ef3ff,
+        transparent: true,
+        side: THREE.DoubleSide,
+        fog: false,
+        depthWrite: false,
+      }),
+      0.62
+    );
+    const outerRing = new THREE.Mesh(new THREE.RingGeometry(45, 66, 36), outerRingMat);
+    this.alienRingGroup.add(outerRing);
+
+    const innerRingMat = registerAlienMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xe68aff,
+        transparent: true,
+        side: THREE.DoubleSide,
+        fog: false,
+        depthWrite: false,
+      }),
+      0.48
+    );
+    const innerRing = new THREE.Mesh(new THREE.RingGeometry(38.5, 43.2, 36), innerRingMat);
+    this.alienRingGroup.add(innerRing);
+
+    gasGiantPivot.add(this.alienRingGroup);
+    this.alienCelestialGroup.add(gasGiantPivot);
+
+    // Twin Glowing Moons orbiting high across the opposite arc of Xenon-9's sky
+    this.alienTwinMoonsPivot = new THREE.Group();
+
+    // Moon 1: Bright bioluminescent aqua-mint moon
+    const moon1Pos = makeSkyPos(35, 108, -148).multiplyScalar(0.96);
+    const moon1Group = new THREE.Group();
+    moon1Group.position.copy(moon1Pos);
+    const moon1CoreMat = registerAlienMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xb8fff2,
+        transparent: true,
+        fog: false,
+        depthWrite: false,
+      }),
+      0.96
+    );
+    moon1Group.add(new THREE.Mesh(new THREE.IcosahedronGeometry(10.5, 1), moon1CoreMat));
+    const moon1HaloMat = registerAlienMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x3bf5d0,
+        transparent: true,
+        fog: false,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+      0.32
+    );
+    moon1Group.add(new THREE.Mesh(new THREE.IcosahedronGeometry(15.5, 1), moon1HaloMat));
+    this.alienTwinMoonsPivot.add(moon1Group);
+
+    // Moon 2: Smaller glowing rose-magenta companion moon
+    const moon2Pos = makeSkyPos(-118, 92, 62).multiplyScalar(0.96);
+    const moon2Group = new THREE.Group();
+    moon2Group.position.copy(moon2Pos);
+    const moon2CoreMat = registerAlienMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xffb8f8,
+        transparent: true,
+        fog: false,
+        depthWrite: false,
+      }),
+      0.94
+    );
+    moon2Group.add(new THREE.Mesh(new THREE.IcosahedronGeometry(6.8, 1), moon2CoreMat));
+    const moon2HaloMat = registerAlienMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xd946ef,
+        transparent: true,
+        fog: false,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+      0.3
+    );
+    moon2Group.add(new THREE.Mesh(new THREE.IcosahedronGeometry(11.0, 1), moon2HaloMat));
+    this.alienTwinMoonsPivot.add(moon2Group);
+
+    this.alienCelestialGroup.add(this.alienTwinMoonsPivot);
+    this.skyGroup.add(this.alienCelestialGroup);
+
     // 3. 140 Twinkling Star Points on a 240m sky dome
     const rand = createSeededRandom(202607);
     const starPositions = new Float32Array(STAR_COUNT * 3);
@@ -962,11 +1197,26 @@ export class AtmosphereController {
   }
 
   public setNeighborhood(neighborhoodId: NeighborhoodId): void {
-    this.setArea51(neighborhoodId === 'area51');
+    const area51 = neighborhoodId === 'area51';
+    this.setArea51(area51);
+    if (!area51) {
+      this.alienPlanetMode = false;
+    }
   }
 
   public setArea51(enabled: boolean): void {
     this.isArea51 = enabled;
+    if (!enabled) {
+      this.alienPlanetMode = false;
+    }
+  }
+
+  public setAlienPlanetMode(active: boolean): void {
+    this.alienPlanetMode = active;
+  }
+
+  public isAlienPlanetMode(): boolean {
+    return this.alienPlanetMode;
   }
 
   public getMode(): TimeOfDayMode {
@@ -1073,13 +1323,24 @@ export class AtmosphereController {
       this.mode = this.getModeForHour(this.shiftHour);
     }
 
-    sampleAtmosphereForHour(
-      this.shiftHour,
-      this.targetState,
-      this.isArea51 ? AREA51_ATMOSPHERE_KEYFRAMES : ATMOSPHERE_KEYFRAMES
-    );
+    if (this.alienPlanetMode) {
+      copyAtmospherePreset(ALIEN_PLANET_PRESET, this.targetState);
+    } else {
+      sampleAtmosphereForHour(
+        this.shiftHour,
+        this.targetState,
+        this.isArea51 ? AREA51_ATMOSPHERE_KEYFRAMES : ATMOSPHERE_KEYFRAMES
+      );
+    }
     const target = this.targetState;
     const blend = 1 - Math.exp(-clampedDt * BLEND_RATE);
+
+    const alienTargetBlend = this.alienPlanetMode ? 1 : 0;
+    this.alienPlanetBlend +=
+      (alienTargetBlend - this.alienPlanetBlend) * (1 - Math.exp(-clampedDt * (BLEND_RATE * 1.35)));
+    if (Math.abs(this.alienPlanetBlend - alienTargetBlend) < 0.002) {
+      this.alienPlanetBlend = alienTargetBlend;
+    }
 
     // Smoothly blend sky dome gradient, fog, lights, IBL & exposure
     this.currentSkyColor.lerp(target.skyColor, blend);
@@ -1286,6 +1547,18 @@ export class AtmosphereController {
       this.moonGroup.lookAt(truckPos.x, 0, truckPos.z);
       this.moonMat.opacity = this.currentMoonOpacity;
       this.moonHaloMat.opacity = 0.22 * this.currentMoonOpacity;
+    }
+
+    // Alien Planet Xenon-9 Giant Ringed Gas Giant + Twin Glowing Moons
+    const alienCelestialsVisible = this.alienPlanetBlend > 0.008;
+    this.alienCelestialGroup.visible = alienCelestialsVisible;
+    if (alienCelestialsVisible) {
+      this.alienRingGroup.rotation.z += dt * 0.025;
+      this.alienTwinMoonsPivot.rotation.y += dt * 0.008;
+      for (let i = 0; i < this.alienFadeMats.length; i++) {
+        const entry = this.alienFadeMats[i];
+        entry.mat.opacity = entry.baseOpacity * this.alienPlanetBlend;
+      }
     }
 
     // 140 Twinkling Stars

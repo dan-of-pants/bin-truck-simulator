@@ -313,6 +313,7 @@ function createFreshSave(): SaveProgressData {
     selectedNeighborhood: 'sunnyvale',
     startInJailNextShift: false,
     singularityBlueprintsStolen: false,
+    energyWeaponTechStolen: false,
   };
 }
 
@@ -368,6 +369,7 @@ function sanitizeSaveData(raw: unknown): SaveProgressData {
     selectedNeighborhood,
     startInJailNextShift: Boolean(obj.startInJailNextShift),
     singularityBlueprintsStolen: Boolean(obj.singularityBlueprintsStolen),
+    energyWeaponTechStolen: Boolean(obj.energyWeaponTechStolen),
   };
 }
 

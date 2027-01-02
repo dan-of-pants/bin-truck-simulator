@@ -15,6 +15,7 @@ import {
   getTreeFoliageTexture,
   mergeTexturedChildren,
 } from './textures';
+import { createArea51World } from './area51Layout';
 import {
   AlpineInfo,
   Area51HangarInfo,
@@ -11881,9 +11882,12 @@ export function createSuburb(
   groundMaterial: CANNON.Material,
   neighborhoodId: NeighborhoodId = 'sunnyvale'
 ): SuburbLayout {
+  if (neighborhoodId === 'area51') {
+    return createArea51World(scene, world, groundMaterial);
+  }
   const isBayside = neighborhoodId === 'bayside';
   const isAlpine = neighborhoodId === 'alpine';
-  const isArea51 = neighborhoodId === 'area51';
+  const isArea51 = (neighborhoodId as NeighborhoodId) === 'area51';
   const neighborhoodName = isArea51
     ? 'Sector 51 Secret Base'
     : isBayside
@@ -12611,6 +12615,7 @@ export function createSuburb(
       barrelSpawns,
       miniUfoSpawns,
       securityFenceZ: -40,
+      secureZoneBounds: { minX: -148, maxX: 148, minZ: -184, maxZ: 0 },
       checkpointPos: new THREE.Vector3(0, 0, -40),
       stargateA: new THREE.Vector3(-140, 0, -138),
       stargateB: new THREE.Vector3(140, 0, -138),

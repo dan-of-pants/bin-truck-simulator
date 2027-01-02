@@ -3,6 +3,26 @@
 All notable changes to **Bin Truck Simulator** are documented here.
 Each version bumped in `package.json` is automatically packaged with the standalone `bin-truck-simulator-offline.html` file and published to GitHub Releases on push to `main`.
 
+## [0.7.0] - 2027-01-02
+
+### Sector 51 Clean-Slate Rebuild & Planet Xenon-9
+- **Ground-Up Clean-Slate Sector 51 Layout (`area51Layout.ts`)**: Completely rebuilt Sector 51 from scratch with a clean, logical two-zone blueprint and zero overlapping geometry, zero lamps in roads, zero mesa/fence clipping, and zero legacy suburb bleed-through.
+  - **Unfenced Outer Military Town**: Open desert military housing town with 14 neat barracks (normal non-radioactive wheelie bins), PX & Fuel Depot with 3 destructible fuel pumps, Military Brig, Council Motor Pool, Classified Disposal Pit, and an outer frontage road where Conspiracy Nutters peer through the base fence.
+  - **Fenced Classified Secure Facility**: Barbed-wire `TOP SECRET • AREA 51` fence encloses **only** the North Secure Base and stops cleanly clear of the twin Checkpoint Guard Booths (zero wall/window clipping). Replaced the security turn-in placeholder cube with a detailed **MP Security Processing Bunker**, placed 4 radar watchtowers strictly in base corners, placed 4 **Radioactive Sludge Bins** exclusively inside the secure facility, and built an unmistakable **Singularity Reactor — Black Hole Lab** with glowing violet pylons, overhead signage, and floor chevrons.
+- **Hangar 51 Stargate → Alien Planet Mini-Neighbourhood ("Planet Xenon-9")**:
+  - Tucked the single Base Stargate cleanly inside **Hangar 51 — Wormhole Division** with a straight drive-in approach.
+  - Fixed Stargate event-horizon teleportation so crossing the glowing horizon always exits cleanly **out the front** of the destination gate onto a clear avenue.
+  - Warping through Hangar 51's Stargate transports you to **Planet Xenon-9** — a completely separate, drivable alien planet mini-neighbourhood with twilight cosmic sky & ringed gas giant overhead, glowing obsidian alien roads, alien dome pods & bioluminescent mushrooms, **only Roswell Grey Aliens** (zero humans), and **4 collectible wheelie bins** required to clear 100% of Sector 51!
+- **Hangar 23 Experimental Energy Weapons Lab + Overcharge & Fire System**:
+  - Relocated the Energy Weapon turret indoors inside **Hangar 23**, aimed cleanly at a **Reinforced Energy-Shielded Target Bunker**.
+  - **Normal Test Fire (`[E]`)** shoots a steady cyan beam sparking off the hexagonal shield; **Overcharge Override (`[E]`)** makes the turret whip wildly out of control, **shattering the shielded target** and setting props, vehicles, aliens, and locals **on fire** (burning people sprint around screaming in panic until extinguished or KO'd!).
+  - Added stealable **Energy Weapon Core Tech (`[E]`)** saved to progress for the upcoming Energy Beam Truck Arm upgrade.
+- **Fixed Anti-Gravity Test Pad**: Added responsive hover-drift `WASD` air-steering and `[Shift]` boost jet-off so the bin truck floats playfully without ever getting stuck.
+- **Flyable UFO Overhaul**:
+  - Standardized on a **single UFO model** (removed extra tiny mini-UFOs and mismatched static scales).
+  - Replaced the plasma zapper with a classic **Emerald-Cyan Tractor Beam-Up (`[F]`)** that lifts and carries people, aliens, barrels, bins, and cars smoothly underneath the saucer!
+  - Added **smooth animated descent-to-land (`[G]`)** instead of instant ground teleport, **solid static collisions** against fences, buildings, and hangars, **strict playable zone bounds** (Earth & Planet Xenon-9), and **disabled mid-air police arrests** while flying!
+
 ## [0.6.0] - 2027-01-01
 
 ### Sector 51 Massive Expansion

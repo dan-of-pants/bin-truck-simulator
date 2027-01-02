@@ -17,8 +17,12 @@ export interface Area51Callbacks {
   onAlienSpeak?: (bubble: SpeechBubbleSource, isPanic: boolean) => void;
   onUfoBumped?: (pos: THREE.Vector3) => void;
   onCheckpointOpened?: () => void;
-  onPortalTeleport?: (destPos: THREE.Vector3, destYaw: number) => void;
+  onPortalTeleport?: (destPos: THREE.Vector3, destYaw: number, destGateId?: 'A' | 'B') => void;
   onEnergyBeamHit?: (pos: THREE.Vector3, isOnFoot: boolean) => void;
+  onEnergyWeaponOvercharge?: (pos: THREE.Vector3) => void;
+  onEnergyTargetShattered?: (pos: THREE.Vector3) => void;
+  onStealEnergyWeaponTech?: (pos: THREE.Vector3) => void;
+  onFireIgnite?: (pos: THREE.Vector3, radius: number) => void;
   onActivateBlackHoleGenerator?: (pos: THREE.Vector3) => void;
   onStealBlueprints?: (pos: THREE.Vector3) => void;
   onSecurityProjectileHit?: (
@@ -34,6 +38,7 @@ export interface Area51UpdateExtras {
   ufoPos?: THREE.Vector3 | null;
   onFootBody?: CANNON.Body | null;
   extraDynamicBodies?: CANNON.Body[];
+  truckInput?: { throttle: number; steer: number; boost: boolean };
 }
 
 export type SecurityWeaponKind = 'rifle' | 'plasma' | 'rocket';
@@ -83,16 +88,6 @@ interface RadioactiveBarrelRecord {
   pendingRupture: { pos: THREE.Vector3; causedByPlayer: boolean } | null;
 }
 
-interface MiniUfoRecord {
-  entity: GrabbableEntity;
-  root: THREE.Group;
-  hoverGroup: THREE.Group;
-  bobPhase: number;
-  bumpCooldown: number;
-  wasHoppered: boolean;
-  pendingBumpPos: THREE.Vector3 | null;
-}
-
 type AlienAIState = 'wandering' | 'panicking' | 'grabbed' | 'tumbled' | 'hoppered' | 'ko';
 
 interface RoswellAlienRig {
@@ -104,12 +99,14 @@ interface RoswellAlienRig {
   leftLegPivot: THREE.Group;
   rightLegPivot: THREE.Group;
   koHaloGroup: THREE.Group;
+  burnGroup: THREE.Group;
 }
 
 interface RoswellAlienRecord {
   id: string;
   entity: GrabbableEntity;
   rig: RoswellAlienRig;
+  isAlienPlanetResident: boolean;
   state: AlienAIState;
   homePos: THREE.Vector3;
   targetPos: THREE.Vector3;
@@ -126,7 +123,35 @@ interface RoswellAlienRecord {
   maxHp: number;
   knockedOut: boolean;
   wasHoppered: boolean;
+  burnTimer: number;
+  burnDamageAccum: number;
+  burnEmberAccum: number;
   activeBubble: SpeechBubbleSource | null;
+}
+
+interface FireSpotRecord {
+  root: THREE.Group;
+  outerFlame: THREE.Mesh;
+  innerFlame: THREE.Mesh;
+  sideFlame: THREE.Mesh;
+  scorchDisc: THREE.Mesh;
+  active: boolean;
+  pos: THREE.Vector3;
+  attachedBody: CANNON.Body | null;
+  attachedOffsetY: number;
+  age: number;
+  maxAge: number;
+  phase: number;
+  emberAccum: number;
+  spreadCooldown: number;
+}
+
+interface HeatedMaterialRecord {
+  mat: THREE.MeshStandardMaterial;
+  origEmissiveHex: number;
+  origEmissiveIntensity: number;
+  timer: number;
+  maxTimer: number;
 }
 
 interface PooledParticle {
@@ -171,21 +196,43 @@ interface StargateRecord {
   flashTimer: number;
 }
 
+type EnergyBeamMode = 'idle' | 'test_fire' | 'overcharge';
+
 interface EnergyBeamRigRecord {
   turretPos: THREE.Vector3;
-  consolePos: THREE.Vector3;
+  targetPos: THREE.Vector3;
+  testConsolePos: THREE.Vector3;
+  overchargeLeverPos: THREE.Vector3;
+  techPedestalPos: THREE.Vector3;
   groundY: number;
+  targetGroundY: number;
   baseYaw: number;
+  targetDist: number;
+  testBeamLength: number;
   turretHeadPivot: THREE.Group;
   beamGroup: THREE.Group;
   beamCoreMesh: THREE.Mesh;
+  beamCoreMat: THREE.MeshBasicMaterial;
   beamAuraMesh: THREE.Mesh;
+  beamAuraMat: THREE.MeshBasicMaterial;
   impactOrb: THREE.Mesh;
-  consoleLightMat: THREE.MeshBasicMaterial;
+  impactOrbMat: THREE.MeshBasicMaterial;
+  testConsoleLightMat: THREE.MeshBasicMaterial;
+  overchargeBeaconMat: THREE.MeshBasicMaterial;
+  overchargeLeverPivot: THREE.Group;
+  techCoreGroup: THREE.Group;
+  shieldIntactGroup: THREE.Group;
+  shieldHexMat: THREE.MeshBasicMaterial;
+  shatteredDebrisGroup: THREE.Group;
+  targetShattered: boolean;
+  mode: EnergyBeamMode;
   activeTimer: number;
-  sweepPhase: number;
+  overchargeElapsed: number;
   hitCooldown: number;
   sparkAccum: number;
+  fireSpawnCooldown: number;
+  fireCallbackCooldown: number;
+  energyWeaponTechStolenLocal: boolean;
 }
 
 interface AntiGravPadRecord {
@@ -194,6 +241,7 @@ interface AntiGravPadRecord {
   radius: number;
   coreMat: THREE.MeshBasicMaterial;
   rings: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; phase: number }>;
+  jetSparkAccum: number;
 }
 
 interface BlackHoleGeneratorRecord {
@@ -205,6 +253,7 @@ interface BlackHoleGeneratorRecord {
   innerRing: THREE.Mesh;
   coreOrb: THREE.Mesh;
   haloMesh: THREE.Mesh;
+  floorBeaconMat: THREE.MeshBasicMaterial;
   folderGroup: THREE.Group;
   consoleLightMat: THREE.MeshBasicMaterial;
   activated: boolean;
@@ -249,18 +298,21 @@ interface SecurityProjectileRecord {
 // Constants & Quotes
 // ============================================================================
 
-const PARTICLE_POOL_SIZE = 48;
+const PARTICLE_POOL_SIZE = 72;
+const FIRE_POOL_SIZE = 24;
 const SECURITY_PROJECTILE_POOL_SIZE = 24;
 const AMBIENT_ALIEN_COUNT = 6;
+const ALIEN_PLANET_RESIDENT_COUNT = 8;
 const LASER_BEAM_HEIGHTS = [0.75, 1.55, 2.35] as const;
-const STARGATE_TRIGGER_RADIUS = 3.6;
-const STARGATE_EXIT_OFFSET = 7.5;
-const STARGATE_COOLDOWN_SEC = 3.8;
-const ENERGY_BEAM_LENGTH = 26.0;
-const ENERGY_BEAM_DURATION = 14.0;
+const STARGATE_EXIT_OFFSET = 7.8;
+const STARGATE_COOLDOWN_SEC = 2.6;
+const ENERGY_TEST_FIRE_DURATION = 6.5;
+const ENERGY_OVERCHARGE_DURATION = 12.0;
+const ENERGY_OVERCHARGE_BEAM_LENGTH = 36.0;
 const ANTI_GRAV_RADIUS = 6.5;
-const ANTI_GRAV_CEILING = 11.0;
-const INTERACT_RADIUS = 4.6;
+const ANTI_GRAV_CEILING = 4.6;
+const ANTI_GRAV_VISUAL_CEILING = 5.6;
+const INTERACT_RADIUS = 4.2;
 const ALIEN_BEAM_UP_DURATION = 2.6;
 const ALIEN_BEAM_UP_TOTAL_DURATION = 3.15;
 const ALIEN_MOTHERSHIP_ALTITUDE = 24.0;
@@ -310,6 +362,29 @@ const ALIEN_PUNCH_QUOTES: readonly string[] = [
   'OW! MY TELEPATHIC FOREHEAD!',
   'DO NOT COMPACT MY CRANIUM',
   '*BEEP* EARTHLINGS HAVE ZERO CHILL!',
+];
+
+const ALIEN_FIRE_QUOTES: readonly string[] = [
+  'MY EXOSKELETON IS ON FIRE!!',
+  'AAAH!! TOO HOT!!',
+  'MY EXOSKELETON IS ON FIRE!!',
+  'ABORT! THERMAL OVERLOAD!!',
+];
+
+const ALIEN_PLANET_IDLE_QUOTES: readonly string[] = [
+  'WAIT — IS THAT AN EARTH GARBAGE TRUCK?!',
+  'WHO LEFT THE STARGATE UNLOCKED?!',
+  'WE DO NOT EVEN PAY COUNCIL RATES ON XENON-9!',
+  'HONEY, THE EARTH BIN MAN CAME THROUGH THE WORMHOLE!',
+  'THIS IS PLANET XENON-9 — WRONG SUBURB, MATE!',
+  'DID EARTH REALLY OUTSOURCE BIN DAY TO DEEP SPACE?!',
+];
+
+const ALIEN_PLANET_PANIC_QUOTES: readonly string[] = [
+  'EARTHLINGS ARE INVADING XENON-9 IN A BIN TRUCK!!',
+  'CALL THE GALACTIC COUNCIL — A GARBO IS LOOSE!!',
+  'MY XENON-9 LAWN! NOT THE CLAW!!',
+  'CLOSE THE STARGATE!! CLOSE THE STARGATE!!',
 ];
 
 const COLOR_LASER_ACTIVE = new THREE.Color(0xff1a3c);
@@ -411,10 +486,9 @@ export class Area51Manager {
   private readonly grabbables: GrabbableEntity[] = [];
   private readonly laserGates: LaserGateRecord[] = [];
   private readonly barrels: RadioactiveBarrelRecord[] = [];
-  private readonly miniUfos: MiniUfoRecord[] = [];
   private readonly aliens: RoswellAlienRecord[] = [];
 
-  // New Sector 51 experimental installations & VFX systems
+  // Sector 51 experimental installations & VFX systems
   private checkpoint: SecurityCheckpointRecord | null = null;
   private stargateA: StargateRecord | null = null;
   private stargateB: StargateRecord | null = null;
@@ -426,9 +500,13 @@ export class Area51Manager {
   private readonly securityProjectiles: SecurityProjectileRecord[] = [];
   private nextProjectileIndex = 0;
 
-  // Shared pulsing materials (O(1) animation across all instances)
+  // Pooled Super-Heated Fire & Ember System (up to 24 active flames)
+  private readonly fireSpots: FireSpotRecord[] = [];
+  private nextFireSpotIndex = 0;
+  private readonly heatedMaterials: HeatedMaterialRecord[] = [];
+
+  // Shared pulsing material (O(1) animation across all barrels)
   private barrelOozeMat: THREE.MeshStandardMaterial | null = null;
-  private ufoRimMat: THREE.MeshStandardMaterial | null = null;
 
   // 48 pooled ooze / electric spark / plasma sphere particles (1 draw call!)
   private readonly particles: PooledParticle[] = [];
@@ -467,11 +545,12 @@ export class Area51Manager {
     if (!this.enabled || !layout.area51) return;
 
     this.initParticlePool();
+    this.initFirePool();
     this.initSecurityProjectilePool();
     this.buildLaserGates(layout.area51.laserGates);
     this.spawnRadioactiveBarrels(layout.area51.barrelSpawns);
-    this.spawnMiniUfos(layout.area51.miniUfoSpawns);
-    this.spawnAmbientRoswellAliens(layout.area51.hangars, layout.area51.miniUfoSpawns);
+    // Single UFO model policy: mini_ufo grabbables are intentionally removed!
+    this.spawnAmbientRoswellAliens(layout.area51.hangars, layout.area51.alienPlanet?.alienSpawns);
 
     if (layout.area51.checkpointPos) {
       this.buildSecurityCheckpoint(layout.area51.checkpointPos);
@@ -489,7 +568,7 @@ export class Area51Manager {
       );
     }
     if (layout.area51.energyBeamPos) {
-      this.buildEnergyBeamRig(layout.area51.energyBeamPos);
+      this.buildEnergyBeamRig(layout.area51.energyBeamPos, layout.area51.energyBeamTargetPos);
     }
     if (layout.area51.antiGravPadPos) {
       this.buildAntiGravPad(layout.area51.antiGravPadPos);
@@ -532,11 +611,21 @@ export class Area51Manager {
   }
 
   /**
+   * Sync stolen Hangar 23 Energy Weapon Tech visual state on shift start.
+   */
+  public setEnergyWeaponTechStolen(stolen: boolean): void {
+    if (!this.energyBeamRig) return;
+    this.energyBeamRig.energyWeaponTechStolenLocal = stolen;
+    this.energyBeamRig.techCoreGroup.visible = !stolen;
+  }
+
+  /**
    * Returns context-sensitive [E] prompt when player is near Sector 51 experimental controls.
    */
   public getInteractPrompt(
     playerPos: THREE.Vector3,
-    blueprintsAlreadyStolen: boolean
+    blueprintsAlreadyStolen: boolean,
+    energyWeaponTechAlreadyStolen = false
   ): string | null {
     if (!this.enabled) return null;
 
@@ -561,21 +650,43 @@ export class Area51Manager {
           playerPos.x - this.blackHoleGen.reactorPos.x,
           playerPos.z - this.blackHoleGen.reactorPos.z
         );
-        if (distConsole <= INTERACT_RADIUS || distReactor <= INTERACT_RADIUS + 0.8) {
+        if (distConsole <= INTERACT_RADIUS || distReactor <= INTERACT_RADIUS + 1.4) {
           return '🕳️ [E] Activate Experimental Black Hole Generator (DANGER!)';
         }
       }
     }
 
     if (this.energyBeamRig) {
-      const distBeamConsole = Math.hypot(
-        playerPos.x - this.energyBeamRig.consolePos.x,
-        playerPos.z - this.energyBeamRig.consolePos.z
-      );
-      if (distBeamConsole <= INTERACT_RADIUS) {
-        return this.energyBeamRig.activeTimer > 0
-          ? '⚡ [E] Shut Down Destructive Energy Beam Rig'
-          : '⚡ [E] Fire Destructive Energy Beam Rig';
+      const techStolen =
+        energyWeaponTechAlreadyStolen || this.energyBeamRig.energyWeaponTechStolenLocal;
+      if (!techStolen) {
+        const distTech = Math.hypot(
+          playerPos.x - this.energyBeamRig.techPedestalPos.x,
+          playerPos.z - this.energyBeamRig.techPedestalPos.z
+        );
+        if (distTech <= INTERACT_RADIUS) {
+          return '⚡ [E] Steal Energy Weapon Tech';
+        }
+      }
+
+      if (this.energyBeamRig.mode !== 'overcharge') {
+        const distOvercharge = Math.hypot(
+          playerPos.x - this.energyBeamRig.overchargeLeverPos.x,
+          playerPos.z - this.energyBeamRig.overchargeLeverPos.z
+        );
+        if (distOvercharge <= INTERACT_RADIUS) {
+          return '🔥 [E] OVERCHARGE ENERGY WEAPON!';
+        }
+
+        const distTestConsole = Math.hypot(
+          playerPos.x - this.energyBeamRig.testConsolePos.x,
+          playerPos.z - this.energyBeamRig.testConsolePos.z
+        );
+        if (distTestConsole <= INTERACT_RADIUS) {
+          return this.energyBeamRig.mode === 'test_fire'
+            ? '⚡ [E] Stop Energy Weapon Test'
+            : '⚡ [E] Fire Energy Weapon Test';
+        }
       }
     }
 
@@ -583,11 +694,13 @@ export class Area51Manager {
   }
 
   /**
-   * Attempts to interact with nearby Sector 51 controls (Blueprints Desk, Black Hole Generator, Energy Beam Rig).
+   * Attempts to interact with nearby Sector 51 controls (Blueprints Desk, Black Hole Generator,
+   * and Hangar 23 Energy Weapon Test Fire / Overcharge / Steal Tech stations).
    */
   public tryInteract(
     playerPos: THREE.Vector3,
-    blueprintsAlreadyStolen: boolean
+    blueprintsAlreadyStolen: boolean,
+    energyWeaponTechAlreadyStolen = false
   ): boolean {
     if (!this.enabled) return false;
 
@@ -617,10 +730,10 @@ export class Area51Manager {
           playerPos.x - this.blackHoleGen.reactorPos.x,
           playerPos.z - this.blackHoleGen.reactorPos.z
         );
-        if (distConsole <= INTERACT_RADIUS || distReactor <= INTERACT_RADIUS + 0.8) {
+        if (distConsole <= INTERACT_RADIUS || distReactor <= INTERACT_RADIUS + 1.4) {
           this.blackHoleGen.activated = true;
           this.blackHoleGen.consoleLightMat.color.setHex(0xff2255);
-          const spawnPos = this.blackHoleGen.reactorPos.clone().add(new THREE.Vector3(0, 2.4, 0));
+          const spawnPos = this.blackHoleGen.reactorPos.clone().add(new THREE.Vector3(0, 3.6, 0));
           this.emitSparkBurst(spawnPos, 20, COLOR_VIOLET_GLOW, COLOR_PLASMA_CYAN, 4.0, 10.5, 1.15, 4.0);
           this.callbacks.onActivateBlackHoleGenerator?.(spawnPos);
           return true;
@@ -629,23 +742,76 @@ export class Area51Manager {
     }
 
     if (this.energyBeamRig) {
-      const distBeamConsole = Math.hypot(
-        playerPos.x - this.energyBeamRig.consolePos.x,
-        playerPos.z - this.energyBeamRig.consolePos.z
-      );
-      if (distBeamConsole <= INTERACT_RADIUS) {
-        if (this.energyBeamRig.activeTimer > 0) {
-          this.energyBeamRig.activeTimer = 0;
-          this.energyBeamRig.beamGroup.visible = false;
-          this.energyBeamRig.consoleLightMat.color.setHex(0x22ff66);
-        } else {
-          this.energyBeamRig.activeTimer = ENERGY_BEAM_DURATION;
-          this.energyBeamRig.beamGroup.visible = true;
-          this.energyBeamRig.consoleLightMat.color.setHex(0xff2a44);
-          const sparkPos = this.energyBeamRig.turretPos.clone().add(new THREE.Vector3(0, 3.2, 0));
-          this.emitSparkBurst(sparkPos, 12, COLOR_OOZE_A, COLOR_PLASMA_CYAN, 3.2, 8.2, 0.95, 8.0);
+      const rig = this.energyBeamRig;
+      const techStolen = energyWeaponTechAlreadyStolen || rig.energyWeaponTechStolenLocal;
+
+      // Station 3: Energy Core Blueprints Pedestal
+      if (!techStolen) {
+        const distTech = Math.hypot(
+          playerPos.x - rig.techPedestalPos.x,
+          playerPos.z - rig.techPedestalPos.z
+        );
+        if (distTech <= INTERACT_RADIUS) {
+          rig.energyWeaponTechStolenLocal = true;
+          rig.techCoreGroup.visible = false;
+          const sparkPos = rig.techPedestalPos.clone().add(new THREE.Vector3(0, 1.4, 0));
+          this.emitSparkBurst(sparkPos, 16, COLOR_PLASMA_CYAN, COLOR_GOLD_GLOW, 2.8, 7.5, 0.95, 6.0);
+          this.callbacks.onStealEnergyWeaponTech?.(rig.techPedestalPos.clone());
+          return true;
         }
-        return true;
+      }
+
+      if (rig.mode !== 'overcharge') {
+        // Station 2: Overcharge Override Lever (12s erratic fire-spewing overload!)
+        const distOvercharge = Math.hypot(
+          playerPos.x - rig.overchargeLeverPos.x,
+          playerPos.z - rig.overchargeLeverPos.z
+        );
+        if (distOvercharge <= INTERACT_RADIUS) {
+          rig.mode = 'overcharge';
+          rig.activeTimer = ENERGY_OVERCHARGE_DURATION;
+          rig.overchargeElapsed = 0;
+          rig.fireSpawnCooldown = 0;
+          rig.fireCallbackCooldown = 0;
+          rig.beamGroup.visible = true;
+          rig.beamCoreMat.color.setHex(0xfff5d6);
+          rig.beamAuraMat.color.setHex(0xff3300);
+          rig.beamAuraMat.opacity = 0.62;
+          rig.impactOrbMat.color.setHex(0xff5500);
+          rig.testConsoleLightMat.color.setHex(0xff2233);
+          rig.overchargeBeaconMat.color.setHex(0xff2200);
+          rig.overchargeLeverPivot.rotation.x = 0.78;
+          const sparkPos = rig.turretPos.clone().add(new THREE.Vector3(0, 3.2, 0));
+          this.emitSparkBurst(sparkPos, 18, COLOR_ORANGE_FIRE, COLOR_SPARK_RED, 4.0, 11.0, 1.15, 9.0);
+          this.callbacks.onEnergyWeaponOvercharge?.(sparkPos);
+          return true;
+        }
+
+        // Station 1: Normal Test Fire Console (6.5s steady beam into shielded target!)
+        const distTestConsole = Math.hypot(
+          playerPos.x - rig.testConsolePos.x,
+          playerPos.z - rig.testConsolePos.z
+        );
+        if (distTestConsole <= INTERACT_RADIUS) {
+          if (rig.mode === 'test_fire') {
+            rig.mode = 'idle';
+            rig.activeTimer = 0;
+            rig.beamGroup.visible = false;
+            rig.testConsoleLightMat.color.setHex(0x22ff66);
+          } else {
+            rig.mode = 'test_fire';
+            rig.activeTimer = ENERGY_TEST_FIRE_DURATION;
+            rig.beamGroup.visible = true;
+            rig.beamCoreMat.color.setHex(0xd8fff5);
+            rig.beamAuraMat.color.setHex(0x00f5ff);
+            rig.beamAuraMat.opacity = 0.44;
+            rig.impactOrbMat.color.setHex(0x00f5ff);
+            rig.testConsoleLightMat.color.setHex(0x00f5ff);
+            const sparkPos = rig.turretPos.clone().add(new THREE.Vector3(0, 3.2, 0));
+            this.emitSparkBurst(sparkPos, 12, COLOR_PLASMA_CYAN, COLOR_OOZE_A, 3.2, 8.2, 0.95, 8.0);
+          }
+          return true;
+        }
       }
     }
 
@@ -653,9 +819,9 @@ export class Area51Manager {
   }
 
   /**
-   * Checks whether a dynamic physics body (Bin Truck, car, Mech) or kinematic position (UFO, on-foot)
-   * has entered either Stargate Portal A or Portal B (3.6m radius, 3.8s shared cooldown).
-   * Teleports 7.5m out in front of the paired portal along its exit yaw & rotates velocity smoothly!
+   * Precise Event-Horizon Stargate Teleportation (Hangar 51 Gate A <-> Alien Planet Gate B).
+   * Triggers strictly when crossing the glowing event horizon plane in local gate coordinates,
+   * and ALWAYS exits cleanly out the FRONT (+7.8m along destFrontNormal) facing forward!
    */
   public checkStargateTeleport(
     bodyOrPos: CANNON.Body | THREE.Vector3,
@@ -687,12 +853,18 @@ export class Area51Manager {
 
     for (let i = 0; i < portals.length; i++) {
       const [candidate, paired] = portals[i];
-      const distXZ = Math.hypot(posX - candidate.pos.x, posZ - candidate.pos.z);
-      if (
-        distXZ <= STARGATE_TRIGGER_RADIUS &&
-        posY >= candidate.groundY - 1.5 &&
-        posY <= candidate.groundY + 9.6
-      ) {
+      const dx = posX - candidate.pos.x;
+      const dz = posZ - candidate.pos.z;
+      const frontX = Math.sin(candidate.yaw);
+      const frontZ = Math.cos(candidate.yaw);
+      const rightX = Math.cos(candidate.yaw);
+      const rightZ = -Math.sin(candidate.yaw);
+
+      const localZ = dx * frontX + dz * frontZ;
+      const localX = dx * rightX + dz * rightZ;
+      const localY = posY - (candidate.groundY + 3.2);
+
+      if (Math.abs(localZ) < 1.45 && Math.abs(localX) < 3.7 && Math.abs(localY) < 3.8) {
         srcGate = candidate;
         dstGate = paired;
         break;
@@ -703,16 +875,23 @@ export class Area51Manager {
 
     this.stargateCooldown = STARGATE_COOLDOWN_SEC;
 
+    // Guaranteed Front-Facing Exit strictly ALONG destFrontNormal = (sin(yaw), 0, cos(yaw))
     const exitDirX = Math.sin(dstGate.yaw);
     const exitDirZ = Math.cos(dstGate.yaw);
-    const relY = Math.max(0.25, posY - srcGate.groundY);
+    const relY = Math.max(0, posY - srcGate.groundY);
+    const isFlyingUfo = !isBody && relY >= 1.5;
+
     const destX = dstGate.pos.x + exitDirX * STARGATE_EXIT_OFFSET;
     const destZ = dstGate.pos.z + exitDirZ * STARGATE_EXIT_OFFSET;
     const destGroundY = this.getGroundY(destX, destZ);
-    const destY = destGroundY + Math.min(relY, 8.2);
+    const destY = isBody
+      ? destGroundY + Math.max(0.6, Math.min(relY, 6.0))
+      : isFlyingUfo
+        ? destGroundY + Math.max(2.6, Math.min(relY, 8.0))
+        : destGroundY + Math.max(0.95, Math.min(relY, 2.4));
     const destPos = new THREE.Vector3(destX, destY, destZ);
 
-    // Rotate incoming velocity cleanly along the paired portal's exit yaw
+    // Exit velocity strictly ALONG destFrontNormal so vehicle never gets pushed into back wall/mesa!
     let vx = 0;
     let vy = 0;
     let vz = 0;
@@ -727,23 +906,28 @@ export class Area51Manager {
       vz = b.velocity.z;
     }
 
-    const horizSpeed = Math.hypot(vx, vz);
-    const exitSpeed = Math.max(horizSpeed, isBody ? 7.5 : 4.5);
+    const currentSpeed = Math.hypot(vx, vz);
+    const exitSpeed =
+      isBody || isFlyingUfo
+        ? Math.max(currentSpeed, 11.5)
+        : Math.max(currentSpeed, 4.5);
     const rotatedVel = new THREE.Vector3(
       exitDirX * exitSpeed,
-      THREE.MathUtils.clamp(vy, -4, 6),
+      THREE.MathUtils.clamp(vy, -3.5, 4.5),
       exitDirZ * exitSpeed
     );
 
     if (teleportFn) {
+      // OnFootPlayer & FlyableUfoController both interpret passed yaw as outward normal (sin(yaw), 0, cos(yaw))
       teleportFn(destPos, dstGate.yaw, rotatedVel);
     } else if (isBody) {
       const body = bodyOrPos as CANNON.Body;
       body.position.set(destPos.x, Math.max(destGroundY + 0.95, destPos.y), destPos.z);
       body.velocity.set(rotatedVel.x, rotatedVel.y, rotatedVel.z);
       body.angularVelocity.set(0, 0, 0);
-      // Vehicles face -Z locally, so yaw + PI aligns vehicle forward with (sin(yaw), 0, cos(yaw))
-      body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), dstGate.yaw + Math.PI);
+      // Truck local forward is -Z: yaw = atan2(-frontX, -frontZ) aligns -Z strictly with destFrontNormal!
+      const vehicleYaw = Math.atan2(-exitDirX, -exitDirZ);
+      body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), vehicleYaw);
       body.wakeUp();
     }
 
@@ -771,8 +955,22 @@ export class Area51Manager {
       5.5
     );
 
-    this.callbacks.onPortalTeleport?.(destPos.clone(), dstGate.yaw);
+    this.callbacks.onPortalTeleport?.(destPos.clone(), dstGate.yaw, dstGate.id);
     return true;
+  }
+
+  /**
+   * Returns true if a world position is currently hovering inside the Anti-Gravity Test Pad.
+   */
+  public isPositionOnAntiGravPad(pos: THREE.Vector3): boolean {
+    if (!this.enabled || !this.antiGravPad) return false;
+    const dx = pos.x - this.antiGravPad.pos.x;
+    const dz = pos.z - this.antiGravPad.pos.z;
+    return (
+      dx * dx + dz * dz <= this.antiGravPad.radius * this.antiGravPad.radius &&
+      pos.y >= this.antiGravPad.groundY - 1.2 &&
+      pos.y <= this.antiGravPad.groundY + ANTI_GRAV_CEILING + 2.8
+    );
   }
 
   /**
@@ -790,11 +988,54 @@ export class Area51Manager {
     const dz = pos.z - this.antiGravPad.pos.z;
     const dist = Math.hypot(dx, dz);
     const ceilingY = this.antiGravPad.groundY + ANTI_GRAV_CEILING;
-    if (dist <= this.antiGravPad.radius && pos.y <= ceilingY + 2.0) {
+    if (dist <= this.antiGravPad.radius && pos.y <= ceilingY + 2.5) {
       const strength = THREE.MathUtils.clamp(1.0 - (dist / this.antiGravPad.radius) * 0.35, 0.35, 1.0);
       return { active: true, strength, ceilingY };
     }
     return { active: false, strength: 0, ceilingY };
+  }
+
+  /**
+   * Ignites any Roswell Grey Aliens near `pos` within `radius` (e.g. from Overcharged Energy Weapon or fires).
+   */
+  public igniteAliensNear(pos: THREE.Vector3, radius = 3.6): number {
+    if (!this.enabled) return 0;
+    const rSq = radius * radius;
+    let count = 0;
+
+    for (let i = 0; i < this.aliens.length; i++) {
+      const alien = this.aliens[i];
+      if (
+        alien.state === 'hoppered' ||
+        alien.entity.isInHopper ||
+        alien.rig.root.userData.blackHoleAbsorbed
+      ) {
+        continue;
+      }
+      const b = alien.entity.body;
+      const dx = b.position.x - pos.x;
+      const dz = b.position.z - pos.z;
+      const dy = Math.abs(b.position.y - pos.y);
+      if (dy > 3.2 || dx * dx + dz * dz > rSq) continue;
+
+      const wasBurning = alien.burnTimer > 0;
+      alien.burnTimer = 5.5 + Math.random() * 2.5;
+      alien.rig.burnGroup.visible = true;
+      count++;
+
+      if (!alien.knockedOut && alien.state !== 'grabbed') {
+        const dist = Math.max(0.01, Math.hypot(dx, dz));
+        alien.state = 'panicking';
+        alien.panicTimer = Math.max(alien.panicTimer, alien.burnTimer);
+        alien.panicAwayX = dx / dist;
+        alien.panicAwayZ = dz / dist;
+        if (!wasBurning) {
+          this.alienSpeak(alien, pickRandom(ALIEN_FIRE_QUOTES), 'panic', true, 3.2, true);
+        }
+      }
+    }
+
+    return count;
   }
 
   /**
@@ -1129,12 +1370,9 @@ export class Area51Manager {
     this.elapsed += safeDt;
     const cullDistSq = cullDist * cullDist;
 
-    // Pulse shared radioactive ooze & UFO plasma rim materials in O(1)
+    // Pulse shared radioactive ooze material in O(1)
     if (this.barrelOozeMat) {
       this.barrelOozeMat.emissiveIntensity = 0.75 + Math.sin(this.elapsed * 4.2) * 0.16;
-    }
-    if (this.ufoRimMat) {
-      this.ufoRimMat.emissiveIntensity = 0.8 + Math.sin(this.elapsed * 5.0) * 0.28;
     }
 
     const ufoPos = extras?.ufoPos ?? null;
@@ -1143,20 +1381,28 @@ export class Area51Manager {
     this.updateLaserGates(safeDt, truckBody, onFootPos ?? null);
     this.updateSecurityCheckpoint(safeDt, truckBody, onFootPos ?? null, ufoPos);
     this.updateStargates(safeDt);
-    this.updateEnergyBeamRig(safeDt, truckBody, onFootPos ?? null, extraGrabbables);
+    this.updateEnergyBeamRig(
+      safeDt,
+      truckBody,
+      onFootPos ?? null,
+      extraGrabbables,
+      extras?.extraDynamicBodies
+    );
     this.updateAntiGravPad(
       safeDt,
       truckBody,
       extraGrabbables,
       extras?.onFootBody ?? null,
-      extras?.extraDynamicBodies
+      extras?.extraDynamicBodies,
+      extras?.truckInput
     );
     this.updateBlackHoleGenerator(safeDt);
     this.updateAlienBeamUps(safeDt);
     this.updateSecurityProjectiles(safeDt, truckBody, onFootPos ?? null, ufoPos);
     this.updateBarrels(safeDt, focusPos, cullDistSq);
-    this.updateMiniUfos(safeDt, focusPos, cullDistSq);
     this.updateAliens(safeDt, truckBody, focusPos, onFootPos ?? null, cullDistSq);
+    this.updateFireSpots(safeDt);
+    this.updateHeatedMaterials(safeDt);
     this.updateParticles(safeDt);
   }
 
@@ -1881,254 +2127,16 @@ export class Area51Manager {
   }
 
   // ============================================================================
-  // 3. Grabbable / Yeetable Mini Scout UFOs (4 sleek hovering saucers)
-  // ============================================================================
-
-  private spawnMiniUfos(spawns: Array<{ x: number; z: number }>): void {
-    if (spawns.length === 0) return;
-
-    const rimMat = flatMat(0x00ffd5, 0.2, 0.2, 0x00ffaa, 0.85);
-    this.ufoRimMat = rimMat;
-
-    const domeMat = new THREE.MeshStandardMaterial({
-      color: 0x0c1a2a,
-      roughness: 0.12,
-      metalness: 0.72,
-      emissive: 0x083344,
-      emissiveIntensity: 0.28,
-      flatShading: false,
-    });
-
-    const halfH = 0.48;
-
-    for (let i = 0; i < spawns.length; i++) {
-      const { x, z } = spawns[i];
-      const groundY = this.getGroundY(x, z);
-
-      const root = new THREE.Group();
-      const hoverGroup = new THREE.Group();
-      root.add(hoverGroup);
-
-      // Gleaming silver metallic saucer hull (radius ~1.45m)
-      const hullGroup = new THREE.Group();
-      const silverTop = flatMat(0xdce6f0, 0.25, 0.75);
-      const silverDark = flatMat(0x94a3b8, 0.25, 0.75);
-
-      const upperSaucer = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.68, 1.45, 0.34, 16),
-        silverTop
-      );
-      upperSaucer.position.y = 0.12;
-      upperSaucer.castShadow = true;
-      upperSaucer.receiveShadow = true;
-
-      const lowerSaucer = new THREE.Mesh(
-        new THREE.CylinderGeometry(1.45, 0.56, 0.24, 16),
-        silverDark
-      );
-      lowerSaucer.position.y = -0.17;
-      lowerSaucer.castShadow = true;
-
-      // 3 compact underside emitter pods
-      for (let p = 0; p < 3; p++) {
-        const a = (p / 3) * Math.PI * 2;
-        const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.08, 0.12, 6), silverDark);
-        pod.position.set(Math.cos(a) * 0.72, -0.26, Math.sin(a) * 0.72);
-        hullGroup.add(pod);
-      }
-
-      hullGroup.add(upperSaucer, lowerSaucer);
-      mergeStaticChildren(hullGroup, { castShadow: true, receiveShadow: true });
-      hoverGroup.add(hullGroup);
-
-      // Glossy dark cockpit dome
-      const dome = new THREE.Mesh(
-        new THREE.SphereGeometry(0.64, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52),
-        domeMat
-      );
-      dome.position.y = 0.24;
-      dome.castShadow = true;
-      hoverGroup.add(dome);
-
-      // Glowing pulsing cyan/green rim ring around saucer equator
-      const rimRing = new THREE.Mesh(new THREE.TorusGeometry(1.43, 0.075, 6, 18), rimMat);
-      rimRing.rotation.x = Math.PI * 0.5;
-      rimRing.position.y = -0.04;
-      hoverGroup.add(rimRing);
-
-      // Underside glowing antigrav core disc
-      const coreDisc = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.28, 0.05, 10), rimMat);
-      coreDisc.position.y = -0.3;
-      hoverGroup.add(coreDisc);
-
-      root.position.set(x, groundY + halfH, z);
-      this.scene.add(root);
-
-      const body = new CANNON.Body({
-        mass: 65,
-        material: this.propMaterial,
-        shape: new CANNON.Box(new CANNON.Vec3(1.18, halfH, 1.18)),
-        position: new CANNON.Vec3(x, groundY + halfH, z),
-        linearDamping: 0.24,
-        angularDamping: 0.36,
-        collisionFilterGroup: COLLISION_GROUPS.PROP,
-        collisionFilterMask: DYNAMIC_COLLISION_MASK,
-      });
-      this.world.addBody(body);
-
-      const entity: GrabbableEntity = {
-        id: `area51_mini_ufo_${i}`,
-        kind: 'mini_ufo',
-        label: 'Scout UFO',
-        body,
-        mesh: root,
-        mass: 65,
-        hopperFillValue: 35,
-        cashValue: 120,
-        menaceValue: 14,
-        isBin: false,
-        isEmptied: false,
-        isTipped: false,
-        isInHopper: false,
-        isGrabbed: false,
-        homeHouseIndex: -1,
-        grabOffsetY: 0.14,
-      };
-
-      const record: MiniUfoRecord = {
-        entity,
-        root,
-        hoverGroup,
-        bobPhase: i * 1.65,
-        bumpCooldown: 0,
-        wasHoppered: false,
-        pendingBumpPos: null,
-      };
-
-      entity.onGrabStart = () => {
-        entity.isGrabbed = true;
-        body.wakeUp();
-      };
-
-      entity.onGrabEnd = (wasYeeted: boolean) => {
-        entity.isGrabbed = false;
-        body.wakeUp();
-        if (wasYeeted && record.bumpCooldown <= 0) {
-          record.pendingBumpPos = new THREE.Vector3(
-            body.position.x,
-            body.position.y + 0.2,
-            body.position.z
-          );
-        }
-      };
-
-      entity.onHoppered = () => {
-        entity.isInHopper = true;
-        entity.isGrabbed = false;
-        record.wasHoppered = true;
-      };
-
-      body.addEventListener('collide', (ev: CollideEventLike) => {
-        if (
-          entity.isGrabbed ||
-          entity.isInHopper ||
-          record.bumpCooldown > 0 ||
-          record.pendingBumpPos
-        ) {
-          return;
-        }
-        const hitByGround = (ev.body.collisionFilterGroup & COLLISION_GROUPS.GROUND) !== 0;
-        const impactSpeed = Math.abs(ev.contact.getImpactVelocityAlongNormal());
-        const hitByTruck = (ev.body.collisionFilterGroup & COLLISION_GROUPS.TRUCK) !== 0;
-        const hitByVehicle = (ev.body.collisionFilterGroup & COLLISION_GROUPS.VEHICLE) !== 0;
-
-        if (
-          ((hitByTruck || hitByVehicle) && (impactSpeed > 2.2 || ev.body.velocity.length() > 3.2)) ||
-          (!hitByGround && impactSpeed > 3.4) ||
-          (hitByGround && impactSpeed > 5.8)
-        ) {
-          record.pendingBumpPos = new THREE.Vector3(
-            body.position.x,
-            body.position.y + 0.25,
-            body.position.z
-          );
-        }
-      });
-
-      this.miniUfos.push(record);
-      this.grabbables.push(entity);
-    }
-  }
-
-  private updateMiniUfos(dt: number, focusPos: THREE.Vector3, cullDistSq: number): void {
-    for (let i = 0; i < this.miniUfos.length; i++) {
-      const ufo = this.miniUfos[i];
-      if (ufo.bumpCooldown > 0) {
-        ufo.bumpCooldown = Math.max(0, ufo.bumpCooldown - dt);
-      }
-
-      if (ufo.pendingBumpPos) {
-        const pos = ufo.pendingBumpPos;
-        ufo.pendingBumpPos = null;
-        ufo.bumpCooldown = 1.4;
-        this.emitSparkBurst(pos, 9, COLOR_PLASMA_CYAN, COLOR_PLASMA_MINT, 3.2, 8.8, 0.95, 9.5);
-        this.callbacks.onUfoBumped?.(pos);
-      }
-
-      if (ufo.root.userData.blackHoleAbsorbed) continue;
-      if (ufo.root.userData.blackHolePulled) {
-        ufo.root.userData.blackHolePulled = false;
-      }
-
-      if (ufo.wasHoppered && !ufo.entity.isInHopper) {
-        ufo.wasHoppered = false;
-        ufo.entity.body.wakeUp();
-      }
-
-      const body = ufo.entity.body;
-      const isCalmHover =
-        !ufo.entity.isGrabbed &&
-        !ufo.entity.isInHopper &&
-        body.velocity.lengthSquared() < 2.2;
-
-      if (isCalmHover) {
-        // Gentle ±0.15m levitation bob & slow sci-fi spin inside/beside hangar bays
-        const targetBob = 0.26 + Math.sin(this.elapsed * 2.4 + ufo.bobPhase) * 0.15;
-        ufo.hoverGroup.position.y += (targetBob - ufo.hoverGroup.position.y) * Math.min(1, dt * 6);
-        ufo.hoverGroup.rotation.y += dt * 0.72;
-      } else {
-        ufo.hoverGroup.position.y += (0 - ufo.hoverGroup.position.y) * Math.min(1, dt * 10);
-      }
-
-      if (!ufo.entity.isInHopper) {
-        const dx = body.position.x - focusPos.x;
-        const dy = body.position.y - focusPos.y;
-        const dz = body.position.z - focusPos.z;
-        const visible = ufo.entity.isGrabbed || dx * dx + dy * dy + dz * dz <= cullDistSq;
-        ufo.root.visible = visible;
-        if (visible) {
-          ufo.root.position.set(body.position.x, body.position.y, body.position.z);
-          ufo.root.quaternion.set(
-            body.quaternion.x,
-            body.quaternion.y,
-            body.quaternion.z,
-            body.quaternion.w
-          );
-        }
-      }
-    }
-  }
-
-  // ============================================================================
-  // 4. Ambient Wandering Roswell Grey Aliens (6 classic greys around hangars)
+  // 3. Ambient Wandering Roswell Grey Aliens (6 Base + 8 Planet Xenon-9!)
   // ============================================================================
 
   private spawnAmbientRoswellAliens(
     hangars: Area51HangarInfo[],
-    miniUfoSpawns: Array<{ x: number; z: number }>
+    alienPlanetSpawns?: Array<{ x: number; z: number }>
   ): void {
-    const spots: Array<{ x: number; z: number }> = [];
+    const spots: Array<{ x: number; z: number; isAlienPlanetResident: boolean }> = [];
 
+    // 1) 6 Roswell Grey Aliens wandering inside the Classified North Base (z = -35..-155)
     if (hangars.length > 0) {
       for (let i = 0; i < AMBIENT_ALIEN_COUNT; i++) {
         const h = hangars[i % hangars.length];
@@ -2138,45 +2146,56 @@ export class Area51Manager {
         const apronDist = Math.max(h.length, h.width) * 0.5 + 3.6;
         const lateralOff = 3.8 + (copyIdx % 2) * 1.4;
 
+        let sx: number;
+        let sz: number;
         if (h.roadAxis === 'x') {
-          spots.push({
-            x: h.centerX + endSign * apronDist,
-            z: h.centerZ + sideSign * lateralOff,
-          });
+          sx = h.centerX + endSign * apronDist;
+          sz = h.centerZ + sideSign * lateralOff;
         } else {
-          spots.push({
-            x: h.centerX + sideSign * lateralOff,
-            z: h.centerZ + endSign * apronDist,
-          });
+          sx = h.centerX + sideSign * lateralOff;
+          sz = h.centerZ + endSign * apronDist;
         }
-      }
-    } else if (miniUfoSpawns.length > 0) {
-      for (let i = 0; i < AMBIENT_ALIEN_COUNT; i++) {
-        const u = miniUfoSpawns[i % miniUfoSpawns.length];
-        const angle = i * 1.25;
-        spots.push({
-          x: u.x + Math.cos(angle) * 4.5,
-          z: u.z + Math.sin(angle) * 4.5,
-        });
+        // Keep base aliens neatly inside the Classified North Base band (z = -44..-155)
+        sz = THREE.MathUtils.clamp(sz, -155, -44);
+        spots.push({ x: sx, z: sz, isAlienPlanetResident: false });
       }
     } else {
       for (let i = 0; i < AMBIENT_ALIEN_COUNT; i++) {
         const angle = (i / AMBIENT_ALIEN_COUNT) * Math.PI * 2;
         spots.push({
-          x: Math.cos(angle) * 16,
-          z: Math.sin(angle) * 16,
+          x: Math.cos(angle) * 18,
+          z: -95 + Math.sin(angle) * 28,
+          isAlienPlanetResident: false,
+        });
+      }
+    }
+
+    // 2) 8 Roswell Grey Aliens strictly on the Alien Planet (Planet Xenon-9!)
+    if (alienPlanetSpawns && alienPlanetSpawns.length > 0) {
+      const targetCount = Math.max(ALIEN_PLANET_RESIDENT_COUNT, alienPlanetSpawns.length);
+      for (let i = 0; i < targetCount; i++) {
+        const base = alienPlanetSpawns[i % alienPlanetSpawns.length];
+        const extraLoop = Math.floor(i / alienPlanetSpawns.length);
+        const jitterAngle = i * 2.1;
+        const jitterDist = extraLoop > 0 ? 3.5 * extraLoop : 0;
+        spots.push({
+          x: base.x + Math.cos(jitterAngle) * jitterDist,
+          z: base.z + Math.sin(jitterAngle) * jitterDist,
+          isAlienPlanetResident: true,
         });
       }
     }
 
     const halfH = 0.78;
+    let planetAlienCounter = 0;
+    let baseAlienCounter = 0;
 
     for (let i = 0; i < spots.length; i++) {
-      const { x, z } = spots[i];
+      const { x, z, isAlienPlanetResident } = spots[i];
       const groundY = this.getGroundY(x, z);
       const yaw = (i * 1.37) % (Math.PI * 2);
 
-      const rig = this.createRoswellAlienRig();
+      const rig = this.createRoswellAlienRig(isAlienPlanetResident);
       rig.root.position.set(x, groundY + halfH, z);
       rig.root.rotation.y = yaw;
       this.scene.add(rig.root);
@@ -2195,16 +2214,18 @@ export class Area51Manager {
       body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), yaw);
       this.world.addBody(body);
 
-      const id = `area51_roswell_alien_${i}`;
+      const id = isAlienPlanetResident
+        ? `area51_xenon_alien_${planetAlienCounter++}`
+        : `area51_roswell_alien_${baseAlienCounter++}`;
       const entity: GrabbableEntity = {
         id,
         kind: 'local',
-        label: 'Roswell Grey',
+        label: isAlienPlanetResident ? 'Xenon-9 Alien' : 'Roswell Grey',
         body,
         mesh: rig.root,
         mass: 42,
         hopperFillValue: 18,
-        cashValue: 40,
+        cashValue: isAlienPlanetResident ? 55 : 40,
         menaceValue: 10,
         isBin: false,
         isEmptied: false,
@@ -2220,6 +2241,7 @@ export class Area51Manager {
         id,
         entity,
         rig,
+        isAlienPlanetResident,
         state: 'wandering',
         homePos,
         targetPos: this.pickAlienWanderTarget(homePos),
@@ -2236,6 +2258,9 @@ export class Area51Manager {
         maxHp: 55,
         knockedOut: false,
         wasHoppered: false,
+        burnTimer: 0,
+        burnDamageAccum: 0,
+        burnEmberAccum: 0,
         activeBubble: null,
       };
 
@@ -2259,7 +2284,10 @@ export class Area51Manager {
           record.hitCooldown = 1.2;
           body.angularFactor.set(1, 1, 1);
           body.wakeUp();
-          this.alienSpeak(record, pickRandom(ALIEN_PANIC_QUOTES), 'panic', true, 2.8, true);
+          const panicPool = record.isAlienPlanetResident
+            ? ALIEN_PLANET_PANIC_QUOTES
+            : ALIEN_PANIC_QUOTES;
+          this.alienSpeak(record, pickRandom(panicPool), 'panic', true, 2.8, true);
         }
       });
 
@@ -2268,7 +2296,10 @@ export class Area51Manager {
         record.state = 'grabbed';
         body.angularFactor.set(1, 1, 1);
         body.wakeUp();
-        this.alienSpeak(record, pickRandom(ALIEN_PANIC_QUOTES), 'panic', true, 2.8, true);
+        const panicPool = record.isAlienPlanetResident
+          ? ALIEN_PLANET_PANIC_QUOTES
+          : ALIEN_PANIC_QUOTES;
+        this.alienSpeak(record, pickRandom(panicPool), 'panic', true, 2.8, true);
       };
 
       entity.onGrabEnd = (wasYeeted: boolean) => {
@@ -2300,15 +2331,15 @@ export class Area51Manager {
     }
   }
 
-  private createRoswellAlienRig(): RoswellAlienRig {
+  private createRoswellAlienRig(isXenonResident = false): RoswellAlienRig {
     const root = new THREE.Group();
     const bodyPivot = new THREE.Group();
     // Physics box center is at halfH = 0.78, so shift visual origin down so feet sit on ground
     bodyPivot.position.y = -0.78;
     root.add(bodyPivot);
 
-    const greySkin = flatMat(0xc3d0c8, 0.72, 0.08);
-    const silverBody = flatMat(0x9ca9a4, 0.55, 0.22);
+    const greySkin = flatMat(isXenonResident ? 0xb8d4d8 : 0xc3d0c8, 0.72, 0.08);
+    const silverBody = flatMat(isXenonResident ? 0x8698b0 : 0x9ca9a4, 0.55, 0.22);
     const darkSlitMat = flatMat(0x283230, 0.75, 0.05);
     const eyeMat = new THREE.MeshStandardMaterial({
       color: 0x05070c,
@@ -2316,7 +2347,8 @@ export class Area51Manager {
       metalness: 0.75,
       flatShading: false,
     });
-    const badgeMat = flatMat(0x39ff14, 0.3, 0.1, 0x39ff14, 0.75);
+    const badgeColor = isXenonResident ? 0x00f5ff : 0x39ff14;
+    const badgeMat = flatMat(badgeColor, 0.3, 0.1, badgeColor, 0.75);
 
     // Skinny silver-grey torso + neck + pelvis
     const torsoGroup = new THREE.Group();
@@ -2417,6 +2449,35 @@ export class Area51Manager {
     }
     headGroup.add(koHaloGroup);
 
+    // Attached flickering fire rig (hidden until alien catches fire!)
+    const burnGroup = new THREE.Group();
+    burnGroup.position.set(0, 0.85, 0);
+    burnGroup.visible = false;
+    const outerFlame = new THREE.Mesh(
+      new THREE.ConeGeometry(0.26, 0.78, 6),
+      new THREE.MeshBasicMaterial({
+        color: 0xff4500,
+        transparent: true,
+        opacity: 0.86,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    outerFlame.position.y = 0.32;
+    const innerFlame = new THREE.Mesh(
+      new THREE.ConeGeometry(0.16, 0.55, 6),
+      new THREE.MeshBasicMaterial({
+        color: 0xffd000,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    innerFlame.position.set(0.04, 0.25, 0.03);
+    burnGroup.add(outerFlame, innerFlame);
+    bodyPivot.add(burnGroup);
+
     return {
       root,
       bodyPivot,
@@ -2426,6 +2487,7 @@ export class Area51Manager {
       leftLegPivot,
       rightLegPivot,
       koHaloGroup,
+      burnGroup,
     };
   }
 
@@ -2504,6 +2566,63 @@ export class Area51Manager {
       if (alien.hitCooldown > 0) alien.hitCooldown = Math.max(0, alien.hitCooldown - dt);
       if (alien.speechCooldown > 0) alien.speechCooldown = Math.max(0, alien.speechCooldown - dt);
 
+      // Burning on-fire state: flicker flames, chip damage, frantic screaming & ember trail!
+      if (alien.burnTimer > 0) {
+        alien.burnTimer = Math.max(0, alien.burnTimer - dt);
+        rig.burnGroup.visible = alien.burnTimer > 0;
+        if (alien.burnTimer > 0) {
+          const fl = 0.85 + Math.sin(this.elapsed * 26 + i * 2.1) * 0.28;
+          rig.burnGroup.scale.set(0.9 + Math.cos(this.elapsed * 19 + i) * 0.14, fl, 0.9);
+          rig.burnGroup.rotation.y += dt * 7.5;
+
+          alien.burnEmberAccum += dt * 6;
+          if (alien.burnEmberAccum >= 1) {
+            alien.burnEmberAccum -= 1;
+            this.spawnParticle(
+              body.position.x + (Math.random() - 0.5) * 0.3,
+              body.position.y + 0.35 + Math.random() * 0.4,
+              body.position.z + (Math.random() - 0.5) * 0.3,
+              (Math.random() - 0.5) * 1.4,
+              2.2 + Math.random() * 2.0,
+              (Math.random() - 0.5) * 1.4,
+              Math.random() < 0.65 ? COLOR_ORANGE_FIRE : COLOR_SPARK_YELLOW,
+              0.68,
+              0.42,
+              -1.8
+            );
+          }
+
+          if (!alien.knockedOut && alien.state !== 'hoppered') {
+            alien.burnDamageAccum += dt * 7.5;
+            if (alien.burnDamageAccum >= 1) {
+              const dmg = Math.floor(alien.burnDamageAccum);
+              alien.burnDamageAccum -= dmg;
+              alien.hp = Math.max(0, alien.hp - dmg);
+              if (alien.hp <= 0) {
+                alien.knockedOut = true;
+                alien.state = 'ko';
+                alien.burnTimer = Math.min(alien.burnTimer, 1.4);
+                rig.koHaloGroup.visible = true;
+                body.angularFactor.set(1, 1, 1);
+                this.alienSpeak(alien, '*BEEP... CRISPY... SHUTTING DOWN*', 'panic', true, 3.8, true);
+              }
+            }
+            if (alien.state === 'wandering') {
+              alien.state = 'panicking';
+              alien.panicTimer = Math.max(alien.panicTimer, 1.5);
+              const randAngle = Math.random() * Math.PI * 2;
+              alien.panicAwayX = Math.cos(randAngle);
+              alien.panicAwayZ = Math.sin(randAngle);
+            }
+            if (alien.speechCooldown <= 0 && !alien.knockedOut) {
+              this.alienSpeak(alien, pickRandom(ALIEN_FIRE_QUOTES), 'panic', true, 2.8, false);
+            }
+          }
+        }
+      } else if (rig.burnGroup.visible) {
+        rig.burnGroup.visible = false;
+      }
+
       // Respect hopper ejection (Mech transform / illegal dump)
       if (alien.wasHoppered && !alien.entity.isInHopper) {
         alien.wasHoppered = false;
@@ -2538,7 +2657,10 @@ export class Area51Manager {
           const d = Math.max(0.01, distTruck);
           alien.panicAwayX = dxTruck / d;
           alien.panicAwayZ = dzTruck / d;
-          this.alienSpeak(alien, pickRandom(ALIEN_PANIC_QUOTES), 'panic', true, 2.6, false);
+          const panicPool = alien.isAlienPlanetResident
+            ? ALIEN_PLANET_PANIC_QUOTES
+            : ALIEN_PANIC_QUOTES;
+          this.alienSpeak(alien, pickRandom(panicPool), 'panic', true, 2.6, false);
         } else {
           // Cute waddling patrol around hangar apron
           if (alien.pauseTimer > 0) {
@@ -2592,13 +2714,26 @@ export class Area51Manager {
           const playerX = onFootPos ? onFootPos.x : truckX;
           const playerZ = onFootPos ? onFootPos.z : truckZ;
           const distPlayer = Math.hypot(playerX - body.position.x, playerZ - body.position.z);
-          if (distPlayer < 16 && alien.speechCooldown <= 0) {
-            this.alienSpeak(alien, pickRandom(ALIEN_IDLE_QUOTES), 'cheer', false, 3.0, false);
+          if (distPlayer < 18 && alien.speechCooldown <= 0) {
+            const idlePool = alien.isAlienPlanetResident
+              ? ALIEN_PLANET_IDLE_QUOTES
+              : ALIEN_IDLE_QUOTES;
+            this.alienSpeak(alien, pickRandom(idlePool), 'cheer', false, 3.2, false);
           }
         }
       } else if (alien.state === 'panicking') {
         alien.panicTimer -= dt;
-        const fleeSpeed = 4.5;
+        // Burning aliens dart erratically in panic!
+        if (alien.burnTimer > 0 && Math.sin(this.elapsed * 3.1 + i * 1.7) > 0.88) {
+          const turn = (Math.random() - 0.5) * 1.9;
+          const c = Math.cos(turn);
+          const s = Math.sin(turn);
+          const nx = alien.panicAwayX * c - alien.panicAwayZ * s;
+          const nz = alien.panicAwayX * s + alien.panicAwayZ * c;
+          alien.panicAwayX = nx;
+          alien.panicAwayZ = nz;
+        }
+        const fleeSpeed = alien.burnTimer > 0 ? 5.8 : 4.5;
         const vx = alien.panicAwayX * fleeSpeed;
         const vz = alien.panicAwayZ * fleeSpeed;
         body.wakeUp();
@@ -3105,6 +3240,20 @@ export class Area51Manager {
     flashRing.position.set(0, ringCenterY, 0.14);
     root.add(flashRing);
 
+    // Subtle front-exit threshold chevron strip on +Z side so players immediately spot the front exit face
+    const exitChevronMat = new THREE.MeshBasicMaterial({
+      color: 0x00f5ff,
+      transparent: true,
+      opacity: 0.45,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const exitStrip = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 0.55), exitChevronMat);
+    exitStrip.rotation.x = -Math.PI * 0.5;
+    exitStrip.position.set(0, 0.08, 2.2);
+    root.add(exitStrip);
+
     this.scene.add(root);
 
     // Side pillar static colliders only (center stays wide open to drive/fly through!)
@@ -3182,128 +3331,570 @@ export class Area51Manager {
   }
 
   // ============================================================================
-  // C. Destructive Sweeping Energy Beam Test Rig
+  // C. Hangar 23 Experimental Energy Weapon Test Rig + Shielded Target + Fire System
   // ============================================================================
 
-  private buildEnergyBeamRig(pos: THREE.Vector3): void {
+  private initFirePool(): void {
+    const outerGeo = new THREE.ConeGeometry(0.55, 1.45, 6);
+    outerGeo.translate(0, 0.72, 0);
+    const innerGeo = new THREE.ConeGeometry(0.32, 0.98, 6);
+    innerGeo.translate(0, 0.49, 0);
+    const sideGeo = new THREE.ConeGeometry(0.28, 0.9, 5);
+    sideGeo.translate(0, 0.45, 0);
+    const scorchGeo = new THREE.CircleGeometry(1.15, 10);
+    scorchGeo.rotateX(-Math.PI * 0.5);
+
+    const outerMat = new THREE.MeshBasicMaterial({
+      color: 0xff4500,
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const innerMat = new THREE.MeshBasicMaterial({
+      color: 0xffd000,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const sideMat = new THREE.MeshBasicMaterial({
+      color: 0xff7b1c,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const scorchMat = new THREE.MeshBasicMaterial({
+      color: 0x1a0e0a,
+      transparent: true,
+      opacity: 0.7,
+      depthWrite: false,
+    });
+
+    for (let i = 0; i < FIRE_POOL_SIZE; i++) {
+      const root = new THREE.Group();
+      root.visible = false;
+
+      const outerFlame = new THREE.Mesh(outerGeo, outerMat);
+      const innerFlame = new THREE.Mesh(innerGeo, innerMat);
+      innerFlame.position.set(0.05, 0.04, 0.04);
+      const sideFlame = new THREE.Mesh(sideGeo, sideMat);
+      sideFlame.position.set(-0.22, 0.02, -0.14);
+      sideFlame.rotation.z = 0.22;
+      const scorchDisc = new THREE.Mesh(scorchGeo, scorchMat);
+      scorchDisc.position.y = 0.05;
+
+      root.add(scorchDisc, outerFlame, innerFlame, sideFlame);
+      this.scene.add(root);
+
+      this.fireSpots.push({
+        root,
+        outerFlame,
+        innerFlame,
+        sideFlame,
+        scorchDisc,
+        active: false,
+        pos: new THREE.Vector3(),
+        attachedBody: null,
+        attachedOffsetY: 0,
+        age: 0,
+        maxAge: 6.5,
+        phase: i * 1.37,
+        emberAccum: 0,
+        spreadCooldown: 0,
+      });
+    }
+  }
+
+  private spawnFireSpot(
+    pos: THREE.Vector3,
+    attachedBody: CANNON.Body | null = null,
+    attachedOffsetY = 0.4,
+    duration = 5.2 + Math.random() * 2.8
+  ): void {
+    if (this.fireSpots.length === 0) return;
+
+    // Avoid stacking fires on top of the exact same body or within 1.4m on ground
+    for (let i = 0; i < this.fireSpots.length; i++) {
+      const existing = this.fireSpots[i];
+      if (!existing.active) continue;
+      if (attachedBody && existing.attachedBody === attachedBody) {
+        existing.age = 0;
+        existing.maxAge = Math.max(existing.maxAge, duration);
+        return;
+      }
+      if (!attachedBody && !existing.attachedBody) {
+        const dx = existing.pos.x - pos.x;
+        const dz = existing.pos.z - pos.z;
+        if (dx * dx + dz * dz < 1.96) {
+          existing.age = 0;
+          existing.maxAge = Math.max(existing.maxAge, duration);
+          return;
+        }
+      }
+    }
+
+    let slot: FireSpotRecord | null = null;
+    for (let tries = 0; tries < this.fireSpots.length; tries++) {
+      const idx = (this.nextFireSpotIndex + tries) % this.fireSpots.length;
+      if (!this.fireSpots[idx].active) {
+        slot = this.fireSpots[idx];
+        this.nextFireSpotIndex = (idx + 1) % this.fireSpots.length;
+        break;
+      }
+    }
+    if (!slot) {
+      slot = this.fireSpots[this.nextFireSpotIndex];
+      this.nextFireSpotIndex = (this.nextFireSpotIndex + 1) % this.fireSpots.length;
+    }
+
+    slot.active = true;
+    slot.attachedBody = attachedBody;
+    slot.attachedOffsetY = attachedOffsetY;
+    slot.age = 0;
+    slot.maxAge = duration;
+    slot.emberAccum = 0;
+    slot.spreadCooldown = 0;
+
+    if (attachedBody) {
+      slot.pos.set(
+        attachedBody.position.x,
+        attachedBody.position.y + attachedOffsetY,
+        attachedBody.position.z
+      );
+      slot.scorchDisc.visible = false;
+    } else {
+      const groundY = this.getGroundY(pos.x, pos.z);
+      slot.pos.set(pos.x, groundY + 0.03, pos.z);
+      slot.scorchDisc.visible = true;
+    }
+
+    slot.root.position.copy(slot.pos);
+    slot.root.scale.setScalar(1);
+    slot.root.visible = true;
+  }
+
+  private updateFireSpots(dt: number): void {
+    for (let i = 0; i < this.fireSpots.length; i++) {
+      const f = this.fireSpots[i];
+      if (!f.active) continue;
+
+      f.age += dt;
+      if (f.age >= f.maxAge) {
+        f.active = false;
+        f.attachedBody = null;
+        f.root.visible = false;
+        continue;
+      }
+
+      if (f.attachedBody) {
+        f.pos.set(
+          f.attachedBody.position.x,
+          f.attachedBody.position.y + f.attachedOffsetY,
+          f.attachedBody.position.z
+        );
+        f.root.position.copy(f.pos);
+      }
+
+      const remaining = Math.max(0, 1 - f.age / f.maxAge);
+      const fadeScale = remaining < 0.22 ? remaining / 0.22 : 1.0;
+      const flickA = 0.86 + Math.sin(this.elapsed * 23 + f.phase) * 0.26;
+      const flickB = 0.82 + Math.cos(this.elapsed * 19 + f.phase * 1.4) * 0.22;
+
+      f.outerFlame.scale.set(
+        (0.9 + Math.sin(this.elapsed * 15 + f.phase) * 0.14) * fadeScale,
+        flickA * fadeScale,
+        (0.9 + Math.cos(this.elapsed * 17 + f.phase) * 0.14) * fadeScale
+      );
+      f.outerFlame.rotation.y += dt * 4.5;
+
+      f.innerFlame.scale.set(fadeScale, flickB * 1.15 * fadeScale, fadeScale);
+      f.innerFlame.rotation.y -= dt * 6.2;
+
+      f.sideFlame.scale.set(fadeScale * 0.9, flickA * 0.85 * fadeScale, fadeScale * 0.9);
+      f.sideFlame.rotation.y += dt * 5.4;
+
+      // Rising glowing embers & dark smoke puffs
+      f.emberAccum += dt * 5.5;
+      if (f.emberAccum >= 1) {
+        f.emberAccum -= 1;
+        const isSmoke = Math.random() < 0.28;
+        this.spawnParticle(
+          f.pos.x + (Math.random() - 0.5) * 0.65,
+          f.pos.y + 0.55 + Math.random() * 0.55,
+          f.pos.z + (Math.random() - 0.5) * 0.65,
+          (Math.random() - 0.5) * 1.6,
+          2.4 + Math.random() * 2.8,
+          (Math.random() - 0.5) * 1.6,
+          isSmoke
+            ? COLOR_SMOKE_GREY
+            : Math.random() < 0.55
+              ? COLOR_ORANGE_FIRE
+              : COLOR_SPARK_YELLOW,
+          isSmoke ? 0.95 : 0.62,
+          isSmoke ? 0.72 : 0.5,
+          -2.2
+        );
+      }
+
+      // Ignite aliens wandering right into active burning patches
+      if (f.spreadCooldown > 0) {
+        f.spreadCooldown = Math.max(0, f.spreadCooldown - dt);
+      } else {
+        f.spreadCooldown = 0.45;
+        this.igniteAliensNear(f.pos, 2.2);
+      }
+    }
+  }
+
+  private applySuperHeatedGlow(obj: THREE.Object3D): void {
+    obj.traverse((child) => {
+      if (!(child instanceof THREE.Mesh)) return;
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      for (let m = 0; m < mats.length; m++) {
+        const mat = mats[m];
+        if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
+        // Skip shared barrel ooze material so only struck entities glow super-heated!
+        if (mat === this.barrelOozeMat) continue;
+
+        let entry: HeatedMaterialRecord | undefined;
+        for (let h = 0; h < this.heatedMaterials.length; h++) {
+          if (this.heatedMaterials[h].mat === mat) {
+            entry = this.heatedMaterials[h];
+            break;
+          }
+        }
+        if (entry) {
+          entry.timer = entry.maxTimer;
+          mat.emissive.setHex(0xff3b00);
+          mat.emissiveIntensity = 1.35;
+        } else if (this.heatedMaterials.length < 32) {
+          this.heatedMaterials.push({
+            mat,
+            origEmissiveHex: mat.emissive.getHex(),
+            origEmissiveIntensity: mat.emissiveIntensity,
+            timer: 4.5,
+            maxTimer: 4.5,
+          });
+          mat.emissive.setHex(0xff3b00);
+          mat.emissiveIntensity = 1.35;
+        }
+      }
+    });
+  }
+
+  private updateHeatedMaterials(dt: number): void {
+    for (let i = this.heatedMaterials.length - 1; i >= 0; i--) {
+      const h = this.heatedMaterials[i];
+      h.timer -= dt;
+      if (h.timer <= 0) {
+        h.mat.emissive.setHex(h.origEmissiveHex);
+        h.mat.emissiveIntensity = h.origEmissiveIntensity;
+        this.heatedMaterials.splice(i, 1);
+      } else {
+        const frac = h.timer / h.maxTimer;
+        h.mat.emissive.setHex(0xff3b00);
+        h.mat.emissiveIntensity = h.origEmissiveIntensity + (1.35 - h.origEmissiveIntensity) * frac;
+      }
+    }
+  }
+
+  private buildEnergyBeamRig(pos: THREE.Vector3, targetPosOpt?: THREE.Vector3): void {
     const groundY = this.getGroundY(pos.x, pos.z);
+    const targetPos = targetPosOpt
+      ? targetPosOpt.clone()
+      : new THREE.Vector3(pos.x, pos.y, pos.z - 25);
+    const targetGroundY = this.getGroundY(targetPos.x, targetPos.z);
+
+    const toTargetX = targetPos.x - pos.x;
+    const toTargetZ = targetPos.z - pos.z;
+    const targetDist = Math.max(8, Math.hypot(toTargetX, toTargetZ));
+    const baseYaw = Math.atan2(toTargetX, toTargetZ);
+    const testBeamLength = Math.max(4.5, targetDist - 3.65);
+
     const root = new THREE.Group();
     root.name = 'Area51EnergyBeamRig';
     root.position.set(pos.x, groundY, pos.z);
 
-    // Pedestal + Tall Metallic Plasma Emitter Turret
+    // 1. Pedestal + Tall Metallic Plasma Emitter Turret
     const baseStatic = new THREE.Group();
     const steelDark = flatMat(0x252d38, 0.45, 0.65);
     const steelMid = flatMat(0x4b5868, 0.4, 0.65);
     const hazardMat = flatMat(0xfacc15, 0.5, 0.25);
+    const hazardRedMat = flatMat(0xdc2626, 0.48, 0.25);
+    const scorchSteelMat = flatMat(0x1b191d, 0.85, 0.3);
 
-    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(1.65, 2.05, 0.65, 8), steelDark);
+    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(1.75, 2.2, 0.65, 8), steelDark);
     plinth.position.y = 0.325;
-    const column = new THREE.Mesh(new THREE.CylinderGeometry(0.92, 1.18, 2.45, 10), steelMid);
+    const column = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.22, 2.45, 10), steelMid);
     column.position.y = 1.85;
-    const hazardCollar = new THREE.Mesh(new THREE.CylinderGeometry(1.06, 1.06, 0.26, 10), hazardMat);
+    const hazardCollar = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, 0.28, 10), hazardMat);
     hazardCollar.position.y = 2.85;
     baseStatic.add(plinth, column, hazardCollar);
     mergeStaticChildren(baseStatic, { castShadow: true, receiveShadow: true });
     root.add(baseStatic);
 
-    // Rotating Turret Head Pivot (at y = 3.2m, beam tilts slightly down toward test lane!)
+    // Rotating Turret Head Pivot (aimed at shielded target by default)
     const turretHeadPivot = new THREE.Group();
     turretHeadPivot.position.set(0, 3.2, 0);
+    turretHeadPivot.rotation.y = baseYaw;
+
     const headStatic = new THREE.Group();
-    const headHousing = new THREE.Mesh(new THREE.BoxGeometry(1.55, 1.15, 2.1), steelDark);
-    const barrelOuter = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.52, 1.75, 10), steelMid);
+    const headHousing = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.18, 2.15), steelDark);
+    const barrelOuter = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.54, 1.85, 10), steelMid);
     barrelOuter.rotation.x = Math.PI * 0.5;
-    barrelOuter.position.set(0, 0, 1.35);
+    barrelOuter.position.set(0, 0, 1.38);
     headStatic.add(headHousing, barrelOuter);
     mergeStaticChildren(headStatic, { castShadow: true, receiveShadow: true });
     turretHeadPivot.add(headStatic);
 
-    const coilMat = new THREE.MeshBasicMaterial({ color: 0x00ffb7, toneMapped: false });
+    const coilMat = new THREE.MeshBasicMaterial({ color: 0x00f5ff, toneMapped: false });
     for (let c = 0; c < 3; c++) {
-      const coil = new THREE.Mesh(new THREE.TorusGeometry(0.48, 0.06, 6, 14), coilMat);
-      coil.position.set(0, 0, 0.72 + c * 0.45);
+      const coil = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.065, 6, 14), coilMat);
+      coil.position.set(0, 0, 0.72 + c * 0.46);
       turretHeadPivot.add(coil);
     }
 
-    // Massive 26m-long Destructive Emerald/Cyan Sweeping Beam (extends along +Z of turretHeadPivot)
+    // Scalable Unit-Length Beam (scale.z sets exact distance to shield face OR 36m overcharge blast!)
     const beamGroup = new THREE.Group();
     beamGroup.position.set(0, 0, 2.15);
-    beamGroup.rotation.x = 0.082; // Slightly angled down so beam sweeps cleanly across ground test lane!
     beamGroup.visible = false;
 
-    const coreGeo = new THREE.CylinderGeometry(0.2, 0.24, ENERGY_BEAM_LENGTH, 10, 1, true);
+    const coreGeo = new THREE.CylinderGeometry(0.2, 0.24, 1.0, 10, 1, true);
     coreGeo.rotateX(Math.PI * 0.5);
-    coreGeo.translate(0, 0, ENERGY_BEAM_LENGTH * 0.5);
-    const beamCoreMesh = new THREE.Mesh(
-      coreGeo,
-      new THREE.MeshBasicMaterial({
-        color: 0xd8fff5,
-        transparent: true,
-        opacity: 0.94,
-        depthWrite: false,
-        toneMapped: false,
-      })
-    );
+    coreGeo.translate(0, 0, 0.5);
+    const beamCoreMat = new THREE.MeshBasicMaterial({
+      color: 0xd8fff5,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const beamCoreMesh = new THREE.Mesh(coreGeo, beamCoreMat);
+    beamCoreMesh.scale.set(1, 1, testBeamLength);
     beamGroup.add(beamCoreMesh);
 
-    const auraGeo = new THREE.CylinderGeometry(0.56, 0.82, ENERGY_BEAM_LENGTH, 12, 1, true);
+    const auraGeo = new THREE.CylinderGeometry(0.56, 0.82, 1.0, 12, 1, true);
     auraGeo.rotateX(Math.PI * 0.5);
-    auraGeo.translate(0, 0, ENERGY_BEAM_LENGTH * 0.5);
-    const beamAuraMesh = new THREE.Mesh(
-      auraGeo,
-      new THREE.MeshBasicMaterial({
-        color: 0x00ff88,
-        transparent: true,
-        opacity: 0.42,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-        toneMapped: false,
-      })
-    );
+    auraGeo.translate(0, 0, 0.5);
+    const beamAuraMat = new THREE.MeshBasicMaterial({
+      color: 0x00f5ff,
+      transparent: true,
+      opacity: 0.44,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+    });
+    const beamAuraMesh = new THREE.Mesh(auraGeo, beamAuraMat);
+    beamAuraMesh.scale.set(1, 1, testBeamLength);
     beamGroup.add(beamAuraMesh);
 
-    const impactOrb = new THREE.Mesh(
-      new THREE.SphereGeometry(1.1, 10, 8),
-      new THREE.MeshBasicMaterial({
-        color: 0x39ff14,
-        transparent: true,
-        opacity: 0.78,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-        toneMapped: false,
-      })
-    );
-    impactOrb.position.set(0, 0, ENERGY_BEAM_LENGTH);
+    const impactOrbMat = new THREE.MeshBasicMaterial({
+      color: 0x00f5ff,
+      transparent: true,
+      opacity: 0.84,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+    });
+    const impactOrb = new THREE.Mesh(new THREE.SphereGeometry(1.15, 10, 8), impactOrbMat);
+    impactOrb.position.set(0, 0, testBeamLength);
     beamGroup.add(impactOrb);
 
     turretHeadPivot.add(beamGroup);
     root.add(turretHeadPivot);
 
-    // Control Podium safely offset beside turret (+3.8m, -2.4m)
-    const consoleOffset = new THREE.Vector3(3.8, 0, -2.4);
-    const consolePos = new THREE.Vector3(pos.x + consoleOffset.x, groundY, pos.z + consoleOffset.z);
+    // 2. Station 1: Test Fire Console at turretPos + (+5.5, 0, +1.5)
+    const testOff = new THREE.Vector3(5.5, 0, 1.5);
+    const testConsolePos = new THREE.Vector3(pos.x + testOff.x, groundY, pos.z + testOff.z);
+    const testPodium = new THREE.Group();
+    const testBase = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.2, 0.9), steelDark);
+    testBase.position.set(testOff.x, 0.6, testOff.z);
+    const testTrim = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.16, 0.96), steelMid);
+    testTrim.position.set(testOff.x, 1.22, testOff.z);
+    testTrim.rotation.x = 0.25;
+    testPodium.add(testBase, testTrim);
+    mergeStaticChildren(testPodium, { castShadow: true, receiveShadow: true });
+    root.add(testPodium);
 
-    const podiumStatic = new THREE.Group();
-    const podiumBase = new THREE.Mesh(new THREE.BoxGeometry(1.05, 1.15, 0.85), steelDark);
-    podiumBase.position.set(consoleOffset.x, 0.575, consoleOffset.z);
-    const podiumTop = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.16, 0.92), hazardMat);
-    podiumTop.position.set(consoleOffset.x, 1.18, consoleOffset.z);
-    podiumTop.rotation.x = 0.25;
-    podiumStatic.add(podiumBase, podiumTop);
-    mergeStaticChildren(podiumStatic, { castShadow: true, receiveShadow: true });
-    root.add(podiumStatic);
+    const testConsoleLightMat = new THREE.MeshBasicMaterial({ color: 0x22ff66, toneMapped: false });
+    const testScreen = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.15, 0.48), testConsoleLightMat);
+    testScreen.position.set(testOff.x, 1.36, testOff.z);
+    testScreen.rotation.x = 0.25;
+    root.add(testScreen);
 
-    const consoleLightMat = new THREE.MeshBasicMaterial({ color: 0x22ff66, toneMapped: false });
-    const consoleButton = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.14, 0.42), consoleLightMat);
-    consoleButton.position.set(consoleOffset.x, 1.32, consoleOffset.z);
-    consoleButton.rotation.x = 0.25;
-    root.add(consoleButton);
+    // 3. Station 2: Overcharge Override Lever at turretPos + (-5.5, 0, +1.5) (red/orange hazard console!)
+    const overOff = new THREE.Vector3(-5.5, 0, 1.5);
+    const overchargeLeverPos = new THREE.Vector3(pos.x + overOff.x, groundY, pos.z + overOff.z);
+    const overStatic = new THREE.Group();
+    const overBase = new THREE.Mesh(new THREE.BoxGeometry(1.22, 1.25, 0.98), hazardRedMat);
+    overBase.position.set(overOff.x, 0.625, overOff.z);
+    const overStripe = new THREE.Mesh(new THREE.BoxGeometry(1.28, 0.22, 1.04), hazardMat);
+    overStripe.position.set(overOff.x, 0.24, overOff.z);
+    const overCap = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.16, 1.02), steelDark);
+    overCap.position.set(overOff.x, 1.3, overOff.z);
+    const beaconPole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.65, 6), steelDark);
+    beaconPole.position.set(overOff.x - 0.45, 1.65, overOff.z - 0.3);
+    overStatic.add(overBase, overStripe, overCap, beaconPole);
+    mergeStaticChildren(overStatic, { castShadow: true, receiveShadow: true });
+    root.add(overStatic);
+
+    const overchargeBeaconMat = new THREE.MeshBasicMaterial({ color: 0xff6b00, toneMapped: false });
+    const overBeacon = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 6), overchargeBeaconMat);
+    overBeacon.position.set(overOff.x - 0.45, 2.02, overOff.z - 0.3);
+    root.add(overBeacon);
+
+    const overchargeLeverPivot = new THREE.Group();
+    overchargeLeverPivot.position.set(overOff.x + 0.1, 1.38, overOff.z);
+    overchargeLeverPivot.rotation.x = -0.58; // Upright ready to pull!
+    const leverRod = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.68, 6), steelMid);
+    leverRod.position.y = 0.34;
+    const leverHandle = new THREE.Mesh(
+      new THREE.BoxGeometry(0.54, 0.14, 0.14),
+      new THREE.MeshBasicMaterial({ color: 0xff3b00, toneMapped: false })
+    );
+    leverHandle.position.y = 0.68;
+    overchargeLeverPivot.add(leverRod, leverHandle);
+    root.add(overchargeLeverPivot);
+
+    // 4. Station 3: Energy Core Blueprints Pedestal at turretPos + (+6.2, 0, -5.5)
+    const techOff = new THREE.Vector3(6.2, 0, -5.5);
+    const techPedestalPos = new THREE.Vector3(pos.x + techOff.x, groundY, pos.z + techOff.z);
+    const techPedStatic = new THREE.Group();
+    const pedBase = new THREE.Mesh(new THREE.CylinderGeometry(0.92, 1.12, 1.05, 8), steelDark);
+    pedBase.position.set(techOff.x, 0.525, techOff.z);
+    const pedRim = new THREE.Mesh(new THREE.CylinderGeometry(0.98, 0.98, 0.12, 8), steelMid);
+    pedRim.position.set(techOff.x, 1.08, techOff.z);
+    techPedStatic.add(pedBase, pedRim);
+    mergeStaticChildren(techPedStatic, { castShadow: true, receiveShadow: true });
+    root.add(techPedStatic);
+
+    const techCoreGroup = new THREE.Group();
+    techCoreGroup.position.set(techOff.x, 1.62, techOff.z);
+    const coreCrystal = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.38, 0),
+      new THREE.MeshBasicMaterial({ color: 0x00f5ff, toneMapped: false })
+    );
+    const coreRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.56, 0.055, 6, 16),
+      new THREE.MeshBasicMaterial({ color: 0xffd700, toneMapped: false })
+    );
+    coreRing.rotation.x = Math.PI * 0.35;
+    const pedFloorHalo = new THREE.Mesh(
+      new THREE.RingGeometry(0.95, 1.25, 16),
+      new THREE.MeshBasicMaterial({
+        color: 0x00f5ff,
+        transparent: true,
+        opacity: 0.58,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    pedFloorHalo.rotation.x = -Math.PI * 0.5;
+    pedFloorHalo.position.y = -1.54;
+    techCoreGroup.add(coreCrystal, coreRing, pedFloorHalo);
+    root.add(techCoreGroup);
 
     this.scene.add(root);
 
-    // Static collider for turret base
+    // 5. Reinforced Energy-Shielded Target Bunker at targetPos (facing turret!)
+    const targetRoot = new THREE.Group();
+    targetRoot.name = 'Area51ShieldedTargetBunker';
+    targetRoot.position.set(targetPos.x, targetGroundY, targetPos.z);
+    targetRoot.rotation.y = baseYaw + Math.PI;
+
+    // Intact Bunker + Bullseye + Glowing Translucent Cyan-Blue Hexagonal Energy Shield!
+    const shieldIntactGroup = new THREE.Group();
+    const bunkerStatic = new THREE.Group();
+    const bunkerBack = new THREE.Mesh(new THREE.BoxGeometry(6.8, 4.6, 2.2), steelDark);
+    bunkerBack.position.set(0, 2.3, -0.9);
+    const bunkerBase = new THREE.Mesh(new THREE.BoxGeometry(7.8, 0.65, 4.0), steelMid);
+    bunkerBase.position.set(0, 0.325, 0.1);
+    const leftWing = new THREE.Mesh(new THREE.BoxGeometry(0.7, 4.4, 2.6), steelMid);
+    leftWing.position.set(-3.45, 2.2, 0.45);
+    const rightWing = new THREE.Mesh(new THREE.BoxGeometry(0.7, 4.4, 2.6), steelMid);
+    rightWing.position.set(3.45, 2.2, 0.45);
+    const topCap = new THREE.Mesh(new THREE.BoxGeometry(7.6, 0.55, 2.9), hazardMat);
+    topCap.position.set(0, 4.65, -0.15);
+    bunkerStatic.add(bunkerBack, bunkerBase, leftWing, rightWing, topCap);
+    mergeStaticChildren(bunkerStatic, { castShadow: true, receiveShadow: true });
+    shieldIntactGroup.add(bunkerStatic);
+
+    // Bullseye target core inside bunker
+    const bullseyeOuter = new THREE.Mesh(
+      new THREE.TorusGeometry(1.55, 0.14, 6, 18),
+      new THREE.MeshBasicMaterial({ color: 0xff9500, toneMapped: false })
+    );
+    bullseyeOuter.position.set(0, 2.45, 0.28);
+    const bullseyeInner = new THREE.Mesh(
+      new THREE.TorusGeometry(0.85, 0.12, 6, 14),
+      new THREE.MeshBasicMaterial({ color: 0x00f5ff, toneMapped: false })
+    );
+    bullseyeInner.position.set(0, 2.45, 0.32);
+    const bullseyeCore = new THREE.Mesh(
+      new THREE.SphereGeometry(0.46, 10, 8),
+      new THREE.MeshBasicMaterial({ color: 0xffd700, toneMapped: false })
+    );
+    bullseyeCore.position.set(0, 2.45, 0.36);
+    shieldIntactGroup.add(bullseyeOuter, bullseyeInner, bullseyeCore);
+
+    // Glowing Translucent Cyan-Blue Hexagonal Energy Shield Face (stands in front of bunker at +Z = 1.45)
+    const shieldHexMat = new THREE.MeshBasicMaterial({
+      color: 0x00e5ff,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const shieldFace = new THREE.Mesh(new THREE.CircleGeometry(2.85, 6), shieldHexMat);
+    shieldFace.position.set(0, 2.45, 1.45);
+    const shieldFrame = new THREE.Mesh(
+      new THREE.TorusGeometry(2.88, 0.11, 6, 6),
+      new THREE.MeshBasicMaterial({ color: 0x67f5ff, toneMapped: false })
+    );
+    shieldFrame.position.set(0, 2.45, 1.46);
+    const shieldInnerHex = new THREE.Mesh(
+      new THREE.TorusGeometry(1.72, 0.06, 6, 6),
+      new THREE.MeshBasicMaterial({
+        color: 0x9effff,
+        transparent: true,
+        opacity: 0.72,
+        toneMapped: false,
+      })
+    );
+    shieldInnerHex.position.set(0, 2.45, 1.48);
+    shieldIntactGroup.add(shieldFace, shieldFrame, shieldInnerHex);
+    targetRoot.add(shieldIntactGroup);
+
+    // Shattered / Scorched Debris State (shown when Overcharge blasts right through it!)
+    const shatteredDebrisGroup = new THREE.Group();
+    shatteredDebrisGroup.visible = false;
+    const ruinStatic = new THREE.Group();
+    const ruinedBase = new THREE.Mesh(new THREE.BoxGeometry(7.6, 0.58, 3.8), scorchSteelMat);
+    ruinedBase.position.set(0, 0.29, 0.1);
+    const tornLeft = new THREE.Mesh(new THREE.BoxGeometry(1.8, 2.1, 1.6), scorchSteelMat);
+    tornLeft.position.set(-2.5, 1.15, -0.4);
+    tornLeft.rotation.set(0.18, 0.2, 0.34);
+    const tornRight = new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.8, 1.7), scorchSteelMat);
+    tornRight.position.set(2.4, 0.98, -0.5);
+    tornRight.rotation.set(-0.22, -0.3, -0.42);
+    const fallenRoof = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.45, 2.1), scorchSteelMat);
+    fallenRoof.position.set(0.2, 0.65, -1.6);
+    fallenRoof.rotation.set(0.55, 0.14, -0.18);
+    const moltenChunk = new THREE.Mesh(new THREE.IcosahedronGeometry(0.85, 0), hazardRedMat);
+    moltenChunk.position.set(0, 0.72, 0.15);
+    ruinStatic.add(ruinedBase, tornLeft, tornRight, fallenRoof, moltenChunk);
+    mergeStaticChildren(ruinStatic, { castShadow: true, receiveShadow: true });
+    shatteredDebrisGroup.add(ruinStatic);
+    targetRoot.add(shatteredDebrisGroup);
+
+    this.scene.add(targetRoot);
+
+    // Static colliders for turret pedestal & target bunker
     const turretBody = new CANNON.Body({
       mass: 0,
       type: CANNON.Body.STATIC,
@@ -3315,21 +3906,53 @@ export class Area51Manager {
     });
     this.world.addBody(turretBody);
 
+    const bunkerBody = new CANNON.Body({
+      mass: 0,
+      type: CANNON.Body.STATIC,
+      material: this.propMaterial,
+      shape: new CANNON.Box(new CANNON.Vec3(3.8, 2.4, 1.8)),
+      position: new CANNON.Vec3(targetPos.x, targetGroundY + 2.4, targetPos.z),
+      collisionFilterGroup: COLLISION_GROUPS.STATIC,
+      collisionFilterMask: CHECKPOINT_BARRIER_MASK,
+    });
+    bunkerBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), baseYaw + Math.PI);
+    this.world.addBody(bunkerBody);
+
     this.energyBeamRig = {
       turretPos: pos.clone(),
-      consolePos,
+      targetPos,
+      testConsolePos,
+      overchargeLeverPos,
+      techPedestalPos,
       groundY,
-      baseYaw: 0, // Sweeps along +Z across the test lane
+      targetGroundY,
+      baseYaw,
+      targetDist,
+      testBeamLength,
       turretHeadPivot,
       beamGroup,
       beamCoreMesh,
+      beamCoreMat,
       beamAuraMesh,
+      beamAuraMat,
       impactOrb,
-      consoleLightMat,
+      impactOrbMat,
+      testConsoleLightMat,
+      overchargeBeaconMat,
+      overchargeLeverPivot,
+      techCoreGroup,
+      shieldIntactGroup,
+      shieldHexMat,
+      shatteredDebrisGroup,
+      targetShattered: false,
+      mode: 'idle',
       activeTimer: 0,
-      sweepPhase: 0,
+      overchargeElapsed: 0,
       hitCooldown: 0,
       sparkAccum: 0,
+      fireSpawnCooldown: 0,
+      fireCallbackCooldown: 0,
+      energyWeaponTechStolenLocal: false,
     };
   }
 
@@ -3337,127 +3960,291 @@ export class Area51Manager {
     dt: number,
     truckBody: CANNON.Body,
     onFootPos: THREE.Vector3 | null,
-    extraGrabbables?: GrabbableEntity[]
+    extraGrabbables?: GrabbableEntity[],
+    extraDynamicBodies?: CANNON.Body[]
   ): void {
     const rig = this.energyBeamRig;
     if (!rig) return;
 
-    if (rig.hitCooldown > 0) {
-      rig.hitCooldown = Math.max(0, rig.hitCooldown - dt);
+    // Spin floating Energy Core Blueprints module if not yet stolen
+    if (rig.techCoreGroup.visible) {
+      rig.techCoreGroup.position.y = 1.62 + Math.sin(this.elapsed * 3.2) * 0.12;
+      rig.techCoreGroup.rotation.y += dt * 1.6;
     }
 
-    if (rig.activeTimer <= 0) {
+    if (rig.hitCooldown > 0) rig.hitCooldown = Math.max(0, rig.hitCooldown - dt);
+    if (rig.fireSpawnCooldown > 0) rig.fireSpawnCooldown = Math.max(0, rig.fireSpawnCooldown - dt);
+    if (rig.fireCallbackCooldown > 0) {
+      rig.fireCallbackCooldown = Math.max(0, rig.fireCallbackCooldown - dt);
+    }
+
+    // Idle state: reset lever & pulse standby beacon gently
+    if (rig.mode === 'idle' || rig.activeTimer <= 0) {
+      rig.mode = 'idle';
+      rig.activeTimer = 0;
       rig.beamGroup.visible = false;
-      rig.consoleLightMat.color.setHex(0x22ff66);
+      rig.testConsoleLightMat.color.setHex(0x22ff66);
+      const warnPulse = Math.sin(this.elapsed * 4.5) > 0 ? 0xff6b00 : 0x7c2d12;
+      rig.overchargeBeaconMat.color.setHex(warnPulse);
+      rig.overchargeLeverPivot.rotation.x += (-0.58 - rig.overchargeLeverPivot.rotation.x) * Math.min(1, dt * 6);
+      rig.turretHeadPivot.rotation.y +=
+        shortestAngleDiff(rig.turretHeadPivot.rotation.y, rig.baseYaw) * Math.min(1, dt * 4);
+      rig.beamGroup.rotation.x += (0.04 - rig.beamGroup.rotation.x) * Math.min(1, dt * 6);
+      if (!rig.targetShattered) {
+        rig.shieldHexMat.opacity = 0.36 + Math.sin(this.elapsed * 3.2) * 0.06;
+      }
       return;
     }
 
     rig.activeTimer = Math.max(0, rig.activeTimer - dt);
     if (rig.activeTimer <= 0) {
+      rig.mode = 'idle';
       rig.beamGroup.visible = false;
-      rig.consoleLightMat.color.setHex(0x22ff66);
+      rig.testConsoleLightMat.color.setHex(0x22ff66);
       return;
     }
 
     rig.beamGroup.visible = true;
-    rig.sweepPhase += dt * 1.45;
-    const sweepYaw = rig.baseYaw + Math.sin(rig.sweepPhase) * 0.78;
-    rig.turretHeadPivot.rotation.y = sweepYaw;
+    const isOvercharge = rig.mode === 'overcharge';
 
-    const pulse = 1.0 + Math.sin(this.elapsed * 28) * 0.14;
-    rig.beamAuraMesh.scale.set(pulse, pulse, 1);
-    rig.impactOrb.scale.setScalar(0.85 + Math.sin(this.elapsed * 22) * 0.25);
+    let currentYaw = rig.baseYaw;
+    let currentPitch = Math.atan2(3.2 - 2.45, Math.max(4, rig.testBeamLength));
+    let beamLength = rig.targetShattered ? rig.testBeamLength + 1.6 : rig.testBeamLength;
 
-    const dirX = Math.sin(sweepYaw);
-    const dirZ = Math.cos(sweepYaw);
-    const startX = rig.turretPos.x + dirX * 2.15;
-    const startZ = rig.turretPos.z + dirZ * 2.15;
+    if (!isOvercharge) {
+      // NORMAL TEST FIRE: steady predictable cyan beam straight into the shielded target bunker!
+      rig.turretHeadPivot.rotation.y +=
+        shortestAngleDiff(rig.turretHeadPivot.rotation.y, rig.baseYaw) * Math.min(1, dt * 10);
+      currentYaw = rig.turretHeadPivot.rotation.y;
+      rig.beamGroup.rotation.x = currentPitch;
 
-    // Periodic sizzling sparks along beam impact end
-    rig.sparkAccum += dt * 10;
-    if (rig.sparkAccum >= 1) {
-      rig.sparkAccum -= 1;
-      const frac = 0.4 + Math.random() * 0.6;
-      this.spawnParticle(
-        startX + dirX * ENERGY_BEAM_LENGTH * frac,
-        rig.groundY + 0.6 + Math.random() * 1.2,
-        startZ + dirZ * ENERGY_BEAM_LENGTH * frac,
-        (Math.random() - 0.5) * 6,
-        3.5 + Math.random() * 4.5,
-        (Math.random() - 0.5) * 6,
-        Math.random() < 0.5 ? COLOR_OOZE_A : COLOR_PLASMA_CYAN,
-        0.9,
-        0.45,
-        12
-      );
+      const pulse = 1.0 + Math.sin(this.elapsed * 26) * 0.12;
+      rig.beamCoreMesh.scale.set(1.0, 1.0, beamLength);
+      rig.beamAuraMesh.scale.set(pulse, pulse, beamLength);
+      rig.impactOrb.position.set(0, 0, beamLength);
+      rig.impactOrb.scale.setScalar(0.9 + Math.sin(this.elapsed * 22) * 0.22);
+
+      // Shield shimmer & clean cyan sparks ricocheting off the hexagonal energy shield!
+      if (!rig.targetShattered) {
+        rig.shieldHexMat.opacity = 0.58 + Math.sin(this.elapsed * 32) * 0.18;
+      }
+      rig.sparkAccum += dt * 16;
+      if (rig.sparkAccum >= 1) {
+        rig.sparkAccum -= 1;
+        const dirX = Math.sin(currentYaw);
+        const dirZ = Math.cos(currentYaw);
+        const hitX = rig.turretPos.x + dirX * (2.15 + beamLength);
+        const hitZ = rig.turretPos.z + dirZ * (2.15 + beamLength);
+        this.spawnParticle(
+          hitX + (Math.random() - 0.5) * 0.8,
+          rig.targetGroundY + 2.35 + (Math.random() - 0.5) * 0.9,
+          hitZ + (Math.random() - 0.5) * 0.8,
+          -dirX * (3.5 + Math.random() * 4.5) + (Math.random() - 0.5) * 5.0,
+          2.0 + Math.random() * 4.5,
+          -dirZ * (3.5 + Math.random() * 4.5) + (Math.random() - 0.5) * 5.0,
+          Math.random() < 0.65 ? COLOR_PLASMA_CYAN : COLOR_SPARK_YELLOW,
+          0.85,
+          0.42,
+          10.5
+        );
+      }
+    } else {
+      // OVERCHARGE MODE (12s): Shatters the shielded target bunker, whips erratically across wide arcs,
+      // and ignites super-heated fires on ground, props, barrels, cars & people!
+      rig.overchargeElapsed += dt;
+      const strobe = Math.sin(this.elapsed * 24) > 0;
+      rig.overchargeBeaconMat.color.setHex(strobe ? 0xff1e00 : 0xffaa00);
+
+      if (rig.overchargeElapsed < 0.55) {
+        // Initial overload lock straight onto the shielded target bunker!
+        currentYaw = rig.baseYaw + Math.sin(rig.overchargeElapsed * 42) * 0.04;
+        currentPitch = Math.atan2(3.2 - 2.35, Math.max(4, rig.testBeamLength));
+        beamLength = rig.targetShattered ? ENERGY_OVERCHARGE_BEAM_LENGTH : rig.testBeamLength;
+      } else {
+        // First pass SHATTERS the shielded target bunker in a massive burst of sparks & debris!
+        if (!rig.targetShattered) {
+          rig.targetShattered = true;
+          rig.shieldIntactGroup.visible = false;
+          rig.shatteredDebrisGroup.visible = true;
+
+          const boomPos = new THREE.Vector3(
+            rig.targetPos.x,
+            rig.targetGroundY + 2.2,
+            rig.targetPos.z
+          );
+          this.emitSparkBurst(boomPos, 24, COLOR_PLASMA_CYAN, COLOR_ORANGE_FIRE, 5.0, 14.0, 1.3, 10.0);
+          this.emitSparkBurst(boomPos, 16, COLOR_SPARK_YELLOW, COLOR_SPARK_RED, 4.0, 11.0, 1.1, 11.5);
+          this.spawnFireSpot(new THREE.Vector3(rig.targetPos.x, rig.targetGroundY, rig.targetPos.z), null, 0, 8.0);
+          this.spawnFireSpot(new THREE.Vector3(rig.targetPos.x - 1.9, rig.targetGroundY, rig.targetPos.z + 0.8), null, 0, 7.2);
+          this.spawnFireSpot(new THREE.Vector3(rig.targetPos.x + 1.8, rig.targetGroundY, rig.targetPos.z - 0.5), null, 0, 7.5);
+          this.callbacks.onEnergyTargetShattered?.(boomPos);
+          this.callbacks.onFireIgnite?.(boomPos, 4.5);
+        }
+
+        // Wild erratic whipping across wide yaw & pitch arcs!
+        const t = rig.overchargeElapsed - 0.55;
+        currentYaw =
+          rig.baseYaw +
+          Math.sin(t * 2.85) * 1.48 +
+          Math.sin(t * 6.9) * 0.42;
+        currentPitch =
+          0.11 +
+          Math.sin(t * 4.4) * 0.085 +
+          Math.cos(t * 8.9) * 0.038;
+        const groundHitDist =
+          currentPitch > 0.035
+            ? Math.min(ENERGY_OVERCHARGE_BEAM_LENGTH, 3.1 / Math.tan(currentPitch))
+            : ENERGY_OVERCHARGE_BEAM_LENGTH;
+        beamLength = Math.max(6.5, groundHitDist);
+      }
+
+      rig.turretHeadPivot.rotation.y = currentYaw;
+      rig.beamGroup.rotation.x = currentPitch;
+
+      const thickPulse = 1.65 + Math.sin(this.elapsed * 36) * 0.35;
+      rig.beamCoreMesh.scale.set(1.55, 1.55, beamLength);
+      rig.beamAuraMesh.scale.set(thickPulse, thickPulse, beamLength);
+      rig.impactOrb.position.set(0, 0, beamLength);
+      rig.impactOrb.scale.setScalar(1.45 + Math.sin(this.elapsed * 30) * 0.4);
     }
 
-    // Helper: XZ distance from point to 26m beam segment
+    const dirX = Math.sin(currentYaw);
+    const dirZ = Math.cos(currentYaw);
+    const startX = rig.turretPos.x + dirX * 2.15;
+    const startZ = rig.turretPos.z + dirZ * 2.15;
+    const tipX = startX + dirX * beamLength;
+    const tipZ = startZ + dirZ * beamLength;
+    const tipGroundY = this.getGroundY(tipX, tipZ);
+
+    // Overcharge ground impact ignition & superheated spark showers!
+    if (isOvercharge) {
+      const tipPos = new THREE.Vector3(tipX, tipGroundY + 0.35, tipZ);
+
+      rig.sparkAccum += dt * 22;
+      if (rig.sparkAccum >= 1) {
+        rig.sparkAccum -= 1;
+        this.spawnParticle(
+          tipX + (Math.random() - 0.5) * 0.9,
+          tipGroundY + 0.4 + Math.random() * 0.8,
+          tipZ + (Math.random() - 0.5) * 0.9,
+          (Math.random() - 0.5) * 7.5,
+          3.8 + Math.random() * 5.2,
+          (Math.random() - 0.5) * 7.5,
+          Math.random() < 0.55 ? COLOR_ORANGE_FIRE : COLOR_SPARK_YELLOW,
+          1.05,
+          0.48,
+          11.5
+        );
+      }
+
+      if (rig.fireSpawnCooldown <= 0) {
+        rig.fireSpawnCooldown = 0.28;
+        this.spawnFireSpot(tipPos, null, 0, 5.2 + Math.random() * 2.8);
+      }
+
+      if (rig.fireCallbackCooldown <= 0) {
+        rig.fireCallbackCooldown = 0.18;
+        this.igniteAliensNear(tipPos, 3.8);
+        this.callbacks.onFireIgnite?.(tipPos.clone(), 3.6);
+      }
+    }
+
+    // Helper: XZ distance from point to active beam segment
     const distToBeamSegment = (px: number, pz: number): { dist: number; t: number } => {
       const rx = px - startX;
       const rz = pz - startZ;
-      const t = THREE.MathUtils.clamp(rx * dirX + rz * dirZ, 0, ENERGY_BEAM_LENGTH);
+      const t = THREE.MathUtils.clamp(rx * dirX + rz * dirZ, 0, beamLength);
       const cx = startX + dirX * t;
       const cz = startZ + dirZ * t;
       return { dist: Math.hypot(px - cx, pz - cz), t };
     };
 
-    // Launch any dynamic grabbables caught in the destructive sweeping beam!
-    const launchList = (list: GrabbableEntity[] | undefined): void => {
+    // Hit & launch (and ignite when overcharged!) any dynamic grabbables/barrels/aliens/props in the beam
+    const hitRadius = isOvercharge ? 1.95 : 1.35;
+    const processGrabbables = (list: GrabbableEntity[] | undefined): void => {
       if (!list) return;
       for (let i = 0; i < list.length; i++) {
         const g = list[i];
         if (g.isInHopper || g.isGrabbed) continue;
         const b = g.body;
         if (!b || b.type === CANNON.Body.STATIC || b.mass <= 0) continue;
-        if (b.position.y < rig.groundY - 1 || b.position.y > rig.groundY + 5.2) continue;
+        if (b.position.y < rig.groundY - 1.2 || b.position.y > rig.groundY + 5.8) continue;
 
         const { dist } = distToBeamSegment(b.position.x, b.position.z);
-        if (dist <= 1.55) {
+        if (dist <= hitRadius) {
           b.wakeUp();
           if (b.angularFactor.x === 0 && b.angularFactor.z === 0) {
             b.angularFactor.set(1, 1, 1);
           }
-          const sideSign = Math.cos(rig.sweepPhase) >= 0 ? 1 : -1;
-          const sweepX = dirZ * sideSign;
-          const sweepZ = -dirX * sideSign;
+          const launchForce = isOvercharge ? 14.5 : 8.5;
           b.velocity.set(
-            dirX * 11 + sweepX * 13 + (Math.random() - 0.5) * 4,
-            9.5 + Math.random() * 5.5,
-            dirZ * 11 + sweepZ * 13 + (Math.random() - 0.5) * 4
+            dirX * launchForce + (Math.random() - 0.5) * 6,
+            (isOvercharge ? 10.5 : 6.5) + Math.random() * 4.5,
+            dirZ * launchForce + (Math.random() - 0.5) * 6
           );
           b.angularVelocity.set(
             (Math.random() - 0.5) * 18,
             (Math.random() - 0.5) * 18,
             (Math.random() - 0.5) * 18
           );
+          const hitP = new THREE.Vector3(b.position.x, b.position.y + 0.5, b.position.z);
           this.emitSparkBurst(
-            new THREE.Vector3(b.position.x, b.position.y + 0.5, b.position.z),
-            6,
-            COLOR_OOZE_A,
+            hitP,
+            isOvercharge ? 8 : 5,
+            isOvercharge ? COLOR_ORANGE_FIRE : COLOR_PLASMA_CYAN,
             COLOR_SPARK_YELLOW,
             3.0,
-            8.0,
-            0.85,
+            8.5,
+            0.9,
             12.0
           );
+
+          if (isOvercharge) {
+            this.spawnFireSpot(hitP, b, 0.35, 5.5 + Math.random() * 2.5);
+            this.applySuperHeatedGlow(g.mesh);
+            if (g.kind === 'radioactive_barrel') {
+              this.callbacks.onBarrelRupture?.(hitP, true);
+            }
+            if (rig.fireCallbackCooldown <= 0) {
+              rig.fireCallbackCooldown = 0.18;
+              this.igniteAliensNear(hitP, 3.6);
+              this.callbacks.onFireIgnite?.(hitP.clone(), 3.6);
+            }
+          }
         }
       }
     };
 
-    launchList(this.grabbables);
+    processGrabbables(this.grabbables);
     if (extraGrabbables && extraGrabbables !== this.grabbables) {
-      launchList(extraGrabbables);
+      processGrabbables(extraGrabbables);
     }
 
-    // Damage truck or on-foot player if caught in the sweeping beam!
+    // Also blast & ignite extra dynamic vehicles caught in Overcharge!
+    if (isOvercharge && extraDynamicBodies) {
+      for (let i = 0; i < extraDynamicBodies.length; i++) {
+        const vb = extraDynamicBodies[i];
+        if (!vb || vb.type === CANNON.Body.STATIC || vb.mass <= 0) continue;
+        const { dist } = distToBeamSegment(vb.position.x, vb.position.z);
+        if (dist <= 2.35 && vb.position.y <= rig.groundY + 5.2) {
+          vb.wakeUp();
+          vb.velocity.y = Math.max(vb.velocity.y, 4.5);
+          vb.velocity.x += dirX * 6.5;
+          vb.velocity.z += dirZ * 6.5;
+          const vPos = new THREE.Vector3(vb.position.x, vb.position.y + 0.8, vb.position.z);
+          this.spawnFireSpot(vPos, vb, 0.75, 6.0);
+        }
+      }
+    }
+
+    // Damage truck or on-foot player if caught in the beam!
     if (rig.hitCooldown <= 0) {
       let hitPos: THREE.Vector3 | null = null;
       let hitOnFoot = false;
 
-      if (onFootPos && onFootPos.y >= rig.groundY - 0.8 && onFootPos.y <= rig.groundY + 4.0) {
+      if (onFootPos && onFootPos.y >= rig.groundY - 0.8 && onFootPos.y <= rig.groundY + 4.2) {
         const { dist } = distToBeamSegment(onFootPos.x, onFootPos.z);
-        if (dist <= 1.35) {
+        if (dist <= (isOvercharge ? 1.6 : 1.2)) {
           hitPos = new THREE.Vector3(onFootPos.x, onFootPos.y + 0.9, onFootPos.z);
           hitOnFoot = true;
         }
@@ -3469,7 +4256,7 @@ export class Area51Manager {
         truckBody.position.y <= rig.groundY + 4.8
       ) {
         const { dist } = distToBeamSegment(truckBody.position.x, truckBody.position.z);
-        if (dist <= 2.05) {
+        if (dist <= (isOvercharge ? 2.3 : 1.85)) {
           hitPos = new THREE.Vector3(
             truckBody.position.x,
             truckBody.position.y + 1.0,
@@ -3477,22 +4264,37 @@ export class Area51Manager {
           );
           hitOnFoot = false;
           truckBody.wakeUp();
-          truckBody.velocity.y = Math.max(truckBody.velocity.y, 4.2);
-          truckBody.velocity.x += dirX * 5.5;
-          truckBody.velocity.z += dirZ * 5.5;
+          truckBody.velocity.y = Math.max(truckBody.velocity.y, isOvercharge ? 5.2 : 3.4);
+          truckBody.velocity.x += dirX * (isOvercharge ? 7.5 : 4.2);
+          truckBody.velocity.z += dirZ * (isOvercharge ? 7.5 : 4.2);
+          if (isOvercharge) {
+            this.spawnFireSpot(hitPos, truckBody, 1.35, 5.5);
+          }
         }
       }
 
       if (hitPos) {
-        rig.hitCooldown = 1.1;
-        this.emitSparkBurst(hitPos, 12, COLOR_OOZE_A, COLOR_PLASMA_CYAN, 3.8, 9.5, 1.0, 11.0);
+        rig.hitCooldown = isOvercharge ? 0.85 : 1.1;
+        this.emitSparkBurst(
+          hitPos,
+          12,
+          isOvercharge ? COLOR_ORANGE_FIRE : COLOR_PLASMA_CYAN,
+          COLOR_SPARK_YELLOW,
+          3.8,
+          9.5,
+          1.0,
+          11.0
+        );
+        if (isOvercharge) {
+          this.callbacks.onFireIgnite?.(hitPos.clone(), 3.6);
+        }
         this.callbacks.onEnergyBeamHit?.(hitPos, hitOnFoot);
       }
     }
   }
 
   // ============================================================================
-  // D. Anti-Gravity Levitation Pad (Glowing Violet Octagonal Pad, r = 6.5m)
+  // D. Anti-Gravity Levitation Pad (Playful Hover + Responsive Drift Thrust!)
   // ============================================================================
 
   private buildAntiGravPad(pos: THREE.Vector3): void {
@@ -3542,7 +4344,7 @@ export class Area51Manager {
     corePlate.position.y = 0.26;
     root.add(corePlate);
 
-    // 4 rising animated purple energy rings floating upward to 11m!
+    // 4 rising animated purple energy rings matching the playful low-gravity hover zone!
     const ringGeo = new THREE.TorusGeometry(ANTI_GRAV_RADIUS * 0.78, 0.09, 6, 8);
     const rings: AntiGravPadRecord['rings'] = [];
     for (let r = 0; r < 4; r++) {
@@ -3569,10 +4371,16 @@ export class Area51Manager {
       radius: ANTI_GRAV_RADIUS,
       coreMat,
       rings,
+      jetSparkAccum: 0,
     };
   }
 
-  private applyAntiGravToBody(body: CANNON.Body, dt: number, isHeavyTruck: boolean): void {
+  private applyAntiGravToBody(
+    body: CANNON.Body,
+    dt: number,
+    isHeavyTruck: boolean,
+    truckInput?: { throttle: number; steer: number; boost: boolean }
+  ): void {
     const pad = this.antiGravPad;
     if (!pad || body.type === CANNON.Body.STATIC || body.mass <= 0) return;
 
@@ -3582,27 +4390,110 @@ export class Area51Manager {
     if (distSq > pad.radius * pad.radius) return;
 
     const ceilingY = pad.groundY + ANTI_GRAV_CEILING;
-    if (body.position.y > ceilingY + 1.8) return;
+    if (body.position.y > ceilingY + 2.6) return;
 
     body.wakeUp();
-    const heightAbovePad = Math.max(0, body.position.y - pad.groundY);
-    const targetHeight = ANTI_GRAV_CEILING - (isHeavyTruck ? 1.0 : 0.4);
-    const heightRatio = THREE.MathUtils.clamp(heightAbovePad / Math.max(1, targetHeight), 0, 1.25);
 
-    // Smooth upward anti-gravity buoyancy counteracting world gravity (-14.5) and hovering near ceiling!
-    const bob = Math.sin(this.elapsed * 2.2 + body.id * 0.7) * 0.9;
-    const desiredVy = heightRatio < 0.92 ? (1.0 - heightRatio) * 5.8 + 1.6 : bob;
+    // Playful low-gravity hover around groundY + 3.8 +/- 0.7m, softly capped around 4.6m!
+    const bobOffset = Math.sin(this.elapsed * 2.4 + (isHeavyTruck ? 0 : body.id * 0.7)) * 0.7;
+    const targetHoverY = Math.min(ceilingY, pad.groundY + 3.8 + bobOffset);
+    const heightErr = targetHoverY - body.position.y;
+
+    // Smooth vertical spring-damper counteracting gravity (-14.5) without ever pinning high up
+    const desiredVy = THREE.MathUtils.clamp(heightErr * 3.1, -3.5, 4.8);
     const counterGravity = 14.5;
-    const liftAccel = counterGravity + (desiredVy - body.velocity.y) * 4.2;
+    const liftAccel = counterGravity + (desiredVy - body.velocity.y) * 5.2;
 
     body.velocity.y += liftAccel * dt;
-    body.velocity.y = THREE.MathUtils.clamp(body.velocity.y, -4.5, 7.2);
+    if (body.position.y > ceilingY) {
+      body.velocity.y = Math.min(body.velocity.y, -0.6);
+    }
+    body.velocity.y = THREE.MathUtils.clamp(body.velocity.y, -4.5, 5.4);
 
-    // Dreamy floating slow-mo damping
-    const slowMoDamp = Math.exp(-1.15 * dt);
-    body.velocity.x *= slowMoDamp;
-    body.velocity.z *= slowMoDamp;
-    body.angularVelocity.scale(Math.exp(-1.6 * dt), body.angularVelocity);
+    if (isHeavyTruck) {
+      // Smooth responsive horizontal hover-drift thrust so the truck NEVER gets trapped!
+      this.tmpQuat.set(
+        body.quaternion.x,
+        body.quaternion.y,
+        body.quaternion.z,
+        body.quaternion.w
+      );
+      this.tmpVecA.set(0, 0, -1).applyQuaternion(this.tmpQuat);
+      this.tmpVecA.y = 0;
+      if (this.tmpVecA.lengthSq() > 1e-4) {
+        this.tmpVecA.normalize();
+      } else {
+        this.tmpVecA.set(0, 0, -1);
+      }
+
+      const hasInput = Boolean(
+        truckInput &&
+          (Math.abs(truckInput.throttle) > 0.05 ||
+            Math.abs(truckInput.steer) > 0.05 ||
+            truckInput.boost)
+      );
+
+      if (truckInput) {
+        // Responsive yaw steering while floating
+        const targetYawVel = -truckInput.steer * 2.6;
+        body.angularVelocity.y += (targetYawVel - body.angularVelocity.y) * Math.min(1, dt * 6.5);
+        // Gently stabilize pitch & roll while hovering
+        body.angularVelocity.x *= Math.exp(-5.0 * dt);
+        body.angularVelocity.z *= Math.exp(-5.0 * dt);
+
+        // Forward / reverse hover-drift thrust along truck forward
+        if (Math.abs(truckInput.throttle) > 0.05) {
+          const thrust = truckInput.throttle * 22.0 * dt;
+          body.velocity.x += this.tmpVecA.x * thrust;
+          body.velocity.z += this.tmpVecA.z * thrust;
+        }
+
+        // Boost gives a crisp forward jet impulse right off the pad!
+        if (truckInput.boost) {
+          const jetImpulse = 38.0 * dt;
+          body.velocity.x += this.tmpVecA.x * jetImpulse;
+          body.velocity.z += this.tmpVecA.z * jetImpulse;
+
+          pad.jetSparkAccum += dt * 18;
+          if (pad.jetSparkAccum >= 1) {
+            pad.jetSparkAccum -= 1;
+            this.spawnParticle(
+              body.position.x - this.tmpVecA.x * 3.1,
+              body.position.y - 0.1,
+              body.position.z - this.tmpVecA.z * 3.1,
+              -this.tmpVecA.x * 8.0 + (Math.random() - 0.5) * 2.0,
+              (Math.random() - 0.5) * 1.5,
+              -this.tmpVecA.z * 8.0 + (Math.random() - 0.5) * 2.0,
+              Math.random() < 0.5 ? COLOR_PLASMA_CYAN : COLOR_ORANGE_FIRE,
+              0.9,
+              0.32,
+              1.0
+            );
+          }
+        }
+      } else {
+        body.angularVelocity.scale(Math.exp(-1.8 * dt), body.angularVelocity);
+      }
+
+      // Light horizontal glide damping + comfortable hover speed cap
+      const horizDamp = Math.exp((hasInput ? -0.42 : -0.9) * dt);
+      body.velocity.x *= horizDamp;
+      body.velocity.z *= horizDamp;
+
+      const maxHoverSpd = truckInput?.boost ? 24.0 : 17.0;
+      const curSpd = Math.hypot(body.velocity.x, body.velocity.z);
+      if (curSpd > maxHoverSpd) {
+        const scale = maxHoverSpd / curSpd;
+        body.velocity.x *= scale;
+        body.velocity.z *= scale;
+      }
+    } else {
+      // Dreamy floating slow-mo damping for props, barrels & on-foot
+      const slowMoDamp = Math.exp(-0.95 * dt);
+      body.velocity.x *= slowMoDamp;
+      body.velocity.z *= slowMoDamp;
+      body.angularVelocity.scale(Math.exp(-1.5 * dt), body.angularVelocity);
+    }
   }
 
   private updateAntiGravPad(
@@ -3610,7 +4501,8 @@ export class Area51Manager {
     truckBody: CANNON.Body,
     extraGrabbables?: GrabbableEntity[],
     onFootBody?: CANNON.Body | null,
-    extraDynamicBodies?: CANNON.Body[]
+    extraDynamicBodies?: CANNON.Body[],
+    truckInput?: { throttle: number; steer: number; boost: boolean }
   ): void {
     const pad = this.antiGravPad;
     if (!pad) return;
@@ -3619,17 +4511,17 @@ export class Area51Manager {
 
     for (let i = 0; i < pad.rings.length; i++) {
       const r = pad.rings[i];
-      r.phase = (r.phase + dt * 0.34) % 1.0;
-      const y = 0.35 + r.phase * (ANTI_GRAV_CEILING - 0.5);
-      const scale = 1.0 - r.phase * 0.24;
+      r.phase = (r.phase + dt * 0.38) % 1.0;
+      const y = 0.35 + r.phase * (ANTI_GRAV_VISUAL_CEILING - 0.45);
+      const scale = 1.0 - r.phase * 0.2;
       r.mesh.position.y = y;
       r.mesh.scale.set(scale, scale, 1);
       r.mesh.rotation.z = Math.PI / 8 + this.elapsed * 0.45;
       r.mat.opacity = Math.sin(r.phase * Math.PI) * 0.78;
     }
 
-    // Lift Truck, On-Foot Player, Extra Dynamic Vehicles, and all Grabbables over the pad!
-    this.applyAntiGravToBody(truckBody, dt, true);
+    // Lift Truck (with hover-drift input!), On-Foot Player, Extra Dynamic Vehicles, and all Grabbables!
+    this.applyAntiGravToBody(truckBody, dt, true, truckInput);
 
     if (onFootBody) {
       this.applyAntiGravToBody(onFootBody, dt, false);
@@ -3656,7 +4548,7 @@ export class Area51Manager {
   }
 
   // ============================================================================
-  // E. Experimental Black Hole Generator & Stealable Singularity Blueprints
+  // E. Unmistakable Grand Singularity / Black Hole Generator Lab
   // ============================================================================
 
   private buildBlackHoleGenerator(pos: THREE.Vector3): void {
@@ -3665,125 +4557,178 @@ export class Area51Manager {
     root.name = 'Area51BlackHoleGenerator';
     root.position.set(pos.x, groundY, pos.z);
 
-    // 1. Containment Reactor Pedestal
+    // 1. Grand Containment Reactor Structure + 4 Towering Pylons
     const reactorStatic = new THREE.Group();
-    const obsidianMat = flatMat(0x161420, 0.38, 0.72);
+    const obsidianMat = flatMat(0x14111f, 0.36, 0.74);
     const titaniumMat = flatMat(0x3a4052, 0.42, 0.65);
-    const purpleAccent = flatMat(0x9333ea, 0.35, 0.3, 0x9333ea, 0.6);
+    const purpleAccent = flatMat(0x9333ea, 0.3, 0.3, 0x9333ea, 0.72);
+    const cyanAccent = flatMat(0x06b6d4, 0.3, 0.3, 0x00f5ff, 0.68);
 
-    const baseHex = new THREE.Mesh(new THREE.CylinderGeometry(2.35, 2.75, 0.55, 6), obsidianMat);
-    baseHex.position.y = 0.275;
-    const pedCore = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.35, 1.05, 6), titaniumMat);
-    pedCore.position.y = 0.95;
-    reactorStatic.add(baseHex, pedCore);
+    const baseOct = new THREE.Mesh(new THREE.CylinderGeometry(3.6, 4.25, 0.65, 8), obsidianMat);
+    baseOct.position.y = 0.325;
+    const pedCore = new THREE.Mesh(new THREE.CylinderGeometry(1.55, 2.05, 1.35, 8), titaniumMat);
+    pedCore.position.y = 1.25;
+    const coreRingBase = new THREE.Mesh(new THREE.CylinderGeometry(1.75, 1.75, 0.24, 8), purpleAccent);
+    coreRingBase.position.y = 1.92;
+    reactorStatic.add(baseOct, pedCore, coreRingBase);
 
-    // 3 tall curved containment pylons framing the singularity core
-    for (let p = 0; p < 3; p++) {
-      const a = (p / 3) * Math.PI * 2;
-      const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.42, 3.4, 0.56), titaniumMat);
-      pylon.position.set(Math.cos(a) * 1.95, 1.95, Math.sin(a) * 1.95);
+    // 4 tall armored containment pylons arching up to y = 7.4m framing the twin 3.2m rings!
+    for (let p = 0; p < 4; p++) {
+      const a = (p / 4) * Math.PI * 2 + Math.PI * 0.25;
+      const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.62, 6.4, 0.78), titaniumMat);
+      pylon.position.set(Math.cos(a) * 3.55, 3.45, Math.sin(a) * 3.55);
       pylon.rotation.y = -a;
-      const emitterCap = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.28, 0.68), purpleAccent);
-      emitterCap.position.set(Math.cos(a) * 1.72, 3.55, Math.sin(a) * 1.72);
+      const inwardArm = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.46, 0.68), obsidianMat);
+      inwardArm.position.set(Math.cos(a) * 3.05, 6.65, Math.sin(a) * 3.05);
+      inwardArm.rotation.y = -a;
+      const emitterCap = new THREE.Mesh(
+        new THREE.BoxGeometry(0.65, 0.42, 0.78),
+        p % 2 === 0 ? purpleAccent : cyanAccent
+      );
+      emitterCap.position.set(Math.cos(a) * 2.48, 6.9, Math.sin(a) * 2.48);
       emitterCap.rotation.y = -a;
-      reactorStatic.add(pylon, emitterCap);
+      reactorStatic.add(pylon, inwardArm, emitterCap);
     }
     mergeStaticChildren(reactorStatic, { castShadow: true, receiveShadow: true });
     root.add(reactorStatic);
 
-    // Miniature pitch-black singularity orb + glowing purple halo + 2 counter-rotating magnetic rings
-    const coreOrb = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(0.68, 2),
-      new THREE.MeshBasicMaterial({ color: 0x05020a })
-    );
-    coreOrb.position.y = 2.65;
-    root.add(coreOrb);
+    // Wide pulsing violet-magenta floor beacon ring so the lab is unmistakable from afar!
+    const floorBeaconMat = new THREE.MeshBasicMaterial({
+      color: 0xc026d3,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const floorBeaconRing = new THREE.Mesh(new THREE.RingGeometry(4.8, 5.75, 32), floorBeaconMat);
+    floorBeaconRing.rotation.x = -Math.PI * 0.5;
+    floorBeaconRing.position.y = 0.08;
+    root.add(floorBeaconRing);
 
-    const haloMesh = new THREE.Mesh(
-      new THREE.TorusGeometry(0.95, 0.1, 8, 22),
+    const floorInnerRing = new THREE.Mesh(
+      new THREE.RingGeometry(4.25, 4.48, 32),
       new THREE.MeshBasicMaterial({
-        color: 0xc026d3,
+        color: 0x00f5ff,
         transparent: true,
-        opacity: 0.85,
+        opacity: 0.58,
+        side: THREE.DoubleSide,
+        depthWrite: false,
         toneMapped: false,
       })
     );
-    haloMesh.position.y = 2.65;
+    floorInnerRing.rotation.x = -Math.PI * 0.5;
+    floorInnerRing.position.y = 0.09;
+    root.add(floorInnerRing);
+
+    // Grand Pulsing Dark-Violet Event Core + Bright Accretion Halo + Tall Twin 3.2m Rotating Rings!
+    const coreCenterY = 4.45;
+    const coreOrb = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(1.15, 2),
+      new THREE.MeshBasicMaterial({ color: 0x0a0214 })
+    );
+    coreOrb.position.y = coreCenterY;
+    root.add(coreOrb);
+
+    const haloMesh = new THREE.Mesh(
+      new THREE.TorusGeometry(1.62, 0.16, 8, 26),
+      new THREE.MeshBasicMaterial({
+        color: 0xe879f9,
+        transparent: true,
+        opacity: 0.88,
+        toneMapped: false,
+      })
+    );
+    haloMesh.position.y = coreCenterY;
     root.add(haloMesh);
 
     const outerRing = new THREE.Mesh(
-      new THREE.TorusGeometry(1.52, 0.085, 8, 24),
-      new THREE.MeshBasicMaterial({ color: 0xa855f7, toneMapped: false })
+      new THREE.TorusGeometry(3.2, 0.16, 10, 32),
+      new THREE.MeshBasicMaterial({ color: 0xc026d3, toneMapped: false })
     );
-    outerRing.position.y = 2.65;
+    outerRing.position.y = coreCenterY;
     root.add(outerRing);
 
     const innerRing = new THREE.Mesh(
-      new THREE.TorusGeometry(1.22, 0.07, 8, 20),
-      new THREE.MeshBasicMaterial({ color: 0x00f5ff, toneMapped: false })
+      new THREE.TorusGeometry(2.55, 0.13, 8, 28),
+      new THREE.MeshBasicMaterial({ color: 0x8b5cf6, toneMapped: false })
     );
-    innerRing.position.y = 2.65;
+    innerRing.position.y = coreCenterY;
     root.add(innerRing);
 
-    // 2. Reactor Control Console (+3.3m, +1.2m)
-    const consoleOffset = new THREE.Vector3(3.3, 0, 1.2);
+    // 2. Bright Cyan/Violet Activation Console (+4.8m, +1.8m)
+    const consoleOffset = new THREE.Vector3(4.8, 0, 1.8);
     const consolePos = new THREE.Vector3(pos.x + consoleOffset.x, groundY, pos.z + consoleOffset.z);
 
-    const consoleStand = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.15, 0.78), obsidianMat);
-    consoleStand.position.set(consoleOffset.x, 0.575, consoleOffset.z);
-    consoleStand.castShadow = true;
-    root.add(consoleStand);
+    const consoleStatic = new THREE.Group();
+    const consoleStand = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.25, 0.92), obsidianMat);
+    consoleStand.position.set(consoleOffset.x, 0.625, consoleOffset.z);
+    const consolePole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.15, 6), titaniumMat);
+    consolePole.position.set(consoleOffset.x + 0.45, 1.8, consoleOffset.z - 0.3);
+    consoleStatic.add(consoleStand, consolePole);
+    mergeStaticChildren(consoleStatic, { castShadow: true, receiveShadow: true });
+    root.add(consoleStatic);
 
-    const consoleLightMat = new THREE.MeshBasicMaterial({ color: 0xc026d3, toneMapped: false });
-    const consolePanel = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.16, 0.52), consoleLightMat);
-    consolePanel.position.set(consoleOffset.x, 1.22, consoleOffset.z);
+    const consoleLightMat = new THREE.MeshBasicMaterial({ color: 0x00f5ff, toneMapped: false });
+    const consolePanel = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.18, 0.62), consoleLightMat);
+    consolePanel.position.set(consoleOffset.x, 1.32, consoleOffset.z);
     consolePanel.rotation.x = 0.28;
-    root.add(consolePanel);
+    const consoleBeacon = new THREE.Mesh(
+      new THREE.SphereGeometry(0.22, 8, 6),
+      new THREE.MeshBasicMaterial({ color: 0xd946ef, toneMapped: false })
+    );
+    consoleBeacon.position.set(consoleOffset.x + 0.45, 2.45, consoleOffset.z - 0.3);
+    root.add(consolePanel, consoleBeacon);
 
-    // 3. Classified Blueprints Desk (-4.2m, +2.4m) holding glowing Golden-Cyan Singularity Blueprints Folder!
-    const deskOffset = new THREE.Vector3(-4.2, 0, 2.4);
+    // 3. Lit Lab Table (-4.8m, +2.4m) holding Glowing Gold/Purple Singularity Blueprints Dossier!
+    const deskOffset = new THREE.Vector3(-4.8, 0, 2.4);
     const deskPos = new THREE.Vector3(pos.x + deskOffset.x, groundY, pos.z + deskOffset.z);
 
     const deskStatic = new THREE.Group();
-    const deskTop = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.14, 1.1), titaniumMat);
-    deskTop.position.set(deskOffset.x, 0.96, deskOffset.z);
+    const deskTop = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.16, 1.2), titaniumMat);
+    deskTop.position.set(deskOffset.x, 0.98, deskOffset.z);
     deskStatic.add(deskTop);
-    for (const lx of [-0.9, 0.9]) {
-      for (const lz of [-0.42, 0.42]) {
-        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.94, 0.12), obsidianMat);
-        leg.position.set(deskOffset.x + lx, 0.47, deskOffset.z + lz);
+    for (const lx of [-1.0, 1.0]) {
+      for (const lz of [-0.46, 0.46]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.96, 0.14), obsidianMat);
+        leg.position.set(deskOffset.x + lx, 0.48, deskOffset.z + lz);
         deskStatic.add(leg);
       }
     }
     mergeStaticChildren(deskStatic, { castShadow: true, receiveShadow: true });
     root.add(deskStatic);
 
-    // Glowing Golden-Cyan Singularity Blueprints Folder (bobbing cleanly above desk!)
+    // Glowing Gold & Purple Singularity Blueprints Dossier (impossible to miss!)
     const folderGroup = new THREE.Group();
-    folderGroup.position.set(deskOffset.x, 1.22, deskOffset.z);
+    folderGroup.position.set(deskOffset.x, 1.32, deskOffset.z);
     const folderBody = new THREE.Mesh(
-      new THREE.BoxGeometry(0.68, 0.08, 0.48),
+      new THREE.BoxGeometry(0.82, 0.1, 0.58),
       new THREE.MeshBasicMaterial({ color: 0xffd700, toneMapped: false })
     );
     const blueprintSheet = new THREE.Mesh(
-      new THREE.BoxGeometry(0.62, 0.04, 0.42),
-      new THREE.MeshBasicMaterial({ color: 0x00f5ff, toneMapped: false })
+      new THREE.BoxGeometry(0.74, 0.05, 0.5),
+      new THREE.MeshBasicMaterial({ color: 0xd946ef, toneMapped: false })
     );
-    blueprintSheet.position.set(0.05, 0.05, 0.03);
+    blueprintSheet.position.set(0.05, 0.06, 0.03);
     const folderHalo = new THREE.Mesh(
-      new THREE.RingGeometry(0.42, 0.56, 16),
+      new THREE.RingGeometry(0.54, 0.72, 18),
       new THREE.MeshBasicMaterial({
-        color: 0x00f5ff,
+        color: 0xffd700,
         transparent: true,
-        opacity: 0.65,
+        opacity: 0.72,
         side: THREE.DoubleSide,
         depthWrite: false,
         toneMapped: false,
       })
     );
     folderHalo.rotation.x = -Math.PI * 0.5;
-    folderHalo.position.y = -0.05;
-    folderGroup.add(folderBody, blueprintSheet, folderHalo);
+    folderHalo.position.y = -0.08;
+    const overheadBeacon = new THREE.Mesh(
+      new THREE.TorusGeometry(0.42, 0.05, 6, 16),
+      new THREE.MeshBasicMaterial({ color: 0xc026d3, toneMapped: false })
+    );
+    overheadBeacon.position.y = 0.65;
+    folderGroup.add(folderBody, blueprintSheet, folderHalo, overheadBeacon);
     root.add(folderGroup);
 
     this.scene.add(root);
@@ -3793,8 +4738,8 @@ export class Area51Manager {
       mass: 0,
       type: CANNON.Body.STATIC,
       material: this.propMaterial,
-      shape: new CANNON.Box(new CANNON.Vec3(1.9, 1.9, 1.9)),
-      position: new CANNON.Vec3(pos.x, groundY + 1.9, pos.z),
+      shape: new CANNON.Box(new CANNON.Vec3(3.1, 3.2, 3.1)),
+      position: new CANNON.Vec3(pos.x, groundY + 3.2, pos.z),
       collisionFilterGroup: COLLISION_GROUPS.STATIC,
       collisionFilterMask: CHECKPOINT_BARRIER_MASK,
     });
@@ -3809,6 +4754,7 @@ export class Area51Manager {
       innerRing,
       coreOrb,
       haloMesh,
+      floorBeaconMat,
       folderGroup,
       consoleLightMat,
       activated: false,
@@ -3821,19 +4767,20 @@ export class Area51Manager {
     if (!gen) return;
 
     const spinMult = gen.activated ? 4.2 : 1.0;
-    gen.outerRing.rotation.x += dt * 1.45 * spinMult;
-    gen.outerRing.rotation.y += dt * 1.15 * spinMult;
-    gen.innerRing.rotation.y -= dt * 2.1 * spinMult;
-    gen.innerRing.rotation.z += dt * 1.65 * spinMult;
+    gen.outerRing.rotation.x += dt * 1.15 * spinMult;
+    gen.outerRing.rotation.y += dt * 0.95 * spinMult;
+    gen.innerRing.rotation.y -= dt * 1.85 * spinMult;
+    gen.innerRing.rotation.z += dt * 1.45 * spinMult;
     gen.haloMesh.rotation.x = Math.sin(this.elapsed * 2.2) * 0.6;
     gen.haloMesh.rotation.y += dt * 2.8 * spinMult;
 
     const orbScale = (gen.activated ? 1.28 : 1.0) + Math.sin(this.elapsed * 5.2) * 0.08;
     gen.coreOrb.scale.setScalar(orbScale);
+    gen.floorBeaconMat.opacity = 0.56 + Math.sin(this.elapsed * 3.6) * 0.22;
 
     if (gen.folderGroup.visible) {
-      gen.folderGroup.position.y = 1.24 + Math.sin(this.elapsed * 3.4) * 0.1;
-      gen.folderGroup.rotation.y += dt * 1.2;
+      gen.folderGroup.position.y = 1.32 + Math.sin(this.elapsed * 3.4) * 0.12;
+      gen.folderGroup.rotation.y += dt * 1.25;
     }
   }
 
