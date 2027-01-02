@@ -120,6 +120,18 @@ export interface TruckInputState {
   radioDropPressed: boolean;
   /** Dual-button Illegal Dump / Black Hole Eject combo (Shift+Q / Ctrl+Q / Gamepad LB+X) */
   dumpHopperComboPressed: boolean;
+  /** On-foot right tipped bin / start-stop wheeling upright bin (V / Gamepad Y) */
+  wheelBinPressed?: boolean;
+  /** Truck cycle deployed Servo-Tendril beam mode: None -> Graviton Tractor -> Solar-Lance Melter (T / Gamepad D-Pad Left) */
+  armBeamCyclePressed?: boolean;
+  /** Truck toggle Single Arm vs All Multi-Servo Arms deployed (B) */
+  armMultiTogglePressed?: boolean;
+  /** Truck hold to aim deployed Servo-Tendril beam reticle (Right-Click / Z / Gamepad LT) */
+  armBeamAimHeld?: boolean;
+  /** Truck hold to fire deployed Servo-Tendril beam (Left-Click / E while aiming / Gamepad RT while aiming) */
+  armBeamFireHeld?: boolean;
+  /** Truck Quad Servo-Tendril Spider Jump (J / Alt / Gamepad RB) */
+  quadJumpPressed?: boolean;
   /** Pause / Return to Main Menu rising edge (Escape / Gamepad Start) */
   pausePressed: boolean;
   /** Gamepad UI navigation rising edges for modals */
@@ -350,6 +362,25 @@ export interface Area51LaserGateSpawn {
   cyclePeriod: number;
 }
 
+export type ArmBeamMode = 'none' | 'tractor' | 'laser';
+
+export type OutfitId =
+  | 'default'
+  | 'hazmat'
+  | 'swimwear'
+  | 'cold_gear'
+  | 'hivis_orange'
+  | 'hivis_pink'
+  | 'mib_suit'
+  | 'alien_disguise'
+  | 'tinfoil_hat';
+
+export interface OutfitChangeRoomInfo {
+  id: string;
+  label: string;
+  pos: THREE.Vector3;
+}
+
 export interface Area51AlienPlanetInfo {
   centerX: number;
   centerZ: number;
@@ -360,6 +391,10 @@ export interface Area51AlienPlanetInfo {
   binSpawns: Array<{ x: number; z: number; yaw: number }>;
   /** Alien resident spawn centers on the Alien Planet */
   alienSpawns: Array<{ x: number; z: number }>;
+  /** Hidden UFO Tractor-Beam Blueprints pickup location on Planet Xenon-9 */
+  ufoBlueprintsPos?: THREE.Vector3;
+  /** Planet Xenon-9 arrival drop-off zone for smuggled Roswell Aliens */
+  alienDropZone?: TipZoneInfo;
 }
 
 export interface Area51Info {
@@ -374,17 +409,21 @@ export interface Area51Info {
   secureZoneBounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   /** Main security checkpoint gate center (raises automatically for the Bin Truck!) */
   checkpointPos: THREE.Vector3;
+  /** Secondary security checkpoint right outside Hangar 51 (Stargate Hangar) */
+  hangar51CheckpointPos?: THREE.Vector3;
   /** Paired drive-through Stargate teleportation portals (A = inside Hangar 51, B = Alien Planet!) */
   stargateA: THREE.Vector3;
   stargateB: THREE.Vector3;
   stargateAYaw: number;
   stargateBYaw: number;
-  /** Destructive turret energy beam test rig inside Hangar 23 */
+  /** Destructive Helio-Vortex Garbage Incinerator weapon rig inside Hangar 23 */
   energyBeamPos: THREE.Vector3;
   /** Aimed shielded target inside Hangar 23 */
   energyBeamTargetPos?: THREE.Vector3;
-  /** Anti-gravity levitation test pad */
+  /** Anti-gravity levitation research bay */
   antiGravPadPos: THREE.Vector3;
+  /** Collectible wheelie bin floating inside the Anti-Gravity field */
+  antiGravBinSpawn?: { x: number; z: number };
   /** Experimental Black Hole Generator & stealable Singularity Blueprints */
   blackHoleGenPos: THREE.Vector3;
   /** Parked Flyable UFO spawn location */
@@ -397,6 +436,9 @@ export interface Area51Info {
   facilityBinSpawns?: Array<{ x: number; z: number; yaw: number }>;
   /** Isolated Alien Planet mini-neighbourhood reachable via Hangar 51's Stargate */
   alienPlanet?: Area51AlienPlanetInfo;
+  /** Top-level scene groups toggled so Earth & Planet Xenon-9 are never visible from each other */
+  earthWorldGroup?: THREE.Group;
+  alienPlanetGroup?: THREE.Group;
 }
 
 export type InteriorKind =
@@ -481,6 +523,8 @@ export interface SuburbLayout {
   parkedCarSpawns: ParkedCarSpawn[];
   /** Enterable building front doorways for the on-foot Pocket Interiors system */
   doorways?: BuildingDoorway[];
+  /** Contextual outdoor Outfit Change Rooms / Locker Stations */
+  changeRooms?: OutfitChangeRoomInfo[];
   /** Checks whether a world XZ point is driving onto someone's lawn; returns houseIndex or -1 */
   getHouseLawnAt(x: number, z: number): number;
   /** Checks whether a world XZ point is inside the Tip / Dump Zone */
@@ -604,6 +648,8 @@ export type UpgradeId =
   | 'hopperCapacity'
   | 'compactorTier'
   | 'armTier'
+  | 'armTractorUnlocked'
+  | 'armLaserUnlocked'
   | 'turboTier'
   | 'truckArmorTier'
   | 'amphibiousUnlocked'
@@ -618,7 +664,9 @@ export type UpgradeId =
 export interface UpgradeLevels {
   hopperCapacity: number; // 0..3
   compactorTier: number; // 0..3 (3 = Singularity Black Hole Compactor!)
-  armTier: number; // 0..4 (3 = Doc-Ock tentacle, 4 = Dual Doc-Ock left+right arms!)
+  armTier: number; // 0..5 (3 = Doc-Ock tentacle, 4 = Dual Doc-Ock, 5 = Quad Servo-Tendrils!)
+  armTractorUnlocked: number; // 0..1 (Graviton Tractor Beam for Primary Servo-Tendril!)
+  armLaserUnlocked: number; // 0..1 (Solar-Lance Melter Beam for Primary Servo-Tendril!)
   turboTier: number; // 0..2
   truckArmorTier: number; // 0..3 (Extra truck durability against crashes!)
   amphibiousUnlocked: number; // 0..1
@@ -654,8 +702,14 @@ export interface SaveProgressData {
   startInJailNextShift: boolean;
   /** Prerequisite blueprints stolen from Area 51's Black Hole Generator (unlocks Compactor Tier 3) */
   singularityBlueprintsStolen?: boolean;
-  /** Experimental Energy Weapon tech stolen from Hangar 23 (prerequisite for future Energy Beam Arm upgrade) */
+  /** Experimental Solar-Lance blueprints melted out of Hangar 23's locked safe (unlocks Solar-Lance Melter Beam) */
   energyWeaponTechStolen?: boolean;
+  /** Hidden UFO Tractor-Beam blueprints found on Planet Xenon-9 (unlocks Graviton Tractor Beam) */
+  ufoTractorBlueprintsStolen?: boolean;
+  /** Purchased driver outfits */
+  ownedOutfits?: OutfitId[];
+  /** Currently equipped driver outfit */
+  equippedOutfit?: OutfitId;
 }
 
 export interface TipDumpModalData {
@@ -677,6 +731,8 @@ export interface UpgradeShopModalData {
   lastShiftEarnings: number;
   grossShiftEarnings?: number;
   debtPaid?: number;
+  bankCashAppliedToDebt?: number;
+  debtInterestAdded?: number;
   remainingDebt?: number;
   jailFine?: number;
   lastShiftBins: number;
@@ -697,6 +753,10 @@ export interface DepotModalData {
   debt?: number;
   upgrades: UpgradeLevels;
   singularityBlueprintsStolen?: boolean;
+  energyWeaponTechStolen?: boolean;
+  ufoTractorBlueprintsStolen?: boolean;
+  ownedOutfits?: OutfitId[];
+  equippedOutfit?: OutfitId;
   truckHp: number;
   truckMaxHp: number;
   repairCost: number;
@@ -751,6 +811,8 @@ export interface GameHudState {
   cash: number;
   debt?: number;
   drunkLevel?: number; // 0..10+
+  radiationLevel?: number; // 0..100
+  geigerActive?: boolean;
   isVomiting?: boolean;
   indoorActivityLabel?: string | null;
   menace: number; // 0..100
@@ -785,10 +847,21 @@ export interface GameHudState {
   isFlyingUfo?: boolean;
   canBoardUfo?: boolean;
   ufoAltitude?: number;
+  ufoCargoFill?: number; // 0..100
+  ufoCargoCount?: number;
   area51Prompt?: string | null;
   singularityBlueprintsStolen?: boolean;
   energyWeaponTechStolen?: boolean;
+  ufoTractorBlueprintsStolen?: boolean;
   isOnAlienPlanet?: boolean;
+  armBeamMode?: ArmBeamMode;
+  armMultiDeployed?: boolean;
+  armBeamAiming?: boolean;
+  quadClimbing?: boolean;
+  wheelBinPrompt?: string | null;
+  isWheelingBin?: boolean;
+  changeRoomPrompt?: string | null;
+  equippedOutfit?: OutfitId;
   ridingSkiLift?: boolean;
   onIce?: boolean;
   inServoZone: boolean;
@@ -931,4 +1004,8 @@ export interface AudioSynth {
   playShowerSplash(): void;
   playCashRegister(): void;
   playTipDumpFanfare(): void;
+  setGeigerRate(rateHz: number): void;
+  setBeamHum(mode: ArmBeamMode, firing: boolean): void;
+  playCthulhuRoar(): void;
+  playMetalMelt(): void;
 }

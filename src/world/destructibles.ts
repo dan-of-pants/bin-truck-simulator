@@ -1426,13 +1426,29 @@ export class DestructiblesManager {
     upperGroup.userData.isStandingTree = true;
     this.scene.add(upperGroup);
 
+    const treeHalfW = isPalm ? Math.max(0.48, 0.52 * scale) : Math.max(0.45, 0.45 * scale);
+    const treeHalfH = isPalm ? 2.6 : 2.5;
     const staticBody = new CANNON.Body({
       mass: 0,
-      shape: new CANNON.Box(new CANNON.Vec3(0.45 * scale, 1.8, 0.45 * scale)),
-      position: new CANNON.Vec3(spawn.x, groundY + 1.8, spawn.z),
+      shape: new CANNON.Box(new CANNON.Vec3(treeHalfW, treeHalfH, treeHalfW)),
+      position: new CANNON.Vec3(spawn.x, groundY + treeHalfH, spawn.z),
       collisionFilterGroup: COLLISION_GROUPS.STATIC,
-      collisionFilterMask: -1,
+      collisionFilterMask:
+        COLLISION_GROUPS.TRUCK |
+        COLLISION_GROUPS.VEHICLE |
+        COLLISION_GROUPS.LOCAL |
+        COLLISION_GROUPS.PROP |
+        COLLISION_GROUPS.DEBRIS,
+      collisionResponse: true,
     });
+    staticBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), spawn.yaw);
+    if (isPalm) {
+      // Secondary upper-trunk collider following the coastal palm's gentle curve so high cab hits always collide!
+      staticBody.addShape(
+        new CANNON.Box(new CANNON.Vec3(Math.max(0.42, 0.44 * scale), 1.55, Math.max(0.42, 0.44 * scale))),
+        new CANNON.Vec3(0.42 * scale, 0.95, 0)
+      );
+    }
     this.world.addBody(staticBody);
 
     // Dynamic proxy body so armTier >= 1 can uproot standing trees straight off the kerbside!
@@ -1440,9 +1456,13 @@ export class DestructiblesManager {
       mass: 52,
       material: this.propMaterial,
       shape: new CANNON.Box(
-        new CANNON.Vec3(0.65 * scale, 1.9 * scale, 0.65 * scale)
+        new CANNON.Vec3(
+          Math.max(0.48, 0.65 * scale),
+          isPalm ? Math.max(2.5, 2.5 * scale) : 1.9 * scale,
+          Math.max(0.48, 0.65 * scale)
+        )
       ),
-      position: new CANNON.Vec3(spawn.x, groundY + 1.55, spawn.z),
+      position: new CANNON.Vec3(spawn.x, groundY + (isPalm ? 2.5 : 1.55), spawn.z),
       linearDamping: 0.25,
       angularDamping: 0.3,
       allowSleep: true,
@@ -1557,10 +1577,11 @@ export class DestructiblesManager {
       standingEntity.isInHopper = true;
     };
 
+    const treeBreakSpeed = isPalm ? 4.2 : 5.0;
     staticBody.addEventListener('collide', (ev: CollideEventLike) => {
       if (record.destroyed) return;
       const impactSpeed = computeImpactSpeed(ev);
-      if (impactSpeed > 5.0) {
+      if (impactSpeed > treeBreakSpeed) {
         this.pendingImpacts.push({
           record,
           impactSpeed,
@@ -4484,11 +4505,16 @@ export class DestructiblesManager {
     const pos = record.upperGroup.position.clone();
     const quat = record.upperGroup.quaternion.clone();
 
+    const isPalmFallen = record.spawn.treeVariant === 'palm';
     const dynBody = new CANNON.Body({
       mass: 52,
       material: this.propMaterial,
       shape: new CANNON.Box(
-        new CANNON.Vec3(0.65 * record.scale, 1.9 * record.scale, 0.65 * record.scale)
+        new CANNON.Vec3(
+          Math.max(0.45, 0.65 * record.scale),
+          isPalmFallen ? Math.max(2.3, 2.5 * record.scale) : 1.9 * record.scale,
+          Math.max(0.45, 0.65 * record.scale)
+        )
       ),
       position: new CANNON.Vec3(pos.x, pos.y + 0.15, pos.z),
       linearDamping: 0.25,

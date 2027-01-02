@@ -3,6 +3,28 @@
 All notable changes to **Bin Truck Simulator** are documented here.
 Each version bumped in `package.json` is automatically packaged with the standalone `bin-truck-simulator-offline.html` file and published to GitHub Releases on push to `main`.
 
+## [0.8.0] - 2027-01-02
+
+### Sector 51 Living Research Labs, Helio-Vortex & Cthulhu Containment
+- **Tighter, Denser Sector 51 Base & Full Black Hole Lab Roof**: Compacted the Classified North Base by ~25%, added a complete roof deck & skylights over the Black Hole Lab, added 10+ radioactive/facility wheelie bins across every research lab, and fixed the Black Hole Generator so it actively pulls in nearby scientists, lab props, barrels, cars, and the on-foot driver!
+- **Living High-Tech Labs**: Populated the Black Hole Lab, Anti-Grav Research Bay, Hangar 23, and Hangar 51 with animated working scientists, equation whiteboards, chunky floor cable snakes, telemetry consoles with solid colliders, and warning signage.
+- **Anti-Gravity Research Bay**: Relocated off the main road into its own West Experimental Courtyard complete with lab equipment and a collectible wheelie bin floating inside the anti-gravity field.
+- **Hangar 23 — Helio-Vortex Garbage Incinerator & Meltable Safe**: Fuelled by wheeling full rubbish bins into the Fuel Loading Bay (`1 bin = GREEN READY`, consumes & collects the bin; `2+ bins = AMBER WARNING` → triggers **Thermal Overcharge**!). Overcharge melts the locked steel safe red-hot into a molten puddle, revealing undamaged **Solar-Lance Blueprints**, and stamps persistent scorch mark trails!
+- **Alien Containment Lab Overhaul (Cthulhu Rampage + Tank Bin)**: Fixed rolling interior props, enlarged the stasis tank with a tentacled **Cthulhu creature** + a collectible wheelie bin inside, and made tapping the glass shatter the tank so Cthulhu rampages after scientists while exposing the bin to wheel outside! Also made the Big Red Button trigger emergency klaxon strobes & chaos.
+- **Planet Xenon-9 Isolation & Upgrades**: Relocated Planet Xenon-9 to `z = -1800` with dedicated Earth/Xenon-9 scene group toggling (0% cross-visibility from any angle), removed the Xenon-9 sign, made the Central Alien Spire solid, hid **UFO Tractor-Beam Blueprints** on Xenon-9, and overhauled the Roswell Alien side job to **smuggle Aliens past Hangar 51's new checkpoint through the Stargate home to Planet Xenon-9 ($260)**!
+- **Radiation System, Geiger Counter & Stargate Radiation Sickness**: Carrying radioactive cargo, Hazmat Scientists, or stepping through the Stargate triggers realistic procedural **Geiger counter clicks**, a gritty **TV-static + toxic green-amber radiation screen filter**, vomiting, and gradual health drain unless protected by a **Hazmat Suit**.
+
+### Major New Player, Truck & UFO Features
+- **On-Foot Wheelie Bin Wheeling & Righting (`[V]` / Gamepad `Y`)**: Stand knocked-over bins upright or grab upright bins to wheel them behind you — including seamlessly carrying bins through interior/exterior doorways (like the Cthulhu Tank bin and Hangar 23 fuel bins)!
+- **UFO Abduction Bay Collector & Eject (`Shift+Q` / `LB+X`)**: Items pulled into the UFO tractor beam are now collected into a finite-capacity Abduction Bay (UFO-collected bins count toward town completion!) and can be rained back down anywhere with `Shift+Q` / `LB+X`.
+- **New Servo-Tendril Beam Upgrades & Quad Servo-Tendrils**:
+  - **Graviton Tractor Beam (`[T]`, Cyan LEDs)** (requires Planet Xenon-9 UFO Blueprints) pulls bins, props & people straight into the hopper.
+  - **Solar-Lance Melter Beam (`[T]`, Orange-Red LEDs)** (requires Hangar 23 melted safe Blueprints) melts props, ignites people/objects on fire & leaves scorch trails.
+  - **Quad Servo-Tendrils (Arm Tier 5)** with **Multi-Arm Toggle (`[B]`)**, **Quad Spider Jump (`[J]` / `RB`)**, **All-Fours Spider Sprint** on Turbo, and **Vertical Wall Climbing**!
+- **9 Purchasable & Swappable Driver Outfits**: Functional **Hazmat Suit** (radiation immunity), **Boardies & Flippers** (1.75× swim speed, -25 HP), **Alpine Parka & Crampons** (black-ice grip + climb Mt. Snowy ski slopes), plus 6 cosmetic outfits — swappable in the **Depot Wardrobe** tab or at contextual **Outfit Change Rooms** in all 4 neighbourhoods!
+- **Pubs in Every Neighbourhood & Debt Interest**: Added enterable pubs in Sunnyvale (**The Rusty Bin Pub**), Alpine (**Alpine Snow-Bunny Tavern**), and Sector 51 (**The Little A'Le'Inn**). End-of-day leftover banked cash now auto-pays debt, and unpaid debt accrues **10% daily interest**.
+- **Bug Fixes**: Fixed bed napping bounce-out and headboard head-clipping, and gave all Bayside Heights palm trees solid smashable physics colliders.
+
 ## [0.7.0] - 2027-01-02
 
 ### Sector 51 Clean-Slate Rebuild & Planet Xenon-9

@@ -9,12 +9,14 @@ import {
   type SuburbLayout,
   type TaxiDestinationId,
   type TaxiZoneInfo,
+  type TipZoneInfo,
 } from '../types';
 import { mergeStaticChildren } from '../utils/optimize';
 
 export interface SideJobsCallbacks {
   onPassengerSpeak?: (bubble: SpeechBubbleSource, isPanic: boolean) => void;
   onPassengerPickedUp?: (entity: GrabbableEntity) => void;
+  onRoswellAlienDelivered?: (entity: GrabbableEntity, reward: number) => void;
 }
 
 type PassengerKind =
@@ -158,6 +160,7 @@ interface PassengerAgent {
   tumbleTimer: number;
   walkHomeTimer: number;
   activeBubble: SpeechBubbleSource | null;
+  deliveredSpoken?: boolean;
   isDead: boolean;
   isBuriedInDrift?: boolean;
   buriedDriftMesh?: THREE.Group | null;
@@ -675,23 +678,26 @@ const HAZMAT_SCIENTIST_STYLES: HazmatScientistStyle[] = [
 ];
 
 const ALIEN_WAIT_QUOTES = [
-  'PSST! SMUGGLE ME TO THE LAUNCH PAD!',
-  'MIB ARE ON MY TAIL — BIN ME!',
-  'TAKE ME TO THE UFO PAD!',
-  'BEAM ME INTO THE HOPPER, EARTHLING!',
+  "SMUGGLE ME THROUGH HANGAR 51'S STARGATE!",
+  "THE GUARDS WON'T LET ME NEAR THE PORTAL!",
+  'TAKE ME HOME TO XENON-9!',
 ];
 
 const ALIEN_GRAB_QUOTES = [
   'WHOA! EARTHLING CLAW TECHNOLOGY!',
   'HIDE ME UNDER THE BIN BAGS!',
-  'ENGAGE WARP DRIVE TO THE UFO PAD!',
+  'HEAD STRAIGHT FOR HANGAR 51!',
 ];
 
 const ALIEN_HOPPER_QUOTES = [
-  'SMUGGLE ME TO THE LAUNCH PAD! 🛸',
-  'MIB ARE ON MY TAIL — FLOOR IT!',
-  'COZY IN HERE! SMELLS LIKE EARTHLING SNACKS!',
+  'KEEP DRIVING — STRAIGHT INTO HANGAR 51!',
+  'ACT CASUAL AT THE GATE CHECKPOINT!',
 ];
+
+export const ALIEN_DELIVERY_QUOTES = [
+  "HOME SWEET XENON-9!! HERE'S $260!",
+  'BEST INTERGALACTIC GARBAGE UBER EVER!',
+] as const;
 
 const HAZMAT_WAIT_QUOTES = [
   'CONTAINMENT BREACH! RUSH ME TO THE BIO-LAB!',
@@ -2435,6 +2441,7 @@ export class SideJobsManager {
       checkZone(this.layout.summitLodgeZone) &&
       checkZone(this.layout.chaletShuttleZone) &&
       checkZone(this.layout.launchPadZone) &&
+      checkZone(this.layout.area51?.alienPlanet?.alienDropZone) &&
       checkZone(this.layout.containmentZone) &&
       checkZone(this.layout.area51?.smuggleDropZone) &&
       checkZone(this.layout.area51?.securityDropZone) &&
@@ -2684,7 +2691,7 @@ export class SideJobsManager {
     }
 
     // 5. Area 51 (Sector 51) Exclusive Side Jobs:
-    //    - Classified North Base tarmac concourses (z = -34..-152, x = -105..+105): Roswell Grey Aliens + Hazmat Scientists
+    //    - Tightened Classified North Base tarmac concourses (z = -28..-138, x = -92..+92): Roswell Grey Aliens + Hazmat Scientists
     //    - Outer Frontage Road South of Security Fence (z = +18..+22, x = -65..+65, clear of x = -16..+16): Conspiracy Nutters!
     if (isArea51) {
       const hangars = this.layout.area51?.hangars ?? [];
@@ -2700,6 +2707,26 @@ export class SideJobsManager {
         return false;
       };
 
+      const isClearOfArea51Pads = (x: number, z: number): boolean => {
+        const a51 = this.layout.area51;
+        if (!a51) return true;
+        const pads: Array<{ pos: THREE.Vector3 | undefined; r: number }> = [
+          { pos: a51.antiGravPadPos, r: 8.5 },
+          { pos: a51.blackHoleGenPos, r: 8.5 },
+          { pos: a51.energyBeamPos, r: 7.5 },
+          { pos: a51.hangar51CheckpointPos, r: 7.5 },
+          { pos: a51.checkpointPos, r: 9.0 },
+        ];
+        for (let i = 0; i < pads.length; i++) {
+          const p = pads[i].pos;
+          if (!p) continue;
+          const dx = x - p.x;
+          const dz = z - p.z;
+          if (dx * dx + dz * dz < pads[i].r * pads[i].r) return false;
+        }
+        return true;
+      };
+
       const addUniqueSpot = (
         target: SpawnSpot[],
         pos: THREE.Vector3,
@@ -2708,10 +2735,11 @@ export class SideJobsManager {
         minSep = 10,
         requireNorthBase = false
       ): void => {
-        if (pos.z < -300) return; // NEVER spawn on the Alien Planet!
+        if (pos.z < -300) return; // NEVER spawn on Planet Xenon-9!
         if (requireNorthBase) {
-          if (pos.z > -34 || pos.z < -152 || Math.abs(pos.x) > 105) return;
+          if (pos.z > -28 || pos.z < -138 || Math.abs(pos.x) > 92) return;
           if (isInsideAnyHangar(pos.x, pos.z, 3.2)) return;
+          if (!isClearOfArea51Pads(pos.x, pos.z)) return;
         }
         if (!this.isClearOfZones(pos.x, pos.z)) return;
         for (let k = 0; k < target.length; k++) {
@@ -2735,10 +2763,10 @@ export class SideJobsManager {
         });
       };
 
-      // 5A. Roswell Grey Aliens inside the Classified North Base tarmac concourses (z = -34..-152, x = -105..+105)
+      // 5A. Roswell Grey Aliens inside the tightened Classified North Base tarmac concourses (z = -28..-138, x = -92..+92)
       for (let i = 0; i < hangars.length; i++) {
         const h = hangars[i];
-        if (h.centerZ > -34 || h.centerZ < -160) continue;
+        if (h.centerZ > -20 || h.centerZ < -150) continue;
         if (h.roadAxis === 'x') {
           addUniqueSpot(
             this.roswellAlienSpots,
@@ -2777,22 +2805,22 @@ export class SideJobsManager {
       }
 
       const northBaseAlienConcourses: Array<{ x: number; z: number; nx: number; nz: number }> = [
-        { x: -12, z: -38, nx: 1, nz: 0 },
-        { x: 12, z: -46, nx: -1, nz: 0 },
-        { x: -36, z: -56, nx: 0, nz: 1 },
-        { x: 38, z: -62, nx: 0, nz: -1 },
-        { x: -84, z: -52, nx: 1, nz: 0 },
-        { x: 84, z: -58, nx: -1, nz: 0 },
-        { x: -16, z: -86, nx: 1, nz: 0 },
-        { x: 16, z: -94, nx: -1, nz: 0 },
-        { x: -44, z: -108, nx: 0, nz: 1 },
-        { x: 44, z: -112, nx: 0, nz: -1 },
-        { x: -96, z: -118, nx: 1, nz: 0 },
-        { x: 96, z: -124, nx: -1, nz: 0 },
-        { x: -22, z: -138, nx: 1, nz: 0 },
-        { x: 22, z: -144, nx: -1, nz: 0 },
-        { x: -64, z: -148, nx: 0, nz: 1 },
-        { x: 64, z: -148, nx: 0, nz: 1 },
+        { x: -12, z: -32, nx: 1, nz: 0 },
+        { x: 12, z: -36, nx: -1, nz: 0 },
+        { x: -34, z: -48, nx: 0, nz: 1 },
+        { x: 34, z: -50, nx: 0, nz: -1 },
+        { x: -78, z: -44, nx: 1, nz: 0 },
+        { x: 78, z: -48, nx: -1, nz: 0 },
+        { x: -16, z: -76, nx: 1, nz: 0 },
+        { x: 16, z: -82, nx: -1, nz: 0 },
+        { x: -42, z: -96, nx: 0, nz: 1 },
+        { x: 42, z: -98, nx: 0, nz: -1 },
+        { x: -84, z: -106, nx: 1, nz: 0 },
+        { x: 84, z: -108, nx: -1, nz: 0 },
+        { x: -20, z: -124, nx: 1, nz: 0 },
+        { x: 20, z: -128, nx: -1, nz: 0 },
+        { x: -58, z: -134, nx: 0, nz: 1 },
+        { x: 58, z: -134, nx: 0, nz: 1 },
       ];
       for (const spec of northBaseAlienConcourses) {
         addUniqueSpot(
@@ -2805,10 +2833,10 @@ export class SideJobsManager {
         );
       }
 
-      // 5B. Hazmat Scientists inside the Classified North Base tarmac concourses (z = -34..-152, x = -105..+105)
+      // 5B. Hazmat Scientists inside the tightened Classified North Base tarmac concourses (z = -28..-138, x = -92..+92)
       for (let i = 0; i < hangars.length; i++) {
         const h = hangars[i];
-        if (h.centerZ > -34 || h.centerZ < -160) continue;
+        if (h.centerZ > -20 || h.centerZ < -150) continue;
         if (h.roadAxis === 'x') {
           addUniqueSpot(
             this.hazmatScientistSpots,
@@ -2847,22 +2875,22 @@ export class SideJobsManager {
       }
 
       const northBaseHazmatConcourses: Array<{ x: number; z: number; nx: number; nz: number }> = [
-        { x: 12, z: -36, nx: -1, nz: 0 },
-        { x: -12, z: -48, nx: 1, nz: 0 },
-        { x: 34, z: -52, nx: 0, nz: 1 },
-        { x: -38, z: -66, nx: 0, nz: 1 },
-        { x: 88, z: -48, nx: -1, nz: 0 },
-        { x: -88, z: -62, nx: 1, nz: 0 },
-        { x: 18, z: -82, nx: -1, nz: 0 },
-        { x: -18, z: -96, nx: 1, nz: 0 },
-        { x: 46, z: -102, nx: 0, nz: 1 },
-        { x: -46, z: -116, nx: 0, nz: 1 },
-        { x: 98, z: -110, nx: -1, nz: 0 },
-        { x: -98, z: -132, nx: 1, nz: 0 },
-        { x: 26, z: -134, nx: -1, nz: 0 },
-        { x: -26, z: -146, nx: 1, nz: 0 },
-        { x: 58, z: -142, nx: 0, nz: 1 },
-        { x: -58, z: -142, nx: 0, nz: 1 },
+        { x: 12, z: -30, nx: -1, nz: 0 },
+        { x: -12, z: -42, nx: 1, nz: 0 },
+        { x: 32, z: -44, nx: 0, nz: 1 },
+        { x: -36, z: -56, nx: 0, nz: 1 },
+        { x: 82, z: -42, nx: -1, nz: 0 },
+        { x: -82, z: -54, nx: 1, nz: 0 },
+        { x: 18, z: -72, nx: -1, nz: 0 },
+        { x: -18, z: -86, nx: 1, nz: 0 },
+        { x: 44, z: -90, nx: 0, nz: 1 },
+        { x: -44, z: -104, nx: 0, nz: 1 },
+        { x: 86, z: -98, nx: -1, nz: 0 },
+        { x: -86, z: -116, nx: 1, nz: 0 },
+        { x: 24, z: -120, nx: -1, nz: 0 },
+        { x: -24, z: -132, nx: 1, nz: 0 },
+        { x: 52, z: -132, nx: 0, nz: 1 },
+        { x: -52, z: -132, nx: 0, nz: 1 },
       ];
       for (const spec of northBaseHazmatConcourses) {
         addUniqueSpot(
@@ -3157,7 +3185,7 @@ export class SideJobsManager {
       rig.root.userData.vipDestinationLabel = dest.label;
     } else if (isRoswellAlien) {
       const style = ROSWELL_ALIEN_STYLES[idx % ROSWELL_ALIEN_STYLES.length];
-      label = 'Roswell Grey Alien';
+      label = 'Roswell Alien (→ Xenon-9)';
       rig = createRoswellAlienRig(style);
     } else if (isConspiracyNutter) {
       const style = CONSPIRACY_NUTTER_STYLES[idx % CONSPIRACY_NUTTER_STYLES.length];
@@ -3230,9 +3258,9 @@ export class SideJobsManager {
                 : isConspiracyNutter
                   ? 220
                   : isRoswellAlien
-                    ? 60
+                    ? 260
                     : isHazmatScientist
-                      ? 55
+                      ? 195
                       : 65,
       menaceValue: isConspiracyNutter
         ? 10
@@ -3615,6 +3643,42 @@ export class SideJobsManager {
 
   public getGrabbables(): GrabbableEntity[] {
     return this.grabbables;
+  }
+
+  public getRoswellAlienDropZone(): TipZoneInfo | undefined {
+    return this.layout.area51?.alienPlanet?.alienDropZone ?? this.layout.launchPadZone;
+  }
+
+  public isInRoswellAlienDropZone(x: number, z: number): boolean {
+    const zone = this.getRoswellAlienDropZone();
+    if (!zone) return false;
+    const dx = x - zone.center.x;
+    const dz = z - zone.center.z;
+    return dx * dx + dz * dz <= zone.radius * zone.radius;
+  }
+
+  public getRoswellAlienDeliveryQuote(): string {
+    return pickRandom(ALIEN_DELIVERY_QUOTES);
+  }
+
+  public speakRoswellAlienDelivered(entity: GrabbableEntity, worldPos?: THREE.Vector3): void {
+    const agent = this.agents.find((a) => a.entity === entity);
+    if (agent) {
+      agent.deliveredSpoken = true;
+      this.speak(agent, pickRandom(ALIEN_DELIVERY_QUOTES), 'cheer', false, 3.8, true);
+      return;
+    }
+    if (worldPos) {
+      const bubble: SpeechBubbleSource = {
+        id: `job_bubble_${++this.bubbleCounter}`,
+        text: pickRandom(ALIEN_DELIVERY_QUOTES),
+        worldPos: worldPos.clone().add(new THREE.Vector3(0, 2.2, 0)),
+        mood: 'cheer',
+        ttl: 3.8,
+        maxTtl: 3.8,
+      };
+      this.callbacks.onPassengerSpeak?.(bubble, false);
+    }
   }
 
   public getWaitingMinimapMarkers(): Array<{
@@ -4639,13 +4703,19 @@ export class SideJobsManager {
     agent.fireZigzagTimer -= dt;
     const limit = Math.max(85, this.layout.worldHalfExtent - 10);
     const isArea51 = this.layout.neighborhoodId === 'area51';
-    const outOfBounds =
-      Math.abs(body.position.x) > limit ||
-      body.position.z > limit ||
-      body.position.z < (isArea51 ? -175 : -limit);
+    const alienPlanet = isArea51 ? this.layout.area51?.alienPlanet : undefined;
+    const onAlienPlanet = Boolean(alienPlanet && body.position.z < -300);
+    const outOfBounds = onAlienPlanet && alienPlanet
+      ? Math.abs(body.position.x - alienPlanet.centerX) > alienPlanet.halfExtent - 8 ||
+        Math.abs(body.position.z - alienPlanet.centerZ) > alienPlanet.halfExtent - 8
+      : Math.abs(body.position.x) > limit ||
+        body.position.z > limit ||
+        body.position.z < (isArea51 ? -138 : -limit);
 
     if (outOfBounds) {
-      agent.fireRunYaw = Math.atan2(-body.position.x, (isArea51 ? -40 : 0) - body.position.z);
+      const centerX = onAlienPlanet && alienPlanet ? alienPlanet.centerX : 0;
+      const centerZ = onAlienPlanet && alienPlanet ? alienPlanet.centerZ : isArea51 ? -65 : 0;
+      agent.fireRunYaw = Math.atan2(centerX - body.position.x, centerZ - body.position.z);
       agent.fireZigzagTimer = 0.55;
     } else if (agent.fireZigzagTimer <= 0) {
       const turnDir = Math.random() < 0.5 ? -1 : 1;
@@ -4723,6 +4793,21 @@ export class SideJobsManager {
     // Stand back up once settled so player can still pick them up!
     const groundY = this.layout.getTerrainHeightAt?.(body.position.x, body.position.z) ?? 0;
     if (
+      agent.kind === 'roswell_alien' &&
+      !agent.entity.mesh.userData.alreadyDelivered &&
+      this.callbacks.onRoswellAlienDelivered &&
+      this.isInRoswellAlienDropZone(body.position.x, body.position.z)
+    ) {
+      agent.entity.mesh.userData.alreadyDelivered = true;
+      agent.deliveredSpoken = true;
+      agent.state = 'went_home';
+      rig.beaconGroup.visible = false;
+      this.speak(agent, pickRandom(ALIEN_DELIVERY_QUOTES), 'cheer', false, 3.8, true);
+      this.scheduleRespawn('launch_pad');
+      this.callbacks.onRoswellAlienDelivered(agent.entity, 260);
+      return;
+    }
+    if (
       agent.tumbleTimer > 1.7 &&
       body.velocity.lengthSquared() < 0.8 &&
       body.position.y < groundY + 1.5
@@ -4755,6 +4840,16 @@ export class SideJobsManager {
     if (rig.splashRing) rig.splashRing.visible = false;
     rig.bodyPivot.position.y = 0;
     rig.bodyPivot.rotation.set(0, 0, 0);
+
+    if (
+      agent.kind === 'roswell_alien' &&
+      Boolean(agent.entity.mesh.userData.alreadyDelivered) &&
+      !agent.deliveredSpoken &&
+      !this.isEntityDead(agent)
+    ) {
+      agent.deliveredSpoken = true;
+      this.speak(agent, pickRandom(ALIEN_DELIVERY_QUOTES), 'cheer', false, 3.8, true);
+    }
 
     const health = agent.entity.mesh.userData.hopperHealth as string | undefined;
     if (this.isEntityDead(agent) || health === 'incapacitated') {

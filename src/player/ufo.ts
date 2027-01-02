@@ -12,6 +12,9 @@ import { mergeStaticChildren } from '../utils/optimize';
 export interface FlyableUfoCallbacks {
   onBeamBlast?: (groundPos: THREE.Vector3, radius: number) => void;
   onBeamUpEntity?: (entity: GrabbableEntity) => void;
+  onCargoAbducted?: (entity: GrabbableEntity, cargoFill: number, cargoCount: number) => void;
+  onCargoEjected?: (ejectPos: THREE.Vector3, count: number) => void;
+  onCargoFull?: () => void;
   onBoarded?: () => void;
   onExited?: () => void;
   onLandingComplete?: (landPos: THREE.Vector3) => void;
@@ -65,11 +68,11 @@ const BEAM_RADIUS = 7.5;
 const BEAM_BLAST_CALLBACK_INTERVAL = 0.6;
 const BEAM_RING_COUNT = 5;
 const BEAM_HOLD_TARGET_OFFSET_Y = 2.45;
-const BEAM_ABDUCT_PROXIMITY = 1.8;
+const BEAM_ABDUCT_PROXIMITY = 2.3;
 const BEAM_ABDUCT_NOTIFY_TIME = 0.35;
 const EARTH_MIN_Z = -186;
 const EARTH_MAX_Z = 155;
-const ALIEN_PLANET_Z_THRESHOLD = -340;
+const ALIEN_PLANET_Z_THRESHOLD = -400;
 
 const CAM_DISTANCE = 11.8;
 const CAM_HEIGHT = 4.8;
@@ -146,6 +149,15 @@ export class FlyableUfoController {
   private readonly beamHoldTimes = new Map<string, number>();
   private readonly beamedNotifiedIds = new Set<string>();
   private readonly beamActiveIdsScratch = new Set<string>();
+
+  // Abduction Bay cargo storage (0..100% capacity)
+  private readonly storedCargo: Array<{
+    entity: GrabbableEntity;
+    savedMask: number;
+    fillCost: number;
+  }> = [];
+  private cargoFill = 0;
+  private fullToastCooldown = 0;
 
   // Camera orbit state
   private camYaw = 0;
@@ -823,6 +835,66 @@ export class FlyableUfoController {
     return Math.max(0, this.position.y - this.getGroundY(this.position.x, this.position.z));
   }
 
+  public getCargoFill(): number {
+    return this.cargoFill;
+  }
+
+  public getCargoCount(): number {
+    return this.storedCargo.length;
+  }
+
+  public ejectAllCargo(): number {
+    const count = this.storedCargo.length;
+    if (count === 0) return 0;
+
+    for (let i = 0; i < count; i++) {
+      const item = this.storedCargo[i];
+      const entity = item.entity;
+
+      entity.isInHopper = false;
+      entity.isGrabbed = false;
+      entity.mesh.visible = true;
+
+      entity.body.type = CANNON.Body.DYNAMIC;
+      if (entity.body.mass <= 0) {
+        entity.body.mass = Math.max(1, entity.mass || 25);
+      }
+      entity.body.updateMassProperties();
+      entity.body.collisionFilterMask = item.savedMask;
+      entity.body.angularFactor.set(1, 1, 1);
+
+      const angle = (i / count) * Math.PI * 2;
+      const radialOffset = 0.8 + Math.random() * 1.4;
+      const spawnX = this.position.x + Math.cos(angle) * radialOffset;
+      const spawnZ = this.position.z + Math.sin(angle) * radialOffset;
+      const groundY = this.getGroundY(spawnX, spawnZ);
+      const spawnY = Math.max(groundY + 0.8, this.position.y - 2.4);
+
+      entity.body.position.set(spawnX, spawnY, spawnZ);
+      const outwardSpeed = 2.5 + Math.random() * 2.5;
+      entity.body.velocity.set(
+        Math.cos(angle) * outwardSpeed,
+        -3.0,
+        Math.sin(angle) * outwardSpeed
+      );
+      entity.body.angularVelocity.set(
+        (Math.random() - 0.5) * 5.0,
+        (Math.random() - 0.5) * 5.0,
+        (Math.random() - 0.5) * 5.0
+      );
+      entity.body.wakeUp();
+      entity.mesh.position.set(spawnX, spawnY, spawnZ);
+
+      this.beamHoldTimes.delete(entity.id);
+      this.beamedNotifiedIds.delete(entity.id);
+    }
+
+    this.storedCargo.length = 0;
+    this.cargoFill = 0;
+    this.callbacks.onCargoEjected?.(this.position.clone(), count);
+    return count;
+  }
+
   public teleportTo(pos: THREE.Vector3, yaw?: number, newVel?: THREE.Vector3): void {
     if (!this.enabled) return;
     const groundY = this.getGroundY(pos.x, pos.z);
@@ -941,6 +1013,15 @@ export class FlyableUfoController {
     // 2. Smooth Animated Descent-to-Land Sequence (ignores thrust/beam input until touchdown!)
     if (this.landing) {
       return this.updateAutoLanding(safeDt, camera);
+    }
+
+    if (this.fullToastCooldown > 0) {
+      this.fullToastCooldown = Math.max(0, this.fullToastCooldown - safeDt);
+    }
+
+    // Eject all abducted cargo on SHIFT+Q / LB+X
+    if (this.active && !this.landing && input.dumpHopperComboPressed) {
+      this.ejectAllCargo();
     }
 
     // 3. Poll held gamepad auxiliary buttons (if connected) alongside keyboard + TruckInputState
@@ -1121,7 +1202,7 @@ export class FlyableUfoController {
       }
       this.wasBeamHeld = false;
       this.beamHeldDuration = 0;
-    } else if (input.punchPressed || input.yeetPressed) {
+    } else if ((input.punchPressed || input.yeetPressed) && !input.dumpHopperComboPressed) {
       // Quick click / rising-edge tap
       this.beamTimer = Math.max(this.beamTimer, BEAM_TAP_PULSE_DURATION);
     }
@@ -1694,7 +1775,7 @@ export class FlyableUfoController {
           )
         );
 
-        // Track entities held right up beneath the saucer underside (within 1.8m) for >0.35s
+        // Track entities held right up beneath the saucer underside (within 2.3m) for >=0.35s
         const distToUnderside = Math.hypot(
           body.position.x - this.position.x,
           body.position.y - holdTargetY,
@@ -1703,9 +1784,24 @@ export class FlyableUfoController {
         if (distToUnderside <= BEAM_ABDUCT_PROXIMITY) {
           const nextHold = (this.beamHoldTimes.get(g.id) ?? 0) + dt;
           this.beamHoldTimes.set(g.id, nextHold);
-          if (nextHold >= BEAM_ABDUCT_NOTIFY_TIME && !this.beamedNotifiedIds.has(g.id)) {
-            this.beamedNotifiedIds.add(g.id);
-            this.callbacks.onBeamUpEntity?.(g);
+          if (nextHold >= BEAM_ABDUCT_NOTIFY_TIME) {
+            if (this.cargoFill < 100 && !g.isInHopper && g.kind !== 'ski_lift_chair') {
+              if (!this.callbacks.onCargoAbducted && !this.beamedNotifiedIds.has(g.id)) {
+                this.beamedNotifiedIds.add(g.id);
+                this.callbacks.onBeamUpEntity?.(g);
+              }
+              this.abductEntityIntoBay(g);
+              this.beamHoldTimes.delete(g.id);
+              continue;
+            } else if (this.cargoFill >= 100) {
+              if (this.fullToastCooldown <= 0) {
+                this.fullToastCooldown = 2.5;
+                this.callbacks.onCargoFull?.();
+              }
+            } else if (!this.beamedNotifiedIds.has(g.id)) {
+              this.beamedNotifiedIds.add(g.id);
+              this.callbacks.onBeamUpEntity?.(g);
+            }
           }
         } else {
           this.beamHoldTimes.delete(g.id);
@@ -1721,6 +1817,32 @@ export class FlyableUfoController {
         }
       }
     }
+  }
+
+  private getCargoFillCost(entity: GrabbableEntity): number {
+    if (entity.isBin) return 14;
+    if (entity.kind === 'vehicle') return 34;
+    if (entity.kind === 'radioactive_barrel') return 16;
+    return 12;
+  }
+
+  private abductEntityIntoBay(entity: GrabbableEntity): void {
+    const savedMask = entity.body.collisionFilterMask;
+    const fillCost = this.getCargoFillCost(entity);
+
+    entity.isInHopper = true;
+    entity.isGrabbed = false;
+    entity.mesh.visible = false;
+    entity.body.type = CANNON.Body.KINEMATIC;
+    entity.body.collisionFilterMask = 0;
+    entity.body.position.set(0, -180, 0);
+    entity.body.velocity.set(0, 0, 0);
+    entity.body.angularVelocity.set(0, 0, 0);
+    entity.body.updateMassProperties();
+
+    this.storedCargo.push({ entity, savedMask, fillCost });
+    this.cargoFill = Math.min(100, this.cargoFill + fillCost);
+    this.callbacks.onCargoAbducted?.(entity, this.cargoFill, this.storedCargo.length);
   }
 
   private spawnWarpTrailOrb(): void {

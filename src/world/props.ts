@@ -41,6 +41,7 @@ interface BinRecord {
   shakeOpenTimer: number;
   lastTouchedByPlayerTime: number;
   isRadioactive: boolean;
+  isParkedHidden?: boolean;
 }
 
 interface RubbishParticle {
@@ -904,8 +905,10 @@ export class PropsManager {
     const t = this.elapsedTime;
 
     for (let i = 0; i < this.bins.length; i++) {
-      const entity = this.bins[i].entity;
-      const show = !entity.isEmptied && !entity.isInHopper && !entity.isGrabbed;
+      const record = this.bins[i];
+      const entity = record.entity;
+      const show =
+        !record.isParkedHidden && !entity.isEmptied && !entity.isInHopper && !entity.isGrabbed;
 
       if (!show) {
         this.binRingInstancedMesh.setMatrixAt(i, this.zeroMat4);
@@ -987,6 +990,9 @@ export class PropsManager {
           z >= secureBounds.minZ &&
           z <= secureBounds.maxZ
       );
+    // Hangar 23 houses the Helio-Vortex Garbage Incinerator; its regular full bins fuel it clearly!
+    const isInsideHangar23 = (x: number, z: number): boolean =>
+      x >= -52 && x <= -20 && z >= -126 && z <= -84;
 
     let binIndex = 0;
 
@@ -996,19 +1002,26 @@ export class PropsManager {
       yaw: number,
       isRadioactive: boolean,
       homeHouseIndex: number,
-      labelOverride?: string
-    ): void => {
+      labelOverride?: string,
+      opts?: { idOverride?: string; parkedHidden?: boolean }
+    ): GrabbableEntity => {
       const currentBinIdx = binIndex++;
       const { root, lidPivot } = createWheelieBinMesh(kind, isRadioactive);
       if (isRadioactive) {
         root.userData.isRadioactiveBin = true;
+      }
+      const isParkedHidden = Boolean(opts?.parkedHidden);
+      if (isParkedHidden) {
+        root.userData.parkedHidden = true;
+        root.visible = false;
       }
       root.position.copy(spawnPos);
       root.rotation.y = yaw;
       this.scene.add(root);
 
       const body = new CANNON.Body({
-        mass: 14,
+        mass: isParkedHidden ? 0 : 14,
+        type: isParkedHidden ? CANNON.Body.KINEMATIC : CANNON.Body.DYNAMIC,
         material: this.propMaterial,
         shape: new CANNON.Box(new CANNON.Vec3(0.31, 0.52, 0.32)),
         position: new CANNON.Vec3(spawnPos.x, spawnPos.y, spawnPos.z),
@@ -1018,12 +1031,15 @@ export class PropsManager {
         sleepSpeedLimit: 0.15,
         sleepTimeLimit: 0.8,
         collisionFilterGroup: COLLISION_GROUPS.PROP,
-        collisionFilterMask: PROP_COLLISION_MASK,
+        collisionFilterMask: isParkedHidden ? 0 : PROP_COLLISION_MASK,
       });
       body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), yaw);
+      if (isParkedHidden) {
+        body.sleep();
+      }
       this.world.addBody(body);
 
-      const id = `bin_${currentBinIdx}`;
+      const id = opts?.idOverride ?? `bin_${currentBinIdx}`;
       const entity: GrabbableEntity = {
         id,
         kind,
@@ -1052,6 +1068,7 @@ export class PropsManager {
         shakeOpenTimer: 0,
         lastTouchedByPlayerTime: -999,
         isRadioactive,
+        isParkedHidden,
       };
 
       this.attachClatterListener(body, () => {
@@ -1100,10 +1117,11 @@ export class PropsManager {
 
       this.bins.push(record);
       this.grabbables.push(entity);
+      return entity;
     };
 
     // 1. Kerbside house / barracks wheelie bins
-    // (In Sector 51, outer barracks bins are NORMAL; only bins strictly inside secureZoneBounds are radioactive!)
+    // (In Sector 51, outer barracks bins are NORMAL; only bins strictly inside secureZoneBounds and outside Hangar 23 are radioactive!)
     for (const house of layout.houses) {
       // Every 4th house (0, 4, 8, 12, 16, 20) gets 2 bins; others get 1 => 28 bins across 22 houses
       const count = house.index % 4 === 0 ? 2 : 1;
@@ -1119,26 +1137,66 @@ export class PropsManager {
         const groundY = layout.getTerrainHeightAt?.(spawnPos.x, spawnPos.z) ?? 0;
         spawnPos.y = groundY + 0.54;
 
-        const isRadioactive = isArea51 && isInsideSecureZone(spawnPos.x, spawnPos.z);
+        const isRadioactive =
+          isArea51 &&
+          isInsideSecureZone(spawnPos.x, spawnPos.z) &&
+          !isInsideHangar23(spawnPos.x, spawnPos.z);
         registerWheelieBin(kind, spawnPos, yaw, isRadioactive, house.index);
       }
     }
 
-    // 2. Dedicated Radioactive Wheelie Bins inside Sector 51's Classified Secure Facility
+    // 2. Dedicated Facility Wheelie Bins inside Sector 51's Classified Secure Facility
+    //    (Radioactive everywhere inside Secure Base EXCEPT Hangar 23's regular garbage fuel bins!)
     const facilitySpawns = isArea51 ? layout.area51?.facilityBinSpawns : undefined;
     if (facilitySpawns && facilitySpawns.length > 0) {
       for (let i = 0; i < facilitySpawns.length; i++) {
         const sp = facilitySpawns[i];
-        const kind: 'bin_green' | 'bin_yellow' = i % 2 === 0 ? 'bin_green' : 'bin_yellow';
+        const isHangar23FuelBin = isInsideHangar23(sp.x, sp.z);
+        const isRadioactive = !isHangar23FuelBin;
+        const kind: 'bin_red' | 'bin_green' | 'bin_yellow' = isHangar23FuelBin
+          ? 'bin_red'
+          : i % 2 === 0
+            ? 'bin_green'
+            : 'bin_yellow';
         const groundY = layout.getTerrainHeightAt?.(sp.x, sp.z) ?? 0;
         registerWheelieBin(
           kind,
           new THREE.Vector3(sp.x, groundY + 0.54, sp.z),
           sp.yaw,
-          true,
-          -1
+          isRadioactive,
+          -1,
+          isHangar23FuelBin ? 'Red Wheelie Bin (Incinerator Fuel)' : undefined
         );
       }
+    }
+
+    // 2b. Floating Anti-Gravity Field Wheelie Bin (floated cleanly by area51.ts!)
+    const antiGravBinSpawn = isArea51 ? layout.area51?.antiGravBinSpawn : undefined;
+    if (antiGravBinSpawn) {
+      const groundY = layout.getTerrainHeightAt?.(antiGravBinSpawn.x, antiGravBinSpawn.z) ?? 0;
+      const antiGravEntity = registerWheelieBin(
+        'bin_yellow',
+        new THREE.Vector3(antiGravBinSpawn.x, groundY + 1.4, antiGravBinSpawn.z),
+        0,
+        true,
+        -1,
+        'Anti-Grav Wheelie Bin (Radioactive)'
+      );
+      antiGravEntity.mesh.userData.antiGravBin = true;
+    }
+
+    // 2c. Special Alien Containment Lab Cthulhu Tank Bin (counts in totalTownBins from shift start,
+    //     parked asleep underground until wheeled out of the Alien Lab interior!)
+    if (isArea51) {
+      registerWheelieBin(
+        'bin_green',
+        new THREE.Vector3(0, -250, 0),
+        0,
+        true,
+        -1,
+        'Containment Tank Bin (Radioactive)',
+        { idOverride: 'area51_cthulhu_tank_bin', parkedHidden: true }
+      );
     }
 
     // 3. Collectible Wheelie Bins on the Alien Planet (reachable via Hangar 51 Stargate!)
@@ -1420,6 +1478,80 @@ export class PropsManager {
     return this.grabbables;
   }
 
+  public findBinById(id: string): GrabbableEntity | null {
+    for (let i = 0; i < this.bins.length; i++) {
+      if (this.bins[i].entity.id === id) {
+        return this.bins[i].entity;
+      }
+    }
+    return null;
+  }
+
+  public releaseSpecialBinAt(id: string, pos: THREE.Vector3): GrabbableEntity | null {
+    let record: BinRecord | undefined;
+    for (let i = 0; i < this.bins.length; i++) {
+      if (this.bins[i].entity.id === id) {
+        record = this.bins[i];
+        break;
+      }
+    }
+    if (!record) return null;
+
+    const { entity } = record;
+    record.isParkedHidden = false;
+    entity.mesh.userData.parkedHidden = false;
+    entity.mesh.visible = true;
+    entity.isTipped = false;
+
+    const { body } = entity;
+    body.type = CANNON.Body.DYNAMIC;
+    body.mass = entity.mass;
+    body.updateMassProperties();
+    body.collisionFilterGroup = COLLISION_GROUPS.PROP;
+    body.collisionFilterMask = PROP_COLLISION_MASK;
+    body.position.set(pos.x, pos.y, pos.z);
+    body.velocity.set(0, 0, 0);
+    body.angularVelocity.set(0, 0, 0);
+    body.quaternion.set(0, 0, 0, 1);
+    body.force.set(0, 0, 0);
+    body.torque.set(0, 0, 0);
+    body.wakeUp();
+
+    entity.mesh.position.copy(pos);
+    entity.mesh.quaternion.identity();
+    this.updateBinIndicators();
+    return entity;
+  }
+
+  public markBinCollectedExternally(entity: GrabbableEntity): boolean {
+    if (!entity.isBin || entity.isEmptied) {
+      return false;
+    }
+    entity.isEmptied = true;
+    for (let i = 0; i < this.bins.length; i++) {
+      if (this.bins[i].entity === entity) {
+        this.bins[i].shakeOpenTimer = 0.65;
+        this.bins[i].isParkedHidden = false;
+        entity.mesh.userData.parkedHidden = false;
+        break;
+      }
+    }
+    this.updateBinIndicators();
+    return true;
+  }
+
+  public isEntityRadioactive(entity: GrabbableEntity): boolean {
+    if (entity.kind === 'radioactive_barrel') {
+      return true;
+    }
+    for (let i = 0; i < this.bins.length; i++) {
+      if (this.bins[i].entity === entity) {
+        return this.bins[i].isRadioactive;
+      }
+    }
+    return Boolean(entity.mesh.userData?.isRadioactiveBin);
+  }
+
   public spawnIllegalDumpPile(worldPos: THREE.Vector3, fillAmount: number): number {
     const count = Math.max(5, Math.min(18, Math.round(fillAmount * 0.22)));
 
@@ -1587,6 +1719,10 @@ export class PropsManager {
         entity.body.quaternion.z,
         entity.body.quaternion.w
       );
+      if (entity.mesh.userData.parkedHidden) {
+        entity.mesh.visible = false;
+        continue;
+      }
       if (focusPos && !entity.isInHopper) {
         if (entity.isGrabbed) {
           entity.mesh.visible = true;
@@ -1628,6 +1764,7 @@ export class PropsManager {
     // 2. Update wheelie bin lids & tipping detection
     for (let i = 0; i < this.bins.length; i++) {
       const record = this.bins[i];
+      if (record.isParkedHidden) continue;
       const { entity, lidPivot } = record;
 
       if (record.shakeOpenTimer > 0) {

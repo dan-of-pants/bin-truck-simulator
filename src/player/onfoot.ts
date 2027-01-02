@@ -2,11 +2,14 @@ import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import {
   COLLISION_GROUPS,
+  type GrabbableEntity,
   type InteriorCollider,
   type OnFootActivityPose,
+  type OutfitId,
   type SuburbLayout,
   type TruckInputState,
 } from '../types.ts';
+import { getOutfitDefinition, type OutfitDefinition } from '../game/progression.ts';
 
 export interface OnFootCallbacks {
   onPlayerHurt?: (damage: number, newHp: number, source: string) => void;
@@ -50,11 +53,58 @@ interface WorkerVisualRig {
   rightArmPivot: THREE.Group;
   leftLegPivot: THREE.Group;
   rightLegPivot: THREE.Group;
+  materials: {
+    vest: THREE.MeshStandardMaterial;
+    reflective: THREE.MeshStandardMaterial;
+    strap: THREE.MeshStandardMaterial;
+    pant: THREE.MeshStandardMaterial;
+    sleeve: THREE.MeshStandardMaterial;
+    forearm: THREE.MeshStandardMaterial;
+    glove: THREE.MeshStandardMaterial;
+    boot: THREE.MeshStandardMaterial;
+    steelCap: THREE.MeshStandardMaterial;
+    belt: THREE.MeshStandardMaterial;
+    cap: THREE.MeshStandardMaterial;
+    capBadge: THREE.MeshStandardMaterial;
+    skin: THREE.MeshStandardMaterial;
+    beanie: THREE.MeshStandardMaterial;
+  };
+  parts: {
+    vestZip: THREE.Mesh;
+    stripeLow: THREE.Mesh;
+    stripeHigh: THREE.Mesh;
+    strapsGroup: THREE.Group;
+    beltGroup: THREE.Group;
+    capGroup: THREE.Group;
+    faceDetailsGroup: THREE.Group;
+    bootMeshes: THREE.Mesh[];
+    steelToeMeshes: THREE.Mesh[];
+    soleMeshes: THREE.Mesh[];
+    // Toggleable outfit accessories
+    hazmatHelmetGroup: THREE.Group;
+    hazmatPackGroup: THREE.Group;
+    swimGogglesGroup: THREE.Group;
+    swimWaistGroup: THREE.Group;
+    swimLowerLegs: THREE.Mesh[];
+    swimFlippers: THREE.Group[];
+    parkaGroup: THREE.Group;
+    beanieGroup: THREE.Group;
+    beaniePomMesh: THREE.Mesh;
+    crampons: THREE.Group[];
+    shadesGroup: THREE.Group;
+    mibTieGroup: THREE.Group;
+    alienMaskGroup: THREE.Group;
+    tinfoilHatGroup: THREE.Group;
+  };
   hurtMaterials: Array<{
     mat: THREE.MeshStandardMaterial;
     baseEmissive: THREE.Color;
     baseEmissiveIntensity: number;
   }>;
+  hurtMaterialMap: Map<
+    THREE.MeshStandardMaterial,
+    { mat: THREE.MeshStandardMaterial; baseEmissive: THREE.Color; baseEmissiveIntensity: number }
+  >;
   disposables: {
     geometries: THREE.BufferGeometry[];
     materials: THREE.Material[];
@@ -164,6 +214,7 @@ function buildWorkerRig(): WorkerVisualRig {
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
   const hurtMaterials: WorkerVisualRig['hurtMaterials'] = [];
+  const hurtMaterialMap: WorkerVisualRig['hurtMaterialMap'] = new Map();
 
   const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
     geometries.push(g);
@@ -177,6 +228,8 @@ function buildWorkerRig(): WorkerVisualRig {
       metalness?: number;
       emissive?: number;
       emissiveIntensity?: number;
+      transparent?: boolean;
+      opacity?: number;
       trackHurt?: boolean;
     },
   ): THREE.MeshStandardMaterial => {
@@ -186,21 +239,25 @@ function buildWorkerRig(): WorkerVisualRig {
       metalness: opts?.metalness ?? 0.05,
       emissive: opts?.emissive ?? 0x000000,
       emissiveIntensity: opts?.emissiveIntensity ?? 0,
+      transparent: opts?.transparent ?? false,
+      opacity: opts?.opacity ?? 1,
       flatShading: true,
     });
     materials.push(mat);
     if (opts?.trackHurt !== false) {
-      hurtMaterials.push({
+      const entry = {
         mat,
         baseEmissive: mat.emissive.clone(),
         baseEmissiveIntensity: mat.emissiveIntensity,
-      });
+      };
+      hurtMaterials.push(entry);
+      hurtMaterialMap.set(mat, entry);
     }
     return mat;
   };
 
-  // Materials for High-Vis Aussie Council Worker
-  const hiVisMat = makeMat(0xd4ff00, {
+  // Dynamic materials recolored by setOutfit() for zero GC
+  const vestMat = makeMat(0xd4ff00, {
     roughness: 0.65,
     metalness: 0.04,
     emissive: 0x3b4d00,
@@ -212,15 +269,69 @@ function buildWorkerRig(): WorkerVisualRig {
     emissive: 0x64748b,
     emissiveIntensity: 0.22,
   });
-  const orangeStrapMat = makeMat(0xff6b00, { roughness: 0.62 });
-  const navyMat = makeMat(0x1b2a41, { roughness: 0.84 });
+  const strapMat = makeMat(0xff6b00, { roughness: 0.62 });
+  const pantMat = makeMat(0x1b2a41, { roughness: 0.84 });
+  const sleeveMat = makeMat(0x1b2a41, { roughness: 0.84 });
+  const forearmMat = makeMat(0xf2c19d, { roughness: 0.76 });
+  const beltMat = makeMat(0x141b26, { roughness: 0.85 });
   const darkTrimMat = makeMat(0x141b26, { roughness: 0.85 });
   const skinMat = makeMat(0xf2c19d, { roughness: 0.76 });
   const noseMat = makeMat(0xe5989b, { roughness: 0.74 });
+  const browMat = makeMat(0x3b281c, { roughness: 0.85 });
   const capMat = makeMat(0x0f766e, { roughness: 0.75 });
-  const bootLeatherMat = makeMat(0x3b281c, { roughness: 0.85 });
+  const capBadgeMat = makeMat(0xd4ff00, {
+    roughness: 0.6,
+    emissive: 0x3b4d00,
+    emissiveIntensity: 0.16,
+  });
+  const bootMat = makeMat(0x3b281c, { roughness: 0.85 });
   const steelCapMat = makeMat(0x94a3b8, { roughness: 0.32, metalness: 0.68 });
   const gloveMat = makeMat(0xff7a1a, { roughness: 0.78 });
+
+  // Accessory-specific materials
+  const hazmatYellowMat = makeMat(0xfacc15, {
+    roughness: 0.46,
+    metalness: 0.08,
+    emissive: 0x422006,
+    emissiveIntensity: 0.12,
+  });
+  const hazmatVisorMat = makeMat(0x38bdf8, {
+    roughness: 0.12,
+    metalness: 0.3,
+    emissive: 0x0284c7,
+    emissiveIntensity: 0.25,
+    transparent: true,
+    opacity: 0.62,
+    trackHurt: false,
+  });
+  const canisterSilverMat = makeMat(0xcbd5e1, { roughness: 0.28, metalness: 0.72 });
+  const canisterValveMat = makeMat(0xef4444, { roughness: 0.55 });
+  const cyanFlipperMat = makeMat(0x06b6d4, {
+    roughness: 0.45,
+    emissive: 0x083344,
+    emissiveIntensity: 0.12,
+  });
+  const coralTrimMat = makeMat(0xf97316, { roughness: 0.58 });
+  const parkaNavyMat = makeMat(0x1e3a8a, { roughness: 0.72 });
+  const parkaWhiteMat = makeMat(0xf8fafc, { roughness: 0.85 });
+  const beanieMat = makeMat(0xdc2626, { roughness: 0.9 });
+  const cramponSteelMat = makeMat(0xe2e8f0, { roughness: 0.22, metalness: 0.85 });
+  const shadesMat = makeMat(0x090d14, { roughness: 0.14, metalness: 0.65 });
+  const shirtWhiteMat = makeMat(0xf8fafc, { roughness: 0.7 });
+  const tieBlackMat = makeMat(0x090d14, { roughness: 0.55 });
+  const alienGreyMat = makeMat(0xb8c4d0, {
+    roughness: 0.38,
+    metalness: 0.22,
+    emissive: 0x1e293b,
+    emissiveIntensity: 0.1,
+  });
+  const alienEyeMat = makeMat(0x05070b, { roughness: 0.06, metalness: 0.75 });
+  const tinfoilMat = makeMat(0xe2e8f0, {
+    roughness: 0.18,
+    metalness: 0.9,
+    emissive: 0x334155,
+    emissiveIntensity: 0.14,
+  });
 
   const root = new THREE.Group();
   root.name = 'OnFootCouncilWorker';
@@ -235,27 +346,92 @@ function buildWorkerRig(): WorkerVisualRig {
   const bootGeo = trackGeo(new THREE.BoxGeometry(0.165, 0.115, 0.25));
   const steelToeGeo = trackGeo(new THREE.BoxGeometry(0.16, 0.085, 0.085));
   const soleGeo = trackGeo(new THREE.BoxGeometry(0.172, 0.03, 0.265));
+  const swimLowerLegGeo = trackGeo(new THREE.BoxGeometry(0.158, 0.24, 0.168));
+  const flipperPocketGeo = trackGeo(new THREE.BoxGeometry(0.175, 0.08, 0.26));
+  const flipperBladeGeo = trackGeo(new THREE.BoxGeometry(0.245, 0.026, 0.36));
+  const flipperRibGeo = trackGeo(new THREE.BoxGeometry(0.03, 0.04, 0.32));
+  const cramponPlateGeo = trackGeo(new THREE.BoxGeometry(0.184, 0.024, 0.28));
+  const cramponSpikeGeo = trackGeo(new THREE.ConeGeometry(0.02, 0.06, 4));
+
+  const bootMeshes: THREE.Mesh[] = [];
+  const steelToeMeshes: THREE.Mesh[] = [];
+  const soleMeshes: THREE.Mesh[] = [];
+  const swimLowerLegs: THREE.Mesh[] = [];
+  const swimFlippers: THREE.Group[] = [];
+  const crampons: THREE.Group[] = [];
 
   const makeLeg = (sideX: number): THREE.Group => {
     const pivot = new THREE.Group();
     pivot.position.set(sideX * 0.135, 0.6, 0);
 
-    const pantLeg = new THREE.Mesh(legGeo, navyMat);
+    const pantLeg = new THREE.Mesh(legGeo, pantMat);
     pantLeg.position.y = -0.235;
     pantLeg.castShadow = true;
 
-    const boot = new THREE.Mesh(bootGeo, bootLeatherMat);
+    const boot = new THREE.Mesh(bootGeo, bootMat);
     boot.position.set(0, -0.525, 0.035);
     boot.castShadow = true;
+    bootMeshes.push(boot);
 
     const steelToe = new THREE.Mesh(steelToeGeo, steelCapMat);
     steelToe.position.set(0, -0.54, 0.14);
     steelToe.castShadow = true;
+    steelToeMeshes.push(steelToe);
 
     const sole = new THREE.Mesh(soleGeo, darkTrimMat);
     sole.position.set(0, -0.585, 0.04);
+    soleMeshes.push(sole);
 
-    pivot.add(pantLeg, boot, steelToe, sole);
+    // Swimwear tanned lower calf (turns knee-length pants into boardshorts!)
+    const swimShin = new THREE.Mesh(swimLowerLegGeo, skinMat);
+    swimShin.position.set(0, -0.39, 0);
+    swimShin.castShadow = true;
+    swimShin.visible = false;
+    swimLowerLegs.push(swimShin);
+
+    // Bright cyan swim flippers
+    const flipperGroup = new THREE.Group();
+    flipperGroup.visible = false;
+    const pocket = new THREE.Mesh(flipperPocketGeo, cyanFlipperMat);
+    pocket.position.set(0, -0.545, 0.045);
+    pocket.castShadow = true;
+    const blade = new THREE.Mesh(flipperBladeGeo, cyanFlipperMat);
+    blade.position.set(0, -0.582, 0.28);
+    blade.castShadow = true;
+    const ribL = new THREE.Mesh(flipperRibGeo, coralTrimMat);
+    ribL.position.set(-0.095, -0.576, 0.28);
+    const ribR = new THREE.Mesh(flipperRibGeo, coralTrimMat);
+    ribR.position.set(0.095, -0.576, 0.28);
+    flipperGroup.add(pocket, blade, ribL, ribR);
+    swimFlippers.push(flipperGroup);
+
+    // Alpine silver spiked crampons
+    const cramponGroup = new THREE.Group();
+    cramponGroup.visible = false;
+    const plate = new THREE.Mesh(cramponPlateGeo, cramponSteelMat);
+    plate.position.set(0, -0.592, 0.04);
+    cramponGroup.add(plate);
+    const spikeCoords: Array<[number, number]> = [
+      [-0.075, -0.06],
+      [0.075, -0.06],
+      [-0.075, 0.12],
+      [0.075, 0.12],
+    ];
+    for (const [sx, sz] of spikeCoords) {
+      const sp = new THREE.Mesh(cramponSpikeGeo, cramponSteelMat);
+      sp.position.set(sx, -0.618, sz);
+      sp.rotation.x = Math.PI;
+      cramponGroup.add(sp);
+    }
+    for (const fx of [-0.055, 0.055]) {
+      const frontClaw = new THREE.Mesh(cramponSpikeGeo, cramponSteelMat);
+      frontClaw.position.set(fx, -0.585, 0.195);
+      frontClaw.rotation.x = Math.PI * 0.5;
+      cramponGroup.add(frontClaw);
+    }
+    crampons.push(cramponGroup);
+
+    pivot.add(pantLeg, boot, steelToe, sole, swimShin, flipperGroup, cramponGroup);
     return pivot;
   };
 
@@ -269,27 +445,29 @@ function buildWorkerRig(): WorkerVisualRig {
   stancePivot.add(torsoGroup);
 
   // Navy hips / work belt
+  const beltGroup = new THREE.Group();
   const belt = new THREE.Mesh(
     trackGeo(new THREE.CylinderGeometry(0.235, 0.235, 0.085, 8)),
-    darkTrimMat,
+    beltMat,
   );
   belt.position.y = 0.05;
   belt.castShadow = true;
 
   const buckle = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.085, 0.065, 0.04)), steelCapMat);
   buckle.position.set(0, 0.05, 0.235);
+  beltGroup.add(belt, buckle);
 
-  // Neon Yellow-Lime High-Vis Safety Vest
+  // Main Torso / Safety Vest
   const vest = new THREE.Mesh(
     trackGeo(new THREE.CylinderGeometry(0.26, 0.232, 0.54, 8)),
-    hiVisMat,
+    vestMat,
   );
   vest.position.y = 0.34;
   vest.castShadow = true;
 
   // Front vest zip strip
-  const zip = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.036, 0.52, 0.03)), darkTrimMat);
-  zip.position.set(0, 0.34, 0.242);
+  const vestZip = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.036, 0.52, 0.03)), darkTrimMat);
+  vestZip.position.set(0, 0.34, 0.242);
 
   // Twin Silver Reflective Horizontal Stripes
   const stripeLow = new THREE.Mesh(
@@ -304,25 +482,126 @@ function buildWorkerRig(): WorkerVisualRig {
   );
   stripeHigh.position.y = 0.39;
 
-  torsoGroup.add(belt, buckle, vest, zip, stripeLow, stripeHigh);
+  torsoGroup.add(beltGroup, vest, vestZip, stripeLow, stripeHigh);
 
-  // Orange Safety Shoulder Straps (front, back, and over-the-shoulder caps)
+  // Shoulder Straps (front, back, and over-the-shoulder caps)
+  const strapsGroup = new THREE.Group();
   const verticalStrapGeo = trackGeo(new THREE.BoxGeometry(0.072, 0.25, 0.035));
   const topStrapGeo = trackGeo(new THREE.BoxGeometry(0.078, 0.038, 0.38));
   for (const sx of [-0.13, 0.13]) {
-    const frontStrap = new THREE.Mesh(verticalStrapGeo, orangeStrapMat);
+    const frontStrap = new THREE.Mesh(verticalStrapGeo, strapMat);
     frontStrap.position.set(sx, 0.48, 0.195);
     frontStrap.rotation.x = -0.14;
 
-    const backStrap = new THREE.Mesh(verticalStrapGeo, orangeStrapMat);
+    const backStrap = new THREE.Mesh(verticalStrapGeo, strapMat);
     backStrap.position.set(sx, 0.48, -0.195);
     backStrap.rotation.x = 0.14;
 
-    const topStrap = new THREE.Mesh(topStrapGeo, orangeStrapMat);
+    const topStrap = new THREE.Mesh(topStrapGeo, strapMat);
     topStrap.position.set(sx, 0.615, 0);
 
-    torsoGroup.add(frontStrap, backStrap, topStrap);
+    strapsGroup.add(frontStrap, backStrap, topStrap);
   }
+  torsoGroup.add(strapsGroup);
+
+  // --- Torso Outfit Accessory: Hazmat Breathing Canister Pack ---
+  const hazmatPackGroup = new THREE.Group();
+  hazmatPackGroup.visible = false;
+  const packPlate = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.28, 0.38, 0.08)),
+    darkTrimMat,
+  );
+  packPlate.position.set(0, 0.35, -0.25);
+  packPlate.castShadow = true;
+  hazmatPackGroup.add(packPlate);
+
+  const canisterGeo = trackGeo(new THREE.CylinderGeometry(0.068, 0.068, 0.36, 8));
+  const valveGeo = trackGeo(new THREE.CylinderGeometry(0.032, 0.038, 0.07, 6));
+  for (const cx of [-0.082, 0.082]) {
+    const tank = new THREE.Mesh(canisterGeo, canisterSilverMat);
+    tank.position.set(cx, 0.35, -0.325);
+    tank.castShadow = true;
+    const valve = new THREE.Mesh(valveGeo, canisterValveMat);
+    valve.position.set(cx, 0.56, -0.325);
+    hazmatPackGroup.add(tank, valve);
+  }
+  const hose = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.024, 0.024, 0.24, 6)),
+    darkTrimMat,
+  );
+  hose.position.set(0, 0.61, -0.25);
+  hose.rotation.x = 0.45;
+  hazmatPackGroup.add(hose);
+  torsoGroup.add(hazmatPackGroup);
+
+  // --- Torso Outfit Accessory: Swimwear Coral Boardshort Waistband ---
+  const swimWaistGroup = new THREE.Group();
+  swimWaistGroup.visible = false;
+  const coralWaist = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.242, 0.242, 0.11, 8)),
+    coralTrimMat,
+  );
+  coralWaist.position.y = 0.055;
+  const drawstring = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.09, 0.04, 0.035)),
+    shirtWhiteMat,
+  );
+  drawstring.position.set(0, 0.055, 0.242);
+  swimWaistGroup.add(coralWaist, drawstring);
+  torsoGroup.add(swimWaistGroup);
+
+  // --- Torso Outfit Accessory: Puffy Alpine Winter Parka ---
+  const parkaGroup = new THREE.Group();
+  parkaGroup.visible = false;
+  const puffSpecs: Array<{ y: number; rTop: number; rBot: number; h: number; white?: boolean }> = [
+    { y: 0.14, rTop: 0.295, rBot: 0.285, h: 0.14 },
+    { y: 0.29, rTop: 0.305, rBot: 0.295, h: 0.14 },
+    { y: 0.44, rTop: 0.312, rBot: 0.302, h: 0.14, white: true },
+    { y: 0.56, rTop: 0.295, rBot: 0.305, h: 0.11 },
+  ];
+  for (const ps of puffSpecs) {
+    const seg = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(ps.rTop, ps.rBot, ps.h, 8)),
+      ps.white ? parkaWhiteMat : parkaNavyMat,
+    );
+    seg.position.y = ps.y;
+    seg.castShadow = true;
+    parkaGroup.add(seg);
+  }
+  const furCollar = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.235, 0.265, 0.12, 8)),
+    parkaWhiteMat,
+  );
+  furCollar.position.set(0, 0.64, -0.02);
+  parkaGroup.add(furCollar);
+  const parkaFlap = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.055, 0.54, 0.04)),
+    parkaWhiteMat,
+  );
+  parkaFlap.position.set(0, 0.35, 0.292);
+  parkaGroup.add(parkaFlap);
+  torsoGroup.add(parkaGroup);
+
+  // --- Torso Outfit Accessory: MIB Crisp White Shirt & Skinny Black Tie ---
+  const mibTieGroup = new THREE.Group();
+  mibTieGroup.visible = false;
+  const shirtFront = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.145, 0.37, 0.036)),
+    shirtWhiteMat,
+  );
+  shirtFront.position.set(0, 0.43, 0.244);
+  const tieKnot = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.052, 0.05, 0.03)),
+    tieBlackMat,
+  );
+  tieKnot.position.set(0, 0.56, 0.262);
+  const tieBlade = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.036, 0.3, 0.024)),
+    tieBlackMat,
+  );
+  tieBlade.position.set(0, 0.395, 0.264);
+  mibTieGroup.add(shirtFront, tieKnot, tieBlade);
+  torsoGroup.add(mibTieGroup);
 
   // --- Head & Friendly Council Cap (faces +Z in local space) ---
   const headGroup = new THREE.Group();
@@ -337,10 +616,13 @@ function buildWorkerRig(): WorkerVisualRig {
   const head = new THREE.Mesh(trackGeo(new THREE.IcosahedronGeometry(0.215, 1)), skinMat);
   head.castShadow = true;
 
+  headGroup.add(neck, head);
+
+  // Facial details grouped so Roswell Alien mask cleanly replaces face
+  const faceDetailsGroup = new THREE.Group();
   const nose = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.065, 0.075, 0.08)), noseMat);
   nose.position.set(0, -0.01, 0.212);
-
-  headGroup.add(neck, head, nose);
+  faceDetailsGroup.add(nose);
 
   const eyeGeo = trackGeo(new THREE.BoxGeometry(0.04, 0.042, 0.03));
   const browGeo = trackGeo(new THREE.BoxGeometry(0.085, 0.024, 0.035));
@@ -348,11 +630,11 @@ function buildWorkerRig(): WorkerVisualRig {
     const eye = new THREE.Mesh(eyeGeo, darkTrimMat);
     eye.position.set(ex, 0.04, 0.198);
 
-    const brow = new THREE.Mesh(browGeo, bootLeatherMat);
+    const brow = new THREE.Mesh(browGeo, browMat);
     brow.position.set(ex, 0.092, 0.202);
     brow.rotation.z = ex < 0 ? 0.1 : -0.1;
 
-    headGroup.add(eye, brow);
+    faceDetailsGroup.add(eye, brow);
   }
 
   // Friendly smile
@@ -361,16 +643,18 @@ function buildWorkerRig(): WorkerVisualRig {
     darkTrimMat,
   );
   smileCenter.position.set(0, -0.08, 0.198);
-  headGroup.add(smileCenter);
+  faceDetailsGroup.add(smileCenter);
 
   const smileCornerGeo = trackGeo(new THREE.BoxGeometry(0.026, 0.022, 0.028));
   for (const sx of [-0.056, 0.056]) {
     const corner = new THREE.Mesh(smileCornerGeo, darkTrimMat);
     corner.position.set(sx, -0.068, 0.192);
-    headGroup.add(corner);
+    faceDetailsGroup.add(corner);
   }
+  headGroup.add(faceDetailsGroup);
 
   // Friendly Council Cap
+  const capGroup = new THREE.Group();
   const capCrown = new THREE.Mesh(
     trackGeo(new THREE.CylinderGeometry(0.205, 0.224, 0.145, 8)),
     capMat,
@@ -383,10 +667,162 @@ function buildWorkerRig(): WorkerVisualRig {
   capPeak.rotation.x = 0.08;
   capPeak.castShadow = true;
 
-  const capBadge = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.072, 0.052, 0.026)), hiVisMat);
+  const capBadge = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.072, 0.052, 0.026)),
+    capBadgeMat,
+  );
   capBadge.position.set(0, 0.178, 0.218);
+  capGroup.add(capCrown, capPeak, capBadge);
+  headGroup.add(capGroup);
 
-  headGroup.add(capCrown, capPeak, capBadge);
+  // --- Head Outfit Accessory: Boxy Hazmat Helmet & Translucent-Blue Face Shield ---
+  const hazmatHelmetGroup = new THREE.Group();
+  hazmatHelmetGroup.visible = false;
+  const helmetShell = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.5, 0.48, 0.46)),
+    hazmatYellowMat,
+  );
+  helmetShell.position.set(0, 0.04, -0.03);
+  helmetShell.castShadow = true;
+  const visorFrame = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.45, 0.31, 0.05)),
+    darkTrimMat,
+  );
+  visorFrame.position.set(0, 0.04, 0.2);
+  const visorGlass = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.41, 0.26, 0.06)),
+    hazmatVisorMat,
+  );
+  visorGlass.position.set(0, 0.04, 0.225);
+  hazmatHelmetGroup.add(helmetShell, visorFrame, visorGlass);
+  const filterGeo = trackGeo(new THREE.CylinderGeometry(0.065, 0.065, 0.06, 8));
+  for (const fx of [-0.26, 0.26]) {
+    const filter = new THREE.Mesh(filterGeo, darkTrimMat);
+    filter.rotation.z = Math.PI * 0.5;
+    filter.position.set(fx, -0.06, 0.06);
+    hazmatHelmetGroup.add(filter);
+  }
+  headGroup.add(hazmatHelmetGroup);
+
+  // --- Head Outfit Accessory: Swim Goggles ---
+  const swimGogglesGroup = new THREE.Group();
+  swimGogglesGroup.visible = false;
+  const goggleStrap = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.224, 0.224, 0.044, 10)),
+    darkTrimMat,
+  );
+  goggleStrap.position.set(0, 0.055, 0);
+  swimGogglesGroup.add(goggleStrap);
+  const goggleRimGeo = trackGeo(new THREE.BoxGeometry(0.11, 0.082, 0.06));
+  const goggleLensGeo = trackGeo(new THREE.BoxGeometry(0.084, 0.058, 0.068));
+  for (const gx of [-0.08, 0.08]) {
+    const rim = new THREE.Mesh(goggleRimGeo, cyanFlipperMat);
+    rim.position.set(gx, 0.055, 0.205);
+    const lens = new THREE.Mesh(goggleLensGeo, hazmatVisorMat);
+    lens.position.set(gx, 0.055, 0.21);
+    swimGogglesGroup.add(rim, lens);
+  }
+  headGroup.add(swimGogglesGroup);
+
+  // --- Head Outfit Accessory: Knit Beanie (Red + Pom for Cold Gear, Dark for Orange Hi-Vis) ---
+  const beanieGroup = new THREE.Group();
+  beanieGroup.visible = false;
+  const beanieDome = new THREE.Mesh(
+    trackGeo(new THREE.SphereGeometry(0.232, 9, 7, 0, Math.PI * 2, 0, Math.PI * 0.56)),
+    beanieMat,
+  );
+  beanieDome.position.set(0, 0.095, 0);
+  beanieDome.castShadow = true;
+  const beanieCuff = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.234, 0.238, 0.085, 10)),
+    beanieMat,
+  );
+  beanieCuff.position.set(0, 0.11, 0);
+  beanieCuff.castShadow = true;
+  const beaniePomMesh = new THREE.Mesh(
+    trackGeo(new THREE.IcosahedronGeometry(0.068, 1)),
+    parkaWhiteMat,
+  );
+  beaniePomMesh.position.set(0, 0.345, -0.02);
+  beaniePomMesh.castShadow = true;
+  beanieGroup.add(beanieDome, beanieCuff, beaniePomMesh);
+  headGroup.add(beanieGroup);
+
+  // --- Head Outfit Accessory: Cool Dark Sunglasses (MIB & Hot-Pink Foreman) ---
+  const shadesGroup = new THREE.Group();
+  shadesGroup.visible = false;
+  const shadesBridge = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.32, 0.032, 0.036)),
+    shadesMat,
+  );
+  shadesBridge.position.set(0, 0.065, 0.215);
+  shadesGroup.add(shadesBridge);
+  const shadesLensGeo = trackGeo(new THREE.BoxGeometry(0.115, 0.072, 0.038));
+  const shadesArmGeo = trackGeo(new THREE.BoxGeometry(0.022, 0.026, 0.22));
+  for (const sx of [-0.082, 0.082]) {
+    const lens = new THREE.Mesh(shadesLensGeo, shadesMat);
+    lens.position.set(sx, 0.045, 0.22);
+    const arm = new THREE.Mesh(shadesArmGeo, shadesMat);
+    arm.position.set(Math.sign(sx) * 0.165, 0.056, 0.115);
+    shadesGroup.add(lens, arm);
+  }
+  headGroup.add(shadesGroup);
+
+  // --- Head Outfit Accessory: Roswell Grey Alien Mask ---
+  const alienMaskGroup = new THREE.Group();
+  alienMaskGroup.visible = false;
+  const alienCranium = new THREE.Mesh(
+    trackGeo(new THREE.IcosahedronGeometry(0.255, 2)),
+    alienGreyMat,
+  );
+  alienCranium.scale.set(1.06, 1.24, 1.1);
+  alienCranium.position.set(0, 0.06, 0.005);
+  alienCranium.castShadow = true;
+  const alienChin = new THREE.Mesh(
+    trackGeo(new THREE.IcosahedronGeometry(0.165, 1)),
+    alienGreyMat,
+  );
+  alienChin.scale.set(0.95, 1.05, 0.92);
+  alienChin.position.set(0, -0.1, 0.045);
+  alienMaskGroup.add(alienCranium, alienChin);
+
+  const alienEyeGeo = trackGeo(new THREE.SphereGeometry(0.092, 8, 6));
+  for (const ax of [-1, 1]) {
+    const aEye = new THREE.Mesh(alienEyeGeo, alienEyeMat);
+    aEye.scale.set(1.25, 0.72, 0.45);
+    aEye.position.set(ax * 0.1, 0.015, 0.225);
+    aEye.rotation.z = -ax * 0.42;
+    aEye.rotation.y = ax * 0.26;
+    alienMaskGroup.add(aEye);
+  }
+  headGroup.add(alienMaskGroup);
+
+  // --- Head Outfit Accessory: Metallic Conical Tinfoil Hat ---
+  const tinfoilHatGroup = new THREE.Group();
+  tinfoilHatGroup.visible = false;
+  const foilCone = new THREE.Mesh(
+    trackGeo(new THREE.ConeGeometry(0.255, 0.42, 7)),
+    tinfoilMat,
+  );
+  foilCone.position.set(0, 0.345, 0);
+  foilCone.castShadow = true;
+  const foilBrim = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.262, 0.286, 0.068, 8)),
+    tinfoilMat,
+  );
+  foilBrim.position.set(0, 0.145, 0);
+  foilBrim.castShadow = true;
+  const foilAntenna = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.012, 0.012, 0.16, 5)),
+    tinfoilMat,
+  );
+  foilAntenna.position.set(0.025, 0.59, 0);
+  foilAntenna.rotation.z = -0.24;
+  const foilTip = new THREE.Mesh(trackGeo(new THREE.IcosahedronGeometry(0.032, 0)), tinfoilMat);
+  foilTip.position.set(0.044, 0.665, 0);
+  tinfoilHatGroup.add(foilCone, foilBrim, foilAntenna, foilTip);
+  headGroup.add(tinfoilHatGroup);
+
   torsoGroup.add(headGroup);
 
   // --- Articulated Arms (pivoted at shoulders) ---
@@ -398,11 +834,11 @@ function buildWorkerRig(): WorkerVisualRig {
     const pivot = new THREE.Group();
     pivot.position.set(sideX * 0.325, 0.54, 0);
 
-    const sleeve = new THREE.Mesh(sleeveGeo, navyMat);
+    const sleeve = new THREE.Mesh(sleeveGeo, sleeveMat);
     sleeve.position.y = -0.105;
     sleeve.castShadow = true;
 
-    const forearm = new THREE.Mesh(forearmGeo, skinMat);
+    const forearm = new THREE.Mesh(forearmGeo, forearmMat);
     forearm.position.y = -0.3;
     forearm.castShadow = true;
 
@@ -427,7 +863,50 @@ function buildWorkerRig(): WorkerVisualRig {
     rightArmPivot,
     leftLegPivot,
     rightLegPivot,
+    materials: {
+      vest: vestMat,
+      reflective: reflectiveMat,
+      strap: strapMat,
+      pant: pantMat,
+      sleeve: sleeveMat,
+      forearm: forearmMat,
+      glove: gloveMat,
+      boot: bootMat,
+      steelCap: steelCapMat,
+      belt: beltMat,
+      cap: capMat,
+      capBadge: capBadgeMat,
+      skin: skinMat,
+      beanie: beanieMat,
+    },
+    parts: {
+      vestZip,
+      stripeLow,
+      stripeHigh,
+      strapsGroup,
+      beltGroup,
+      capGroup,
+      faceDetailsGroup,
+      bootMeshes,
+      steelToeMeshes,
+      soleMeshes,
+      hazmatHelmetGroup,
+      hazmatPackGroup,
+      swimGogglesGroup,
+      swimWaistGroup,
+      swimLowerLegs,
+      swimFlippers,
+      parkaGroup,
+      beanieGroup,
+      beaniePomMesh,
+      crampons,
+      shadesGroup,
+      mibTieGroup,
+      alienMaskGroup,
+      tinfoilHatGroup,
+    },
     hurtMaterials,
+    hurtMaterialMap,
     disposables: {
       geometries,
       materials,
@@ -446,9 +925,19 @@ export class OnFootPlayerController {
 
   private active = false;
   private hp = 100;
+  private baseMaxHp = 100;
   private maxHp = 100;
   private invulnTimer = 0;
   private hurtFlashTimer = 0;
+
+  // Driver Outfits (9 functional & cosmetic outfits)
+  private outfitId: OutfitId = 'default';
+  private outfitDef: OutfitDefinition = getOutfitDefinition('default');
+
+  // On-foot Wheelie Bin Righting & Wheeling state
+  private wheeledBin: GrabbableEntity | null = null;
+  private wheeledBinSavedMask = 0;
+  private wheeledBinSavedType: CANNON.BodyType = CANNON.Body.DYNAMIC;
 
   // Stamina & upgraded combat state
   private maxStamina = 100;
@@ -491,8 +980,9 @@ export class OnFootPlayerController {
   private forcedCrouch = false;
   private lastInteriorFloorY: number | null = null;
 
-  // Drunk sway & vomiting animation + particle pool
+  // Drunk / radiation sickness sway & vomiting animation + particle pool
   private drunkLevel = 0;
+  private radiationLevel = 0;
   private vomitTimer = 0;
   private vomitSpawnAccum = 0;
   private readonly vomitGeo: THREE.BufferGeometry;
@@ -542,6 +1032,9 @@ export class OnFootPlayerController {
   private readonly tmpLocalStart = new THREE.Vector3();
   private readonly tmpLocalEnd = new THREE.Vector3();
   private readonly tmpImpulse = new CANNON.Vec3();
+  private readonly tmpBinQuat = new THREE.Quaternion();
+  private readonly tmpBinEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly tmpBinUp = new THREE.Vector3();
 
   // Bound event listeners
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
@@ -923,6 +1416,9 @@ export class OnFootPlayerController {
   }
 
   public exitOnFoot(): void {
+    if (this.wheeledBin) {
+      this.releaseWheeledBin();
+    }
     this.active = false;
     this.isCrouching = false;
     this.swimming = false;
@@ -952,16 +1448,496 @@ export class OnFootPlayerController {
     this.body.sleep();
   }
 
-  public setMaxHp(maxHp: number): void {
-    const safeMax = Math.max(1, Math.round(maxHp));
+  private recomputeEffectiveMaxHp(forceRefillIfIncreased: boolean): void {
+    const safeMax = Math.max(40, Math.round(this.baseMaxHp + this.outfitDef.hpOffset));
     const wasFreshOrFull = this.hp >= this.maxHp;
-    const upgraded = safeMax > this.maxHp;
+    const increased = safeMax > this.maxHp;
     this.maxHp = safeMax;
-    if (wasFreshOrFull || upgraded) {
+    if (wasFreshOrFull || (forceRefillIfIncreased && increased)) {
       this.hp = this.maxHp;
     } else {
       this.hp = Math.min(this.hp, this.maxHp);
     }
+  }
+
+  public setMaxHp(maxHp: number): void {
+    this.baseMaxHp = Math.max(1, Math.round(maxHp));
+    this.recomputeEffectiveMaxHp(true);
+  }
+
+  private setMatStyle(
+    mat: THREE.MeshStandardMaterial,
+    colorHex: number,
+    opts?: {
+      emissive?: number;
+      emissiveIntensity?: number;
+      roughness?: number;
+      metalness?: number;
+    },
+  ): void {
+    mat.color.setHex(colorHex);
+    const emHex = opts?.emissive ?? 0x000000;
+    const emInt = opts?.emissiveIntensity ?? 0;
+    if (opts?.roughness !== undefined) mat.roughness = opts.roughness;
+    if (opts?.metalness !== undefined) mat.metalness = opts.metalness;
+    const entry = this.rig.hurtMaterialMap.get(mat);
+    if (entry) {
+      entry.baseEmissive.setHex(emHex);
+      entry.baseEmissiveIntensity = emInt;
+    }
+    if (this.hurtFlashTimer <= 0) {
+      mat.emissive.setHex(emHex);
+      mat.emissiveIntensity = emInt;
+    }
+  }
+
+  public setOutfit(outfitId: OutfitId): void {
+    this.outfitId = outfitId;
+    this.outfitDef = getOutfitDefinition(outfitId);
+    this.applyOutfitVisuals(this.outfitId);
+    this.recomputeEffectiveMaxHp(false);
+  }
+
+  public getOutfit(): OutfitId {
+    return this.outfitId;
+  }
+
+  public isRadiationImmune(): boolean {
+    return Boolean(this.outfitDef.radiationImmune);
+  }
+
+  private applyOutfitVisuals(outfitId: OutfitId): void {
+    const m = this.rig.materials;
+    const p = this.rig.parts;
+
+    // 1. Hide all optional accessory groups first (zero allocations)
+    p.hazmatHelmetGroup.visible = false;
+    p.hazmatPackGroup.visible = false;
+    p.swimGogglesGroup.visible = false;
+    p.swimWaistGroup.visible = false;
+    for (let i = 0; i < p.swimLowerLegs.length; i++) p.swimLowerLegs[i].visible = false;
+    for (let i = 0; i < p.swimFlippers.length; i++) p.swimFlippers[i].visible = false;
+    p.parkaGroup.visible = false;
+    p.beanieGroup.visible = false;
+    p.beaniePomMesh.visible = false;
+    for (let i = 0; i < p.crampons.length; i++) p.crampons[i].visible = false;
+    p.shadesGroup.visible = false;
+    p.mibTieGroup.visible = false;
+    p.alienMaskGroup.visible = false;
+    p.tinfoilHatGroup.visible = false;
+
+    // 2. Restore base visibility defaults
+    p.capGroup.visible = true;
+    p.faceDetailsGroup.visible = true;
+    p.vestZip.visible = true;
+    p.stripeLow.visible = true;
+    p.stripeHigh.visible = true;
+    p.strapsGroup.visible = true;
+    p.beltGroup.visible = true;
+    for (let i = 0; i < p.bootMeshes.length; i++) p.bootMeshes[i].visible = true;
+    for (let i = 0; i < p.steelToeMeshes.length; i++) p.steelToeMeshes[i].visible = true;
+    for (let i = 0; i < p.soleMeshes.length; i++) p.soleMeshes[i].visible = true;
+
+    // 3. Apply outfit-specific material colors & accessories
+    switch (outfitId) {
+      case 'hazmat': {
+        p.capGroup.visible = false;
+        p.strapsGroup.visible = false;
+        p.stripeLow.visible = false;
+        p.stripeHigh.visible = false;
+        for (let i = 0; i < p.steelToeMeshes.length; i++) p.steelToeMeshes[i].visible = false;
+        p.hazmatHelmetGroup.visible = true;
+        p.hazmatPackGroup.visible = true;
+
+        this.setMatStyle(m.vest, 0xfacc15, { emissive: 0x422006, emissiveIntensity: 0.12, roughness: 0.48, metalness: 0.08 });
+        this.setMatStyle(m.pant, 0xfacc15, { emissive: 0x422006, emissiveIntensity: 0.1, roughness: 0.5, metalness: 0.08 });
+        this.setMatStyle(m.sleeve, 0xfacc15, { emissive: 0x422006, emissiveIntensity: 0.1, roughness: 0.5, metalness: 0.08 });
+        this.setMatStyle(m.forearm, 0xfacc15, { emissive: 0x422006, emissiveIntensity: 0.1, roughness: 0.5, metalness: 0.08 });
+        this.setMatStyle(m.glove, 0x1f2937, { roughness: 0.65, metalness: 0.05 });
+        this.setMatStyle(m.boot, 0x1f2937, { roughness: 0.72, metalness: 0.05 });
+        this.setMatStyle(m.belt, 0x1f2937, { roughness: 0.8, metalness: 0.05 });
+        this.setMatStyle(m.skin, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
+        break;
+      }
+
+      case 'swimwear': {
+        p.capGroup.visible = false;
+        p.strapsGroup.visible = false;
+        p.stripeLow.visible = false;
+        p.stripeHigh.visible = false;
+        p.vestZip.visible = false;
+        p.beltGroup.visible = false;
+        for (let i = 0; i < p.bootMeshes.length; i++) p.bootMeshes[i].visible = false;
+        for (let i = 0; i < p.steelToeMeshes.length; i++) p.steelToeMeshes[i].visible = false;
+        for (let i = 0; i < p.soleMeshes.length; i++) p.soleMeshes[i].visible = false;
+        p.swimGogglesGroup.visible = true;
+        p.swimWaistGroup.visible = true;
+        for (let i = 0; i < p.swimLowerLegs.length; i++) p.swimLowerLegs[i].visible = true;
+        for (let i = 0; i < p.swimFlippers.length; i++) p.swimFlippers[i].visible = true;
+
+        this.setMatStyle(m.skin, 0xe6ab80, { roughness: 0.72, metalness: 0.02 });
+        this.setMatStyle(m.vest, 0xe6ab80, { roughness: 0.72, metalness: 0.02 });
+        this.setMatStyle(m.sleeve, 0xe6ab80, { roughness: 0.72, metalness: 0.02 });
+        this.setMatStyle(m.forearm, 0xe6ab80, { roughness: 0.72, metalness: 0.02 });
+        this.setMatStyle(m.glove, 0xe6ab80, { roughness: 0.72, metalness: 0.02 });
+        this.setMatStyle(m.pant, 0x06b6d4, { emissive: 0x083344, emissiveIntensity: 0.1, roughness: 0.68, metalness: 0.04 });
+        break;
+      }
+
+      case 'cold_gear': {
+        p.capGroup.visible = false;
+        p.strapsGroup.visible = false;
+        p.stripeLow.visible = false;
+        p.stripeHigh.visible = false;
+        p.vestZip.visible = false;
+        for (let i = 0; i < p.steelToeMeshes.length; i++) p.steelToeMeshes[i].visible = false;
+        p.parkaGroup.visible = true;
+        p.beanieGroup.visible = true;
+        p.beaniePomMesh.visible = true;
+        for (let i = 0; i < p.crampons.length; i++) p.crampons[i].visible = true;
+
+        this.setMatStyle(m.beanie, 0xdc2626, { roughness: 0.9, metalness: 0.02 });
+        this.setMatStyle(m.vest, 0x1e3a8a, { roughness: 0.74, metalness: 0.04 });
+        this.setMatStyle(m.sleeve, 0x1e3a8a, { roughness: 0.74, metalness: 0.04 });
+        this.setMatStyle(m.forearm, 0x1e3a8a, { roughness: 0.74, metalness: 0.04 });
+        this.setMatStyle(m.glove, 0x111827, { roughness: 0.85, metalness: 0.05 });
+        this.setMatStyle(m.pant, 0x334155, { roughness: 0.8, metalness: 0.05 });
+        this.setMatStyle(m.boot, 0x1f2937, { roughness: 0.82, metalness: 0.08 });
+        this.setMatStyle(m.belt, 0x0f172a, { roughness: 0.85, metalness: 0.05 });
+        this.setMatStyle(m.skin, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
+        break;
+      }
+
+      case 'hivis_orange': {
+        p.capGroup.visible = false;
+        p.beanieGroup.visible = true;
+        p.beaniePomMesh.visible = false;
+
+        this.setMatStyle(m.beanie, 0x1e293b, { roughness: 0.9, metalness: 0.02 });
+        this.setMatStyle(m.vest, 0xff5500, { emissive: 0x661f00, emissiveIntensity: 0.22, roughness: 0.62, metalness: 0.04 });
+        this.setMatStyle(m.strap, 0xd4ff00, { emissive: 0x2d3b00, emissiveIntensity: 0.12, roughness: 0.62, metalness: 0.04 });
+        this.setMatStyle(m.pant, 0x1e293b, { roughness: 0.84, metalness: 0.05 });
+        this.setMatStyle(m.sleeve, 0x1e293b, { roughness: 0.84, metalness: 0.05 });
+        this.setMatStyle(m.forearm, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
+        this.setMatStyle(m.glove, 0xff7a1a, { roughness: 0.78, metalness: 0.05 });
+        this.setMatStyle(m.boot, 0x3b281c, { roughness: 0.85, metalness: 0.05 });
+        this.setMatStyle(m.belt, 0x141b26, { roughness: 0.85, metalness: 0.05 });
+        this.setMatStyle(m.skin, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
+        break;
+      }
+
+      case 'hivis_pink': {
+        p.shadesGroup.visible = true;
+
+        this.setMatStyle(m.vest, 0xff2e93, { emissive: 0x6b0b3c, emissiveIntensity: 0.22, roughness: 0.6, metalness: 0.04 });
+        this.setMatStyle(m.strap, 0xf8fafc, { roughness: 0.45, metalness: 0.2 });
+        this.setMatStyle(m.pant, 0x1b2a41, { roughness: 0.84, metalness: 0.05 });
+        this.setMatStyle(m.sleeve, 0x1b2a41, { roughness: 0.84, metalness: 0.05 });
+        this.setMatStyle(m.forearm, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
+        this.setMatStyle(m.glove, 0xff2e93, { roughness: 0.72, metalness: 0.05 });
+        this.setMatStyle(m.boot, 0x2b2019, { roughness: 0.84, metalness: 0.05 });
+        this.setMatStyle(m.cap, 0x1e293b, { roughness: 0.75, metalness: 0.05 });
+        this.setMatStyle(m.capBadge, 0xff2e93, { emissive: 0x6b0b3c, emissiveIntensity: 0.2, roughness: 0.55, metalness: 0.05 });
+        this.setMatStyle(m.belt, 0x141b26, { roughness: 0.85, metalness: 0.05 });
+        this.setMatStyle(m.skin, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
+        break;
+      }
+
+      case 'mib_suit': {
+        p.capGroup.visible = false;
+        p.strapsGroup.visible = false;
+        p.stripeLow.visible = false;
+        p.stripeHigh.visible = false;
+        p.vestZip.visible = false;
+        for (let i = 0; i < p.steelToeMeshes.length; i++) p.steelToeMeshes[i].visible = false;
+        p.shadesGroup.visible = true;
+        p.mibTieGroup.visible = true;
+
+        this.setMatStyle(m.vest, 0x111827, { roughness: 0.6, metalness: 0.12 });
+        this.setMatStyle(m.pant, 0x111827, { roughness: 0.64, metalness: 0.1 });
+        this.setMatStyle(m.sleeve, 0x111827, { roughness: 0.62, metalness: 0.12 });
+        this.setMatStyle(m.forearm, 0x111827, { roughness: 0.62, metalness: 0.12 });
+        this.setMatStyle(m.glove, 0xf2c19d, { roughness: 0.76, metalness: 0.04 });
+        this.setMatStyle(m.boot, 0x090d14, { roughness: 0.24, metalness: 0.35 });
+        this.setMatStyle(m.belt, 0x090d14, { roughness: 0.5, metalness: 0.15 });
+        this.setMatStyle(m.skin, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
+        break;
+      }
+
+      case 'alien_disguise': {
+        p.capGroup.visible = false;
+        p.faceDetailsGroup.visible = false;
+        p.strapsGroup.visible = false;
+        p.stripeLow.visible = false;
+        p.stripeHigh.visible = false;
+        for (let i = 0; i < p.steelToeMeshes.length; i++) p.steelToeMeshes[i].visible = false;
+        p.alienMaskGroup.visible = true;
+
+        this.setMatStyle(m.vest, 0x94a3b8, { emissive: 0x1e293b, emissiveIntensity: 0.1, roughness: 0.34, metalness: 0.45 });
+        this.setMatStyle(m.pant, 0x94a3b8, { emissive: 0x1e293b, emissiveIntensity: 0.08, roughness: 0.36, metalness: 0.42 });
+        this.setMatStyle(m.sleeve, 0x94a3b8, { emissive: 0x1e293b, emissiveIntensity: 0.08, roughness: 0.36, metalness: 0.42 });
+        this.setMatStyle(m.forearm, 0x94a3b8, { emissive: 0x1e293b, emissiveIntensity: 0.08, roughness: 0.36, metalness: 0.42 });
+        this.setMatStyle(m.glove, 0xb8c4d0, { roughness: 0.38, metalness: 0.25 });
+        this.setMatStyle(m.boot, 0x475569, { roughness: 0.36, metalness: 0.48 });
+        this.setMatStyle(m.belt, 0x334155, { roughness: 0.45, metalness: 0.4 });
+        this.setMatStyle(m.skin, 0xb8c4d0, { roughness: 0.38, metalness: 0.22 });
+        break;
+      }
+
+      case 'tinfoil_hat': {
+        p.capGroup.visible = false;
+        p.strapsGroup.visible = false;
+        p.stripeLow.visible = false;
+        p.stripeHigh.visible = false;
+        p.tinfoilHatGroup.visible = true;
+
+        this.setMatStyle(m.vest, 0x4d5d33, { roughness: 0.86, metalness: 0.04 });
+        this.setMatStyle(m.sleeve, 0x4d5d33, { roughness: 0.86, metalness: 0.04 });
+        this.setMatStyle(m.forearm, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
+        this.setMatStyle(m.glove, 0x3f4a2b, { roughness: 0.84, metalness: 0.04 });
+        this.setMatStyle(m.pant, 0x6b5b3e, { roughness: 0.88, metalness: 0.04 });
+        this.setMatStyle(m.boot, 0x3b281c, { roughness: 0.85, metalness: 0.05 });
+        this.setMatStyle(m.belt, 0x2d2418, { roughness: 0.86, metalness: 0.05 });
+        this.setMatStyle(m.skin, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
+        break;
+      }
+
+      case 'default':
+      default: {
+        this.setMatStyle(m.vest, 0xd4ff00, { emissive: 0x3b4d00, emissiveIntensity: 0.16, roughness: 0.65, metalness: 0.04 });
+        this.setMatStyle(m.strap, 0xff6b00, { roughness: 0.62, metalness: 0.05 });
+        this.setMatStyle(m.pant, 0x1b2a41, { roughness: 0.84, metalness: 0.05 });
+        this.setMatStyle(m.sleeve, 0x1b2a41, { roughness: 0.84, metalness: 0.05 });
+        this.setMatStyle(m.forearm, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
+        this.setMatStyle(m.glove, 0xff7a1a, { roughness: 0.78, metalness: 0.05 });
+        this.setMatStyle(m.boot, 0x3b281c, { roughness: 0.85, metalness: 0.05 });
+        this.setMatStyle(m.cap, 0x0f766e, { roughness: 0.75, metalness: 0.05 });
+        this.setMatStyle(m.capBadge, 0xd4ff00, { emissive: 0x3b4d00, emissiveIntensity: 0.16, roughness: 0.6, metalness: 0.05 });
+        this.setMatStyle(m.belt, 0x141b26, { roughness: 0.85, metalness: 0.05 });
+        this.setMatStyle(m.skin, 0xf2c19d, { roughness: 0.76, metalness: 0.05 });
+        break;
+      }
+    }
+  }
+
+  // --- On-Foot Wheelie Bin Righting & Wheeling ---
+
+  public isWheelingBin(): boolean {
+    return this.wheeledBin !== null;
+  }
+
+  public getWheeledBin(): GrabbableEntity | null {
+    return this.wheeledBin;
+  }
+
+  public getNearbyBinAction(
+    grabbables: GrabbableEntity[],
+  ): { action: 'release' | 'right' | 'wheel'; bin: GrabbableEntity; prompt: string } | null {
+    if (!this.active) return null;
+    if (this.wheeledBin) {
+      return {
+        action: 'release',
+        bin: this.wheeledBin,
+        prompt: '🗑️ [V]/[Y] Release Wheelie Bin',
+      };
+    }
+
+    const px = this.body.position.x;
+    const py = this.body.position.y;
+    const pz = this.body.position.z;
+    const maxHorizSq = 2.65 * 2.65;
+
+    let bestBin: GrabbableEntity | null = null;
+    let bestDistSq = maxHorizSq;
+
+    for (let i = 0; i < grabbables.length; i++) {
+      const g = grabbables[i];
+      if (!g.isBin || g.isInHopper || g.isGrabbed || !g.mesh.visible) continue;
+      const dy = Math.abs(g.body.position.y - py);
+      if (dy >= 2.2) continue;
+      const dx = g.body.position.x - px;
+      const dz = g.body.position.z - pz;
+      const dSq = dx * dx + dz * dz;
+      if (dSq <= bestDistSq) {
+        bestDistSq = dSq;
+        bestBin = g;
+      }
+    }
+
+    if (!bestBin) return null;
+
+    const q = bestBin.body.quaternion;
+    this.tmpBinQuat.set(q.x, q.y, q.z, q.w);
+    const uprightDot = this.tmpBinUp.set(0, 1, 0).applyQuaternion(this.tmpBinQuat).y;
+
+    if (uprightDot < 0.72) {
+      return {
+        action: 'right',
+        bin: bestBin,
+        prompt: '🗑️ [V]/[Y] Stand Wheelie Bin Upright',
+      };
+    }
+    return {
+      action: 'wheel',
+      bin: bestBin,
+      prompt: '🗑️ [V]/[Y] Wheel Bin Behind You',
+    };
+  }
+
+  public rightOrWheelBin(
+    grabbables: GrabbableEntity[],
+  ): { action: 'released' | 'righted' | 'wheeled'; bin: GrabbableEntity } | null {
+    if (!this.active) return null;
+
+    if (this.wheeledBin) {
+      const released = this.releaseWheeledBin();
+      return released ? { action: 'released', bin: released } : null;
+    }
+
+    const nearby = this.getNearbyBinAction(grabbables);
+    if (!nearby) return null;
+
+    if (nearby.action === 'right') {
+      const bin = nearby.bin;
+      const groundY =
+        this.isIndoors && this.lastInteriorFloorY !== null
+          ? this.lastInteriorFloorY
+          : (this.layout.getTerrainHeightAt?.(bin.body.position.x, bin.body.position.z) ?? 0);
+      bin.body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), this.yaw);
+      bin.body.position.y = Math.max(bin.body.position.y, groundY + 0.56);
+      bin.body.velocity.set(0, 0, 0);
+      bin.body.angularVelocity.set(0, 0, 0);
+      bin.body.force.set(0, 0, 0);
+      bin.body.torque.set(0, 0, 0);
+      bin.body.wakeUp();
+      bin.isTipped = false;
+      bin.mesh.position.set(bin.body.position.x, bin.body.position.y, bin.body.position.z);
+      bin.mesh.quaternion.set(
+        bin.body.quaternion.x,
+        bin.body.quaternion.y,
+        bin.body.quaternion.z,
+        bin.body.quaternion.w,
+      );
+      return { action: 'righted', bin };
+    }
+
+    if (nearby.action === 'wheel') {
+      this.attachWheeledBin(nearby.bin);
+      return { action: 'wheeled', bin: nearby.bin };
+    }
+
+    return null;
+  }
+
+  public attachWheeledBin(bin: GrabbableEntity): void {
+    if (this.wheeledBin === bin) {
+      this.syncWheeledBinTransform();
+      return;
+    }
+    if (this.wheeledBin) {
+      this.releaseWheeledBin();
+    }
+
+    this.wheeledBinSavedMask = bin.body.collisionFilterMask;
+    this.wheeledBinSavedType = bin.body.type;
+
+    bin.isGrabbed = true;
+    bin.isTipped = false;
+    bin.body.type = CANNON.Body.KINEMATIC;
+    bin.body.collisionFilterMask = 0;
+    bin.body.velocity.set(0, 0, 0);
+    bin.body.angularVelocity.set(0, 0, 0);
+    bin.body.force.set(0, 0, 0);
+    bin.body.torque.set(0, 0, 0);
+
+    this.wheeledBin = bin;
+    this.syncWheeledBinTransform();
+  }
+
+  public releaseWheeledBin(dropPos?: THREE.Vector3): GrabbableEntity | null {
+    const bin = this.wheeledBin;
+    if (!bin) return null;
+
+    this.wheeledBin = null;
+    bin.isGrabbed = false;
+    bin.isTipped = false;
+
+    const restoredType =
+      this.wheeledBinSavedType === CANNON.Body.KINEMATIC && this.isIndoors
+        ? CANNON.Body.KINEMATIC
+        : CANNON.Body.DYNAMIC;
+    bin.body.type = restoredType;
+    if (restoredType === CANNON.Body.DYNAMIC && bin.body.mass <= 0) {
+      bin.body.mass = Math.max(1, bin.mass || 14);
+    }
+    bin.body.updateMassProperties();
+    bin.body.collisionFilterMask = this.wheeledBinSavedMask;
+
+    const fwdX = Math.sin(this.yaw);
+    const fwdZ = Math.cos(this.yaw);
+    const tx = dropPos ? dropPos.x : this.body.position.x - fwdX * 0.85;
+    const tz = dropPos ? dropPos.z : this.body.position.z - fwdZ * 0.85;
+    let ty: number;
+    if (dropPos) {
+      const refFloorY =
+        dropPos.y < -20
+          ? Math.round(dropPos.y)
+          : (this.layout.getTerrainHeightAt?.(tx, tz) ?? 0);
+      ty = Math.abs(dropPos.y - refFloorY) < 0.25 ? refFloorY + 0.56 : dropPos.y;
+    } else {
+      const floorY =
+        this.isIndoors && this.lastInteriorFloorY !== null
+          ? this.lastInteriorFloorY
+          : (this.layout.getTerrainHeightAt?.(tx, tz) ?? 0);
+      ty = floorY + 0.56;
+    }
+
+    bin.body.position.set(tx, ty, tz);
+    bin.body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), this.yaw);
+    bin.body.velocity.set(0, 0, 0);
+    bin.body.angularVelocity.set(0, 0, 0);
+    bin.body.force.set(0, 0, 0);
+    bin.body.torque.set(0, 0, 0);
+    bin.body.wakeUp();
+
+    bin.mesh.position.set(tx, ty, tz);
+    bin.mesh.quaternion.set(
+      bin.body.quaternion.x,
+      bin.body.quaternion.y,
+      bin.body.quaternion.z,
+      bin.body.quaternion.w,
+    );
+
+    return bin;
+  }
+
+  private syncWheeledBinTransform(): void {
+    const bin = this.wheeledBin;
+    if (!bin) return;
+
+    const fwdX = Math.sin(this.yaw);
+    const fwdZ = Math.cos(this.yaw);
+    const bx = this.body.position.x - fwdX * 0.88;
+    const bz = this.body.position.z - fwdZ * 0.88;
+    const playerFloorY = this.body.position.y - PLAYER_HALF_HEIGHT;
+    const by = playerFloorY + 0.58;
+
+    // Match driver facing yaw & tilt back ~26 deg (+0.45 rad) toward driver on its rear wheels
+    this.tmpBinEuler.set(0.45, this.yaw, 0, 'YXZ');
+    this.tmpBinQuat.setFromEuler(this.tmpBinEuler);
+
+    bin.body.position.set(bx, by, bz);
+    bin.body.quaternion.set(
+      this.tmpBinQuat.x,
+      this.tmpBinQuat.y,
+      this.tmpBinQuat.z,
+      this.tmpBinQuat.w,
+    );
+    bin.body.velocity.set(0, 0, 0);
+    bin.body.angularVelocity.set(0, 0, 0);
+
+    bin.mesh.position.set(bx, by, bz);
+    bin.mesh.quaternion.copy(this.tmpBinQuat);
   }
 
   public takeDamage(amount: number, source: string): void {
@@ -1061,6 +2037,10 @@ export class OnFootPlayerController {
       return;
     }
 
+    if (this.wheeledBin) {
+      this.releaseWheeledBin();
+    }
+
     this.activityPose = pose;
     this.activityLabel = label ?? null;
     this.activityTimer = 0;
@@ -1135,6 +2115,21 @@ export class OnFootPlayerController {
     this.drunkLevel = Math.max(0, Number.isFinite(level) ? level : 0);
   }
 
+  public setRadiationLevel(level: number): void {
+    this.radiationLevel = Math.max(0, Number.isFinite(level) ? level : 0);
+  }
+
+  private getSicknessWobble(): { wobbleNorm: number; drunkNorm: number; radNorm: number } {
+    const drunkNorm =
+      this.drunkLevel > 0.3 ? THREE.MathUtils.clamp((this.drunkLevel - 0.3) / 7.5, 0, 1) : 0;
+    const radNorm =
+      !this.outfitDef.radiationImmune && this.radiationLevel >= 35
+        ? THREE.MathUtils.clamp((this.radiationLevel - 35) / 65, 0, 1)
+        : 0;
+    const wobbleNorm = Math.min(1, Math.max(drunkNorm, radNorm * 0.92));
+    return { wobbleNorm, drunkNorm, radNorm };
+  }
+
   public triggerVomit(): void {
     this.vomitTimer = VOMIT_DURATION;
     this.vomitSpawnAccum = 0;
@@ -1147,7 +2142,7 @@ export class OnFootPlayerController {
     maxZ: number;
   } {
     const ap = this.layout.area51?.alienPlanet;
-    if (ap && zPos < -340) {
+    if (ap && zPos < -400) {
       const half = Math.max(12, ap.halfExtent - margin);
       return {
         minX: ap.centerX - half,
@@ -1236,6 +2231,9 @@ export class OnFootPlayerController {
 
     this.rig.root.position.set(tx, ty, tz);
     this.rig.root.rotation.set(0, this.yaw, 0);
+    if (this.wheeledBin) {
+      this.syncWheeledBinTransform();
+    }
     if (snapCameraClearOfWall && !isSubterranean) {
       const fwdX = Math.sin(this.camYaw);
       const fwdZ = Math.cos(this.camYaw);
@@ -1383,6 +2381,9 @@ export class OnFootPlayerController {
         ? water.inWater && !isSurfaceSwimming && (!water.isOcean || water.depth > 0.25)
         : inPondWater;
     this.swimming = isSurfaceSwimming;
+    if (this.swimming && this.wheeledBin) {
+      this.releaseWheeledBin();
+    }
 
     // --- Grounded & Coyote-Time Check ---
     if (this.contactGroundTimer > 0) {
@@ -1475,10 +2476,13 @@ export class OnFootPlayerController {
     let exitedPoseByJump = false;
     if (this.activityPose) {
       this.activityTimer += safeDt;
+      const isRestPose = this.activityPose === 'nap' || this.activityPose === 'sit';
+      const minCancelTime = isRestPose ? 0.45 : 0.0;
+      const canCancelMove = this.activityTimer >= minCancelTime && moveMag > 0.25;
       const wantsJumpExit =
-        this.activityTimer > 0.16 &&
+        this.activityTimer >= Math.max(0.16, minCancelTime) &&
         (this.keysDown.has('Space') || (input.armActionPressed && !suppressJump));
-      if (moveMag > 0.25 || wantsJumpExit) {
+      if (canCancelMove || wantsJumpExit) {
         const prevYaw = this.activityAnchorYaw;
         this.clearActivityPose();
         // Step slightly clear of the furniture so collider push-out doesn't snag
@@ -1515,7 +2519,10 @@ export class OnFootPlayerController {
 
     if (wantsSprint && moveMag > 0.04 && !this.staminaExhausted && this.stamina > minSprintStamina) {
       this.isSprinting = true;
-      this.stamina = Math.max(0, this.stamina - STAMINA_SPRINT_DRAIN * safeDt);
+      this.stamina = Math.max(
+        0,
+        this.stamina - STAMINA_SPRINT_DRAIN * this.outfitDef.sprintStaminaMult * safeDt,
+      );
       this.staminaRegenDelay = STAMINA_SPRINT_REGEN_DELAY;
       if (this.stamina <= 0) {
         this.staminaExhausted = true;
@@ -1537,14 +2544,13 @@ export class OnFootPlayerController {
     if (this.activityPose) {
       targetSpeed = 0;
     } else if (this.swimming) {
-      const swimBaseSpeed = this.isSprinting ? SWIM_SPRINT_SPEED : SWIM_SPEED;
+      const swimBaseSpeed =
+        (this.isSprinting ? SWIM_SPRINT_SPEED : SWIM_SPEED) * this.outfitDef.swimSpeedMult;
       targetSpeed = swimBaseSpeed * moveMag;
     } else {
-      const baseMaxSpeed = this.isCrouching
-        ? CROUCH_SPEED
-        : this.isSprinting
-          ? SPRINT_SPEED
-          : WALK_SPEED;
+      const baseMaxSpeed =
+        (this.isCrouching ? CROUCH_SPEED : this.isSprinting ? SPRINT_SPEED : WALK_SPEED) *
+        this.outfitDef.speedMult;
       const vomitSpeedMult = this.vomitTimer > 0 ? 0.28 : 1.0;
       targetSpeed =
         baseMaxSpeed * (isShallowWading ? WADE_SPEED_MULT : 1.0) * vomitSpeedMult * moveMag;
@@ -1553,9 +2559,9 @@ export class OnFootPlayerController {
     let targetVx = this.tmpMoveDir.x * targetSpeed;
     let targetVz = this.tmpMoveDir.z * targetSpeed;
 
-    // Wandering lateral drunk sway when tipsy/hammered
-    if (!this.activityPose && this.drunkLevel > 0.3) {
-      const drunkNorm = Math.min(1, (this.drunkLevel - 0.3) / 7.5);
+    // Wandering lateral drunk & radiation-sickness sway when tipsy/irradiated
+    const { wobbleNorm, radNorm } = this.getSicknessWobble();
+    if (!this.activityPose && wobbleNorm > 0) {
       const swayWave =
         Math.sin(this.elapsedTime * 2.1) * 0.65 +
         Math.sin(this.elapsedTime * 3.7 + 1.3) * 0.35;
@@ -1565,19 +2571,48 @@ export class OnFootPlayerController {
       const swayRightZ = dirX;
       const swayAmp =
         moveMag > 0.04
-          ? swayWave * (1.15 + drunkNorm * 2.55)
-          : this.drunkLevel > 2.2
-            ? swayWave * drunkNorm * 0.55
+          ? swayWave * (1.15 + wobbleNorm * 2.55)
+          : this.drunkLevel > 2.2 || radNorm > 0.35
+            ? swayWave * wobbleNorm * 0.55
             : 0;
       targetVx += swayRightX * swayAmp;
       targetVz += swayRightZ * swayAmp;
     }
 
+    // Alpine black-ice & steep ski-slope traction (Cold Gear crampons grant full grip & uphill climb!)
+    const hasIceAndSlopeGrip = Boolean(this.outfitDef.iceAndSlopeGrip);
     const onIce =
       !interiorBounds &&
       !this.swimming &&
       isGrounded &&
+      !hasIceAndSlopeGrip &&
       Boolean(this.layout.isOnIce?.(this.body.position.x, this.body.position.z));
+
+    const alpine = this.layout.alpine;
+    const onAlpineSlope =
+      !interiorBounds &&
+      !this.swimming &&
+      Boolean(
+        alpine &&
+          alpine.enabled &&
+          this.body.position.x > alpine.slopeStartX &&
+          this.body.position.x < alpine.summitStartX,
+      );
+
+    if (onAlpineSlope && isGrounded && alpine && !this.activityPose) {
+      const slopeBlend = THREE.MathUtils.clamp(
+        (this.body.position.x - alpine.slopeStartX) / 4.0,
+        0,
+        1,
+      );
+      if (!hasIceAndSlopeGrip) {
+        // Without Alpine Crampons, steep icy ski slopes push boots downhill and fight uphill steps
+        if (targetVx > 0) {
+          targetVx *= THREE.MathUtils.lerp(1.0, 0.28, slopeBlend);
+        }
+        targetVx -= 3.4 * slopeBlend;
+      }
+    }
 
     const accelLambda = this.swimming
       ? moveMag > 0.04
@@ -1587,18 +2622,47 @@ export class OnFootPlayerController {
         : 4.4
       : onIce
         ? 3.2
-        : isGrounded
+        : onAlpineSlope && hasIceAndSlopeGrip && isGrounded
           ? moveMag > 0.04
-            ? this.isSprinting
-              ? 18.5
-              : 14.0
-            : 12.5
-          : this.isSprinting
-            ? 6.5
-            : 4.5;
+            ? 20.0
+            : 18.0
+          : isGrounded
+            ? moveMag > 0.04
+              ? this.isSprinting
+                ? 18.5
+                : 14.0
+              : 12.5
+            : this.isSprinting
+              ? 6.5
+              : 4.5;
     const velBlend = 1 - Math.exp(-accelLambda * safeDt);
     this.body.velocity.x += (targetVx - this.body.velocity.x) * velBlend;
     this.body.velocity.z += (targetVz - this.body.velocity.z) * velBlend;
+
+    // Crampons uphill slope climb assist: match slope gradient smoothly so driver walks straight up Mt. Snowy!
+    if (
+      onAlpineSlope &&
+      hasIceAndSlopeGrip &&
+      isGrounded &&
+      alpine &&
+      !this.activityPose &&
+      this.jumpLockTimer <= 0
+    ) {
+      const slopeGrad =
+        alpine.summitY / Math.max(1, alpine.summitStartX - alpine.slopeStartX);
+      if (this.body.velocity.x > 0.05) {
+        this.body.velocity.y = Math.max(
+          this.body.velocity.y,
+          this.body.velocity.x * slopeGrad + 0.35,
+        );
+      } else if (moveMag <= 0.04) {
+        this.body.velocity.x = 0;
+        this.body.velocity.z = 0;
+        if (this.body.velocity.y < 0) {
+          this.body.velocity.y = 0;
+        }
+      }
+    }
 
     // Lock body cleanly onto furniture anchor while actively in an activity pose
     if (this.activityPose) {
@@ -1608,10 +2672,20 @@ export class OnFootPlayerController {
         this.activityAnchorPos.z,
       );
       this.body.velocity.set(0, 0, 0);
+      this.body.angularVelocity.set(0, 0, 0);
+      this.body.force.set(0, 0, 0);
+      this.body.torque.set(0, 0, 0);
     }
 
-    // Snap very tiny drift to zero when standing still (and sober)
-    if (!this.activityPose && moveMag <= 0.04 && isGrounded && this.drunkLevel <= 2.2) {
+    // Snap very tiny drift to zero when standing still (and sober / non-irradiated)
+    if (
+      !this.activityPose &&
+      moveMag <= 0.04 &&
+      isGrounded &&
+      this.drunkLevel <= 2.2 &&
+      radNorm < 0.35 &&
+      (!onAlpineSlope || hasIceAndSlopeGrip)
+    ) {
       const horizSq =
         this.body.velocity.x * this.body.velocity.x +
         this.body.velocity.z * this.body.velocity.z;
@@ -1810,18 +2884,42 @@ export class OnFootPlayerController {
       }
     }
 
+    // Re-lock rest pose (nap/sit) cleanly after bounds checks so physics collisions never bounce driver off bed/chair
+    if (this.activityPose === 'nap' || this.activityPose === 'sit') {
+      this.body.position.set(
+        this.activityAnchorPos.x,
+        this.activityAnchorPos.y,
+        this.activityAnchorPos.z,
+      );
+      this.body.velocity.set(0, 0, 0);
+      this.body.angularVelocity.set(0, 0, 0);
+      this.body.force.set(0, 0, 0);
+      this.body.torque.set(0, 0, 0);
+    }
+
     // Keep physics orientation upright & aligned with yaw
     this.body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), this.yaw);
     this.body.angularVelocity.set(0, 0, 0);
 
-    // --- Sync Visual Mesh & Procedural Animation ---
+    // --- Sync Visual Mesh, Wheeled Bin & Procedural Animation ---
     this.tmpWorldPos.set(this.body.position.x, this.body.position.y, this.body.position.z);
     this.rig.root.position.copy(this.tmpWorldPos);
     this.rig.root.rotation.set(0, this.yaw, 0);
 
+    if (this.wheeledBin) {
+      if (this.wheeledBin.isInHopper || !this.wheeledBin.mesh.visible) {
+        this.releaseWheeledBin();
+      } else {
+        this.syncWheeledBinTransform();
+      }
+    }
+
     const actualSpeed = Math.hypot(this.body.velocity.x, this.body.velocity.z);
     const isActivelySprinting =
-      !this.swimming && this.isSprinting && !this.isCrouching && actualSpeed > WALK_SPEED + 0.5;
+      !this.swimming &&
+      this.isSprinting &&
+      !this.isCrouching &&
+      actualSpeed > WALK_SPEED * this.outfitDef.speedMult + 0.5;
 
     // Sprint footstep dust puffs behind alternating boots
     if (isGrounded && !inWater && isActivelySprinting) {
@@ -2635,22 +3733,39 @@ export class OnFootPlayerController {
       );
     }
 
-    // --- Tipsy Drunk Torso Sway & Head Wobble Overlay (strictly bounded, never accumulates!) ---
-    if (this.drunkLevel > 0.3) {
-      const dNorm = THREE.MathUtils.clamp((this.drunkLevel - 0.3) / 8.7, 0, 1);
+    // --- Wheeled Bin Handle-Pull Right Arm Pose ---
+    if (this.wheeledBin && !isSwimming && this.punchTimer <= 0 && this.vomitTimer <= 0) {
+      const binArmAlpha = 1 - Math.exp(-15.0 * dt);
+      const pullBob = isMoving ? Math.sin(this.walkPhase) * 0.06 : 0;
+      // Positive X reaches cleanly back-and-down toward the tilted wheelie bin handle behind the driver
+      this.rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(
+        this.rig.rightArmPivot.rotation.x,
+        0.62 + pullBob,
+        binArmAlpha,
+      );
+      this.rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(
+        this.rig.rightArmPivot.rotation.z,
+        -0.22,
+        binArmAlpha,
+      );
+    }
+
+    // --- Tipsy Drunk & Radiation Sickness Torso Sway & Head Wobble Overlay (strictly bounded, never accumulates!) ---
+    const { wobbleNorm: animWobbleNorm } = this.getSicknessWobble();
+    if (animWobbleNorm > 0) {
       const t = this.elapsedTime;
       const drunkRoll = THREE.MathUtils.clamp(
-        Math.sin(t * 2.2) * (0.04 + dNorm * 0.13),
+        Math.sin(t * 2.2) * (0.04 + animWobbleNorm * 0.13),
         -0.17,
         0.17,
       );
       const drunkPitch = THREE.MathUtils.clamp(
-        Math.sin(t * 1.6 + 0.7) * (0.02 + dNorm * 0.08),
+        Math.sin(t * 1.6 + 0.7) * (0.02 + animWobbleNorm * 0.08),
         -0.1,
         0.1,
       );
       const drunkHeadRoll = THREE.MathUtils.clamp(
-        Math.sin(t * 2.8 + 0.9) * (0.04 + dNorm * 0.12),
+        Math.sin(t * 2.8 + 0.9) * (0.04 + animWobbleNorm * 0.12),
         -0.16,
         0.16,
       );
@@ -3033,17 +4148,17 @@ export class OnFootPlayerController {
     }
 
     camera.position.copy(this.camPos);
-    if (this.drunkLevel > 0.3) {
-      const dNorm = Math.min(1, (this.drunkLevel - 0.3) / 8.0);
+    const { wobbleNorm: camWobbleNorm } = this.getSicknessWobble();
+    if (camWobbleNorm > 0) {
       const t = this.elapsedTime;
-      const swayX = Math.sin(t * 1.65) * (0.04 + dNorm * 0.14);
-      const swayY = Math.cos(t * 2.15) * (0.025 + dNorm * 0.08);
+      const swayX = Math.sin(t * 1.65) * (0.04 + camWobbleNorm * 0.14);
+      const swayY = Math.cos(t * 2.15) * (0.025 + camWobbleNorm * 0.08);
       camera.position.addScaledVector(this.tmpCamRight, swayX);
       camera.position.y += swayY;
       camera.lookAt(this.camLookTarget);
       const drunkRoll =
-        Math.sin(t * 1.45) * (0.018 + dNorm * 0.068) +
-        Math.sin(t * 2.6) * (0.008 + dNorm * 0.024);
+        Math.sin(t * 1.45) * (0.018 + camWobbleNorm * 0.068) +
+        Math.sin(t * 2.6) * (0.008 + camWobbleNorm * 0.024);
       camera.rotateZ(drunkRoll);
     } else {
       camera.lookAt(this.camLookTarget);
@@ -3051,6 +4166,9 @@ export class OnFootPlayerController {
   }
 
   public dispose(): void {
+    if (this.wheeledBin) {
+      this.releaseWheeledBin();
+    }
     window.removeEventListener('keydown', this.onKeyDownBound);
     window.removeEventListener('keyup', this.onKeyUpBound);
     window.removeEventListener('blur', this.onWindowBlurBound);

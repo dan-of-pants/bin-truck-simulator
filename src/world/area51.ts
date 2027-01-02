@@ -22,6 +22,10 @@ export interface Area51Callbacks {
   onEnergyWeaponOvercharge?: (pos: THREE.Vector3) => void;
   onEnergyTargetShattered?: (pos: THREE.Vector3) => void;
   onStealEnergyWeaponTech?: (pos: THREE.Vector3) => void;
+  onGarbageBinConsumed?: (bin: GrabbableEntity) => void;
+  onSafeMelted?: (pos: THREE.Vector3) => void;
+  onFuelBayEmpty?: (message: string, pos: THREE.Vector3) => void;
+  onStealUfoBlueprints?: (pos: THREE.Vector3) => void;
   onFireIgnite?: (pos: THREE.Vector3, radius: number) => void;
   onActivateBlackHoleGenerator?: (pos: THREE.Vector3) => void;
   onStealBlueprints?: (pos: THREE.Vector3) => void;
@@ -178,7 +182,69 @@ interface SecurityCheckpointRecord {
   isOpen: boolean;
   holdOpenTimer: number;
   announceCooldown: number;
+  openMessage: string;
   bubble: SpeechBubbleSource | null;
+}
+
+type LabStyle = 'blackhole' | 'antigrav' | 'helio' | 'stargate';
+type ScientistRole = 'typing' | 'whiteboard' | 'clipboard';
+
+interface WorkingScientistRig {
+  root: THREE.Group;
+  bodyPivot: THREE.Group;
+  headGroup: THREE.Group;
+  leftArmPivot: THREE.Group;
+  rightArmPivot: THREE.Group;
+  leftLegPivot: THREE.Group;
+  rightLegPivot: THREE.Group;
+  koHaloGroup: THREE.Group;
+  burnGroup: THREE.Group;
+}
+
+interface WorkingScientistRecord {
+  id: string;
+  labStyle: LabStyle;
+  role: ScientistRole;
+  entity: GrabbableEntity;
+  rig: WorkingScientistRig;
+  state: 'working' | 'panicking' | 'grabbed' | 'tumbled' | 'hoppered' | 'ko';
+  homePos: THREE.Vector3;
+  homeYaw: number;
+  yaw: number;
+  panicTimer: number;
+  panicAwayX: number;
+  panicAwayZ: number;
+  tumbleTimer: number;
+  hitCooldown: number;
+  speechCooldown: number;
+  animTime: number;
+  hp: number;
+  maxHp: number;
+  knockedOut: boolean;
+  wasHoppered: boolean;
+  burnTimer: number;
+  burnDamageAccum: number;
+  burnEmberAccum: number;
+  activeBubble: SpeechBubbleSource | null;
+}
+
+interface LabPropRecord {
+  entity: GrabbableEntity;
+  root: THREE.Group;
+  wasHoppered: boolean;
+}
+
+interface ScorchDecalRecord {
+  mesh: THREE.Mesh;
+  active: boolean;
+}
+
+interface UfoBlueprintsPedestalRecord {
+  pos: THREE.Vector3;
+  groundY: number;
+  hologramGroup: THREE.Group;
+  beamCone: THREE.Mesh;
+  stolenLocal: boolean;
 }
 
 interface StargateRecord {
@@ -197,16 +263,20 @@ interface StargateRecord {
 }
 
 type EnergyBeamMode = 'idle' | 'test_fire' | 'overcharge';
+type SafeMeltState = 'locked' | 'melting' | 'melted';
+type FuelDisplayKey = 'empty' | 'ready' | 'overload_a' | 'overload_b';
 
 interface EnergyBeamRigRecord {
   turretPos: THREE.Vector3;
   targetPos: THREE.Vector3;
-  testConsolePos: THREE.Vector3;
-  overchargeLeverPos: THREE.Vector3;
-  techPedestalPos: THREE.Vector3;
+  fireConsolePos: THREE.Vector3;
+  fuelBayPos: THREE.Vector3;
+  safePos: THREE.Vector3;
   groundY: number;
   targetGroundY: number;
   baseYaw: number;
+  safeYaw: number;
+  safeDist: number;
   targetDist: number;
   testBeamLength: number;
   turretHeadPivot: THREE.Group;
@@ -217,19 +287,34 @@ interface EnergyBeamRigRecord {
   beamAuraMat: THREE.MeshBasicMaterial;
   impactOrb: THREE.Mesh;
   impactOrbMat: THREE.MeshBasicMaterial;
-  testConsoleLightMat: THREE.MeshBasicMaterial;
-  overchargeBeaconMat: THREE.MeshBasicMaterial;
-  overchargeLeverPivot: THREE.Group;
-  techCoreGroup: THREE.Group;
+  fireConsoleLightMat: THREE.MeshBasicMaterial;
+  fuelBayRingMat: THREE.MeshBasicMaterial;
+  statusScreenMat: THREE.MeshBasicMaterial;
+  statusTextures: Record<FuelDisplayKey, THREE.CanvasTexture | null>;
+  currentDisplayKey: FuelDisplayKey;
+  statusBubble: SpeechBubbleSource | null;
+  loadedFullBins: GrabbableEntity[];
+  loadedBinCount: number;
+  // Meltable Steel Safe & Solar-Lance Blueprints
+  safeMeshGroup: THREE.Group;
+  safeMaterials: THREE.MeshStandardMaterial[];
+  safeBody: CANNON.Body;
+  safeState: SafeMeltState;
+  safeMeltProgress: number;
+  safeMeltSparkAccum: number;
+  solarLanceBlueprintsGroup: THREE.Group;
+  // Shielded Target Bunker
   shieldIntactGroup: THREE.Group;
   shieldHexMat: THREE.MeshBasicMaterial;
   shatteredDebrisGroup: THREE.Group;
   targetShattered: boolean;
+  // Active Beam State
   mode: EnergyBeamMode;
   activeTimer: number;
   overchargeElapsed: number;
   hitCooldown: number;
   sparkAccum: number;
+  scorchCooldown: number;
   fireSpawnCooldown: number;
   fireCallbackCooldown: number;
   energyWeaponTechStolenLocal: boolean;
@@ -300,6 +385,7 @@ interface SecurityProjectileRecord {
 
 const PARTICLE_POOL_SIZE = 72;
 const FIRE_POOL_SIZE = 24;
+const SCORCH_POOL_SIZE = 64;
 const SECURITY_PROJECTILE_POOL_SIZE = 24;
 const AMBIENT_ALIEN_COUNT = 6;
 const ALIEN_PLANET_RESIDENT_COUNT = 8;
@@ -307,8 +393,10 @@ const LASER_BEAM_HEIGHTS = [0.75, 1.55, 2.35] as const;
 const STARGATE_EXIT_OFFSET = 7.8;
 const STARGATE_COOLDOWN_SEC = 2.6;
 const ENERGY_TEST_FIRE_DURATION = 6.5;
-const ENERGY_OVERCHARGE_DURATION = 12.0;
+const ENERGY_OVERCHARGE_DURATION = 12.5;
 const ENERGY_OVERCHARGE_BEAM_LENGTH = 36.0;
+const FUEL_BAY_RADIUS = 3.4;
+const SAFE_MELT_DURATION = 1.6;
 const ANTI_GRAV_RADIUS = 6.5;
 const ANTI_GRAV_CEILING = 4.6;
 const ANTI_GRAV_VISUAL_CEILING = 5.6;
@@ -385,6 +473,52 @@ const ALIEN_PLANET_PANIC_QUOTES: readonly string[] = [
   'CALL THE GALACTIC COUNCIL — A GARBO IS LOOSE!!',
   'MY XENON-9 LAWN! NOT THE CLAW!!',
   'CLOSE THE STARGATE!! CLOSE THE STARGATE!!',
+];
+
+const SCIENTIST_LAB_QUOTES: Record<LabStyle, readonly string[]> = {
+  blackhole: [
+    'CALIBRATING GRAVITON FLUX...',
+    'EVENT HORIZON CONTAINMENT AT 99.4%!',
+    'DO NOT TOUCH THE SINGULARITY SWITCH!',
+    'ANY LOOSE CRATES WILL GET SPAGHETTIFIED!',
+  ],
+  antigrav: [
+    'WHO PUT A BIN IN THE ANTI-GRAV?!',
+    'CALIBRATING GRAVITON FLUX...',
+    'ZERO-G BUOYANCY NOMINAL!',
+    'MY COFFEE MUG FLOATED AWAY AGAIN...',
+  ],
+  helio: [
+    'DO NOT OVERLOAD THE FUEL BAY!',
+    'MAX ONE FULL BIN — TWO BINS = MELTDOWN!',
+    'SOLAR-LANCE SAFE MELTS AT 3,200 DEGREES!',
+    'MONITORING HELIO-VORTEX PLASMA CORE...',
+  ],
+  stargate: [
+    'CHEVRON SEVEN LOCKED — XENON-9 LINK LIVE!',
+    'WAIT — WHY IS A BIN TRUCK IN HANGAR 51?!',
+    'CALIBRATING WORMHOLE TELEMETRY...',
+    'KEEP ALIENS OUT OF EARTH SUBURBS!',
+  ],
+};
+
+const SCIENTIST_PANIC_QUOTES: readonly string[] = [
+  'HEY! THAT LAB COAT IS GOVERNMENT ISSUE!',
+  'MY SAFETY GOGGLES DO NOTHING!!',
+  'STOP! MY PEER-REVIEWED DATA!!',
+  'SECURITY!! THE GARBO IS IN THE LAB!!',
+];
+
+const SCIENTIST_BH_QUOTES: readonly string[] = [
+  'AAAH!! SPAGHETTIFICATION!!',
+  'WHO FLIPPED THE SINGULARITY SWITCH?!',
+  'MY CLIPBOARD!! MY GRAVITONS!!',
+];
+
+const SCIENTIST_FIRE_QUOTES: readonly string[] = [
+  'MY LAB COAT IS ON FIRE!!',
+  'THERMAL CONTAINMENT BREACH!! AAAH!!',
+  'I TOLD YOU NOT TO LOAD TWO BINS!!',
 ];
 
 const COLOR_LASER_ACTIVE = new THREE.Color(0xff1a3c);
@@ -487,15 +621,18 @@ export class Area51Manager {
   private readonly laserGates: LaserGateRecord[] = [];
   private readonly barrels: RadioactiveBarrelRecord[] = [];
   private readonly aliens: RoswellAlienRecord[] = [];
+  private readonly workingScientists: WorkingScientistRecord[] = [];
+  private readonly labProps: LabPropRecord[] = [];
 
   // Sector 51 experimental installations & VFX systems
-  private checkpoint: SecurityCheckpointRecord | null = null;
+  private readonly checkpoints: SecurityCheckpointRecord[] = [];
   private stargateA: StargateRecord | null = null;
   private stargateB: StargateRecord | null = null;
   private stargateCooldown = 0;
   private energyBeamRig: EnergyBeamRigRecord | null = null;
   private antiGravPad: AntiGravPadRecord | null = null;
   private blackHoleGen: BlackHoleGeneratorRecord | null = null;
+  private ufoBlueprintsPedestal: UfoBlueprintsPedestalRecord | null = null;
   private readonly activeBeamUps: AlienBeamUpRecord[] = [];
   private readonly securityProjectiles: SecurityProjectileRecord[] = [];
   private nextProjectileIndex = 0;
@@ -504,6 +641,16 @@ export class Area51Manager {
   private readonly fireSpots: FireSpotRecord[] = [];
   private nextFireSpotIndex = 0;
   private readonly heatedMaterials: HeatedMaterialRecord[] = [];
+
+  // Pooled Persistent Scorch Mark Decals (64 charred dark-black/orange-ember discs)
+  private readonly scorchDecals: ScorchDecalRecord[] = [];
+  private nextScorchIndex = 0;
+
+  // Cached procedural lab textures per style
+  private readonly labScreenTextures = new Map<LabStyle, THREE.CanvasTexture | null>();
+  private readonly labWhiteboardTextures = new Map<LabStyle, THREE.CanvasTexture | null>();
+  private workingScientistCounter = 0;
+  private labPropCounter = 0;
 
   // Shared pulsing material (O(1) animation across all barrels)
   private barrelOozeMat: THREE.MeshStandardMaterial | null = null;
@@ -546,6 +693,7 @@ export class Area51Manager {
 
     this.initParticlePool();
     this.initFirePool();
+    this.initScorchPool();
     this.initSecurityProjectilePool();
     this.buildLaserGates(layout.area51.laserGates);
     this.spawnRadioactiveBarrels(layout.area51.barrelSpawns);
@@ -553,7 +701,20 @@ export class Area51Manager {
     this.spawnAmbientRoswellAliens(layout.area51.hangars, layout.area51.alienPlanet?.alienSpawns);
 
     if (layout.area51.checkpointPos) {
-      this.buildSecurityCheckpoint(layout.area51.checkpointPos);
+      this.checkpoints.push(
+        this.buildSecurityCheckpoint(
+          layout.area51.checkpointPos,
+          '✓ BIN TRUCK OMEGA CLEARANCE VERIFIED — WAVE HIM THROUGH!'
+        )
+      );
+    }
+    if (layout.area51.hangar51CheckpointPos) {
+      this.checkpoints.push(
+        this.buildSecurityCheckpoint(
+          layout.area51.hangar51CheckpointPos,
+          'STARGATE CLEARANCE — DRIVE RIGHT IN!'
+        )
+      );
     }
     if (layout.area51.stargateA && layout.area51.stargateB) {
       this.stargateA = this.buildStargate(
@@ -566,16 +727,45 @@ export class Area51Manager {
         layout.area51.stargateB,
         layout.area51.stargateBYaw ?? Math.PI
       );
+      this.buildResearchLabEquipment(
+        layout.area51.stargateA,
+        'stargate',
+        layout.area51.stargateAYaw ?? 0
+      );
     }
     if (layout.area51.energyBeamPos) {
       this.buildEnergyBeamRig(layout.area51.energyBeamPos, layout.area51.energyBeamTargetPos);
+      this.buildResearchLabEquipment(layout.area51.energyBeamPos, 'helio');
     }
     if (layout.area51.antiGravPadPos) {
       this.buildAntiGravPad(layout.area51.antiGravPadPos);
+      this.buildResearchLabEquipment(layout.area51.antiGravPadPos, 'antigrav');
     }
     if (layout.area51.blackHoleGenPos) {
       this.buildBlackHoleGenerator(layout.area51.blackHoleGenPos);
+      this.buildResearchLabEquipment(layout.area51.blackHoleGenPos, 'blackhole');
     }
+    if (layout.area51.alienPlanet?.ufoBlueprintsPos) {
+      this.buildUfoBlueprintsPedestal(layout.area51.alienPlanet.ufoBlueprintsPos);
+    }
+  }
+
+  private getEarthParent(): THREE.Object3D {
+    return this.layout.area51?.earthWorldGroup ?? this.scene;
+  }
+
+  private getAlienParent(): THREE.Object3D {
+    return this.layout.area51?.alienPlanetGroup ?? this.scene;
+  }
+
+  /**
+   * Returns true if a world position is located on Planet Xenon-9 (supports z = -1800 or any dynamic centerZ).
+   */
+  public isOnAlienPlanet(pos: THREE.Vector3): boolean {
+    const planet = this.layout.area51?.alienPlanet;
+    if (!planet) return false;
+    const thresholdZ = Math.min(-400, planet.centerZ + planet.halfExtent + 140);
+    return pos.z < thresholdZ;
   }
 
   // ============================================================================
@@ -595,8 +785,20 @@ export class Area51Manager {
         out.push(b);
       }
     }
-    if (this.checkpoint?.bubble && this.checkpoint.bubble.ttl > 0) {
-      out.push(this.checkpoint.bubble);
+    for (let i = 0; i < this.workingScientists.length; i++) {
+      const b = this.workingScientists[i].activeBubble;
+      if (b && b.ttl > 0) {
+        out.push(b);
+      }
+    }
+    for (let i = 0; i < this.checkpoints.length; i++) {
+      const b = this.checkpoints[i].bubble;
+      if (b && b.ttl > 0) {
+        out.push(b);
+      }
+    }
+    if (this.energyBeamRig?.statusBubble && this.energyBeamRig.statusBubble.ttl > 0) {
+      out.push(this.energyBeamRig.statusBubble);
     }
     return out;
   }
@@ -611,23 +813,82 @@ export class Area51Manager {
   }
 
   /**
-   * Sync stolen Hangar 23 Energy Weapon Tech visual state on shift start.
+   * Sync stolen Hangar 23 Solar-Lance Blueprints visual state on shift start.
+   * If already stolen on load, start with the steel safe already melted & blueprints gone!
    */
   public setEnergyWeaponTechStolen(stolen: boolean): void {
     if (!this.energyBeamRig) return;
-    this.energyBeamRig.energyWeaponTechStolenLocal = stolen;
-    this.energyBeamRig.techCoreGroup.visible = !stolen;
+    const rig = this.energyBeamRig;
+    rig.energyWeaponTechStolenLocal = stolen;
+    if (stolen) {
+      rig.safeState = 'melted';
+      rig.safeMeltProgress = 1;
+      rig.safeMeshGroup.scale.set(1.38, 0.12, 1.38);
+      for (let i = 0; i < rig.safeMaterials.length; i++) {
+        rig.safeMaterials[i].color.setHex(0x2a1814);
+        rig.safeMaterials[i].emissive.setHex(0xff3300);
+        rig.safeMaterials[i].emissiveIntensity = 0.35;
+      }
+      rig.safeBody.collisionFilterMask = 0;
+      rig.safeBody.position.set(rig.safePos.x, -60, rig.safePos.z);
+      rig.solarLanceBlueprintsGroup.visible = false;
+    } else {
+      rig.solarLanceBlueprintsGroup.visible = rig.safeState === 'melted';
+    }
   }
 
   /**
-   * Returns context-sensitive [E] prompt when player is near Sector 51 experimental controls.
+   * Sync stolen Planet Xenon-9 UFO Tractor-Beam Blueprints visual state on shift start.
+   */
+  public setUfoBlueprintsStolen(stolen: boolean): void {
+    if (!this.ufoBlueprintsPedestal) return;
+    this.ufoBlueprintsPedestal.stolenLocal = stolen;
+    this.ufoBlueprintsPedestal.hologramGroup.visible = !stolen;
+    this.ufoBlueprintsPedestal.beamCone.visible = !stolen;
+  }
+
+  /**
+   * Stamps a persistent charred black/orange-ember scorch mark decal slightly above ground (y = groundY + 0.035).
+   * Used both by Hangar 23's Overcharged Helio-Vortex beam AND the truck's Solar-Lance Melter Beam!
+   */
+  public spawnScorchMark(pos: THREE.Vector3, radius = 1.15): void {
+    if (this.scorchDecals.length === 0) return;
+    const slot = this.scorchDecals[this.nextScorchIndex];
+    this.nextScorchIndex = (this.nextScorchIndex + 1) % this.scorchDecals.length;
+
+    const groundY = this.getGroundY(pos.x, pos.z);
+    const r = Math.max(0.45, Math.min(radius, 3.6));
+    slot.active = true;
+    slot.mesh.position.set(pos.x, groundY + 0.035, pos.z);
+    slot.mesh.rotation.z = Math.random() * Math.PI * 2;
+    slot.mesh.scale.set(r, r, 1);
+    slot.mesh.visible = true;
+  }
+
+  /**
+   * Returns context-sensitive [E] prompt when player is near Sector 51 experimental controls
+   * or Planet Xenon-9's UFO Tractor-Beam Blueprints pedestal.
    */
   public getInteractPrompt(
     playerPos: THREE.Vector3,
     blueprintsAlreadyStolen: boolean,
-    energyWeaponTechAlreadyStolen = false
+    energyWeaponTechAlreadyStolen = false,
+    ufoBlueprintsAlreadyStolen = false
   ): string | null {
     if (!this.enabled) return null;
+
+    if (this.ufoBlueprintsPedestal) {
+      const ufoStolen = ufoBlueprintsAlreadyStolen || this.ufoBlueprintsPedestal.stolenLocal;
+      if (!ufoStolen) {
+        const distUfoBp = Math.hypot(
+          playerPos.x - this.ufoBlueprintsPedestal.pos.x,
+          playerPos.z - this.ufoBlueprintsPedestal.pos.z
+        );
+        if (distUfoBp <= INTERACT_RADIUS) {
+          return '🛸 [E] Steal UFO Tractor-Beam Blueprints';
+        }
+      }
+    }
 
     if (this.blackHoleGen) {
       const alreadyStolen = blueprintsAlreadyStolen || this.blackHoleGen.blueprintsStolenLocal;
@@ -657,35 +918,40 @@ export class Area51Manager {
     }
 
     if (this.energyBeamRig) {
-      const techStolen =
-        energyWeaponTechAlreadyStolen || this.energyBeamRig.energyWeaponTechStolenLocal;
-      if (!techStolen) {
-        const distTech = Math.hypot(
-          playerPos.x - this.energyBeamRig.techPedestalPos.x,
-          playerPos.z - this.energyBeamRig.techPedestalPos.z
-        );
-        if (distTech <= INTERACT_RADIUS) {
-          return '⚡ [E] Steal Energy Weapon Tech';
+      const rig = this.energyBeamRig;
+      const techStolen = energyWeaponTechAlreadyStolen || rig.energyWeaponTechStolenLocal;
+
+      // Locked / Melted Steel Safe & Solar-Lance Blueprints
+      const distSafe = Math.hypot(playerPos.x - rig.safePos.x, playerPos.z - rig.safePos.z);
+      if (distSafe <= INTERACT_RADIUS) {
+        if (rig.safeState === 'locked') {
+          return '🔒 Locked Blueprint Safe — melt it with the Overcharged Helio-Vortex!';
+        }
+        if (rig.safeState === 'melting') {
+          return '🔥 Safe is melting red-hot... stand back!';
+        }
+        if (!techStolen) {
+          return '⚡ [E] Steal Solar-Lance Blueprints';
         }
       }
 
-      if (this.energyBeamRig.mode !== 'overcharge') {
-        const distOvercharge = Math.hypot(
-          playerPos.x - this.energyBeamRig.overchargeLeverPos.x,
-          playerPos.z - this.energyBeamRig.overchargeLeverPos.z
+      // Helio-Vortex Fire Button Console
+      if (rig.mode !== 'overcharge') {
+        const distFireConsole = Math.hypot(
+          playerPos.x - rig.fireConsolePos.x,
+          playerPos.z - rig.fireConsolePos.z
         );
-        if (distOvercharge <= INTERACT_RADIUS) {
-          return '🔥 [E] OVERCHARGE ENERGY WEAPON!';
-        }
-
-        const distTestConsole = Math.hypot(
-          playerPos.x - this.energyBeamRig.testConsolePos.x,
-          playerPos.z - this.energyBeamRig.testConsolePos.z
-        );
-        if (distTestConsole <= INTERACT_RADIUS) {
-          return this.energyBeamRig.mode === 'test_fire'
-            ? '⚡ [E] Stop Energy Weapon Test'
-            : '⚡ [E] Fire Energy Weapon Test';
+        if (distFireConsole <= INTERACT_RADIUS) {
+          if (rig.mode === 'test_fire') {
+            return '⚡ [E] Stop Helio-Vortex Incinerator';
+          }
+          if (rig.loadedBinCount === 0) {
+            return '🔥 [E] Fire Helio-Vortex (Load 1 Full Bin in Fuel Bay first!)';
+          }
+          if (rig.loadedBinCount === 1) {
+            return '⚡ [E] Fire Helio-Vortex Incinerator (1 Full Bin Ready!)';
+          }
+          return `🔥 [E] FIRE HELIO-VORTEX (⚠ OVERLOAD: ${rig.loadedBinCount} BINS!)`;
         }
       }
     }
@@ -695,14 +961,34 @@ export class Area51Manager {
 
   /**
    * Attempts to interact with nearby Sector 51 controls (Blueprints Desk, Black Hole Generator,
-   * and Hangar 23 Energy Weapon Test Fire / Overcharge / Steal Tech stations).
+   * Hangar 23 Helio-Vortex Incinerator / Meltable Safe, and Planet Xenon-9 UFO Blueprints).
    */
   public tryInteract(
     playerPos: THREE.Vector3,
     blueprintsAlreadyStolen: boolean,
-    energyWeaponTechAlreadyStolen = false
+    energyWeaponTechAlreadyStolen = false,
+    ufoBlueprintsAlreadyStolen = false
   ): boolean {
     if (!this.enabled) return false;
+
+    if (this.ufoBlueprintsPedestal) {
+      const ufoStolen = ufoBlueprintsAlreadyStolen || this.ufoBlueprintsPedestal.stolenLocal;
+      if (!ufoStolen) {
+        const distUfoBp = Math.hypot(
+          playerPos.x - this.ufoBlueprintsPedestal.pos.x,
+          playerPos.z - this.ufoBlueprintsPedestal.pos.z
+        );
+        if (distUfoBp <= INTERACT_RADIUS) {
+          this.ufoBlueprintsPedestal.stolenLocal = true;
+          this.ufoBlueprintsPedestal.hologramGroup.visible = false;
+          this.ufoBlueprintsPedestal.beamCone.visible = false;
+          const sparkPos = this.ufoBlueprintsPedestal.pos.clone().add(new THREE.Vector3(0, 1.5, 0));
+          this.emitSparkBurst(sparkPos, 18, COLOR_PLASMA_CYAN, COLOR_PLASMA_MINT, 3.0, 8.2, 1.0, 5.5);
+          this.callbacks.onStealUfoBlueprints?.(this.ufoBlueprintsPedestal.pos.clone());
+          return true;
+        }
+      }
+    }
 
     if (this.blackHoleGen) {
       const alreadyStolen = blueprintsAlreadyStolen || this.blackHoleGen.blueprintsStolenLocal;
@@ -745,60 +1031,96 @@ export class Area51Manager {
       const rig = this.energyBeamRig;
       const techStolen = energyWeaponTechAlreadyStolen || rig.energyWeaponTechStolenLocal;
 
-      // Station 3: Energy Core Blueprints Pedestal
-      if (!techStolen) {
-        const distTech = Math.hypot(
-          playerPos.x - rig.techPedestalPos.x,
-          playerPos.z - rig.techPedestalPos.z
-        );
-        if (distTech <= INTERACT_RADIUS) {
+      // Locked / Melted Safe interaction
+      const distSafe = Math.hypot(playerPos.x - rig.safePos.x, playerPos.z - rig.safePos.z);
+      if (distSafe <= INTERACT_RADIUS) {
+        if (rig.safeState === 'melted' && !techStolen) {
           rig.energyWeaponTechStolenLocal = true;
-          rig.techCoreGroup.visible = false;
-          const sparkPos = rig.techPedestalPos.clone().add(new THREE.Vector3(0, 1.4, 0));
-          this.emitSparkBurst(sparkPos, 16, COLOR_PLASMA_CYAN, COLOR_GOLD_GLOW, 2.8, 7.5, 0.95, 6.0);
-          this.callbacks.onStealEnergyWeaponTech?.(rig.techPedestalPos.clone());
+          rig.solarLanceBlueprintsGroup.visible = false;
+          const sparkPos = rig.safePos.clone().add(new THREE.Vector3(0, 1.0, 0));
+          this.emitSparkBurst(sparkPos, 18, COLOR_PLASMA_CYAN, COLOR_GOLD_GLOW, 2.8, 7.8, 1.0, 6.0);
+          this.callbacks.onStealEnergyWeaponTech?.(rig.safePos.clone());
+          return true;
+        }
+        if (rig.safeState === 'locked') {
+          rig.statusBubble = {
+            id: `area51_safe_locked_${++this.bubbleCounter}`,
+            text: '🔒 LOCKED SAFE! OVERCHARGE HELIO-VORTEX WITH 2+ FULL BINS TO MELT IT!',
+            worldPos: new THREE.Vector3(rig.safePos.x, rig.groundY + 2.4, rig.safePos.z),
+            mood: 'annoyed',
+            ttl: 3.6,
+            maxTtl: 3.6,
+          };
+          this.callbacks.onFuelBayEmpty?.(
+            'Locked Blueprint Safe — overload the Helio-Vortex with 2+ full bins to melt it!',
+            rig.safePos.clone()
+          );
           return true;
         }
       }
 
+      // Helio-Vortex Fire Console interaction
       if (rig.mode !== 'overcharge') {
-        // Station 2: Overcharge Override Lever (12s erratic fire-spewing overload!)
-        const distOvercharge = Math.hypot(
-          playerPos.x - rig.overchargeLeverPos.x,
-          playerPos.z - rig.overchargeLeverPos.z
+        const distFireConsole = Math.hypot(
+          playerPos.x - rig.fireConsolePos.x,
+          playerPos.z - rig.fireConsolePos.z
         );
-        if (distOvercharge <= INTERACT_RADIUS) {
-          rig.mode = 'overcharge';
-          rig.activeTimer = ENERGY_OVERCHARGE_DURATION;
-          rig.overchargeElapsed = 0;
-          rig.fireSpawnCooldown = 0;
-          rig.fireCallbackCooldown = 0;
-          rig.beamGroup.visible = true;
-          rig.beamCoreMat.color.setHex(0xfff5d6);
-          rig.beamAuraMat.color.setHex(0xff3300);
-          rig.beamAuraMat.opacity = 0.62;
-          rig.impactOrbMat.color.setHex(0xff5500);
-          rig.testConsoleLightMat.color.setHex(0xff2233);
-          rig.overchargeBeaconMat.color.setHex(0xff2200);
-          rig.overchargeLeverPivot.rotation.x = 0.78;
-          const sparkPos = rig.turretPos.clone().add(new THREE.Vector3(0, 3.2, 0));
-          this.emitSparkBurst(sparkPos, 18, COLOR_ORANGE_FIRE, COLOR_SPARK_RED, 4.0, 11.0, 1.15, 9.0);
-          this.callbacks.onEnergyWeaponOvercharge?.(sparkPos);
-          return true;
-        }
-
-        // Station 1: Normal Test Fire Console (6.5s steady beam into shielded target!)
-        const distTestConsole = Math.hypot(
-          playerPos.x - rig.testConsolePos.x,
-          playerPos.z - rig.testConsolePos.z
-        );
-        if (distTestConsole <= INTERACT_RADIUS) {
+        if (distFireConsole <= INTERACT_RADIUS) {
           if (rig.mode === 'test_fire') {
             rig.mode = 'idle';
             rig.activeTimer = 0;
             rig.beamGroup.visible = false;
-            rig.testConsoleLightMat.color.setHex(0x22ff66);
-          } else {
+            return true;
+          }
+
+          const binsToConsume = rig.loadedFullBins.filter(
+            (b) => b.isBin && !b.isEmptied && !b.isInHopper
+          );
+
+          if (binsToConsume.length === 0) {
+            const msg = 'Wheel a full wheelie bin into the Fuel Bay first!';
+            rig.statusBubble = {
+              id: `area51_fuel_empty_${++this.bubbleCounter}`,
+              text: `⚠ ${msg.toUpperCase()}`,
+              worldPos: new THREE.Vector3(
+                rig.fireConsolePos.x,
+                rig.groundY + 3.2,
+                rig.fireConsolePos.z
+              ),
+              mood: 'annoyed',
+              ttl: 3.6,
+              maxTtl: 3.6,
+            };
+            this.callbacks.onFuelBayEmpty?.(msg, rig.fireConsolePos.clone());
+            return true;
+          }
+
+          // Consume rubbish in every full bin inside the Fuel Bay!
+          for (let bIdx = 0; bIdx < binsToConsume.length; bIdx++) {
+            const bin = binsToConsume[bIdx];
+            const binPos = new THREE.Vector3(
+              bin.body.position.x,
+              bin.body.position.y + 0.65,
+              bin.body.position.z
+            );
+            this.emitSparkBurst(
+              binPos,
+              12,
+              binsToConsume.length >= 2 ? COLOR_ORANGE_FIRE : COLOR_OOZE_A,
+              COLOR_SPARK_YELLOW,
+              2.6,
+              7.2,
+              0.92,
+              8.0
+            );
+            this.callbacks.onGarbageBinConsumed?.(bin);
+            if (!bin.isEmptied) {
+              bin.isEmptied = true;
+            }
+          }
+
+          if (binsToConsume.length === 1) {
+            // 1 FULL BIN: Controlled 6.5s cyan incineration beam straight into shielded target!
             rig.mode = 'test_fire';
             rig.activeTimer = ENERGY_TEST_FIRE_DURATION;
             rig.beamGroup.visible = true;
@@ -806,9 +1128,35 @@ export class Area51Manager {
             rig.beamAuraMat.color.setHex(0x00f5ff);
             rig.beamAuraMat.opacity = 0.44;
             rig.impactOrbMat.color.setHex(0x00f5ff);
-            rig.testConsoleLightMat.color.setHex(0x00f5ff);
+            rig.fireConsoleLightMat.color.setHex(0x00f5ff);
             const sparkPos = rig.turretPos.clone().add(new THREE.Vector3(0, 3.2, 0));
-            this.emitSparkBurst(sparkPos, 12, COLOR_PLASMA_CYAN, COLOR_OOZE_A, 3.2, 8.2, 0.95, 8.0);
+            this.emitSparkBurst(sparkPos, 14, COLOR_PLASMA_CYAN, COLOR_OOZE_A, 3.2, 8.2, 0.95, 8.0);
+          } else {
+            // 2+ FULL BINS: THERMAL OVERCHARGE (12.5s wildly flailing red-orange superheated beam)!
+            rig.mode = 'overcharge';
+            rig.activeTimer = ENERGY_OVERCHARGE_DURATION;
+            rig.overchargeElapsed = 0;
+            rig.fireSpawnCooldown = 0;
+            rig.fireCallbackCooldown = 0;
+            rig.scorchCooldown = 0;
+            rig.beamGroup.visible = true;
+            rig.beamCoreMat.color.setHex(0xfff5d6);
+            rig.beamAuraMat.color.setHex(0xff3300);
+            rig.beamAuraMat.opacity = 0.65;
+            rig.impactOrbMat.color.setHex(0xff5500);
+            rig.fireConsoleLightMat.color.setHex(0xff2233);
+            const sparkPos = rig.turretPos.clone().add(new THREE.Vector3(0, 3.2, 0));
+            this.emitSparkBurst(
+              sparkPos,
+              20,
+              COLOR_ORANGE_FIRE,
+              COLOR_SPARK_RED,
+              4.0,
+              11.5,
+              1.18,
+              9.0
+            );
+            this.callbacks.onEnergyWeaponOvercharge?.(sparkPos);
           }
           return true;
         }
@@ -1031,6 +1379,39 @@ export class Area51Manager {
         alien.panicAwayZ = dz / dist;
         if (!wasBurning) {
           this.alienSpeak(alien, pickRandom(ALIEN_FIRE_QUOTES), 'panic', true, 3.2, true);
+        }
+      }
+    }
+
+    // Also ignite nearby working lab scientists!
+    for (let i = 0; i < this.workingScientists.length; i++) {
+      const sci = this.workingScientists[i];
+      if (
+        sci.state === 'hoppered' ||
+        sci.entity.isInHopper ||
+        sci.rig.root.userData.blackHoleAbsorbed
+      ) {
+        continue;
+      }
+      const b = sci.entity.body;
+      const dx = b.position.x - pos.x;
+      const dz = b.position.z - pos.z;
+      const dy = Math.abs(b.position.y - pos.y);
+      if (dy > 3.2 || dx * dx + dz * dz > rSq) continue;
+
+      const wasBurning = sci.burnTimer > 0;
+      sci.burnTimer = 5.5 + Math.random() * 2.5;
+      sci.rig.burnGroup.visible = true;
+      count++;
+
+      if (!sci.knockedOut && sci.state !== 'grabbed') {
+        const dist = Math.max(0.01, Math.hypot(dx, dz));
+        sci.state = 'panicking';
+        sci.panicTimer = Math.max(sci.panicTimer, sci.burnTimer);
+        sci.panicAwayX = dx / dist;
+        sci.panicAwayZ = dz / dist;
+        if (!wasBurning) {
+          this.scientistSpeak(sci, pickRandom(SCIENTIST_FIRE_QUOTES), 'panic', 3.2, true);
         }
       }
     }
@@ -1279,6 +1660,30 @@ export class Area51Manager {
       alien.panicAwayZ = dz / dist;
       this.alienSpeak(alien, pickRandom(ALIEN_PANIC_QUOTES), 'panic', true, 2.8, false);
     }
+
+    for (let i = 0; i < this.workingScientists.length; i++) {
+      const sci = this.workingScientists[i];
+      if (
+        sci.state === 'grabbed' ||
+        sci.state === 'hoppered' ||
+        sci.state === 'ko' ||
+        sci.knockedOut
+      ) {
+        continue;
+      }
+      const b = sci.entity.body;
+      const dx = b.position.x - originPos.x;
+      const dz = b.position.z - originPos.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq > radiusSq) continue;
+
+      const dist = Math.max(0.01, Math.sqrt(distSq));
+      sci.state = 'panicking';
+      sci.panicTimer = 2.6 + Math.random() * 1.2;
+      sci.panicAwayX = dx / dist;
+      sci.panicAwayZ = dz / dist;
+      this.scientistSpeak(sci, pickRandom(SCIENTIST_PANIC_QUOTES), 'panic', 2.6, false);
+    }
   }
 
   public applyPlayerPunch(
@@ -1353,6 +1758,64 @@ export class Area51Manager {
       }
     }
 
+    // Also allow punching working lab scientists!
+    for (let i = 0; i < this.workingScientists.length; i++) {
+      const sci = this.workingScientists[i];
+      if (
+        sci.knockedOut ||
+        sci.state === 'ko' ||
+        sci.state === 'hoppered' ||
+        sci.state === 'grabbed' ||
+        sci.entity.isInHopper ||
+        sci.entity.isGrabbed ||
+        sci.rig.root.userData.blackHoleAbsorbed
+      ) {
+        continue;
+      }
+
+      const { body } = sci.entity;
+      const dx = body.position.x - hitPos.x;
+      const dz = body.position.z - hitPos.z;
+      const dy = Math.abs(body.position.y - hitPos.y);
+      if (dy > 2.4) continue;
+
+      const distXZ = Math.hypot(dx, dz);
+      const along = dx * fwdX + dz * fwdZ;
+      const perp = Math.abs(-dx * fwdZ + dz * fwdX);
+      const withinHitZone =
+        distXZ <= 2.75 || (along >= -0.35 && along <= 2.9 && perp <= 1.35);
+      if (!withinHitZone) continue;
+
+      hitCount++;
+      sci.hp = Math.max(0, sci.hp - damage);
+
+      body.linearDamping = 0.25;
+      body.angularFactor.set(1, 1, 1);
+      body.wakeUp();
+      body.velocity.set(
+        fwdX * knockback,
+        4.6 + knockback * 0.22,
+        fwdZ * knockback
+      );
+      body.angularVelocity.set(
+        (Math.random() - 0.5) * 11,
+        (Math.random() - 0.5) * 9,
+        (Math.random() - 0.5) * 11
+      );
+
+      sci.tumbleTimer = 0;
+      if (sci.hp <= 0) {
+        sci.knockedOut = true;
+        sci.state = 'ko';
+        sci.rig.koHaloGroup.visible = true;
+        koCount++;
+        this.scientistSpeak(sci, 'OW... MY PHD...', 'panic', 4.0, true);
+      } else {
+        sci.state = 'tumbled';
+        this.scientistSpeak(sci, pickRandom(SCIENTIST_PANIC_QUOTES), 'panic', 2.8, true);
+      }
+    }
+
     return { hitCount, koCount };
   }
 
@@ -1379,7 +1842,7 @@ export class Area51Manager {
     const extraGrabbables = extras?.grabbables;
 
     this.updateLaserGates(safeDt, truckBody, onFootPos ?? null);
-    this.updateSecurityCheckpoint(safeDt, truckBody, onFootPos ?? null, ufoPos);
+    this.updateSecurityCheckpoints(safeDt, truckBody, onFootPos ?? null, ufoPos);
     this.updateStargates(safeDt);
     this.updateEnergyBeamRig(
       safeDt,
@@ -1397,10 +1860,13 @@ export class Area51Manager {
       extras?.truckInput
     );
     this.updateBlackHoleGenerator(safeDt);
+    this.updateUfoBlueprintsPedestal(safeDt);
     this.updateAlienBeamUps(safeDt);
     this.updateSecurityProjectiles(safeDt, truckBody, onFootPos ?? null, ufoPos);
     this.updateBarrels(safeDt, focusPos, cullDistSq);
+    this.updateLabProps(focusPos, cullDistSq);
     this.updateAliens(safeDt, truckBody, focusPos, onFootPos ?? null, cullDistSq);
+    this.updateWorkingScientists(safeDt, truckBody, focusPos, onFootPos ?? null, cullDistSq);
     this.updateFireSpots(safeDt);
     this.updateHeatedMaterials(safeDt);
     this.updateParticles(safeDt);
@@ -1630,7 +2096,7 @@ export class Area51Manager {
         beamMeshes.push(beam);
       }
 
-      this.scene.add(beamsGroup);
+      this.getEarthParent().add(beamsGroup);
 
       const gateRecord: LaserGateRecord = {
         spawn,
@@ -1736,7 +2202,7 @@ export class Area51Manager {
       skip: (obj) => obj.name === 'laserBeaconDome',
     });
 
-    this.scene.add(root);
+    this.getEarthParent().add(root);
 
     const body = new CANNON.Body({
       mass: 0,
@@ -2853,7 +3319,10 @@ export class Area51Manager {
   // A. Auto-Raising Security Checkpoint Boom Barrier
   // ============================================================================
 
-  private buildSecurityCheckpoint(pos: THREE.Vector3): void {
+  private buildSecurityCheckpoint(
+    pos: THREE.Vector3,
+    openMessage: string
+  ): SecurityCheckpointRecord {
     const groundY = this.getGroundY(pos.x, pos.z);
     const root = new THREE.Group();
     root.name = 'Area51SecurityCheckpoint';
@@ -2974,7 +3443,7 @@ export class Area51Manager {
     guardGroup.add(guardArmPivot);
     root.add(guardGroup);
 
-    this.scene.add(root);
+    this.getEarthParent().add(root);
 
     // Solid static physics barrier across the road when closed (mask = 0 when raised!)
     const barrierBody = new CANNON.Body({
@@ -3000,7 +3469,7 @@ export class Area51Manager {
     });
     this.world.addBody(boothBodyPhys);
 
-    this.checkpoint = {
+    return {
       pos: pos.clone(),
       groundY,
       boomPivot,
@@ -3012,75 +3481,76 @@ export class Area51Manager {
       isOpen: false,
       holdOpenTimer: 0,
       announceCooldown: 0,
+      openMessage,
       bubble: null,
     };
   }
 
-  private updateSecurityCheckpoint(
+  private updateSecurityCheckpoints(
     dt: number,
     truckBody: CANNON.Body,
     onFootPos: THREE.Vector3 | null,
     ufoPos: THREE.Vector3 | null
   ): void {
-    const cp = this.checkpoint;
-    if (!cp) return;
-
-    if (cp.announceCooldown > 0) {
-      cp.announceCooldown = Math.max(0, cp.announceCooldown - dt);
-    }
-    if (cp.bubble) {
-      cp.bubble.ttl -= dt;
-      if (cp.bubble.ttl <= 0) cp.bubble = null;
-    }
-
-    const truckDist = Math.hypot(truckBody.position.x - cp.pos.x, truckBody.position.z - cp.pos.z);
-    const footDist = onFootPos
-      ? Math.hypot(onFootPos.x - cp.pos.x, onFootPos.z - cp.pos.z)
-      : Infinity;
-    const ufoDist = ufoPos ? Math.hypot(ufoPos.x - cp.pos.x, ufoPos.z - cp.pos.z) : Infinity;
-
-    const minDist = Math.min(truckDist, footDist, ufoDist);
-    if (minDist <= 18.0) {
-      cp.holdOpenTimer = 3.5;
-    } else if (cp.holdOpenTimer > 0) {
-      cp.holdOpenTimer = Math.max(0, cp.holdOpenTimer - dt);
-    }
-
-    const shouldBeOpen = minDist <= 18.0 || cp.holdOpenTimer > 0;
-    if (shouldBeOpen && !cp.isOpen) {
-      cp.isOpen = true;
-      cp.lampMat.color.setHex(0x22ff66);
-      if (cp.announceCooldown <= 0) {
-        cp.announceCooldown = 8.5;
-        cp.bubble = {
-          id: `area51_checkpoint_guard_${++this.bubbleCounter}`,
-          text: '✓ BIN TRUCK OMEGA CLEARANCE VERIFIED — WAVE HIM THROUGH!',
-          worldPos: cp.guardHeadPos.clone(),
-          mood: 'cheer',
-          ttl: 4.5,
-          maxTtl: 4.5,
-        };
-        this.callbacks.onCheckpointOpened?.();
+    for (let i = 0; i < this.checkpoints.length; i++) {
+      const cp = this.checkpoints[i];
+      if (cp.announceCooldown > 0) {
+        cp.announceCooldown = Math.max(0, cp.announceCooldown - dt);
       }
-    } else if (!shouldBeOpen && cp.isOpen && minDist > 21.0) {
-      cp.isOpen = false;
-      cp.lampMat.color.setHex(0xff2233);
-    }
+      if (cp.bubble) {
+        cp.bubble.ttl -= dt;
+        if (cp.bubble.ttl <= 0) cp.bubble = null;
+      }
 
-    const targetAngle = cp.isOpen ? Math.PI * 0.48 : 0;
-    cp.armAngle += (targetAngle - cp.armAngle) * Math.min(1, dt * 4.8);
-    cp.boomPivot.rotation.z = cp.armAngle;
+      const truckDist = Math.hypot(truckBody.position.x - cp.pos.x, truckBody.position.z - cp.pos.z);
+      const footDist = onFootPos
+        ? Math.hypot(onFootPos.x - cp.pos.x, onFootPos.z - cp.pos.z)
+        : Infinity;
+      const ufoDist = ufoPos ? Math.hypot(ufoPos.x - cp.pos.x, ufoPos.z - cp.pos.z) : Infinity;
 
-    // Disable solid static barrier collision cleanly when arm is raised!
-    cp.barrierBody.collisionFilterMask = cp.armAngle > 0.45 ? 0 : CHECKPOINT_BARRIER_MASK;
+      const minDist = Math.min(truckDist, footDist, ufoDist);
+      if (minDist <= 18.0) {
+        cp.holdOpenTimer = 3.5;
+      } else if (cp.holdOpenTimer > 0) {
+        cp.holdOpenTimer = Math.max(0, cp.holdOpenTimer - dt);
+      }
 
-    // Guard enthusiastically waves green baton overhead while gate is raised
-    if (cp.isOpen) {
-      cp.guardArmPivot.rotation.z = 2.4 + Math.sin(this.elapsed * 9.5) * 0.45;
-      cp.guardArmPivot.rotation.x = 0.25;
-    } else {
-      cp.guardArmPivot.rotation.z += (0.08 - cp.guardArmPivot.rotation.z) * Math.min(1, dt * 6);
-      cp.guardArmPivot.rotation.x += (0 - cp.guardArmPivot.rotation.x) * Math.min(1, dt * 6);
+      const shouldBeOpen = minDist <= 18.0 || cp.holdOpenTimer > 0;
+      if (shouldBeOpen && !cp.isOpen) {
+        cp.isOpen = true;
+        cp.lampMat.color.setHex(0x22ff66);
+        if (cp.announceCooldown <= 0) {
+          cp.announceCooldown = 8.5;
+          cp.bubble = {
+            id: `area51_checkpoint_guard_${++this.bubbleCounter}`,
+            text: cp.openMessage,
+            worldPos: cp.guardHeadPos.clone(),
+            mood: 'cheer',
+            ttl: 4.5,
+            maxTtl: 4.5,
+          };
+          this.callbacks.onCheckpointOpened?.();
+        }
+      } else if (!shouldBeOpen && cp.isOpen && minDist > 21.0) {
+        cp.isOpen = false;
+        cp.lampMat.color.setHex(0xff2233);
+      }
+
+      const targetAngle = cp.isOpen ? Math.PI * 0.48 : 0;
+      cp.armAngle += (targetAngle - cp.armAngle) * Math.min(1, dt * 4.8);
+      cp.boomPivot.rotation.z = cp.armAngle;
+
+      // Disable solid static barrier collision cleanly when arm is raised!
+      cp.barrierBody.collisionFilterMask = cp.armAngle > 0.45 ? 0 : CHECKPOINT_BARRIER_MASK;
+
+      // Guard enthusiastically waves green baton overhead while gate is raised
+      if (cp.isOpen) {
+        cp.guardArmPivot.rotation.z = 2.4 + Math.sin(this.elapsed * 9.5 + i) * 0.45;
+        cp.guardArmPivot.rotation.x = 0.25;
+      } else {
+        cp.guardArmPivot.rotation.z += (0.08 - cp.guardArmPivot.rotation.z) * Math.min(1, dt * 6);
+        cp.guardArmPivot.rotation.x += (0 - cp.guardArmPivot.rotation.x) * Math.min(1, dt * 6);
+      }
     }
   }
 
@@ -3254,7 +3724,8 @@ export class Area51Manager {
     exitStrip.position.set(0, 0.08, 2.2);
     root.add(exitStrip);
 
-    this.scene.add(root);
+    const parentGroup = id === 'B' ? this.getAlienParent() : this.getEarthParent();
+    parentGroup.add(root);
 
     // Side pillar static colliders only (center stays wide open to drive/fly through!)
     const cosY = Math.cos(yaw);
@@ -3600,6 +4071,199 @@ export class Area51Manager {
     }
   }
 
+  private createScorchDecalTexture(): THREE.CanvasTexture | null {
+    if (typeof document === 'undefined') return null;
+    const size = 128;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const half = size * 0.5;
+      // Outer orange-ember scorch ring fading smoothly to transparent
+      const grad = ctx.createRadialGradient(half, half, 4, half, half, half);
+      grad.addColorStop(0.0, 'rgba(10, 6, 4, 0.94)');
+      grad.addColorStop(0.45, 'rgba(20, 12, 8, 0.88)');
+      grad.addColorStop(0.68, 'rgba(180, 58, 12, 0.62)');
+      grad.addColorStop(0.82, 'rgba(255, 110, 20, 0.34)');
+      grad.addColorStop(1.0, 'rgba(10, 6, 4, 0.0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, size, size);
+
+      // Subtle glowing crackle embers near center
+      ctx.fillStyle = 'rgba(255, 130, 30, 0.55)';
+      for (let e = 0; e < 14; e++) {
+        const a = (e / 14) * Math.PI * 2 + e * 0.4;
+        const r = 10 + (e % 4) * 9;
+        ctx.beginPath();
+        ctx.arc(half + Math.cos(a) * r, half + Math.sin(a) * r, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  private initScorchPool(): void {
+    const tex = this.createScorchDecalTexture();
+    const geo = new THREE.CircleGeometry(1.0, 14);
+    geo.rotateX(-Math.PI * 0.5);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      map: tex,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+
+    for (let i = 0; i < SCORCH_POOL_SIZE; i++) {
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.visible = false;
+      mesh.renderOrder = 2;
+      this.scene.add(mesh);
+      this.scorchDecals.push({ mesh, active: false });
+    }
+  }
+
+  private createFuelDisplayTexture(
+    bgHex: string,
+    borderHex: string,
+    title: string,
+    subtitle: string,
+    textHex: string
+  ): THREE.CanvasTexture | null {
+    if (typeof document === 'undefined') return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = bgHex;
+      ctx.fillRect(0, 0, 512, 256);
+
+      ctx.strokeStyle = borderHex;
+      ctx.lineWidth = 14;
+      ctx.strokeRect(10, 10, 492, 236);
+
+      // Scanline bars
+      ctx.fillStyle = 'rgba(255,255,255,0.06)';
+      for (let y = 20; y < 236; y += 14) {
+        ctx.fillRect(18, y, 476, 4);
+      }
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = 'bold 24px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('HELIO-VORTEX GARBAGE INCINERATOR', 256, 54);
+
+      ctx.fillStyle = textHex;
+      ctx.font = 'bold 46px monospace';
+      ctx.fillText(title, 256, 134);
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 26px monospace';
+      ctx.fillText(subtitle, 256, 198);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  private createWarningSignTexture(
+    headline: string,
+    subline: string,
+    bgHex = '#facc15',
+    textHex = '#111827'
+  ): THREE.CanvasTexture | null {
+    if (typeof document === 'undefined') return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = 768;
+    canvas.height = 192;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = bgHex;
+      ctx.fillRect(0, 0, 768, 192);
+
+      // Bold black hazard stripes along top & bottom border
+      ctx.fillStyle = '#111827';
+      ctx.fillRect(0, 0, 768, 22);
+      ctx.fillRect(0, 170, 768, 22);
+      ctx.fillStyle = bgHex;
+      for (let x = -24; x < 792; x += 44) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x + 22, 0);
+        ctx.lineTo(x + 10, 22);
+        ctx.lineTo(x - 12, 22);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.moveTo(x, 170);
+        ctx.lineTo(x + 22, 170);
+        ctx.lineTo(x + 10, 192);
+        ctx.lineTo(x - 12, 192);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      ctx.fillStyle = textHex;
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 34px monospace';
+      ctx.fillText(headline, 384, 86);
+      ctx.font = 'bold 28px monospace';
+      ctx.fillText(subline, 384, 138);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  private createHazardBayTexture(): THREE.CanvasTexture | null {
+    if (typeof document === 'undefined') return null;
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#18181b';
+      ctx.fillRect(0, 0, size, size);
+
+      // Diagonal yellow & black industrial hazard stripes
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 22;
+      for (let i = -size; i < size * 2; i += 48) {
+        ctx.beginPath();
+        ctx.moveTo(i, 0);
+        ctx.lineTo(i - size, size);
+        ctx.stroke();
+      }
+
+      // Inner dark pad circle with FUEL BAY stencil
+      ctx.fillStyle = '#1f242d';
+      ctx.beginPath();
+      ctx.arc(size * 0.5, size * 0.5, size * 0.36, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 8;
+      ctx.stroke();
+
+      ctx.fillStyle = '#facc15';
+      ctx.font = 'bold 30px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('FUEL', size * 0.5, size * 0.47);
+      ctx.fillText('BAY', size * 0.5, size * 0.62);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.needsUpdate = true;
+    return tex;
+  }
+
   private buildEnergyBeamRig(pos: THREE.Vector3, targetPosOpt?: THREE.Vector3): void {
     const groundY = this.getGroundY(pos.x, pos.z);
     const targetPos = targetPosOpt
@@ -3613,11 +4277,26 @@ export class Area51Manager {
     const baseYaw = Math.atan2(toTargetX, toTargetZ);
     const testBeamLength = Math.max(4.5, targetDist - 3.65);
 
+    const fuelBayOff = new THREE.Vector3(6.2, 0, 2.5);
+    const fuelBayPos = new THREE.Vector3(pos.x + fuelBayOff.x, groundY, pos.z + fuelBayOff.z);
+
+    const fireConsoleOff = new THREE.Vector3(5.0, 0, -1.8);
+    const fireConsolePos = new THREE.Vector3(
+      pos.x + fireConsoleOff.x,
+      groundY,
+      pos.z + fireConsoleOff.z
+    );
+
+    const safeOff = new THREE.Vector3(-6.0, 0, -4.5);
+    const safePos = new THREE.Vector3(pos.x + safeOff.x, groundY, pos.z + safeOff.z);
+    const safeYaw = Math.atan2(safeOff.x, safeOff.z);
+    const safeDist = Math.hypot(safeOff.x, safeOff.z);
+
     const root = new THREE.Group();
-    root.name = 'Area51EnergyBeamRig';
+    root.name = 'Area51HelioVortexRig';
     root.position.set(pos.x, groundY, pos.z);
 
-    // 1. Pedestal + Tall Metallic Plasma Emitter Turret
+    // 1. Pedestal + Tall Metallic Helio-Vortex Plasma Emitter Turret
     const baseStatic = new THREE.Group();
     const steelDark = flatMat(0x252d38, 0.45, 0.65);
     const steelMid = flatMat(0x4b5868, 0.4, 0.65);
@@ -3656,7 +4335,7 @@ export class Area51Manager {
       turretHeadPivot.add(coil);
     }
 
-    // Scalable Unit-Length Beam (scale.z sets exact distance to shield face OR 36m overcharge blast!)
+    // Scalable Unit-Length Beam
     const beamGroup = new THREE.Group();
     beamGroup.position.set(0, 0, 2.15);
     beamGroup.visible = false;
@@ -3706,99 +4385,250 @@ export class Area51Manager {
     turretHeadPivot.add(beamGroup);
     root.add(turretHeadPivot);
 
-    // 2. Station 1: Test Fire Console at turretPos + (+5.5, 0, +1.5)
-    const testOff = new THREE.Vector3(5.5, 0, 1.5);
-    const testConsolePos = new THREE.Vector3(pos.x + testOff.x, groundY, pos.z + testOff.z);
-    const testPodium = new THREE.Group();
-    const testBase = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.2, 0.9), steelDark);
-    testBase.position.set(testOff.x, 0.6, testOff.z);
-    const testTrim = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.16, 0.96), steelMid);
-    testTrim.position.set(testOff.x, 1.22, testOff.z);
-    testTrim.rotation.x = 0.25;
-    testPodium.add(testBase, testTrim);
-    mergeStaticChildren(testPodium, { castShadow: true, receiveShadow: true });
-    root.add(testPodium);
-
-    const testConsoleLightMat = new THREE.MeshBasicMaterial({ color: 0x22ff66, toneMapped: false });
-    const testScreen = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.15, 0.48), testConsoleLightMat);
-    testScreen.position.set(testOff.x, 1.36, testOff.z);
-    testScreen.rotation.x = 0.25;
-    root.add(testScreen);
-
-    // 3. Station 2: Overcharge Override Lever at turretPos + (-5.5, 0, +1.5) (red/orange hazard console!)
-    const overOff = new THREE.Vector3(-5.5, 0, 1.5);
-    const overchargeLeverPos = new THREE.Vector3(pos.x + overOff.x, groundY, pos.z + overOff.z);
-    const overStatic = new THREE.Group();
-    const overBase = new THREE.Mesh(new THREE.BoxGeometry(1.22, 1.25, 0.98), hazardRedMat);
-    overBase.position.set(overOff.x, 0.625, overOff.z);
-    const overStripe = new THREE.Mesh(new THREE.BoxGeometry(1.28, 0.22, 1.04), hazardMat);
-    overStripe.position.set(overOff.x, 0.24, overOff.z);
-    const overCap = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.16, 1.02), steelDark);
-    overCap.position.set(overOff.x, 1.3, overOff.z);
-    const beaconPole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.65, 6), steelDark);
-    beaconPole.position.set(overOff.x - 0.45, 1.65, overOff.z - 0.3);
-    overStatic.add(overBase, overStripe, overCap, beaconPole);
-    mergeStaticChildren(overStatic, { castShadow: true, receiveShadow: true });
-    root.add(overStatic);
-
-    const overchargeBeaconMat = new THREE.MeshBasicMaterial({ color: 0xff6b00, toneMapped: false });
-    const overBeacon = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 6), overchargeBeaconMat);
-    overBeacon.position.set(overOff.x - 0.45, 2.02, overOff.z - 0.3);
-    root.add(overBeacon);
-
-    const overchargeLeverPivot = new THREE.Group();
-    overchargeLeverPivot.position.set(overOff.x + 0.1, 1.38, overOff.z);
-    overchargeLeverPivot.rotation.x = -0.58; // Upright ready to pull!
-    const leverRod = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.68, 6), steelMid);
-    leverRod.position.y = 0.34;
-    const leverHandle = new THREE.Mesh(
-      new THREE.BoxGeometry(0.54, 0.14, 0.14),
-      new THREE.MeshBasicMaterial({ color: 0xff3b00, toneMapped: false })
+    // 2. Glowing Yellow-and-Black Striped FUEL LOADING BAY at turretPos + (+6.2, 0, +2.5) (radius 3.4m)
+    const fuelBayPadTex = this.createHazardBayTexture();
+    const fuelBayFloor = new THREE.Mesh(
+      new THREE.CylinderGeometry(FUEL_BAY_RADIUS, FUEL_BAY_RADIUS + 0.18, 0.08, 24),
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: fuelBayPadTex,
+        roughness: 0.65,
+        metalness: 0.25,
+      })
     );
-    leverHandle.position.y = 0.68;
-    overchargeLeverPivot.add(leverRod, leverHandle);
-    root.add(overchargeLeverPivot);
+    fuelBayFloor.position.set(fuelBayOff.x, 0.04, fuelBayOff.z);
+    fuelBayFloor.receiveShadow = true;
+    root.add(fuelBayFloor);
 
-    // 4. Station 3: Energy Core Blueprints Pedestal at turretPos + (+6.2, 0, -5.5)
-    const techOff = new THREE.Vector3(6.2, 0, -5.5);
-    const techPedestalPos = new THREE.Vector3(pos.x + techOff.x, groundY, pos.z + techOff.z);
-    const techPedStatic = new THREE.Group();
-    const pedBase = new THREE.Mesh(new THREE.CylinderGeometry(0.92, 1.12, 1.05, 8), steelDark);
-    pedBase.position.set(techOff.x, 0.525, techOff.z);
-    const pedRim = new THREE.Mesh(new THREE.CylinderGeometry(0.98, 0.98, 0.12, 8), steelMid);
-    pedRim.position.set(techOff.x, 1.08, techOff.z);
-    techPedStatic.add(pedBase, pedRim);
-    mergeStaticChildren(techPedStatic, { castShadow: true, receiveShadow: true });
-    root.add(techPedStatic);
-
-    const techCoreGroup = new THREE.Group();
-    techCoreGroup.position.set(techOff.x, 1.62, techOff.z);
-    const coreCrystal = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.38, 0),
-      new THREE.MeshBasicMaterial({ color: 0x00f5ff, toneMapped: false })
+    // Pulsing status ring around Fuel Bay perimeter (shifts color with bin count!)
+    const fuelBayRingMat = new THREE.MeshBasicMaterial({
+      color: 0x64748b,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const fuelBayRing = new THREE.Mesh(
+      new THREE.RingGeometry(FUEL_BAY_RADIUS - 0.18, FUEL_BAY_RADIUS + 0.24, 28),
+      fuelBayRingMat
     );
-    const coreRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.56, 0.055, 6, 16),
+    fuelBayRing.rotation.x = -Math.PI * 0.5;
+    fuelBayRing.position.set(fuelBayOff.x, 0.1, fuelBayOff.z);
+    root.add(fuelBayRing);
+
+    // Bold Overhead Warning Gantry Sign above the Fuel Bay
+    const gantryGroup = new THREE.Group();
+    for (const side of [-1, 1] as const) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.24, 4.1, 0.24), steelDark);
+      post.position.set(fuelBayOff.x + side * 3.2, 2.05, fuelBayOff.z - 2.1);
+      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.24, 0.54), hazardMat);
+      foot.position.set(fuelBayOff.x + side * 3.2, 0.12, fuelBayOff.z - 2.1);
+      gantryGroup.add(post, foot);
+    }
+    const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(6.9, 0.22, 0.28), steelDark);
+    crossBeam.position.set(fuelBayOff.x, 4.05, fuelBayOff.z - 2.1);
+    gantryGroup.add(crossBeam);
+    mergeStaticChildren(gantryGroup, { castShadow: true, receiveShadow: true });
+    root.add(gantryGroup);
+
+    const fuelSignTex = this.createWarningSignTexture(
+      '⚠ FUEL BAY: LOAD MAX 1 FULL BIN ONLY!',
+      '>1 BIN = THERMAL OVERCHARGE!!'
+    );
+    const fuelSignMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      map: fuelSignTex,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    const fuelSignBoard = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 1.45), fuelSignMat);
+    fuelSignBoard.position.set(fuelBayOff.x, 3.85, fuelBayOff.z - 1.92);
+    root.add(fuelSignBoard);
+
+    // 3. Fire Button Console + Tall Live Status Display Panel at turretPos + (+5.0, 0, -1.8)
+    const fireStatic = new THREE.Group();
+    const firePedestal = new THREE.Mesh(new THREE.BoxGeometry(1.24, 1.22, 0.96), steelDark);
+    firePedestal.position.set(fireConsoleOff.x, 0.61, fireConsoleOff.z);
+    const fireTrim = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.16, 1.02), hazardMat);
+    fireTrim.position.set(fireConsoleOff.x, 1.24, fireConsoleOff.z);
+    fireTrim.rotation.x = 0.24;
+
+    // Tall Live Status Display Pylon right beside the Fire Button!
+    const pylonPole = new THREE.Mesh(new THREE.BoxGeometry(0.32, 3.15, 0.28), steelDark);
+    pylonPole.position.set(fireConsoleOff.x + 1.18, 1.575, fireConsoleOff.z - 0.12);
+    const screenFrame = new THREE.Mesh(new THREE.BoxGeometry(2.45, 1.38, 0.22), steelMid);
+    screenFrame.position.set(fireConsoleOff.x + 1.18, 2.75, fireConsoleOff.z - 0.12);
+    fireStatic.add(firePedestal, fireTrim, pylonPole, screenFrame);
+    mergeStaticChildren(fireStatic, { castShadow: true, receiveShadow: true });
+    root.add(fireStatic);
+
+    const fireConsoleLightMat = new THREE.MeshBasicMaterial({ color: 0x64748b, toneMapped: false });
+    const fireBtnMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.28, 0.32, 0.18, 12),
+      fireConsoleLightMat
+    );
+    fireBtnMesh.position.set(fireConsoleOff.x, 1.38, fireConsoleOff.z + 0.05);
+    fireBtnMesh.rotation.x = 0.24;
+    root.add(fireBtnMesh);
+
+    const statusTextures: Record<FuelDisplayKey, THREE.CanvasTexture | null> = {
+      empty: this.createFuelDisplayTexture(
+        '#1e293b',
+        '#475569',
+        'LOAD FULL BIN',
+        'WHEEL 1 FULL BIN INTO FUEL BAY',
+        '#cbd5e1'
+      ),
+      ready: this.createFuelDisplayTexture(
+        '#064e3b',
+        '#22c55e',
+        'READY (1 BIN)',
+        'PRESS [E] TO INCINERATE!',
+        '#4ade80'
+      ),
+      overload_a: this.createFuelDisplayTexture(
+        '#78350f',
+        '#f59e0b',
+        '⚠ WARNING: OVERLOAD!',
+        '2+ FULL BINS — MELTDOWN RISK!',
+        '#fde047'
+      ),
+      overload_b: this.createFuelDisplayTexture(
+        '#7f1d1d',
+        '#fb923c',
+        '⚠ WARNING: OVERLOAD!',
+        'PRESS [E] FOR THERMAL OVERCHARGE!',
+        '#fed7aa'
+      ),
+    };
+
+    const statusScreenMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      map: statusTextures.empty,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    const statusScreenFront = new THREE.Mesh(new THREE.PlaneGeometry(2.22, 1.16), statusScreenMat);
+    statusScreenFront.position.set(fireConsoleOff.x + 1.18, 2.75, fireConsoleOff.z + 0.02);
+    const statusScreenBack = new THREE.Mesh(new THREE.PlaneGeometry(2.22, 1.16), statusScreenMat);
+    statusScreenBack.position.set(fireConsoleOff.x + 1.18, 2.75, fireConsoleOff.z - 0.26);
+    statusScreenBack.rotation.y = Math.PI;
+    root.add(statusScreenFront, statusScreenBack);
+
+    // 4. Heavy Armored LOCKED STEEL SAFE ("SOLAR-LANCE BLUEPRINTS") at turretPos + (-6.0, 0, -4.5)
+    const safeAnchor = new THREE.Group();
+    safeAnchor.position.set(safeOff.x, 0, safeOff.z);
+    // Face slightly toward the Hangar 23 center aisle
+    safeAnchor.rotation.y = Math.PI * 0.22;
+
+    const safeMeshGroup = new THREE.Group();
+    const safeOuterMat = flatMat(0x2c3543, 0.42, 0.72);
+    const safeDoorMat = flatMat(0x3f4c5e, 0.36, 0.76);
+    const safeTrimMat = flatMat(0x64748b, 0.32, 0.82);
+    const safeBrassMat = flatMat(0xd97706, 0.34, 0.78);
+    const safeMaterials: THREE.MeshStandardMaterial[] = [
+      safeOuterMat,
+      safeDoorMat,
+      safeTrimMat,
+      safeBrassMat,
+    ];
+
+    const safeBodyMesh = new THREE.Mesh(new THREE.BoxGeometry(1.65, 1.92, 1.42), safeOuterMat);
+    safeBodyMesh.position.y = 0.96;
+    safeBodyMesh.castShadow = true;
+    safeBodyMesh.receiveShadow = true;
+    safeMeshGroup.add(safeBodyMesh);
+
+    const safeDoor = new THREE.Mesh(new THREE.BoxGeometry(1.38, 1.62, 0.16), safeDoorMat);
+    safeDoor.position.set(0, 0.96, 0.72);
+    safeDoor.castShadow = true;
+    safeMeshGroup.add(safeDoor);
+
+    // Heavy hinges on left side
+    for (const hy of [0.48, 1.44]) {
+      const hinge = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.26, 8), safeTrimMat);
+      hinge.position.set(-0.74, hy, 0.74);
+      safeMeshGroup.add(hinge);
+    }
+
+    // Combination dial wheel + 3-spoke armored vault handle
+    const dialRim = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.1, 14), safeTrimMat);
+    dialRim.rotation.x = Math.PI * 0.5;
+    dialRim.position.set(0.0, 1.24, 0.83);
+    safeMeshGroup.add(dialRim);
+
+    const handleHub = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.16, 10), safeBrassMat);
+    handleHub.rotation.x = Math.PI * 0.5;
+    handleHub.position.set(0.34, 0.92, 0.84);
+    safeMeshGroup.add(handleHub);
+
+    for (let s = 0; s < 3; s++) {
+      const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.48, 0.06), safeBrassMat);
+      spoke.position.set(0.34, 0.92, 0.9);
+      spoke.rotation.z = (s / 3) * Math.PI;
+      safeMeshGroup.add(spoke);
+    }
+
+    // Bold front & top plaque: "SOLAR-LANCE BLUEPRINTS"
+    const safePlaqueTex = this.createWarningSignTexture(
+      '🔒 SOLAR-LANCE BLUEPRINTS',
+      'ARMORED VAULT — HEAT RESISTANT',
+      '#1e293b',
+      '#fbbf24'
+    );
+    const safePlaque = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.36, 0.36),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, map: safePlaqueTex, toneMapped: false })
+    );
+    safePlaque.position.set(0, 1.62, 0.815);
+    safeMeshGroup.add(safePlaque);
+
+    safeAnchor.add(safeMeshGroup);
+
+    // Undamaged glowing Solar-Lance Blueprints (hidden until Safe melts!)
+    const solarLanceBlueprintsGroup = new THREE.Group();
+    solarLanceBlueprintsGroup.position.set(0, 0.52, 0);
+    solarLanceBlueprintsGroup.visible = false;
+
+    const bpCase = new THREE.Mesh(
+      new THREE.BoxGeometry(0.86, 0.14, 0.62),
       new THREE.MeshBasicMaterial({ color: 0xffd700, toneMapped: false })
     );
-    coreRing.rotation.x = Math.PI * 0.35;
-    const pedFloorHalo = new THREE.Mesh(
-      new THREE.RingGeometry(0.95, 1.25, 16),
+    const bpSchematic = new THREE.Mesh(
+      new THREE.BoxGeometry(0.76, 0.06, 0.52),
+      new THREE.MeshBasicMaterial({ color: 0x00f5ff, toneMapped: false })
+    );
+    bpSchematic.position.y = 0.09;
+    const bpOrb = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.26, 0),
+      new THREE.MeshBasicMaterial({ color: 0xff9500, toneMapped: false })
+    );
+    bpOrb.position.y = 0.55;
+    const bpHalo = new THREE.Mesh(
+      new THREE.TorusGeometry(0.62, 0.06, 6, 20),
+      new THREE.MeshBasicMaterial({ color: 0x00f5ff, toneMapped: false })
+    );
+    bpHalo.rotation.x = Math.PI * 0.5;
+    bpHalo.position.y = 0.18;
+    const bpFloorGlow = new THREE.Mesh(
+      new THREE.RingGeometry(0.85, 1.25, 20),
       new THREE.MeshBasicMaterial({
-        color: 0x00f5ff,
+        color: 0xff9500,
         transparent: true,
-        opacity: 0.58,
+        opacity: 0.72,
         side: THREE.DoubleSide,
         depthWrite: false,
         toneMapped: false,
       })
     );
-    pedFloorHalo.rotation.x = -Math.PI * 0.5;
-    pedFloorHalo.position.y = -1.54;
-    techCoreGroup.add(coreCrystal, coreRing, pedFloorHalo);
-    root.add(techCoreGroup);
+    bpFloorGlow.rotation.x = -Math.PI * 0.5;
+    bpFloorGlow.position.y = -0.36;
+    solarLanceBlueprintsGroup.add(bpCase, bpSchematic, bpOrb, bpHalo, bpFloorGlow);
+    safeAnchor.add(solarLanceBlueprintsGroup);
 
-    this.scene.add(root);
+    root.add(safeAnchor);
+    this.getEarthParent().add(root);
 
     // 5. Reinforced Energy-Shielded Target Bunker at targetPos (facing turret!)
     const targetRoot = new THREE.Group();
@@ -3806,7 +4636,6 @@ export class Area51Manager {
     targetRoot.position.set(targetPos.x, targetGroundY, targetPos.z);
     targetRoot.rotation.y = baseYaw + Math.PI;
 
-    // Intact Bunker + Bullseye + Glowing Translucent Cyan-Blue Hexagonal Energy Shield!
     const shieldIntactGroup = new THREE.Group();
     const bunkerStatic = new THREE.Group();
     const bunkerBack = new THREE.Mesh(new THREE.BoxGeometry(6.8, 4.6, 2.2), steelDark);
@@ -3823,7 +4652,6 @@ export class Area51Manager {
     mergeStaticChildren(bunkerStatic, { castShadow: true, receiveShadow: true });
     shieldIntactGroup.add(bunkerStatic);
 
-    // Bullseye target core inside bunker
     const bullseyeOuter = new THREE.Mesh(
       new THREE.TorusGeometry(1.55, 0.14, 6, 18),
       new THREE.MeshBasicMaterial({ color: 0xff9500, toneMapped: false })
@@ -3841,7 +4669,6 @@ export class Area51Manager {
     bullseyeCore.position.set(0, 2.45, 0.36);
     shieldIntactGroup.add(bullseyeOuter, bullseyeInner, bullseyeCore);
 
-    // Glowing Translucent Cyan-Blue Hexagonal Energy Shield Face (stands in front of bunker at +Z = 1.45)
     const shieldHexMat = new THREE.MeshBasicMaterial({
       color: 0x00e5ff,
       transparent: true,
@@ -3870,7 +4697,6 @@ export class Area51Manager {
     shieldIntactGroup.add(shieldFace, shieldFrame, shieldInnerHex);
     targetRoot.add(shieldIntactGroup);
 
-    // Shattered / Scorched Debris State (shown when Overcharge blasts right through it!)
     const shatteredDebrisGroup = new THREE.Group();
     shatteredDebrisGroup.visible = false;
     const ruinStatic = new THREE.Group();
@@ -3892,9 +4718,9 @@ export class Area51Manager {
     shatteredDebrisGroup.add(ruinStatic);
     targetRoot.add(shatteredDebrisGroup);
 
-    this.scene.add(targetRoot);
+    this.getEarthParent().add(targetRoot);
 
-    // Static colliders for turret pedestal & target bunker
+    // Static colliders for turret pedestal, target bunker, Fire Console + Display Pylon, and Locked Steel Safe!
     const turretBody = new CANNON.Body({
       mass: 0,
       type: CANNON.Body.STATIC,
@@ -3905,6 +4731,29 @@ export class Area51Manager {
       collisionFilterMask: CHECKPOINT_BARRIER_MASK,
     });
     this.world.addBody(turretBody);
+
+    const fireConsoleBody = new CANNON.Body({
+      mass: 0,
+      type: CANNON.Body.STATIC,
+      material: this.propMaterial,
+      shape: new CANNON.Box(new CANNON.Vec3(1.3, 1.4, 0.62)),
+      position: new CANNON.Vec3(fireConsolePos.x + 0.55, groundY + 1.4, fireConsolePos.z),
+      collisionFilterGroup: COLLISION_GROUPS.STATIC,
+      collisionFilterMask: CHECKPOINT_BARRIER_MASK,
+    });
+    this.world.addBody(fireConsoleBody);
+
+    const safeBody = new CANNON.Body({
+      mass: 0,
+      type: CANNON.Body.STATIC,
+      material: this.propMaterial,
+      shape: new CANNON.Box(new CANNON.Vec3(0.9, 1.0, 0.8)),
+      position: new CANNON.Vec3(safePos.x, groundY + 1.0, safePos.z),
+      collisionFilterGroup: COLLISION_GROUPS.STATIC,
+      collisionFilterMask: CHECKPOINT_BARRIER_MASK,
+    });
+    safeBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), Math.PI * 0.22);
+    this.world.addBody(safeBody);
 
     const bunkerBody = new CANNON.Body({
       mass: 0,
@@ -3921,12 +4770,14 @@ export class Area51Manager {
     this.energyBeamRig = {
       turretPos: pos.clone(),
       targetPos,
-      testConsolePos,
-      overchargeLeverPos,
-      techPedestalPos,
+      fireConsolePos,
+      fuelBayPos,
+      safePos,
       groundY,
       targetGroundY,
       baseYaw,
+      safeYaw,
+      safeDist,
       targetDist,
       testBeamLength,
       turretHeadPivot,
@@ -3937,10 +4788,21 @@ export class Area51Manager {
       beamAuraMat,
       impactOrb,
       impactOrbMat,
-      testConsoleLightMat,
-      overchargeBeaconMat,
-      overchargeLeverPivot,
-      techCoreGroup,
+      fireConsoleLightMat,
+      fuelBayRingMat,
+      statusScreenMat,
+      statusTextures,
+      currentDisplayKey: 'empty',
+      statusBubble: null,
+      loadedFullBins: [],
+      loadedBinCount: 0,
+      safeMeshGroup,
+      safeMaterials,
+      safeBody,
+      safeState: 'locked',
+      safeMeltProgress: 0,
+      safeMeltSparkAccum: 0,
+      solarLanceBlueprintsGroup,
       shieldIntactGroup,
       shieldHexMat,
       shatteredDebrisGroup,
@@ -3950,6 +4812,7 @@ export class Area51Manager {
       overchargeElapsed: 0,
       hitCooldown: 0,
       sparkAccum: 0,
+      scorchCooldown: 0,
       fireSpawnCooldown: 0,
       fireCallbackCooldown: 0,
       energyWeaponTechStolenLocal: false,
@@ -3966,27 +4829,150 @@ export class Area51Manager {
     const rig = this.energyBeamRig;
     if (!rig) return;
 
-    // Spin floating Energy Core Blueprints module if not yet stolen
-    if (rig.techCoreGroup.visible) {
-      rig.techCoreGroup.position.y = 1.62 + Math.sin(this.elapsed * 3.2) * 0.12;
-      rig.techCoreGroup.rotation.y += dt * 1.6;
+    if (rig.statusBubble) {
+      rig.statusBubble.ttl -= dt;
+      if (rig.statusBubble.ttl <= 0) rig.statusBubble = null;
+    }
+
+    // 1. Scan unemptied wheelie bins currently inside the Fuel Loading Bay (distXZ < 3.4m)
+    rig.loadedFullBins.length = 0;
+    const seenBinIds = new Set<string>();
+    const scanBins = (list: GrabbableEntity[] | undefined): void => {
+      if (!list) return;
+      for (let i = 0; i < list.length; i++) {
+        const g = list[i];
+        if (!g.isBin || g.isEmptied || g.isInHopper) continue;
+        if (seenBinIds.has(g.id)) continue;
+        const dx = g.body.position.x - rig.fuelBayPos.x;
+        const dz = g.body.position.z - rig.fuelBayPos.z;
+        if (dx * dx + dz * dz < FUEL_BAY_RADIUS * FUEL_BAY_RADIUS) {
+          seenBinIds.add(g.id);
+          rig.loadedFullBins.push(g);
+        }
+      }
+    };
+    scanBins(this.grabbables);
+    if (extraGrabbables && extraGrabbables !== this.grabbables) {
+      scanBins(extraGrabbables);
+    }
+    rig.loadedBinCount = rig.loadedFullBins.length;
+
+    // 2. Update Tall Live Status Display Panel + Fuel Bay Ring + Fire Button Color
+    let desiredKey: FuelDisplayKey = 'empty';
+    if (rig.loadedBinCount === 0) {
+      desiredKey = 'empty';
+      rig.fuelBayRingMat.color.setHex(0x64748b);
+      rig.fuelBayRingMat.opacity = 0.55 + Math.sin(this.elapsed * 2.5) * 0.1;
+      if (rig.mode === 'idle') rig.fireConsoleLightMat.color.setHex(0x64748b);
+    } else if (rig.loadedBinCount === 1) {
+      desiredKey = 'ready';
+      rig.fuelBayRingMat.color.setHex(0x22ff66);
+      rig.fuelBayRingMat.opacity = 0.78 + Math.sin(this.elapsed * 5.0) * 0.15;
+      if (rig.mode === 'idle') rig.fireConsoleLightMat.color.setHex(0x22ff66);
+    } else {
+      const flashA = Math.sin(this.elapsed * 12.0) > 0;
+      desiredKey = flashA ? 'overload_a' : 'overload_b';
+      rig.fuelBayRingMat.color.setHex(flashA ? 0xf59e0b : 0xff3300);
+      rig.fuelBayRingMat.opacity = 0.92;
+      if (rig.mode === 'idle') rig.fireConsoleLightMat.color.setHex(flashA ? 0xf59e0b : 0xff2200);
+    }
+
+    if (desiredKey !== rig.currentDisplayKey) {
+      rig.currentDisplayKey = desiredKey;
+      rig.statusScreenMat.map = rig.statusTextures[desiredKey];
+      rig.statusScreenMat.needsUpdate = true;
+    }
+
+    // 3. Animate Safe Melting Transition (1.6s red-hot slag -> reveals Solar-Lance Blueprints!)
+    if (rig.safeState === 'melting') {
+      rig.safeMeltProgress = Math.min(1, rig.safeMeltProgress + dt / SAFE_MELT_DURATION);
+      const p = rig.safeMeltProgress;
+      const eased = p * p * (3 - 2 * p);
+
+      // Shrink Y to 0.12 flat molten puddle while widening XZ to 1.38
+      rig.safeMeshGroup.scale.set(
+        THREE.MathUtils.lerp(1.0, 1.38, eased),
+        THREE.MathUtils.lerp(1.0, 0.12, eased),
+        THREE.MathUtils.lerp(1.0, 1.38, eased)
+      );
+
+      // Incandescent red-orange glow!
+      for (let m = 0; m < rig.safeMaterials.length; m++) {
+        rig.safeMaterials[m].color.setRGB(
+          THREE.MathUtils.lerp(0.24, 0.98, Math.min(1, p * 1.4)),
+          THREE.MathUtils.lerp(0.28, 0.28, p),
+          THREE.MathUtils.lerp(0.35, 0.04, p)
+        );
+        rig.safeMaterials[m].emissive.setHex(0xff3b00);
+        rig.safeMaterials[m].emissiveIntensity = 0.8 + Math.sin(p * Math.PI) * 1.8;
+      }
+
+      // Continuous molten sizzle sparks!
+      rig.safeMeltSparkAccum += dt * 26;
+      while (rig.safeMeltSparkAccum >= 1) {
+        rig.safeMeltSparkAccum -= 1;
+        this.spawnParticle(
+          rig.safePos.x + (Math.random() - 0.5) * 1.4,
+          rig.groundY + 0.35 + (1 - eased) * 1.2,
+          rig.safePos.z + (Math.random() - 0.5) * 1.4,
+          (Math.random() - 0.5) * 6.5,
+          3.2 + Math.random() * 5.2,
+          (Math.random() - 0.5) * 6.5,
+          Math.random() < 0.55 ? COLOR_ORANGE_FIRE : COLOR_SPARK_YELLOW,
+          0.95,
+          0.48,
+          11.0
+        );
+      }
+
+      if (rig.safeMeltProgress >= 1) {
+        rig.safeState = 'melted';
+        // Remove tall collider so player can walk right up and grab the blueprints!
+        rig.safeBody.collisionFilterMask = 0;
+        rig.safeBody.position.set(rig.safePos.x, -60, rig.safePos.z);
+        for (let m = 0; m < rig.safeMaterials.length; m++) {
+          rig.safeMaterials[m].color.setHex(0x3a1a12);
+          rig.safeMaterials[m].emissive.setHex(0xff3300);
+          rig.safeMaterials[m].emissiveIntensity = 0.65;
+        }
+        rig.solarLanceBlueprintsGroup.visible = !rig.energyWeaponTechStolenLocal;
+        this.spawnScorchMark(rig.safePos, 2.2);
+        this.emitSparkBurst(
+          new THREE.Vector3(rig.safePos.x, rig.groundY + 0.7, rig.safePos.z),
+          22,
+          COLOR_GOLD_GLOW,
+          COLOR_ORANGE_FIRE,
+          3.5,
+          10.5,
+          1.15,
+          9.0
+        );
+        this.callbacks.onSafeMelted?.(rig.safePos.clone());
+      }
+    } else if (rig.safeState === 'melted') {
+      // Gently pulse residual slag ember glow & float revealed Solar-Lance Blueprints!
+      const slagGlow = 0.38 + Math.sin(this.elapsed * 3.2) * 0.14;
+      for (let m = 0; m < rig.safeMaterials.length; m++) {
+        rig.safeMaterials[m].emissiveIntensity = slagGlow;
+      }
+      if (rig.solarLanceBlueprintsGroup.visible) {
+        rig.solarLanceBlueprintsGroup.position.y = 0.52 + Math.sin(this.elapsed * 3.4) * 0.1;
+        rig.solarLanceBlueprintsGroup.rotation.y += dt * 1.45;
+      }
     }
 
     if (rig.hitCooldown > 0) rig.hitCooldown = Math.max(0, rig.hitCooldown - dt);
+    if (rig.scorchCooldown > 0) rig.scorchCooldown = Math.max(0, rig.scorchCooldown - dt);
     if (rig.fireSpawnCooldown > 0) rig.fireSpawnCooldown = Math.max(0, rig.fireSpawnCooldown - dt);
     if (rig.fireCallbackCooldown > 0) {
       rig.fireCallbackCooldown = Math.max(0, rig.fireCallbackCooldown - dt);
     }
 
-    // Idle state: reset lever & pulse standby beacon gently
+    // Idle state: park turret steadily aimed at shielded target
     if (rig.mode === 'idle' || rig.activeTimer <= 0) {
       rig.mode = 'idle';
       rig.activeTimer = 0;
       rig.beamGroup.visible = false;
-      rig.testConsoleLightMat.color.setHex(0x22ff66);
-      const warnPulse = Math.sin(this.elapsed * 4.5) > 0 ? 0xff6b00 : 0x7c2d12;
-      rig.overchargeBeaconMat.color.setHex(warnPulse);
-      rig.overchargeLeverPivot.rotation.x += (-0.58 - rig.overchargeLeverPivot.rotation.x) * Math.min(1, dt * 6);
       rig.turretHeadPivot.rotation.y +=
         shortestAngleDiff(rig.turretHeadPivot.rotation.y, rig.baseYaw) * Math.min(1, dt * 4);
       rig.beamGroup.rotation.x += (0.04 - rig.beamGroup.rotation.x) * Math.min(1, dt * 6);
@@ -4000,7 +4986,6 @@ export class Area51Manager {
     if (rig.activeTimer <= 0) {
       rig.mode = 'idle';
       rig.beamGroup.visible = false;
-      rig.testConsoleLightMat.color.setHex(0x22ff66);
       return;
     }
 
@@ -4012,7 +4997,7 @@ export class Area51Manager {
     let beamLength = rig.targetShattered ? rig.testBeamLength + 1.6 : rig.testBeamLength;
 
     if (!isOvercharge) {
-      // NORMAL TEST FIRE: steady predictable cyan beam straight into the shielded target bunker!
+      // CONTROLLED 1-BIN INCINERATION: steady predictable cyan beam into shielded target bunker!
       rig.turretHeadPivot.rotation.y +=
         shortestAngleDiff(rig.turretHeadPivot.rotation.y, rig.baseYaw) * Math.min(1, dt * 10);
       currentYaw = rig.turretHeadPivot.rotation.y;
@@ -4024,7 +5009,6 @@ export class Area51Manager {
       rig.impactOrb.position.set(0, 0, beamLength);
       rig.impactOrb.scale.setScalar(0.9 + Math.sin(this.elapsed * 22) * 0.22);
 
-      // Shield shimmer & clean cyan sparks ricocheting off the hexagonal energy shield!
       if (!rig.targetShattered) {
         rig.shieldHexMat.opacity = 0.58 + Math.sin(this.elapsed * 32) * 0.18;
       }
@@ -4049,19 +5033,19 @@ export class Area51Manager {
         );
       }
     } else {
-      // OVERCHARGE MODE (12s): Shatters the shielded target bunker, whips erratically across wide arcs,
-      // and ignites super-heated fires on ground, props, barrels, cars & people!
+      // THERMAL OVERCHARGE (12.5s):
+      // 0.0-0.55s: Blasts & shatters the shielded target bunker!
+      // 1.85-3.55s: Deliberately sweeps directly across the Locked Steel Safe to melt it red-hot!
+      // Remaining duration: Wildly flails across Hangar 23, igniting fires & stamping persistent scorch trails!
       rig.overchargeElapsed += dt;
       const strobe = Math.sin(this.elapsed * 24) > 0;
-      rig.overchargeBeaconMat.color.setHex(strobe ? 0xff1e00 : 0xffaa00);
+      rig.fireConsoleLightMat.color.setHex(strobe ? 0xff1e00 : 0xffaa00);
 
       if (rig.overchargeElapsed < 0.55) {
-        // Initial overload lock straight onto the shielded target bunker!
         currentYaw = rig.baseYaw + Math.sin(rig.overchargeElapsed * 42) * 0.04;
         currentPitch = Math.atan2(3.2 - 2.35, Math.max(4, rig.testBeamLength));
         beamLength = rig.targetShattered ? ENERGY_OVERCHARGE_BEAM_LENGTH : rig.testBeamLength;
       } else {
-        // First pass SHATTERS the shielded target bunker in a massive burst of sparks & debris!
         if (!rig.targetShattered) {
           rig.targetShattered = true;
           rig.shieldIntactGroup.visible = false;
@@ -4074,6 +5058,7 @@ export class Area51Manager {
           );
           this.emitSparkBurst(boomPos, 24, COLOR_PLASMA_CYAN, COLOR_ORANGE_FIRE, 5.0, 14.0, 1.3, 10.0);
           this.emitSparkBurst(boomPos, 16, COLOR_SPARK_YELLOW, COLOR_SPARK_RED, 4.0, 11.0, 1.1, 11.5);
+          this.spawnScorchMark(rig.targetPos, 2.8);
           this.spawnFireSpot(new THREE.Vector3(rig.targetPos.x, rig.targetGroundY, rig.targetPos.z), null, 0, 8.0);
           this.spawnFireSpot(new THREE.Vector3(rig.targetPos.x - 1.9, rig.targetGroundY, rig.targetPos.z + 0.8), null, 0, 7.2);
           this.spawnFireSpot(new THREE.Vector3(rig.targetPos.x + 1.8, rig.targetGroundY, rig.targetPos.z - 0.5), null, 0, 7.5);
@@ -4081,21 +5066,31 @@ export class Area51Manager {
           this.callbacks.onFireIgnite?.(boomPos, 4.5);
         }
 
-        // Wild erratic whipping across wide yaw & pitch arcs!
-        const t = rig.overchargeElapsed - 0.55;
-        currentYaw =
-          rig.baseYaw +
-          Math.sin(t * 2.85) * 1.48 +
-          Math.sin(t * 6.9) * 0.42;
-        currentPitch =
-          0.11 +
-          Math.sin(t * 4.4) * 0.085 +
-          Math.cos(t * 8.9) * 0.038;
-        const groundHitDist =
-          currentPitch > 0.035
-            ? Math.min(ENERGY_OVERCHARGE_BEAM_LENGTH, 3.1 / Math.tan(currentPitch))
-            : ENERGY_OVERCHARGE_BEAM_LENGTH;
-        beamLength = Math.max(6.5, groundHitDist);
+        if (rig.overchargeElapsed >= 1.85 && rig.overchargeElapsed <= 3.55) {
+          // Deliberate dramatic sweep right across the Locked Steel Safe (t = 2.0s-3.5s)!
+          const sweepT = THREE.MathUtils.clamp((rig.overchargeElapsed - 1.85) / 1.7, 0, 1);
+          const sweepOffset = THREE.MathUtils.lerp(-0.26, 0.24, sweepT) + Math.sin(sweepT * 24) * 0.03;
+          currentYaw = rig.safeYaw + sweepOffset;
+          const horizToSafe = Math.max(3.0, rig.safeDist - 2.15);
+          currentPitch = Math.atan2(3.2 - 1.1, horizToSafe);
+          beamLength = Math.max(4.0, horizToSafe / Math.max(0.4, Math.cos(currentPitch)));
+        } else {
+          // Wild erratic whipping across Hangar 23's floor & concrete apron!
+          const t = rig.overchargeElapsed - 0.55;
+          currentYaw =
+            rig.baseYaw +
+            Math.sin(t * 2.85) * 1.52 +
+            Math.sin(t * 6.9) * 0.44;
+          currentPitch =
+            0.13 +
+            Math.sin(t * 4.4) * 0.085 +
+            Math.cos(t * 8.9) * 0.038;
+          const groundHitDist =
+            currentPitch > 0.035
+              ? Math.min(ENERGY_OVERCHARGE_BEAM_LENGTH, 3.1 / Math.tan(currentPitch))
+              : ENERGY_OVERCHARGE_BEAM_LENGTH;
+          beamLength = Math.max(6.0, groundHitDist);
+        }
       }
 
       rig.turretHeadPivot.rotation.y = currentYaw;
@@ -4116,9 +5111,51 @@ export class Area51Manager {
     const tipZ = startZ + dirZ * beamLength;
     const tipGroundY = this.getGroundY(tipX, tipZ);
 
-    // Overcharge ground impact ignition & superheated spark showers!
+    // Helper: XZ distance from point to active beam segment
+    const distToBeamSegment = (px: number, pz: number): { dist: number; t: number } => {
+      const rx = px - startX;
+      const rz = pz - startZ;
+      const t = THREE.MathUtils.clamp(rx * dirX + rz * dirZ, 0, beamLength);
+      const cx = startX + dirX * t;
+      const cz = startZ + dirZ * t;
+      return { dist: Math.hypot(px - cx, pz - cz), t };
+    };
+
+    // Overcharge ground impact ignition, persistent scorch trail stamping & safe melting!
     if (isOvercharge) {
       const tipPos = new THREE.Vector3(tipX, tipGroundY + 0.35, tipZ);
+
+      // Check if beam hits the Locked Steel Safe -> begin melting red-hot!
+      if (rig.safeState === 'locked') {
+        const { dist: safeBeamDist } = distToBeamSegment(rig.safePos.x, rig.safePos.z);
+        if (safeBeamDist <= 2.0 || rig.overchargeElapsed >= 2.25) {
+          rig.safeState = 'melting';
+          rig.safeMeltProgress = 0;
+          rig.safeMeltSparkAccum = 0;
+          this.spawnFireSpot(
+            new THREE.Vector3(rig.safePos.x, rig.groundY + 0.4, rig.safePos.z),
+            null,
+            0,
+            4.5
+          );
+          this.emitSparkBurst(
+            new THREE.Vector3(rig.safePos.x, rig.groundY + 1.2, rig.safePos.z),
+            20,
+            COLOR_ORANGE_FIRE,
+            COLOR_SPARK_YELLOW,
+            3.8,
+            10.5,
+            1.1,
+            10.0
+          );
+        }
+      }
+
+      // Stamp persistent charred scorch marks every ~0.14s along the beam's impact path!
+      if (rig.scorchCooldown <= 0) {
+        rig.scorchCooldown = 0.14;
+        this.spawnScorchMark(tipPos, 1.15 + Math.random() * 0.45);
+      }
 
       rig.sparkAccum += dt * 22;
       if (rig.sparkAccum >= 1) {
@@ -4148,16 +5185,6 @@ export class Area51Manager {
         this.callbacks.onFireIgnite?.(tipPos.clone(), 3.6);
       }
     }
-
-    // Helper: XZ distance from point to active beam segment
-    const distToBeamSegment = (px: number, pz: number): { dist: number; t: number } => {
-      const rx = px - startX;
-      const rz = pz - startZ;
-      const t = THREE.MathUtils.clamp(rx * dirX + rz * dirZ, 0, beamLength);
-      const cx = startX + dirX * t;
-      const cz = startZ + dirZ * t;
-      return { dist: Math.hypot(px - cx, pz - cz), t };
-    };
 
     // Hit & launch (and ignite when overcharged!) any dynamic grabbables/barrels/aliens/props in the beam
     const hitRadius = isOvercharge ? 1.95 : 1.35;
@@ -4363,7 +5390,7 @@ export class Area51Manager {
       rings.push({ mesh, mat, phase: r / 4 });
     }
 
-    this.scene.add(root);
+    this.getEarthParent().add(root);
 
     this.antiGravPad = {
       pos: pos.clone(),
@@ -4537,6 +5564,35 @@ export class Area51Manager {
       for (let i = 0; i < list.length; i++) {
         const g = list[i];
         if (g.isInHopper || g.isGrabbed) continue;
+        if (g.isBin) {
+          // Floating Anti-Grav Wheelie Bin: gently bobs mid-air inside the glowing rings with a slow spin!
+          const b = g.body;
+          if (!b || b.type === CANNON.Body.STATIC || b.mass <= 0) continue;
+          const dx = b.position.x - pad.pos.x;
+          const dz = b.position.z - pad.pos.z;
+          if (dx * dx + dz * dz > pad.radius * pad.radius) continue;
+
+          b.wakeUp();
+          const targetY = pad.groundY + 2.4 + Math.sin(this.elapsed * 2.2 + b.id * 0.7) * 0.45;
+          const errY = targetY - b.position.y;
+          const desiredVy = THREE.MathUtils.clamp(errY * 3.8, -2.5, 3.2);
+          b.velocity.y += (14.5 + (desiredVy - b.velocity.y) * 6.0) * dt;
+          b.velocity.y = THREE.MathUtils.clamp(b.velocity.y, -3.2, 3.6);
+
+          // Softly damp gentle drift while allowing player pushes/pulls to move it out!
+          const horizSpd = Math.hypot(b.velocity.x, b.velocity.z);
+          if (horizSpd < 2.8) {
+            const damp = Math.exp(-2.4 * dt);
+            b.velocity.x *= damp;
+            b.velocity.z *= damp;
+          }
+
+          // Gentle slow spin & subtle upright stabilization
+          b.angularVelocity.y += (0.65 - b.angularVelocity.y) * Math.min(1, dt * 3.0);
+          b.angularVelocity.x *= Math.exp(-3.5 * dt);
+          b.angularVelocity.z *= Math.exp(-3.5 * dt);
+          continue;
+        }
         this.applyAntiGravToBody(g.body, dt, false);
       }
     };
@@ -4731,9 +5787,9 @@ export class Area51Manager {
     folderGroup.add(folderBody, blueprintSheet, folderHalo, overheadBeacon);
     root.add(folderGroup);
 
-    this.scene.add(root);
+    this.getEarthParent().add(root);
 
-    // Static collider for reactor core pedestal
+    // Static collider for reactor core pedestal, activation console & blueprints desk!
     const reactorBody = new CANNON.Body({
       mass: 0,
       type: CANNON.Body.STATIC,
@@ -4744,6 +5800,28 @@ export class Area51Manager {
       collisionFilterMask: CHECKPOINT_BARRIER_MASK,
     });
     this.world.addBody(reactorBody);
+
+    const bhConsoleBody = new CANNON.Body({
+      mass: 0,
+      type: CANNON.Body.STATIC,
+      material: this.propMaterial,
+      shape: new CANNON.Box(new CANNON.Vec3(0.68, 0.9, 0.56)),
+      position: new CANNON.Vec3(consolePos.x, groundY + 0.9, consolePos.z),
+      collisionFilterGroup: COLLISION_GROUPS.STATIC,
+      collisionFilterMask: CHECKPOINT_BARRIER_MASK,
+    });
+    this.world.addBody(bhConsoleBody);
+
+    const bhDeskBody = new CANNON.Body({
+      mass: 0,
+      type: CANNON.Body.STATIC,
+      material: this.propMaterial,
+      shape: new CANNON.Box(new CANNON.Vec3(1.2, 0.7, 0.65)),
+      position: new CANNON.Vec3(deskPos.x, groundY + 0.7, deskPos.z),
+      collisionFilterGroup: COLLISION_GROUPS.STATIC,
+      collisionFilterMask: CHECKPOINT_BARRIER_MASK,
+    });
+    this.world.addBody(bhDeskBody);
 
     this.blackHoleGen = {
       reactorPos: pos.clone(),
@@ -5049,5 +6127,1534 @@ export class Area51Manager {
     } else {
       this.emitSparkBurst(pos, 7, COLOR_SPARK_YELLOW, COLOR_ORANGE_FIRE, 2.6, 7.2, 0.72, 12.0);
     }
+  }
+
+  // ============================================================================
+  // H. Living, Bustling High-Tech Research Labs (All 4 Experimental Tech Stations!)
+  // ============================================================================
+
+  private createLabScreenTexture(style: LabStyle): THREE.CanvasTexture | null {
+    if (this.labScreenTextures.has(style)) {
+      return this.labScreenTextures.get(style) ?? null;
+    }
+    if (typeof document === 'undefined') return null;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const palette: Record<LabStyle, { bg: string; accent: string; secondary: string; title: string }> = {
+        blackhole: { bg: '#0c081a', accent: '#d946ef', secondary: '#22d3ee', title: 'SINGULARITY FLUX TELEMETRY' },
+        antigrav: { bg: '#0d0920', accent: '#a855f7', secondary: '#38bdf8', title: 'ANTI-GRAV FIELD OSCILLOSCOPE' },
+        helio: { bg: '#1a0c06', accent: '#f97316', secondary: '#facc15', title: 'HELIO-VORTEX THERMAL ARRAY' },
+        stargate: { bg: '#04141c', accent: '#06b6d4', secondary: '#34d399', title: 'XENON-9 WORMHOLE DIALER' },
+      };
+      const pal = palette[style];
+
+      ctx.fillStyle = pal.bg;
+      ctx.fillRect(0, 0, 512, 256);
+
+      // Subtle telemetry grid
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+      ctx.lineWidth = 1;
+      for (let x = 0; x < 512; x += 32) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, 256);
+        ctx.stroke();
+      }
+      for (let y = 0; y < 256; y += 32) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(512, y);
+        ctx.stroke();
+      }
+
+      // Header bar
+      ctx.fillStyle = pal.accent;
+      ctx.fillRect(10, 10, 492, 32);
+      ctx.fillStyle = '#090d16';
+      ctx.font = 'bold 20px monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(`● ${pal.title}`, 22, 33);
+
+      // Left oscilloscope sine waveform
+      ctx.strokeStyle = pal.secondary;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      for (let x = 22; x < 280; x += 4) {
+        const t = (x - 22) * 0.055;
+        const y = 128 + Math.sin(t) * 44 + Math.cos(t * 2.7) * 14;
+        if (x === 22) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+
+      // Secondary harmonic wave
+      ctx.strokeStyle = pal.accent;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      for (let x = 22; x < 280; x += 4) {
+        const t = (x - 22) * 0.04;
+        const y = 128 + Math.cos(t * 1.6) * 28;
+        if (x === 22) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+
+      // Right bar metrics & circular schematic
+      ctx.strokeStyle = pal.accent;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(395, 114, 42, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = pal.secondary;
+      ctx.beginPath();
+      ctx.arc(395, 114, 24, 0, Math.PI * 1.5);
+      ctx.stroke();
+
+      const bars = [0.78, 0.92, 0.64, 0.85, 0.52, 0.96];
+      for (let b = 0; b < bars.length; b++) {
+        const bh = Math.round(bars[b] * 56);
+        ctx.fillStyle = b % 2 === 0 ? pal.accent : pal.secondary;
+        ctx.fillRect(320 + b * 26, 232 - bh, 18, bh);
+      }
+
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = 'bold 16px monospace';
+      ctx.fillText('FLUX: 99.4%   CONTAINMENT: NOMINAL', 22, 230);
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.needsUpdate = true;
+    this.labScreenTextures.set(style, tex);
+    return tex;
+  }
+
+  private createLabWhiteboardTexture(style: LabStyle): THREE.CanvasTexture | null {
+    if (this.labWhiteboardTextures.has(style)) {
+      return this.labWhiteboardTextures.get(style) ?? null;
+    }
+    if (typeof document === 'undefined') return null;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 320;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(0, 0, 512, 320);
+
+      // Subtle grid lines
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.2)';
+      ctx.lineWidth = 1;
+      for (let y = 32; y < 320; y += 32) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(512, y);
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(4, 4, 504, 312);
+
+      if (style === 'blackhole') {
+        ctx.fillStyle = '#581c87';
+        ctx.font = 'bold 26px monospace';
+        ctx.fillText('SINGULARITY CONTAINMENT', 24, 44);
+        ctx.fillStyle = '#1e293b';
+        ctx.font = 'bold 22px monospace';
+        ctx.fillText('Rs = 2GM / c^2  (DO NOT EXCEED!)', 24, 86);
+        // Black hole sketch
+        ctx.fillStyle = '#09090b';
+        ctx.beginPath();
+        ctx.arc(135, 195, 42, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#c026d3';
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.ellipse(135, 195, 86, 24, -0.25, 0, Math.PI * 2);
+        ctx.stroke();
+        // Sticky note
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(300, 120, 185, 130);
+        ctx.strokeStyle = '#eab308';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(300, 120, 185, 130);
+        ctx.fillStyle = '#b91c1c';
+        ctx.font = 'bold 20px monospace';
+        ctx.fillText('DO NOT PRESS', 316, 162);
+        ctx.fillText('SWITCH WITH', 316, 192);
+        ctx.fillText('CRATES NEAR!', 316, 222);
+      } else if (style === 'antigrav') {
+        ctx.fillStyle = '#4c1d95';
+        ctx.font = 'bold 26px monospace';
+        ctx.fillText('ANTI-GRAVITY FIELD NOTES', 24, 44);
+        ctx.fillStyle = '#1e293b';
+        ctx.font = 'bold 21px monospace';
+        ctx.fillText('g_eff = -9.81 m/s^2 -> HOVER!', 24, 86);
+        // Floating wheelie bin sketch
+        ctx.strokeStyle = '#16a34a';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(105, 135, 58, 78);
+        ctx.beginPath();
+        ctx.moveTo(98, 135);
+        ctx.lineTo(170, 135);
+        ctx.stroke();
+        ctx.strokeStyle = '#9333ea';
+        ctx.beginPath();
+        ctx.ellipse(134, 245, 72, 16, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        // Sticky note
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(280, 118, 204, 136);
+        ctx.strokeStyle = '#eab308';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(280, 118, 204, 136);
+        ctx.fillStyle = '#1e293b';
+        ctx.font = 'bold 19px monospace';
+        ctx.fillText('WHO PUT A BIN', 298, 160);
+        ctx.fillText('IN THE ANTI-', 298, 190);
+        ctx.fillText('GRAV BAY?!', 298, 220);
+      } else if (style === 'helio') {
+        ctx.fillStyle = '#9a3412';
+        ctx.font = 'bold 25px monospace';
+        ctx.fillText('HELIO-VORTEX FUEL RATIO', 24, 44);
+        ctx.fillStyle = '#15803d';
+        ctx.font = 'bold 22px monospace';
+        ctx.fillText('1 FULL BIN = SAFE BEAM ✓', 24, 92);
+        ctx.fillStyle = '#dc2626';
+        ctx.fillText('2+ BINS = MELTDOWN!! ⚠', 24, 132);
+        ctx.fillStyle = '#1e293b';
+        ctx.font = 'bold 18px monospace';
+        ctx.fillText('SAFE MELTS AT 3,200 C', 24, 185);
+        ctx.fillText('SOLAR-LANCE INSIDE ->', 24, 218);
+        // Giant DON'T LOAD 2 BINS! sticky note
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(298, 128, 190, 146);
+        ctx.strokeStyle = '#dc2626';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(298, 128, 190, 146);
+        ctx.fillStyle = '#dc2626';
+        ctx.font = 'bold 23px monospace';
+        ctx.fillText("DON'T LOAD", 316, 174);
+        ctx.fillText('2 BINS!!', 324, 212);
+        ctx.font = 'bold 16px monospace';
+        ctx.fillStyle = '#1e293b';
+        ctx.fillText('- MGMT', 346, 250);
+      } else {
+        ctx.fillStyle = '#0e7490';
+        ctx.font = 'bold 25px monospace';
+        ctx.fillText('STARGATE -> PLANET XENON-9', 24, 44);
+        // UFO & wormhole sketch
+        ctx.strokeStyle = '#0284c7';
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.arc(118, 188, 56, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = '#10b981';
+        ctx.beginPath();
+        ctx.ellipse(275, 165, 58, 18, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(275, 152, 22, Math.PI, 0);
+        ctx.stroke();
+        // Sticky note
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(344, 118, 148, 134);
+        ctx.strokeStyle = '#eab308';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(344, 118, 148, 134);
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 18px monospace';
+        ctx.fillText('UFO TRACTOR', 356, 156);
+        ctx.fillText('BLUEPRINTS', 356, 184);
+        ctx.fillText('ON XENON-9!', 356, 212);
+      }
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.needsUpdate = true;
+    this.labWhiteboardTextures.set(style, tex);
+    return tex;
+  }
+
+  private addLabStaticCollider(
+    wx: number,
+    wz: number,
+    halfX: number,
+    halfY: number,
+    halfZ: number,
+    yaw: number
+  ): void {
+    const gy = this.getGroundY(wx, wz);
+    const body = new CANNON.Body({
+      mass: 0,
+      type: CANNON.Body.STATIC,
+      material: this.propMaterial,
+      shape: new CANNON.Box(new CANNON.Vec3(halfX, halfY, halfZ)),
+      position: new CANNON.Vec3(wx, gy + halfY, wz),
+      collisionFilterGroup: COLLISION_GROUPS.STATIC,
+      collisionFilterMask: CHECKPOINT_BARRIER_MASK,
+    });
+    body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), yaw);
+    this.world.addBody(body);
+  }
+
+  private buildCableSnake(
+    parent: THREE.Group,
+    fromLocal: THREE.Vector3,
+    toLocal: THREE.Vector3,
+    accentHex: number
+  ): void {
+    const rubberMat = flatMat(0x161920, 0.85, 0.15);
+    const clampMat = flatMat(0x475569, 0.45, 0.65);
+    const accentMat = new THREE.MeshBasicMaterial({ color: accentHex, toneMapped: false });
+
+    const segments = 5;
+    const dx = toLocal.x - fromLocal.x;
+    const dz = toLocal.z - fromLocal.z;
+    const len = Math.hypot(dx, dz);
+    if (len < 0.6) return;
+    const perpX = -dz / len;
+    const perpZ = dx / len;
+
+    const pts: THREE.Vector3[] = [];
+    for (let i = 0; i <= segments; i++) {
+      const t = i / segments;
+      const sway = Math.sin(t * Math.PI * 2) * Math.min(0.55, len * 0.08);
+      pts.push(
+        new THREE.Vector3(
+          fromLocal.x + dx * t + perpX * sway,
+          0.075,
+          fromLocal.z + dz * t + perpZ * sway
+        )
+      );
+    }
+
+    for (let i = 0; i < segments; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const segVec = this.tmpVecA.subVectors(b, a);
+      const segLen = segVec.length();
+      const midX = (a.x + b.x) * 0.5;
+      const midZ = (a.z + b.z) * 0.5;
+      const segYaw = Math.atan2(segVec.x, segVec.z);
+
+      // Thick dark-rubber main power conduit
+      const mainCable = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.11, 0.11, segLen + 0.08, 7),
+        rubberMat
+      );
+      mainCable.rotation.set(Math.PI * 0.5, 0, 0);
+      const holder = new THREE.Group();
+      holder.position.set(midX, 0.075, midZ);
+      holder.rotation.y = segYaw;
+      holder.add(mainCable);
+
+      // Glowing braided telemetry power cable running parallel beside it!
+      const glowCable = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.042, 0.042, segLen + 0.06, 6),
+        accentMat
+      );
+      glowCable.rotation.set(Math.PI * 0.5, 0, 0);
+      glowCable.position.set(0.13, 0.02, 0);
+      holder.add(glowCable);
+
+      // Ribbed metal floor cable clamp at segment midpoint
+      const clamp = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.12, 0.18), clampMat);
+      clamp.position.set(0.05, 0.01, 0);
+      holder.add(clamp);
+
+      parent.add(holder);
+    }
+  }
+
+  private buildComputerBank(
+    parent: THREE.Group,
+    originWorld: THREE.Vector3,
+    localPos: THREE.Vector3,
+    localYaw: number,
+    parentYaw: number,
+    style: LabStyle,
+    includePowerRack = false
+  ): void {
+    const bank = new THREE.Group();
+    bank.position.copy(localPos);
+    bank.rotation.y = localYaw;
+
+    const steelDark = flatMat(0x1f2633, 0.45, 0.62);
+    const steelMid = flatMat(0x3b4759, 0.42, 0.58);
+    const deskTopMat = flatMat(0x64748b, 0.55, 0.32);
+    const accentHex =
+      style === 'blackhole'
+        ? 0xd946ef
+        : style === 'antigrav'
+          ? 0xa855f7
+          : style === 'helio'
+            ? 0xf97316
+            : 0x00f5ff;
+    const ledMat = new THREE.MeshBasicMaterial({ color: accentHex, toneMapped: false });
+
+    const staticParts = new THREE.Group();
+    // Chunky industrial lab desk (2.8m W x 1.0m D)
+    const deskTop = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.14, 1.05), deskTopMat);
+    deskTop.position.set(0, 0.96, 0);
+    const leftCab = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.92, 0.92), steelDark);
+    leftCab.position.set(-1.02, 0.46, 0);
+    const rightCab = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.92, 0.92), steelDark);
+    rightCab.position.set(1.02, 0.46, 0);
+    const backPanel = new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.84, 0.1), steelMid);
+    backPanel.position.set(0, 0.48, -0.44);
+
+    // Dual telemetry monitor housings + chunky oscilloscope chassis
+    const monLeft = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.66, 0.12), steelDark);
+    monLeft.position.set(-0.68, 1.46, -0.24);
+    monLeft.rotation.y = 0.14;
+    const monRight = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.66, 0.12), steelDark);
+    monRight.position.set(0.38, 1.46, -0.24);
+    monRight.rotation.y = -0.1;
+    const oscBox = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.48, 0.42), steelMid);
+    oscBox.position.set(1.12, 1.28, -0.14);
+    const keyboard = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.06, 0.3), steelDark);
+    keyboard.position.set(-0.18, 1.05, 0.2);
+
+    staticParts.add(deskTop, leftCab, rightCab, backPanel, monLeft, monRight, oscBox, keyboard);
+
+    if (includePowerRack) {
+      const rack = new THREE.Mesh(new THREE.BoxGeometry(0.92, 2.35, 0.96), steelDark);
+      rack.position.set(-1.95, 1.175, -0.05);
+      staticParts.add(rack);
+    }
+
+    mergeStaticChildren(staticParts, { castShadow: true, receiveShadow: true });
+    bank.add(staticParts);
+
+    // Bright procedural canvas telemetry screens!
+    const screenTex = this.createLabScreenTexture(style);
+    const screenMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      map: screenTex,
+      toneMapped: false,
+    });
+    const screenL = new THREE.Mesh(new THREE.PlaneGeometry(0.84, 0.54), screenMat);
+    screenL.position.set(-0.68, 1.46, -0.17);
+    screenL.rotation.y = 0.14;
+    const screenR = new THREE.Mesh(new THREE.PlaneGeometry(0.84, 0.54), screenMat);
+    screenR.position.set(0.38, 1.46, -0.17);
+    screenR.rotation.y = -0.1;
+    const oscScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.3), screenMat);
+    oscScreen.position.set(1.12, 1.32, 0.08);
+    bank.add(screenL, screenR, oscScreen);
+
+    // Glowing server LED strip on power rack / cabinets
+    const ledStrip = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.06, 0.06), ledMat);
+    ledStrip.position.set(-1.02, 0.78, 0.47);
+    bank.add(ledStrip);
+    if (includePowerRack) {
+      for (let l = 0; l < 4; l++) {
+        const bar = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.07, 0.05), ledMat);
+        bar.position.set(-1.95, 0.65 + l * 0.44, 0.44);
+        bank.add(bar);
+      }
+    }
+
+    parent.add(bank);
+
+    // Solid COLLISION_GROUPS.STATIC box collider so the driver CANNOT walk through desks/consoles!
+    const cosP = Math.cos(parentYaw);
+    const sinP = Math.sin(parentYaw);
+    const wx = originWorld.x + localPos.x * cosP + localPos.z * sinP;
+    const wz = originWorld.z - localPos.x * sinP + localPos.z * cosP;
+    const totalYaw = parentYaw + localYaw;
+    this.addLabStaticCollider(wx, wz, 1.45, 0.95, 0.62, totalYaw);
+    if (includePowerRack) {
+      const cosT = Math.cos(totalYaw);
+      const sinT = Math.sin(totalYaw);
+      const rx = wx + -1.95 * cosT;
+      const rz = wz - -1.95 * sinT;
+      this.addLabStaticCollider(rx, rz, 0.52, 1.2, 0.54, totalYaw);
+    }
+  }
+
+  private buildWhiteboardStand(
+    parent: THREE.Group,
+    originWorld: THREE.Vector3,
+    localPos: THREE.Vector3,
+    localYaw: number,
+    parentYaw: number,
+    style: LabStyle
+  ): void {
+    const wb = new THREE.Group();
+    wb.position.copy(localPos);
+    wb.rotation.y = localYaw;
+
+    const frameMat = flatMat(0x475569, 0.45, 0.6);
+    const wheelMat = flatMat(0x111827, 0.85, 0.1);
+    const staticParts = new THREE.Group();
+
+    // Rolling A-frame steel legs + 4 casters
+    for (const side of [-1, 1] as const) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.05, 0.08), frameMat);
+      post.position.set(side * 1.08, 1.08, 0);
+      const footBar = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.08, 0.78), frameMat);
+      footBar.position.set(side * 1.08, 0.12, 0);
+      for (const zSide of [-1, 1] as const) {
+        const caster = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.05, 8), wheelMat);
+        caster.rotation.z = Math.PI * 0.5;
+        caster.position.set(side * 1.08, 0.06, zSide * 0.32);
+        staticParts.add(caster);
+      }
+      staticParts.add(post, footBar);
+    }
+
+    // Board frame & marker tray
+    const boardBacking = new THREE.Mesh(new THREE.BoxGeometry(2.12, 1.32, 0.08), frameMat);
+    boardBacking.position.set(0, 1.48, 0);
+    const markerTray = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.06, 0.18), frameMat);
+    markerTray.position.set(0, 0.82, 0.09);
+    staticParts.add(boardBacking, markerTray);
+
+    mergeStaticChildren(staticParts, { castShadow: true, receiveShadow: true });
+    wb.add(staticParts);
+
+    // Double-sided crisp procedural sketch canvas!
+    const wbTex = this.createLabWhiteboardTexture(style);
+    const wbMat = new THREE.MeshBasicMaterial({ color: 0xffffff, map: wbTex });
+    const frontFace = new THREE.Mesh(new THREE.PlaneGeometry(1.98, 1.2), wbMat);
+    frontFace.position.set(0, 1.48, 0.048);
+    const backFace = new THREE.Mesh(new THREE.PlaneGeometry(1.98, 1.2), wbMat);
+    backFace.position.set(0, 1.48, -0.048);
+    backFace.rotation.y = Math.PI;
+    wb.add(frontFace, backFace);
+
+    parent.add(wb);
+
+    // Solid static collider so player cannot walk through the whiteboard!
+    const cosP = Math.cos(parentYaw);
+    const sinP = Math.sin(parentYaw);
+    const wx = originWorld.x + localPos.x * cosP + localPos.z * sinP;
+    const wz = originWorld.z - localPos.x * sinP + localPos.z * cosP;
+    this.addLabStaticCollider(wx, wz, 1.12, 1.05, 0.38, parentYaw + localYaw);
+  }
+
+  private buildOverheadSignPost(
+    parent: THREE.Group,
+    localPos: THREE.Vector3,
+    localYaw: number,
+    headline: string,
+    subline: string
+  ): void {
+    const signGroup = new THREE.Group();
+    signGroup.position.copy(localPos);
+    signGroup.rotation.y = localYaw;
+
+    const steelDark = flatMat(0x1f2633, 0.48, 0.6);
+    const staticParts = new THREE.Group();
+    for (const side of [-1, 1] as const) {
+      const pole = new THREE.Mesh(new THREE.BoxGeometry(0.14, 3.25, 0.14), steelDark);
+      pole.position.set(side * 1.42, 1.625, 0);
+      staticParts.add(pole);
+    }
+    const backing = new THREE.Mesh(new THREE.BoxGeometry(3.05, 0.88, 0.1), steelDark);
+    backing.position.set(0, 2.95, 0);
+    staticParts.add(backing);
+    mergeStaticChildren(staticParts, { castShadow: true, receiveShadow: true });
+    signGroup.add(staticParts);
+
+    const signTex = this.createWarningSignTexture(headline, subline);
+    const signMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      map: signTex,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    const front = new THREE.Mesh(new THREE.PlaneGeometry(2.92, 0.78), signMat);
+    front.position.set(0, 2.95, 0.06);
+    const back = new THREE.Mesh(new THREE.PlaneGeometry(2.92, 0.78), signMat);
+    back.position.set(0, 2.95, -0.06);
+    back.rotation.y = Math.PI;
+    signGroup.add(front, back);
+
+    parent.add(signGroup);
+  }
+
+  private createWorkingScientistRig(role: ScientistRole, variantIdx: number): WorkingScientistRig {
+    const root = new THREE.Group();
+    const bodyPivot = new THREE.Group();
+    bodyPivot.position.y = -0.84;
+    root.add(bodyPivot);
+
+    const coatWhite = flatMat(0xf1f5f9, 0.78, 0.04);
+    const shirtMat = flatMat(variantIdx % 2 === 0 ? 0x2563eb : 0x0d9488, 0.75, 0.05);
+    const pantsMat = flatMat(0x1e293b, 0.82, 0.05);
+    const shoeMat = flatMat(0x111827, 0.8, 0.1);
+    const skinMat = flatMat(variantIdx % 3 === 0 ? 0xf1c29b : variantIdx % 3 === 1 ? 0xd99b6c : 0x8d5524, 0.74, 0.05);
+    const hairMat = flatMat(variantIdx % 2 === 0 ? 0x3b2f2f : 0x9ca3af, 0.85, 0.04);
+    const goggleLensMat = flatMat(0x38bdf8, 0.18, 0.45, 0x00f5ff, 0.45);
+    const goggleStrapMat = flatMat(0x1e293b, 0.75, 0.1);
+
+    // Lab coat torso + inner shirt collar
+    const torsoGroup = new THREE.Group();
+    const coatLower = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.42, 0.3), coatWhite);
+    coatLower.position.y = 0.68;
+    const coatUpper = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.48, 0.28), coatWhite);
+    coatUpper.position.y = 1.06;
+    const innerV = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.34, 0.06), shirtMat);
+    innerV.position.set(0, 1.12, 0.13);
+    const badge = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.11, 0.03), flatMat(0xfacc15, 0.5, 0.1));
+    badge.position.set(0.14, 1.12, 0.15);
+    torsoGroup.add(coatLower, coatUpper, innerV, badge);
+    mergeStaticChildren(torsoGroup, { castShadow: true, receiveShadow: true });
+    bodyPivot.add(torsoGroup);
+
+    // Head + safety goggles!
+    const headGroup = new THREE.Group();
+    headGroup.position.set(0, 1.36, 0);
+    const headStatic = new THREE.Group();
+    const headMesh = new THREE.Mesh(new THREE.IcosahedronGeometry(0.19, 1), skinMat);
+    headMesh.position.y = 0.18;
+    const hairCap = new THREE.Mesh(
+      new THREE.SphereGeometry(0.195, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.52),
+      hairMat
+    );
+    hairCap.position.y = 0.2;
+    const goggleBand = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.08, 0.32), goggleStrapMat);
+    goggleBand.position.set(0, 0.2, 0.02);
+    headStatic.add(headMesh, hairCap, goggleBand);
+    mergeStaticChildren(headStatic, { castShadow: true, receiveShadow: true });
+    headGroup.add(headStatic);
+
+    const goggleVisor = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.11, 0.1), goggleLensMat);
+    goggleVisor.position.set(0, 0.2, 0.16);
+    headGroup.add(goggleVisor);
+    bodyPivot.add(headGroup);
+
+    // Lab coat arms (+ clipboard on left hand for clipboard/whiteboard roles!)
+    const buildArm = (side: -1 | 1, hasClipboard: boolean): THREE.Group => {
+      const pivot = new THREE.Group();
+      pivot.position.set(side * 0.3, 1.24, 0);
+      const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.48, 0.14), coatWhite);
+      sleeve.position.y = -0.22;
+      const hand = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), skinMat);
+      hand.position.y = -0.49;
+      pivot.add(sleeve, hand);
+      if (hasClipboard) {
+        const board = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.32, 0.03), flatMat(0x92400e, 0.7, 0.1));
+        board.position.set(0.02, -0.5, 0.14);
+        board.rotation.x = -0.7;
+        const paper = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.26, 0.02), flatMat(0xffffff, 0.85, 0.0));
+        paper.position.set(0.02, -0.49, 0.155);
+        paper.rotation.x = -0.7;
+        pivot.add(board, paper);
+      }
+      mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
+      return pivot;
+    };
+    const leftArmPivot = buildArm(-1, role === 'clipboard' || role === 'whiteboard');
+    const rightArmPivot = buildArm(1, false);
+    bodyPivot.add(leftArmPivot, rightArmPivot);
+
+    // Trousers & shoes
+    const buildLeg = (side: -1 | 1): THREE.Group => {
+      const pivot = new THREE.Group();
+      pivot.position.set(side * 0.11, 0.56, 0);
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.48, 0.16), pantsMat);
+      leg.position.y = -0.24;
+      const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.1, 0.24), shoeMat);
+      shoe.position.set(0, -0.51, 0.04);
+      pivot.add(leg, shoe);
+      mergeStaticChildren(pivot, { castShadow: false, receiveShadow: true });
+      return pivot;
+    };
+    const leftLegPivot = buildLeg(-1);
+    const rightLegPivot = buildLeg(1);
+    bodyPivot.add(leftLegPivot, rightLegPivot);
+
+    // KO halo stars
+    const koHaloGroup = new THREE.Group();
+    koHaloGroup.position.set(0, 0.48, 0);
+    koHaloGroup.visible = false;
+    const starGeo = new THREE.OctahedronGeometry(0.055, 0);
+    const starMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, toneMapped: false });
+    for (let s = 0; s < 4; s++) {
+      const a = (s / 4) * Math.PI * 2;
+      const star = new THREE.Mesh(starGeo, starMat);
+      star.position.set(Math.cos(a) * 0.26, 0, Math.sin(a) * 0.26);
+      koHaloGroup.add(star);
+    }
+    headGroup.add(koHaloGroup);
+
+    // Flickering burn flames when ignited!
+    const burnGroup = new THREE.Group();
+    burnGroup.position.set(0, 0.9, 0);
+    burnGroup.visible = false;
+    const outerFlame = new THREE.Mesh(
+      new THREE.ConeGeometry(0.26, 0.78, 6),
+      new THREE.MeshBasicMaterial({
+        color: 0xff4500,
+        transparent: true,
+        opacity: 0.86,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    outerFlame.position.y = 0.32;
+    const innerFlame = new THREE.Mesh(
+      new THREE.ConeGeometry(0.16, 0.55, 6),
+      new THREE.MeshBasicMaterial({
+        color: 0xffd000,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    innerFlame.position.set(0.04, 0.25, 0.03);
+    burnGroup.add(outerFlame, innerFlame);
+    bodyPivot.add(burnGroup);
+
+    return {
+      root,
+      bodyPivot,
+      headGroup,
+      leftArmPivot,
+      rightArmPivot,
+      leftLegPivot,
+      rightLegPivot,
+      koHaloGroup,
+      burnGroup,
+    };
+  }
+
+  private spawnWorkingScientist(
+    worldPos: THREE.Vector3,
+    yaw: number,
+    labStyle: LabStyle,
+    role: ScientistRole
+  ): void {
+    const idx = this.workingScientistCounter++;
+    const groundY = this.getGroundY(worldPos.x, worldPos.z);
+    const halfH = 0.84;
+
+    const rig = this.createWorkingScientistRig(role, idx);
+    rig.root.position.set(worldPos.x, groundY + halfH, worldPos.z);
+    rig.root.rotation.y = yaw;
+    this.scene.add(rig.root);
+
+    const body = new CANNON.Body({
+      mass: 46,
+      material: this.propMaterial,
+      shape: new CANNON.Box(new CANNON.Vec3(0.3, halfH, 0.3)),
+      position: new CANNON.Vec3(worldPos.x, groundY + halfH, worldPos.z),
+      linearDamping: 0.26,
+      angularDamping: 0.42,
+      collisionFilterGroup: COLLISION_GROUPS.LOCAL,
+      collisionFilterMask: DYNAMIC_COLLISION_MASK,
+    });
+    body.angularFactor.set(0, 1, 0);
+    body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), yaw);
+    this.world.addBody(body);
+
+    const id = `working_scientist_${idx}`;
+    const entity: GrabbableEntity = {
+      id,
+      kind: 'local',
+      label: 'Lab Scientist',
+      body,
+      mesh: rig.root,
+      mass: 46,
+      hopperFillValue: 18,
+      cashValue: 35,
+      menaceValue: 12,
+      isBin: false,
+      isEmptied: false,
+      isTipped: false,
+      isInHopper: false,
+      isGrabbed: false,
+      homeHouseIndex: -1,
+      grabOffsetY: 0.14,
+    };
+
+    const record: WorkingScientistRecord = {
+      id,
+      labStyle,
+      role,
+      entity,
+      rig,
+      state: 'working',
+      homePos: new THREE.Vector3(worldPos.x, groundY, worldPos.z),
+      homeYaw: yaw,
+      yaw,
+      panicTimer: 0,
+      panicAwayX: 1,
+      panicAwayZ: 0,
+      tumbleTimer: 0,
+      hitCooldown: 0,
+      speechCooldown: 1.5 + Math.random() * 4.0,
+      animTime: idx * 1.3,
+      hp: 55,
+      maxHp: 55,
+      knockedOut: false,
+      wasHoppered: false,
+      burnTimer: 0,
+      burnDamageAccum: 0,
+      burnEmberAccum: 0,
+      activeBubble: null,
+    };
+
+    body.addEventListener('collide', (ev: CollideEventLike) => {
+      if (
+        record.state === 'grabbed' ||
+        record.state === 'hoppered' ||
+        record.state === 'ko' ||
+        record.hitCooldown > 0
+      ) {
+        return;
+      }
+      const hitByTruck = (ev.body.collisionFilterGroup & COLLISION_GROUPS.TRUCK) !== 0;
+      const hitByVehicle = (ev.body.collisionFilterGroup & COLLISION_GROUPS.VEHICLE) !== 0;
+      if (!hitByTruck && !hitByVehicle) return;
+
+      const impact = Math.abs(ev.contact.getImpactVelocityAlongNormal());
+      if (impact > 2.4 || ev.body.velocity.length() > 3.6) {
+        record.state = 'tumbled';
+        record.tumbleTimer = 0;
+        record.hitCooldown = 1.2;
+        body.angularFactor.set(1, 1, 1);
+        body.wakeUp();
+        this.scientistSpeak(record, pickRandom(SCIENTIST_PANIC_QUOTES), 'panic', 2.8, true);
+      }
+    });
+
+    entity.onGrabStart = () => {
+      entity.isGrabbed = true;
+      record.state = 'grabbed';
+      body.angularFactor.set(1, 1, 1);
+      body.wakeUp();
+      this.scientistSpeak(record, pickRandom(SCIENTIST_PANIC_QUOTES), 'panic', 2.8, true);
+    };
+
+    entity.onGrabEnd = (wasYeeted: boolean) => {
+      entity.isGrabbed = false;
+      if (record.state === 'hoppered') return;
+      record.state = record.knockedOut ? 'ko' : 'tumbled';
+      record.tumbleTimer = 0;
+      body.angularFactor.set(1, 1, 1);
+      body.wakeUp();
+      if (wasYeeted && !record.knockedOut) {
+        this.scientistSpeak(record, 'MY RESEARCH GRANT!! AAAH!!', 'panic', 2.8, true);
+      }
+    };
+
+    entity.onHoppered = () => {
+      entity.isInHopper = true;
+      entity.isGrabbed = false;
+      record.state = 'hoppered';
+      record.wasHoppered = true;
+      this.scientistSpeak(record, 'I AM NOT RECYCLABLE!!', 'panic', 3.2, true);
+    };
+
+    this.workingScientists.push(record);
+    this.grabbables.push(entity);
+  }
+
+  private scientistSpeak(
+    sci: WorkingScientistRecord,
+    text: string,
+    mood: SpeechBubbleSource['mood'],
+    ttl: number,
+    force: boolean
+  ): void {
+    if (!force && sci.speechCooldown > 0) return;
+    sci.speechCooldown = force ? 1.8 : 5.0 + Math.random() * 4.0;
+    const b = sci.entity.body;
+    sci.activeBubble = {
+      id: `area51_sci_bubble_${++this.bubbleCounter}`,
+      text,
+      worldPos: new THREE.Vector3(b.position.x, b.position.y + 1.32, b.position.z),
+      mood,
+      ttl,
+      maxTtl: ttl,
+    };
+  }
+
+  private spawnDynamicLabProp(
+    worldPos: THREE.Vector3,
+    variant: 'crate' | 'canister' | 'monitor_box'
+  ): void {
+    const idx = this.labPropCounter++;
+    const groundY = this.getGroundY(worldPos.x, worldPos.z);
+
+    const root = new THREE.Group();
+    let halfX = 0.42;
+    let halfY = 0.42;
+    let halfZ = 0.42;
+    let mass = 12;
+    let label = 'Research Crate';
+
+    if (variant === 'crate') {
+      const crateBody = new THREE.Mesh(
+        new THREE.BoxGeometry(0.84, 0.78, 0.84),
+        flatMat(0x334155, 0.55, 0.35)
+      );
+      const stripe = new THREE.Mesh(
+        new THREE.BoxGeometry(0.88, 0.16, 0.88),
+        flatMat(0xfacc15, 0.5, 0.2)
+      );
+      const lid = new THREE.Mesh(
+        new THREE.BoxGeometry(0.86, 0.1, 0.86),
+        flatMat(0x1e293b, 0.5, 0.45)
+      );
+      lid.position.y = 0.39;
+      root.add(crateBody, stripe, lid);
+      mergeStaticChildren(root, { castShadow: true, receiveShadow: true });
+      halfX = 0.42;
+      halfY = 0.4;
+      halfZ = 0.42;
+      mass = 14;
+      label = 'Research Crate';
+    } else if (variant === 'canister') {
+      const baseCap = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.28, 0.3, 0.18, 10),
+        flatMat(0x334155, 0.45, 0.65)
+      );
+      baseCap.position.y = -0.38;
+      const topCap = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.28, 0.3, 0.18, 10),
+        flatMat(0x334155, 0.45, 0.65)
+      );
+      topCap.position.y = 0.38;
+      const glowCore = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.22, 0.22, 0.62, 10),
+        new THREE.MeshBasicMaterial({
+          color: idx % 2 === 0 ? 0x00f5ff : 0x39ff14,
+          toneMapped: false,
+        })
+      );
+      root.add(baseCap, topCap, glowCore);
+      halfX = 0.28;
+      halfY = 0.47;
+      halfZ = 0.28;
+      mass = 10;
+      label = 'Specimen Canister';
+    } else {
+      const chassis = new THREE.Mesh(
+        new THREE.BoxGeometry(0.68, 0.56, 0.56),
+        flatMat(0x475569, 0.48, 0.52)
+      );
+      const face = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.52, 0.38),
+        new THREE.MeshBasicMaterial({ color: 0x38bdf8, toneMapped: false })
+      );
+      face.position.z = 0.29;
+      root.add(chassis, face);
+      halfX = 0.35;
+      halfY = 0.29;
+      halfZ = 0.29;
+      mass = 9;
+      label = 'Lab Monitor';
+    }
+
+    const yaw = (idx * 1.13) % (Math.PI * 2);
+    root.position.set(worldPos.x, groundY + halfY, worldPos.z);
+    root.rotation.y = yaw;
+    this.scene.add(root);
+
+    const body = new CANNON.Body({
+      mass,
+      material: this.propMaterial,
+      shape: new CANNON.Box(new CANNON.Vec3(halfX, halfY, halfZ)),
+      position: new CANNON.Vec3(worldPos.x, groundY + halfY, worldPos.z),
+      linearDamping: 0.22,
+      angularDamping: 0.32,
+      collisionFilterGroup: COLLISION_GROUPS.PROP,
+      collisionFilterMask: DYNAMIC_COLLISION_MASK,
+    });
+    body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), yaw);
+    this.world.addBody(body);
+
+    const entity: GrabbableEntity = {
+      id: `area51_lab_prop_${idx}`,
+      kind: 'debris',
+      label,
+      body,
+      mesh: root,
+      mass,
+      hopperFillValue: 10,
+      cashValue: 20,
+      menaceValue: 4,
+      isBin: false,
+      isEmptied: false,
+      isTipped: false,
+      isInHopper: false,
+      isGrabbed: false,
+      homeHouseIndex: -1,
+      grabOffsetY: 0.05,
+    };
+
+    const rec: LabPropRecord = { entity, root, wasHoppered: false };
+    entity.onGrabStart = () => {
+      entity.isGrabbed = true;
+      body.wakeUp();
+    };
+    entity.onGrabEnd = () => {
+      entity.isGrabbed = false;
+      body.wakeUp();
+    };
+    entity.onHoppered = () => {
+      entity.isInHopper = true;
+      entity.isGrabbed = false;
+      rec.wasHoppered = true;
+    };
+
+    this.labProps.push(rec);
+    this.grabbables.push(entity);
+  }
+
+  /**
+   * Reusable builder deploying living high-tech lab equipment (floor cable snakes, computer banks,
+   * oscilloscopes, whiteboards, overhead warning signage, animated working scientists & loose props!)
+   * around every experimental station.
+   */
+  private buildResearchLabEquipment(
+    centerPos: THREE.Vector3,
+    style: LabStyle,
+    baseYaw = 0
+  ): void {
+    const groundY = this.getGroundY(centerPos.x, centerPos.z);
+    const labRoot = new THREE.Group();
+    labRoot.name = `Area51ResearchLab_${style}`;
+    labRoot.position.set(centerPos.x, groundY, centerPos.z);
+    labRoot.rotation.y = baseYaw;
+
+    const cosY = Math.cos(baseYaw);
+    const sinY = Math.sin(baseYaw);
+    const toWorld = (lx: number, lz: number): THREE.Vector3 =>
+      new THREE.Vector3(
+        centerPos.x + lx * cosY + lz * sinY,
+        groundY,
+        centerPos.z - lx * sinY + lz * cosY
+      );
+
+    if (style === 'blackhole') {
+      // Computer Banks + Power Rack + Whiteboard + Warning Signage
+      this.buildComputerBank(labRoot, centerPos, new THREE.Vector3(-8.4, 0, -4.4), 0.55, baseYaw, style, true);
+      this.buildComputerBank(labRoot, centerPos, new THREE.Vector3(8.4, 0, -4.4), -0.55, baseYaw, style, false);
+      this.buildWhiteboardStand(labRoot, centerPos, new THREE.Vector3(-8.6, 0, 2.8), 1.15, baseYaw, style);
+      this.buildOverheadSignPost(
+        labRoot,
+        new THREE.Vector3(4.8, 0, 0.5),
+        0,
+        '⚠ SINGULARITY GENERATOR',
+        'CLEAR ALL PERSONNEL BEFORE ACTIVATION!'
+      );
+
+      // Floor Cable Snakes from Reactor Core out to Computer Banks & Activation Console
+      this.buildCableSnake(labRoot, new THREE.Vector3(-2.6, 0, -1.6), new THREE.Vector3(-7.6, 0, -4.0), 0xd946ef);
+      this.buildCableSnake(labRoot, new THREE.Vector3(2.6, 0, -1.6), new THREE.Vector3(7.6, 0, -4.0), 0x00f5ff);
+      this.buildCableSnake(labRoot, new THREE.Vector3(2.4, 0, 1.2), new THREE.Vector3(4.6, 0, 1.8), 0xd946ef);
+      this.buildCableSnake(labRoot, new THREE.Vector3(-2.4, 0, 1.6), new THREE.Vector3(-4.6, 0, 2.4), 0x00f5ff);
+
+      // 3 Busy Working Scientists right around the Black Hole Lab!
+      this.spawnWorkingScientist(toWorld(-7.8, -3.1), baseYaw + Math.PI + 0.55, style, 'typing');
+      this.spawnWorkingScientist(toWorld(7.8, -3.1), baseYaw + Math.PI - 0.55, style, 'typing');
+      this.spawnWorkingScientist(toWorld(-7.3, 3.1), baseYaw - 1.75, style, 'whiteboard');
+
+      // 6 Dynamic Loose Lab Props right around the Black Hole Generator for instant suction chaos!
+      this.spawnDynamicLabProp(toWorld(-5.6, -5.8), 'crate');
+      this.spawnDynamicLabProp(toWorld(-4.5, -6.2), 'canister');
+      this.spawnDynamicLabProp(toWorld(5.6, -5.8), 'crate');
+      this.spawnDynamicLabProp(toWorld(4.4, -6.2), 'canister');
+      this.spawnDynamicLabProp(toWorld(-2.4, 5.4), 'monitor_box');
+      this.spawnDynamicLabProp(toWorld(2.8, 5.2), 'canister');
+    } else if (style === 'antigrav') {
+      // Flank the Anti-Grav Pad cleanly at X = +/-9.6 so central N-S road stays wide open!
+      this.buildComputerBank(labRoot, centerPos, new THREE.Vector3(-9.6, 0, -2.2), Math.PI * 0.5, baseYaw, style, true);
+      this.buildComputerBank(labRoot, centerPos, new THREE.Vector3(9.6, 0, -2.2), -Math.PI * 0.5, baseYaw, style, false);
+      this.buildWhiteboardStand(labRoot, centerPos, new THREE.Vector3(-9.6, 0, 3.4), Math.PI * 0.42, baseYaw, style);
+      this.buildOverheadSignPost(
+        labRoot,
+        new THREE.Vector3(9.6, 0, 3.2),
+        -Math.PI * 0.5,
+        '⚠ ANTI-GRAV TEST BAY',
+        'CAUTION: ZERO-G FIELD — SECURE BINS!'
+      );
+
+      this.buildCableSnake(labRoot, new THREE.Vector3(-6.2, 0, -2.0), new THREE.Vector3(-8.9, 0, -2.2), 0xa855f7);
+      this.buildCableSnake(labRoot, new THREE.Vector3(6.2, 0, -2.0), new THREE.Vector3(8.9, 0, -2.2), 0x00f5ff);
+
+      // 2 Busy Working Scientists monitoring the floating wheelie bin!
+      this.spawnWorkingScientist(toWorld(-8.3, -2.2), baseYaw - Math.PI * 0.5, style, 'typing');
+      this.spawnWorkingScientist(toWorld(8.3, -1.6), baseYaw - Math.PI * 0.5, style, 'clipboard');
+
+      // 3 Loose Lab Props on the flanks
+      this.spawnDynamicLabProp(toWorld(-8.4, 1.2), 'canister');
+      this.spawnDynamicLabProp(toWorld(8.4, 1.0), 'crate');
+      this.spawnDynamicLabProp(toWorld(8.2, -4.4), 'monitor_box');
+    } else if (style === 'helio') {
+      // Keep beam corridor, Fuel Bay (+6.2, +2.5), Fire Console (+5.0, -1.8), and Locked Safe (-6.0, -4.5) clear!
+      this.buildComputerBank(labRoot, centerPos, new THREE.Vector3(9.8, 0, -4.8), -0.85, baseYaw, style, true);
+      this.buildComputerBank(labRoot, centerPos, new THREE.Vector3(-9.8, 0, 2.6), 0.72, baseYaw, style, false);
+      this.buildWhiteboardStand(labRoot, centerPos, new THREE.Vector3(9.8, 0, 4.6), -1.25, baseYaw, style);
+      this.buildOverheadSignPost(
+        labRoot,
+        new THREE.Vector3(-9.2, 0, -1.6),
+        Math.PI * 0.5,
+        '⚠ HELIO-VORTEX LAB',
+        'HIGH THERMAL HAZARD — GOGGLES REQUIRED!'
+      );
+
+      // Cable snakes linking Helio-Vortex turret to Fire Console, Fuel Bay & Computer Banks
+      this.buildCableSnake(labRoot, new THREE.Vector3(1.5, 0, -0.8), new THREE.Vector3(4.6, 0, -1.8), 0xfacc15);
+      this.buildCableSnake(labRoot, new THREE.Vector3(1.6, 0, 1.2), new THREE.Vector3(4.2, 0, 2.4), 0xf97316);
+      this.buildCableSnake(labRoot, new THREE.Vector3(5.6, 0, -2.2), new THREE.Vector3(9.0, 0, -4.4), 0x00f5ff);
+      this.buildCableSnake(labRoot, new THREE.Vector3(-1.8, 0, 1.0), new THREE.Vector3(-9.0, 0, 2.4), 0xf97316);
+
+      // 2 Busy Working Scientists watching the Fuel Bay & telemetry!
+      this.spawnWorkingScientist(toWorld(8.6, -3.9), baseYaw + Math.PI - 0.85, style, 'typing');
+      this.spawnWorkingScientist(toWorld(8.5, 4.2), baseYaw + 1.85, style, 'whiteboard');
+
+      // 3 Dynamic Loose Lab Props on the flanks
+      this.spawnDynamicLabProp(toWorld(-8.8, 5.0), 'crate');
+      this.spawnDynamicLabProp(toWorld(-8.0, 5.6), 'canister');
+      this.spawnDynamicLabProp(toWorld(9.4, -0.8), 'monitor_box');
+    } else {
+      // Stargate Bay (Hangar 51): keep central drive-through lane |localX| < 6.0 100% OPEN!
+      this.buildComputerBank(labRoot, centerPos, new THREE.Vector3(-9.2, 0, 4.4), 0.72, baseYaw, style, true);
+      this.buildComputerBank(labRoot, centerPos, new THREE.Vector3(9.2, 0, 4.4), -0.72, baseYaw, style, false);
+      this.buildWhiteboardStand(labRoot, centerPos, new THREE.Vector3(-9.4, 0, -2.2), 1.32, baseYaw, style);
+      this.buildOverheadSignPost(
+        labRoot,
+        new THREE.Vector3(9.2, 0, -2.2),
+        -Math.PI * 0.5,
+        '⚠ STARGATE WORMHOLE BAY',
+        'PLANET XENON-9 PORTAL ACTIVE!'
+      );
+
+      this.buildCableSnake(labRoot, new THREE.Vector3(-4.4, 0, 0.4), new THREE.Vector3(-8.4, 0, 3.8), 0x00f5ff);
+      this.buildCableSnake(labRoot, new THREE.Vector3(4.4, 0, 0.4), new THREE.Vector3(8.4, 0, 3.8), 0x34d399);
+
+      // 2 Busy Working Scientists dialing the Stargate!
+      this.spawnWorkingScientist(toWorld(-8.3, 5.4), baseYaw + Math.PI + 0.72, style, 'typing');
+      this.spawnWorkingScientist(toWorld(8.2, 5.3), baseYaw + Math.PI - 0.72, style, 'clipboard');
+
+      // 2 Dynamic Loose Lab Props
+      this.spawnDynamicLabProp(toWorld(-8.6, 1.2), 'canister');
+      this.spawnDynamicLabProp(toWorld(8.6, 1.2), 'crate');
+    }
+
+    this.getEarthParent().add(labRoot);
+  }
+
+  private updateLabProps(focusPos: THREE.Vector3, cullDistSq: number): void {
+    for (let i = 0; i < this.labProps.length; i++) {
+      const pRec = this.labProps[i];
+      if (pRec.root.userData.blackHoleAbsorbed) continue;
+      if (pRec.root.userData.blackHolePulled) {
+        pRec.root.userData.blackHolePulled = false;
+      }
+      if (pRec.wasHoppered && !pRec.entity.isInHopper) {
+        pRec.wasHoppered = false;
+        pRec.entity.body.wakeUp();
+      }
+      if (!pRec.entity.isInHopper) {
+        const b = pRec.entity.body;
+        const dx = b.position.x - focusPos.x;
+        const dy = b.position.y - focusPos.y;
+        const dz = b.position.z - focusPos.z;
+        const visible = pRec.entity.isGrabbed || dx * dx + dy * dy + dz * dz <= cullDistSq;
+        pRec.root.visible = visible;
+        if (visible) {
+          pRec.root.position.set(b.position.x, b.position.y, b.position.z);
+          pRec.root.quaternion.set(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w);
+        }
+      }
+    }
+  }
+
+  private updateWorkingScientists(
+    dt: number,
+    truckBody: CANNON.Body,
+    focusPos: THREE.Vector3,
+    onFootPos: THREE.Vector3 | null,
+    cullDistSq: number
+  ): void {
+    const truckX = truckBody.position.x;
+    const truckZ = truckBody.position.z;
+    const truckSpeed = truckBody.velocity.length();
+
+    for (let i = 0; i < this.workingScientists.length; i++) {
+      const sci = this.workingScientists[i];
+      const { body } = sci.entity;
+      const { rig } = sci;
+
+      if (rig.root.userData.blackHoleAbsorbed) {
+        sci.activeBubble = null;
+        continue;
+      }
+
+      if (rig.root.userData.blackHolePulled) {
+        rig.root.userData.blackHolePulled = false;
+        rig.root.visible = true;
+        sci.animTime += dt;
+        const flail = Math.sin(sci.animTime * 24);
+        rig.leftArmPivot.rotation.set(-2.6 + flail * 0.6, 0, -0.5);
+        rig.rightArmPivot.rotation.set(-2.6 - flail * 0.6, 0, 0.5);
+        rig.root.position.set(body.position.x, body.position.y, body.position.z);
+        rig.root.quaternion.set(body.quaternion.x, body.quaternion.y, body.quaternion.z, body.quaternion.w);
+        if (sci.speechCooldown <= 0) {
+          this.scientistSpeak(sci, pickRandom(SCIENTIST_BH_QUOTES), 'panic', 2.4, true);
+        }
+        if (sci.activeBubble) {
+          sci.activeBubble.ttl -= dt;
+          sci.activeBubble.worldPos.set(body.position.x, body.position.y + 1.32, body.position.z);
+          if (sci.activeBubble.ttl <= 0) sci.activeBubble = null;
+        }
+        continue;
+      }
+
+      sci.animTime += dt;
+      if (sci.hitCooldown > 0) sci.hitCooldown = Math.max(0, sci.hitCooldown - dt);
+      if (sci.speechCooldown > 0) sci.speechCooldown = Math.max(0, sci.speechCooldown - dt);
+
+      // Burning on-fire state
+      if (sci.burnTimer > 0) {
+        sci.burnTimer = Math.max(0, sci.burnTimer - dt);
+        rig.burnGroup.visible = sci.burnTimer > 0;
+        if (sci.burnTimer > 0) {
+          const fl = 0.85 + Math.sin(this.elapsed * 26 + i * 2.1) * 0.28;
+          rig.burnGroup.scale.set(0.9, fl, 0.9);
+          rig.burnGroup.rotation.y += dt * 7.5;
+          sci.burnEmberAccum += dt * 6;
+          if (sci.burnEmberAccum >= 1) {
+            sci.burnEmberAccum -= 1;
+            this.spawnParticle(
+              body.position.x + (Math.random() - 0.5) * 0.3,
+              body.position.y + 0.4,
+              body.position.z + (Math.random() - 0.5) * 0.3,
+              (Math.random() - 0.5) * 1.4,
+              2.3 + Math.random() * 1.8,
+              (Math.random() - 0.5) * 1.4,
+              Math.random() < 0.65 ? COLOR_ORANGE_FIRE : COLOR_SPARK_YELLOW,
+              0.68,
+              0.42,
+              -1.8
+            );
+          }
+          if (!sci.knockedOut && sci.state !== 'hoppered') {
+            sci.burnDamageAccum += dt * 7.5;
+            if (sci.burnDamageAccum >= 1) {
+              const dmg = Math.floor(sci.burnDamageAccum);
+              sci.burnDamageAccum -= dmg;
+              sci.hp = Math.max(0, sci.hp - dmg);
+              if (sci.hp <= 0) {
+                sci.knockedOut = true;
+                sci.state = 'ko';
+                rig.koHaloGroup.visible = true;
+                body.angularFactor.set(1, 1, 1);
+                this.scientistSpeak(sci, 'NEED... FIRE EXTINGUISHER...', 'panic', 3.6, true);
+              }
+            }
+          }
+        }
+      } else if (rig.burnGroup.visible) {
+        rig.burnGroup.visible = false;
+      }
+
+      if (sci.wasHoppered && !sci.entity.isInHopper) {
+        sci.wasHoppered = false;
+        sci.state = sci.knockedOut ? 'ko' : 'tumbled';
+        sci.tumbleTimer = 0;
+        body.angularFactor.set(1, 1, 1);
+        body.wakeUp();
+      }
+
+      const dxFocus = body.position.x - focusPos.x;
+      const dyFocus = body.position.y - focusPos.y;
+      const dzFocus = body.position.z - focusPos.z;
+      const withinCull =
+        sci.state === 'grabbed' ||
+        sci.state === 'hoppered' ||
+        sci.entity.isGrabbed ||
+        sci.entity.isInHopper ||
+        dxFocus * dxFocus + dyFocus * dyFocus + dzFocus * dzFocus <= cullDistSq;
+
+      if (sci.state !== 'hoppered' && !sci.entity.isInHopper) {
+        rig.root.visible = withinCull;
+      }
+
+      if (sci.state === 'working') {
+        const dxTruck = body.position.x - truckX;
+        const dzTruck = body.position.z - truckZ;
+        const distTruck = Math.hypot(dxTruck, dzTruck);
+        if (distTruck < 6.5 && truckSpeed > 6.5) {
+          sci.state = 'panicking';
+          sci.panicTimer = 2.6;
+          const d = Math.max(0.01, distTruck);
+          sci.panicAwayX = dxTruck / d;
+          sci.panicAwayZ = dzTruck / d;
+          this.scientistSpeak(sci, pickRandom(SCIENTIST_PANIC_QUOTES), 'panic', 2.6, false);
+        } else {
+          // Stay near station, subtly return if nudged slightly
+          const toHomeX = sci.homePos.x - body.position.x;
+          const toHomeZ = sci.homePos.z - body.position.z;
+          const distHome = Math.hypot(toHomeX, toHomeZ);
+          if (distHome > 0.85) {
+            const walkSpd = 2.2;
+            body.wakeUp();
+            body.angularFactor.set(0, 1, 0);
+            body.angularVelocity.set(0, 0, 0);
+            body.velocity.x += ((toHomeX / distHome) * walkSpd - body.velocity.x) * Math.min(1, dt * 6);
+            body.velocity.z += ((toHomeZ / distHome) * walkSpd - body.velocity.z) * Math.min(1, dt * 6);
+            const desiredYaw = Math.atan2(toHomeX, toHomeZ);
+            sci.yaw += shortestAngleDiff(sci.yaw, desiredYaw) * Math.min(1, dt * 7);
+            body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), sci.yaw);
+            if (withinCull) {
+              const stride = Math.sin(sci.animTime * 8.0);
+              rig.leftLegPivot.rotation.x = -stride * 0.48;
+              rig.rightLegPivot.rotation.x = stride * 0.48;
+            }
+          } else {
+            body.velocity.x *= 0.72;
+            body.velocity.z *= 0.72;
+            sci.yaw += shortestAngleDiff(sci.yaw, sci.homeYaw) * Math.min(1, dt * 5);
+            body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), sci.yaw);
+
+            if (withinCull) {
+              rig.leftLegPivot.rotation.x = 0;
+              rig.rightLegPivot.rotation.x = 0;
+              const t = sci.animTime;
+              if (sci.role === 'typing') {
+                // Rapid keyboard typing + checking telemetry screens!
+                rig.bodyPivot.rotation.set(0.08, 0, 0);
+                rig.headGroup.rotation.set(-0.06 + Math.sin(t * 2.1) * 0.08, Math.sin(t * 1.4) * 0.25, 0);
+                rig.leftArmPivot.rotation.set(-1.15 + Math.sin(t * 16.0) * 0.16, 0, 0.08);
+                rig.rightArmPivot.rotation.set(-1.15 + Math.cos(t * 18.0) * 0.16, 0, -0.08);
+              } else if (sci.role === 'whiteboard') {
+                // Gesturing & pointing excitedly at whiteboard diagrams!
+                rig.bodyPivot.rotation.set(0.04, 0, 0);
+                rig.headGroup.rotation.set(-0.1, Math.sin(t * 1.7) * 0.22, 0);
+                rig.leftArmPivot.rotation.set(-0.85, 0, 0.15);
+                rig.rightArmPivot.rotation.set(-1.85 + Math.sin(t * 5.2) * 0.35, 0, Math.cos(t * 3.4) * 0.24);
+              } else {
+                // Scribbling notes on clipboard while nodding thoughtfully!
+                rig.bodyPivot.rotation.set(0.05, 0, 0);
+                rig.headGroup.rotation.set(0.12 + Math.sin(t * 2.6) * 0.09, Math.sin(t * 1.1) * 0.16, 0);
+                rig.leftArmPivot.rotation.set(-0.95, 0.2, 0.12);
+                rig.rightArmPivot.rotation.set(-1.05 + Math.sin(t * 11.0) * 0.14, -0.25, -0.1);
+              }
+            }
+          }
+
+          // Lab chatter speech bubbles when player is nearby!
+          const px = onFootPos ? onFootPos.x : truckX;
+          const pz = onFootPos ? onFootPos.z : truckZ;
+          const distP = Math.hypot(px - body.position.x, pz - body.position.z);
+          if (distP < 16.5 && sci.speechCooldown <= 0) {
+            this.scientistSpeak(sci, pickRandom(SCIENTIST_LAB_QUOTES[sci.labStyle]), 'cheer', 3.4, false);
+          }
+        }
+      } else if (sci.state === 'panicking') {
+        sci.panicTimer -= dt;
+        const fleeSpeed = sci.burnTimer > 0 ? 5.6 : 4.2;
+        const vx = sci.panicAwayX * fleeSpeed;
+        const vz = sci.panicAwayZ * fleeSpeed;
+        body.wakeUp();
+        body.angularFactor.set(0, 1, 0);
+        body.angularVelocity.set(0, 0, 0);
+        body.velocity.x += (vx - body.velocity.x) * Math.min(1, dt * 7);
+        body.velocity.z += (vz - body.velocity.z) * Math.min(1, dt * 7);
+        const desiredYaw = Math.atan2(vx, vz);
+        sci.yaw += shortestAngleDiff(sci.yaw, desiredYaw) * Math.min(1, dt * 10);
+        body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), sci.yaw);
+        if (withinCull) {
+          const t = sci.animTime * 15;
+          rig.bodyPivot.rotation.set(0.12, 0, Math.sin(t * 0.5) * 0.12);
+          rig.leftArmPivot.rotation.set(-2.2 + Math.sin(t) * 0.5, 0, -0.35);
+          rig.rightArmPivot.rotation.set(-2.2 - Math.sin(t) * 0.5, 0, 0.35);
+          rig.leftLegPivot.rotation.x = Math.sin(t) * 0.68;
+          rig.rightLegPivot.rotation.x = -Math.sin(t) * 0.68;
+        }
+        if (sci.panicTimer <= 0 && sci.burnTimer <= 0) {
+          sci.state = 'working';
+        }
+      } else if (sci.state === 'grabbed') {
+        const t = sci.animTime * 18;
+        rig.bodyPivot.rotation.set(0, 0, 0);
+        rig.leftArmPivot.rotation.set(-2.3 + Math.sin(t) * 0.7, 0, -0.45);
+        rig.rightArmPivot.rotation.set(-2.3 + Math.cos(t * 1.1) * 0.7, 0, 0.45);
+        rig.leftLegPivot.rotation.x = Math.sin(t) * 0.6;
+        rig.rightLegPivot.rotation.x = -Math.sin(t) * 0.6;
+      } else if (sci.state === 'tumbled') {
+        sci.tumbleTimer += dt;
+        const groundY = this.getGroundY(body.position.x, body.position.z);
+        if (
+          sci.tumbleTimer > 3.2 &&
+          body.velocity.lengthSquared() < 1.2 &&
+          body.position.y < groundY + 1.8
+        ) {
+          sci.state = 'working';
+          body.angularFactor.set(0, 1, 0);
+          body.angularVelocity.set(0, 0, 0);
+          body.velocity.set(0, 0.6, 0);
+          body.position.y = Math.max(body.position.y, groundY + 0.85);
+          body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), sci.yaw);
+        }
+      } else if (sci.state === 'ko') {
+        if (withinCull) {
+          rig.bodyPivot.rotation.set(0, 0, 0);
+          rig.leftArmPivot.rotation.set(0.2, 0, -0.6);
+          rig.rightArmPivot.rotation.set(0.2, 0, 0.6);
+          rig.koHaloGroup.rotation.y += dt * 3.8;
+        }
+      } else if (sci.state === 'hoppered') {
+        const t = sci.animTime * 13;
+        rig.bodyPivot.rotation.set(0, 0, 0);
+        rig.leftArmPivot.rotation.set(-2.35 + Math.sin(t) * 0.45, 0, -0.35);
+        rig.rightArmPivot.rotation.set(-2.35 + Math.cos(t) * 0.45, 0, 0.35);
+      }
+
+      if (sci.state !== 'hoppered' && !sci.entity.isInHopper && withinCull) {
+        rig.root.position.set(body.position.x, body.position.y, body.position.z);
+        rig.root.quaternion.set(body.quaternion.x, body.quaternion.y, body.quaternion.z, body.quaternion.w);
+      }
+
+      if (sci.activeBubble) {
+        sci.activeBubble.ttl -= dt;
+        if (sci.activeBubble.ttl <= 0) {
+          sci.activeBubble = null;
+        } else if (sci.state === 'hoppered') {
+          rig.root.getWorldPosition(this.tmpVecB);
+          sci.activeBubble.worldPos.set(this.tmpVecB.x, this.tmpVecB.y + 1.32, this.tmpVecB.z);
+        } else {
+          sci.activeBubble.worldPos.set(body.position.x, body.position.y + 1.32, body.position.z);
+        }
+      }
+    }
+  }
+
+  // ============================================================================
+  // I. Planet Xenon-9 Hidden UFO Tractor-Beam Blueprints Pedestal
+  // ============================================================================
+
+  private buildUfoBlueprintsPedestal(pos: THREE.Vector3): void {
+    const groundY = this.getGroundY(pos.x, pos.z);
+    const root = new THREE.Group();
+    root.name = 'Xenon9UfoBlueprintsPedestal';
+    root.position.set(pos.x, groundY, pos.z);
+
+    // Alien crystalline obsidian hexagonal pedestal
+    const pedStatic = new THREE.Group();
+    const alienStone = flatMat(0x132233, 0.35, 0.65);
+    const alienTrim = flatMat(0x065f46, 0.3, 0.55, 0x10b981, 0.45);
+    const baseHex = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.45, 0.42, 6), alienStone);
+    baseHex.position.y = 0.21;
+    const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.92, 0.95, 6), alienStone);
+    pillar.position.y = 0.86;
+    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.86, 0.72, 0.16, 6), alienTrim);
+    crown.position.y = 1.4;
+    pedStatic.add(baseHex, pillar, crown);
+    mergeStaticChildren(pedStatic, { castShadow: true, receiveShadow: true });
+    root.add(pedStatic);
+
+    // Glowing cyan-emerald floor beacon rings
+    const floorRing = new THREE.Mesh(
+      new THREE.RingGeometry(1.5, 1.95, 24),
+      new THREE.MeshBasicMaterial({
+        color: 0x10b981,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    floorRing.rotation.x = -Math.PI * 0.5;
+    floorRing.position.y = 0.06;
+    root.add(floorRing);
+
+    // Translucent upward emerald-cyan hologram emitter cone
+    const beamCone = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.95, 0.35, 1.55, 16, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0x00f5ff,
+        transparent: true,
+        opacity: 0.26,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        toneMapped: false,
+      })
+    );
+    beamCone.position.y = 2.22;
+    root.add(beamCone);
+
+    // Floating Rotating Cyan-Emerald Alien UFO Schematic Hologram!
+    const hologramGroup = new THREE.Group();
+    hologramGroup.position.set(0, 2.35, 0);
+
+    const holoCyanMat = new THREE.MeshBasicMaterial({
+      color: 0x00f5ff,
+      transparent: true,
+      opacity: 0.9,
+      toneMapped: false,
+    });
+    const holoEmeraldMat = new THREE.MeshBasicMaterial({
+      color: 0x34d399,
+      transparent: true,
+      opacity: 0.85,
+      toneMapped: false,
+    });
+
+    const saucerDisc = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.68, 0.16, 14), holoCyanMat);
+    const saucerUnder = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.28, 0.12, 14), holoEmeraldMat);
+    saucerUnder.position.y = -0.14;
+    const saucerDome = new THREE.Mesh(
+      new THREE.SphereGeometry(0.28, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.5),
+      holoEmeraldMat
+    );
+    saucerDome.position.y = 0.08;
+    const tractorPreview = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.14, 0.42, 0.58, 10, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0x34d399,
+        transparent: true,
+        opacity: 0.45,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    tractorPreview.position.y = -0.45;
+    const orbitRing = new THREE.Mesh(new THREE.TorusGeometry(0.84, 0.04, 6, 20), holoEmeraldMat);
+    orbitRing.rotation.x = Math.PI * 0.38;
+
+    hologramGroup.add(saucerDisc, saucerUnder, saucerDome, tractorPreview, orbitRing);
+    root.add(hologramGroup);
+
+    this.getAlienParent().add(root);
+
+    // Solid static collider on the pedestal base
+    this.addLabStaticCollider(pos.x, pos.z, 0.95, 0.85, 0.95, 0);
+
+    this.ufoBlueprintsPedestal = {
+      pos: pos.clone(),
+      groundY,
+      hologramGroup,
+      beamCone,
+      stolenLocal: false,
+    };
+  }
+
+  private updateUfoBlueprintsPedestal(dt: number): void {
+    const ped = this.ufoBlueprintsPedestal;
+    if (!ped || !ped.hologramGroup.visible) return;
+
+    ped.hologramGroup.position.y = 2.35 + Math.sin(this.elapsed * 3.1) * 0.14;
+    ped.hologramGroup.rotation.y += dt * 1.4;
+    ped.beamCone.rotation.y -= dt * 0.8;
   }
 }

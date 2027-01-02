@@ -16,6 +16,7 @@ import {
   COLLISION_GROUPS,
   DestructibleSpawn,
   HousePlot,
+  OutfitChangeRoomInfo,
   ParkedCarSpawn,
   PoliceStationInfo,
   PondZoneInfo,
@@ -29,7 +30,7 @@ const ROAD_WIDTH = 12;
 const EARTH_WORLD_HALF_EXTENT = 185;
 
 const ALIEN_PLANET_CENTER_X = 0;
-const ALIEN_PLANET_CENTER_Z = -560;
+const ALIEN_PLANET_CENTER_Z = -1800;
 const ALIEN_PLANET_HALF_EXTENT = 84;
 
 const STATIC_COLLISION_MASK =
@@ -319,6 +320,8 @@ export function createArea51World(
   world: CANNON.World,
   groundMaterial: CANNON.Material
 ): SuburbLayout {
+  const earthWorldGroup = new THREE.Group();
+  earthWorldGroup.name = 'EarthWorldGroup';
   const staticGroundGroup = new THREE.Group();
   staticGroundGroup.name = 'Area51StaticGround';
   const staticCastersGroup = new THREE.Group();
@@ -387,10 +390,10 @@ export function createArea51World(
   desertGround.userData.noMerge = true;
   staticGroundGroup.add(desertGround);
 
-  // Clean concrete tarmac apron across the Fenced Classified Facility floor (subtle military slab)
-  const baseSlabTex = getFootpathTexture(26, 16);
+  // Clean concrete tarmac apron across the Fenced Classified Facility floor (x: -124..+124, z: -152..0)
+  const baseSlabTex = getFootpathTexture(22, 14);
   const baseConcreteApron = new THREE.Mesh(
-    new THREE.PlaneGeometry(294, 182),
+    new THREE.PlaneGeometry(248, 152),
     new THREE.MeshStandardMaterial({
       color: 0xa69d8a,
       map: baseSlabTex ?? undefined,
@@ -400,7 +403,7 @@ export function createArea51World(
     })
   );
   baseConcreteApron.rotation.x = -Math.PI / 2;
-  baseConcreteApron.position.set(0, -0.008, -92);
+  baseConcreteApron.position.set(0, -0.008, -76);
   baseConcreteApron.receiveShadow = true;
   baseConcreteApron.userData.noMerge = true;
   staticGroundGroup.add(baseConcreteApron);
@@ -506,13 +509,13 @@ export function createArea51World(
   addRoadStrip(-80, 70, 80, 70); // Mid Town Ave
   addRoadStrip(-80, 114, 80, 114); // South Civic Blvd
 
-  // --- B. Classified Secure Facility Roads (FENCED!) ---
-  addRoadStrip(0, 0, 0, -162); // Central Runway Blvd
-  addRoadStrip(-86, -26, -86, -162); // West Hangar Taxiway
-  addRoadStrip(86, -26, 86, -162); // East Hangar Taxiway
-  addRoadStrip(-124, -26, 124, -26); // South Security Concourse
-  addRoadStrip(-124, -92, 124, -92); // Mid Research Concourse
-  addRoadStrip(-124, -162, 124, -162); // North Experimental Concourse
+  // --- B. Classified Secure Facility Roads (FENCED! Tighter, denser military base layout!) ---
+  addRoadStrip(0, 0, 0, -132); // Central Runway Blvd
+  addRoadStrip(-72, -22, -72, -132); // West Hangar Taxiway
+  addRoadStrip(72, -22, 72, -132); // East Hangar Taxiway
+  addRoadStrip(-104, -22, 104, -22); // South Security Concourse
+  addRoadStrip(-104, -78, 104, -78); // Mid Research Concourse
+  addRoadStrip(-104, -132, 104, -132); // North Experimental Concourse
 
   // --- C. Clean Paved Spurs & Driveways to Hangars / Pads (visual + reserved!) ---
   const addPavedApron = (cx: number, cz: number, w: number, d: number, color = 0x5c6169, y = 0.011): void => {
@@ -535,20 +538,18 @@ export function createArea51World(
     staticGroundGroup.add(mesh);
   };
 
-  // Hangar 18 through-runway apron (connects z=-26 through (-46,-58) to z=-92)
-  addPavedApron(-46, -59, 16, 66, 0x5a6068, 0.016);
-  // Hangar 51 Stargate driveway (connects z=-26 cleanly into Hangar 51 to z=-68)
-  addPavedApron(46, -47, 16, 44, 0x5a6068, 0.016);
-  // Hangar 23 Energy Weapons Lab driveway & test floor (connects z=-92 into Hangar 23)
-  addPavedApron(-46, -119, 18, 56, 0x565c64, 0.016);
-  // Singularity Reactor courtyard & approach from z=-92
-  addPavedApron(46, -117, 24, 52, 0x3b364d, 0.016);
-  // Anti-Gravity Test Pad expanded concrete plaza (24m x 24m centered at (0, -58))
-  addPavedApron(0, -58, 24, 24, 0x676f79, 0.018);
-  // Spurs to outer tarmac pads
-  addPavedApron(-101, -58, 30, 12, 0x5a6068, 0.015); // Smuggler Drop spur
-  addPavedApron(-101, -128, 30, 12, 0x5a6068, 0.015); // Launch Pad spur
-  addPavedApron(101, -128, 30, 12, 0x5a6068, 0.015); // Bio-Lab Containment spur
+  // Hangar 18 through-runway apron (connects z=-22 through (-36,-50) to z=-78)
+  addPavedApron(-36, -50, 16, 54, 0x5a6068, 0.016);
+  // Hangar 51 Stargate driveway (connects z=-22 cleanly through checkpoint into Hangar 51 to z=-62)
+  addPavedApron(36, -42, 16, 40, 0x5a6068, 0.016);
+  // Hangar 23 Helio-Vortex Lab driveway & test floor (connects z=-78 into Hangar 23)
+  addPavedApron(-36, -101, 18, 44, 0x565c64, 0.016);
+  // Singularity Reactor courtyard & approach from z=-78
+  addPavedApron(36, -101, 24, 42, 0x3b364d, 0.016);
+  // Spurs to outer tarmac bays (OFF main roads!)
+  addPavedApron(-84, -50, 24, 12, 0x5a6068, 0.015); // Smuggler Drop spur
+  addPavedApron(-84, -106, 24, 12, 0x5a6068, 0.015); // Anti-Gravity Research Bay spur from West Taxiway
+  addPavedApron(84, -106, 24, 12, 0x5a6068, 0.015); // Bio-Lab Containment spur from East Taxiway
 
   // ============================================================================
   // 4. Road Navigation Graph (Earth ONLY — ZERO nodes on Planet Xenon-9!)
@@ -583,15 +584,15 @@ export function createArea51World(
   linkNodes(nSE_F, nSE_M); linkNodes(nSE_M, nSE_S);
 
   // Classified Base 3x3 grid intersections (linked at checkpoint x=0)
-  const nBW_S = addNode(-86, -26);
-  const nBC_S = addNode(0, -26);
-  const nBE_S = addNode(86, -26);
-  const nBW_M = addNode(-86, -92);
-  const nBC_M = addNode(0, -92);
-  const nBE_M = addNode(86, -92);
-  const nBW_N = addNode(-86, -162);
-  const nBC_N = addNode(0, -162);
-  const nBE_N = addNode(86, -162);
+  const nBW_S = addNode(-72, -22);
+  const nBC_S = addNode(0, -22);
+  const nBE_S = addNode(72, -22);
+  const nBW_M = addNode(-72, -78);
+  const nBC_M = addNode(0, -78);
+  const nBE_M = addNode(72, -78);
+  const nBW_N = addNode(-72, -132);
+  const nBC_N = addNode(0, -132);
+  const nBE_N = addNode(72, -132);
 
   linkNodes(nSC_F, nBC_S); // Main checkpoint spine
   linkNodes(nBW_S, nBC_S); linkNodes(nBC_S, nBE_S);
@@ -1149,8 +1150,230 @@ export function createArea51World(
     staticCastersGroup.add(tipGroup);
   }
 
+  // --- 7E. "The Little A'Le'Inn" Desert Alien Tavern (`kind: 'bar'`, East Inner South lot at (+40, 92)) ---
+  {
+    // Connects cleanly North (-Z) to Mid Town Ave (z = 70, south edge z = 76)
+    addPavedApron(40, 87, 26, 22, 0x706a60, 0.015);
+    reserveCenter(40, 94, 22, 16);
+
+    const innGroup = new THREE.Group();
+    const stuccoMat = flatMat(0xd4b28c, 0.88, 0.03, {
+      map: getCommercialWallTexture(3, 1.5),
+    });
+    const timberMat = flatMat(0x5c3c28, 0.86, 0.05);
+    const roofTinMat = flatMat(0x4a525a, 0.78, 0.2, {
+      map: getRoofTexture('corrugated', 4, 2),
+    });
+    const warmWindowMat = new THREE.MeshBasicMaterial({ color: 0xfde047 });
+    const neonGreenMat = new THREE.MeshBasicMaterial({ color: 0x39ff14 });
+    const ufoMetalMat = flatMat(0x94a3b8, 0.32, 0.72);
+
+    // Main Desert Saloon Building (x: 31..49, z: 89..99 — 6m clear of Barracks #12 & #13!)
+    const mainHall = new THREE.Mesh(new THREE.BoxGeometry(18.0, 5.2, 10.0), stuccoMat);
+    mainHall.position.set(40, 2.6, 94);
+    const roofDeck = new THREE.Mesh(new THREE.BoxGeometry(18.8, 0.45, 10.8), roofTinMat);
+    roofDeck.position.set(40, 5.4, 94);
+    const parapet = new THREE.Mesh(new THREE.BoxGeometry(18.4, 1.1, 0.55), timberMat);
+    parapet.position.set(40, 5.85, 89.2);
+
+    // Covered Saloon Porch facing North (-Z) at z = 86.4..89.0
+    const porchDeck = new THREE.Mesh(new THREE.BoxGeometry(17.4, 0.2, 2.8), timberMat);
+    porchDeck.position.set(40, 0.1, 87.6);
+    const porchRoof = new THREE.Mesh(new THREE.BoxGeometry(17.8, 0.28, 3.1), roofTinMat);
+    porchRoof.position.set(40, 3.55, 87.5);
+    for (const px of [31.8, 36.2, 43.8, 48.2]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.26, 3.4, 0.26), timberMat);
+      post.position.set(px, 1.8, 86.35);
+      innGroup.add(post);
+    }
+
+    // Swinging saloon doorway + glowing amber tavern windows on North wall (z = 88.9)
+    const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.75, 0.26), timberMat);
+    doorFrame.position.set(40, 1.45, 88.94);
+    innGroup.add(mainHall, roofDeck, parapet, porchDeck, porchRoof, doorFrame);
+
+    for (const wx of [34.5, 45.5]) {
+      const win = new THREE.Mesh(new THREE.BoxGeometry(4.2, 1.75, 0.16), warmWindowMat);
+      win.position.set(wx, 2.15, 88.92);
+      win.userData.noMerge = true;
+      staticCastersGroup.add(win);
+    }
+
+    // Kitsch Rooftop Mini-Saucer Ornament + Neon Green Trim Strip!
+    const roofSaucer = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 2.4, 0.65, 12), ufoMetalMat);
+    roofSaucer.position.set(40, 6.9, 93.2);
+    const roofDome = new THREE.Mesh(new THREE.SphereGeometry(1.05, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.55), neonGreenMat);
+    roofDome.position.set(40, 7.15, 93.2);
+    roofDome.userData.noMerge = true;
+    staticCastersGroup.add(roofDome);
+
+    const neonBar = new THREE.Mesh(new THREE.BoxGeometry(17.6, 0.18, 0.18), neonGreenMat);
+    neonBar.position.set(40, 3.72, 86.0);
+    neonBar.userData.noMerge = true;
+    staticCastersGroup.add(neonBar);
+    innGroup.add(roofSaucer);
+
+    // Neon Green Illuminated "THE LITTLE A'LE'INN" Sign facing North (-Z)
+    const innSignTex = getSignTexture(
+      'little_ale_inn_sign',
+      "THE LITTLE A'LE'INN",
+      'DESERT ALIEN TAVERN • COLD PINTS & UFO TALES',
+      '#102418',
+      '#39ff14',
+      '#39ff14',
+      '#fde047'
+    );
+    const innSign = new THREE.Mesh(
+      new THREE.BoxGeometry(13.8, 2.15, 0.34),
+      new THREE.MeshBasicMaterial({ map: innSignTex ?? undefined, color: innSignTex ? 0xffffff : 0x39ff14 })
+    );
+    innSign.position.set(40, 6.15, 88.8);
+    innSign.rotation.y = Math.PI;
+    innSign.userData.noMerge = true;
+    staticCastersGroup.add(innSign);
+
+    addStaticBoxCollider(world, groundMaterial, 40, 2.8, 94, 18.2, 5.6, 10.2);
+
+    mergeTexturedChildren(innGroup, { castShadow: true, receiveShadow: true });
+    mergeStaticChildren(innGroup, { castShadow: true, receiveShadow: true });
+    staticCastersGroup.add(innGroup);
+
+    registerDoorway(
+      {
+        id: 'area51_bar',
+        kind: 'bar',
+        label: "The Little A'Le'Inn",
+        entryPos: new THREE.Vector3(40, 0, 86.2),
+        exitYaw: Math.PI,
+        seed: 51905,
+      },
+      0.03
+    );
+  }
+
+  // --- 7F. Sector 51 Contextual Outfit Change Rooms (`changeRooms`) ---
+  const changeRooms: OutfitChangeRoomInfo[] = [];
+  const buildChangeRoomBooth = (opts: {
+    id: string;
+    label: string;
+    signTitle: string;
+    pos: THREE.Vector3;
+    facingYaw: number;
+    accentColor: number;
+    accentHex: string;
+  }): void => {
+    const { id, label, signTitle, pos, facingYaw, accentColor, accentHex } = opts;
+    changeRooms.push({ id, label, pos: pos.clone() });
+
+    // Local +Z faces outward from booth toward player standing on `pos`
+    const dirX = Math.sin(facingYaw);
+    const dirZ = Math.cos(facingYaw);
+    const backX = pos.x - dirX * 1.45;
+    const backZ = pos.z - dirZ * 1.45;
+    reserveCenter(pos.x - dirX * 0.7, pos.z - dirZ * 0.7, 4.6, 4.6);
+
+    const booth = new THREE.Group();
+    booth.position.set(backX, 0, backZ);
+    booth.rotation.y = facingYaw;
+
+    const bodyMat = flatMat(0x334155, 0.72, 0.25);
+    const lockerMat = flatMat(0x475569, 0.62, 0.35);
+    const accentMat = flatMat(accentColor, 0.45, 0.2);
+    const whiteMat = flatMat(0xf8fafc, 0.75, 0.08);
+
+    const housing = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.7, 1.35), bodyMat);
+    housing.position.set(0, 1.35, 0);
+    booth.add(housing);
+
+    // Three locker bays on front face (+Z)
+    for (const lx of [-0.82, 0, 0.82]) {
+      const door = new THREE.Mesh(new THREE.BoxGeometry(0.72, 2.15, 0.1), lockerMat);
+      door.position.set(lx, 1.15, 0.7);
+      const vent = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.18, 0.12), accentMat);
+      vent.position.set(lx, 1.95, 0.71);
+      booth.add(door, vent);
+    }
+
+    // Striped projecting awning over the open standing mat
+    for (let s = 0; s < 5; s++) {
+      const strip = new THREE.Mesh(
+        new THREE.BoxGeometry(0.56, 0.14, 1.55),
+        s % 2 === 0 ? accentMat : whiteMat
+      );
+      strip.position.set(-1.12 + s * 0.56, 2.68, 1.25);
+      strip.rotation.x = 0.22;
+      booth.add(strip);
+    }
+
+    // Illuminated locker sign header
+    const signTex = getSignTexture(
+      `changeroom_${id}`,
+      signTitle,
+      'CHANGE OUTFIT • LOCKER STATION',
+      '#0f172a',
+      accentHex,
+      accentHex,
+      '#f8fafc'
+    );
+    const signBoard = new THREE.Mesh(
+      new THREE.BoxGeometry(2.8, 0.72, 0.18),
+      new THREE.MeshBasicMaterial({ map: signTex ?? undefined, color: signTex ? 0xffffff : accentColor })
+    );
+    signBoard.position.set(0, 3.12, 0.65);
+    signBoard.userData.noMerge = true;
+    booth.add(signBoard);
+
+    booth.userData.noMerge = true;
+    staticCastersGroup.add(booth);
+
+    // Open glowing front standing mat at exact `pos`
+    const matMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(2.2, 0.045, 1.25),
+      flatMat(accentColor, 0.5, 0.1, { emissive: accentColor, emissiveIntensity: 0.35 })
+    );
+    matMesh.position.set(pos.x, 0.028, pos.z);
+    matMesh.rotation.y = facingYaw;
+    matMesh.receiveShadow = true;
+    staticGroundGroup.add(matMesh);
+
+    // Solid rear collider only on the locker cabinet (front mat stays 100% open!)
+    const isEastWest = Math.abs(dirX) > Math.abs(dirZ);
+    addStaticBoxCollider(
+      world,
+      groundMaterial,
+      backX,
+      1.35,
+      backZ,
+      isEastWest ? 1.45 : 2.9,
+      2.7,
+      isEastWest ? 2.9 : 1.45
+    );
+  };
+
+  // Motor Pool Locker right beside the Depot forecourt at (+10, 0, 126) facing East (+X)
+  buildChangeRoomBooth({
+    id: 'area51_motorpool_locker',
+    label: 'Motor Pool Locker',
+    signTitle: 'MOTOR POOL LOCKER',
+    pos: new THREE.Vector3(10, 0, 126),
+    facingYaw: Math.PI / 2,
+    accentColor: 0x38bdf8,
+    accentHex: '#38bdf8',
+  });
+
+  // Decontamination Locker Booth right outside Bio-Lab Containment at (+84, 0, -96) facing West (-X)
+  buildChangeRoomBooth({
+    id: 'area51_decon_locker',
+    label: 'Decontamination Locker Booth',
+    signTitle: 'DECON LOCKER BOOTH',
+    pos: new THREE.Vector3(84, 0, -96),
+    facingYaw: -Math.PI / 2,
+    accentColor: 0x39ff14,
+    accentHex: '#39ff14',
+  });
+
   // ============================================================================
-  // 8. Classified Secure Facility Perimeter Fence & Checkpoint (x: -148..+148, z: -184..0)
+  // 8. Classified Secure Facility Perimeter Fence & Checkpoint (x: -124..+124, z: -152..0)
   //    CRITICAL: ZERO fence around Outer Town! South fence stops cleanly at ±14.2!
   // ============================================================================
   {
@@ -1270,14 +1493,14 @@ export function createArea51World(
     };
 
     // South wall z = 0: stops cleanly at x = -14.2 on West and starts cleanly at x = +14.2 on East!
-    addFenceRun(-148, 0, -14.2, 0, 0, true);
-    addFenceRun(14.2, 0, 148, 0, 0, true);
-    // West wall x = -148: z = -184..0
-    addFenceRun(-148, -184, -148, 0, -Math.PI / 2, true);
-    // East wall x = +148: z = -184..0
-    addFenceRun(148, -184, 148, 0, Math.PI / 2, true);
-    // North wall z = -184: x = -148..+148
-    addFenceRun(-148, -184, 148, -184, Math.PI, true);
+    addFenceRun(-124, 0, -14.2, 0, 0, true);
+    addFenceRun(14.2, 0, 124, 0, 0, true);
+    // West wall x = -124: z = -152..0
+    addFenceRun(-124, -152, -124, 0, -Math.PI / 2, true);
+    // East wall x = +124: z = -152..0
+    addFenceRun(124, -152, 124, 0, Math.PI / 2, true);
+    // North wall z = -152: x = -124..+124
+    addFenceRun(-124, -152, 124, -152, Math.PI, true);
 
     // Concrete terminal anchor bollards right at fence ends x = ±14.2 (0.9m clear of guard booths at ±13.3!)
     for (const bx of [-14.2, 14.2]) {
@@ -1356,13 +1579,13 @@ export function createArea51World(
   }
 
   // ============================================================================
-  // 9. 4 Corner Radar Watchtowers (far from every road & building!)
+  // 9. 4 Corner Radar Watchtowers (tighter base corners, far from every road & building!)
   // ============================================================================
   const cornerTowers: ReadonlyArray<[number, number, number]> = [
-    [-136, -14, Math.PI * 0.25],
-    [136, -14, -Math.PI * 0.25],
-    [-136, -172, Math.PI * 0.75],
-    [136, -172, -Math.PI * 0.75],
+    [-114, -12, Math.PI * 0.25],
+    [114, -12, -Math.PI * 0.25],
+    [-114, -142, Math.PI * 0.75],
+    [114, -142, -Math.PI * 0.75],
   ];
   for (const [tx, tz, tyaw] of cornerTowers) {
     reserveCenter(tx, tz, 11, 11);
@@ -1376,16 +1599,15 @@ export function createArea51World(
   }
 
   // ============================================================================
-  // 10. Detailed MP Security Processing Bunker (`securityDropZone`: (32, 0, -18), radius 8.5)
-  //     NO plain green cube, NO floating diamond!
+  // 10. Detailed MP Security Processing Bunker (`securityDropZone`: (26, 0, -15), radius 8.5)
   // ============================================================================
   const securityDropZone: TipZoneInfo = {
-    center: new THREE.Vector3(32, 0, -18),
+    center: new THREE.Vector3(26, 0, -15),
     radius: 8.5,
   };
   {
-    // Striped concrete turnaround bay at (32, -18) connecting cleanly to South Security Concourse (z = -26)
-    addPavedApron(32, -16, 20, 18, 0x676f79, 0.017);
+    // Striped concrete turnaround bay at (26, -15) connecting cleanly to South Security Concourse (z = -22)
+    addPavedApron(26, -13, 18, 16, 0x676f79, 0.017);
 
     const mpGroup = new THREE.Group();
     const oliveConcreteMat = flatMat(0x556050, 0.82, 0.08, {
@@ -1396,34 +1618,34 @@ export function createArea51World(
     const obsGlassMat = flatMat(0x38bdf8, 0.16, 0.4);
     const dishMat = flatMat(0xd1d5db, 0.5, 0.35);
 
-    // Main MP Security Processing Bunker centered at (32, -10) -> spans x: 26..38, z: -13..-7
-    const bunkerBody = new THREE.Mesh(new THREE.BoxGeometry(12.0, 4.4, 6.0), oliveConcreteMat);
-    bunkerBody.position.set(32, 2.2, -10);
-    const plinth = new THREE.Mesh(new THREE.BoxGeometry(12.6, 0.45, 6.6), flatMat(0x6b7280, 0.9));
-    plinth.position.set(32, 0.225, -10);
-    const roofParapet = new THREE.Mesh(new THREE.BoxGeometry(12.5, 0.55, 6.5), darkSteelMat);
-    roofParapet.position.set(32, 4.65, -10);
-    const hazardTrim = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.36, 6.2), hazardMat);
-    hazardTrim.position.set(32, 4.15, -10);
+    // Main MP Security Processing Bunker centered at (26, -7.5) -> spans x: 20.5..31.5, z: -10.1..-4.9
+    const bunkerBody = new THREE.Mesh(new THREE.BoxGeometry(11.0, 4.4, 5.2), oliveConcreteMat);
+    bunkerBody.position.set(26, 2.2, -7.5);
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(11.6, 0.45, 5.8), flatMat(0x6b7280, 0.9));
+    plinth.position.set(26, 0.225, -7.5);
+    const roofParapet = new THREE.Mesh(new THREE.BoxGeometry(11.5, 0.55, 5.7), darkSteelMat);
+    roofParapet.position.set(26, 4.65, -7.5);
+    const hazardTrim = new THREE.Mesh(new THREE.BoxGeometry(11.2, 0.36, 5.4), hazardMat);
+    hazardTrim.position.set(26, 4.15, -7.5);
 
-    // Observation windows & recessed steel entry door facing South Security Concourse (-Z side at z = -13)
-    const obsWindowL = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.25, 0.2), obsGlassMat);
-    obsWindowL.position.set(28.6, 2.55, -13.02);
-    const obsWindowR = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.25, 0.2), obsGlassMat);
-    obsWindowR.position.set(35.4, 2.55, -13.02);
-    const doorRecess = new THREE.Mesh(new THREE.BoxGeometry(2.1, 2.55, 0.3), darkSteelMat);
-    doorRecess.position.set(32, 1.35, -12.95);
-    const doorCanopy = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.24, 1.5), darkSteelMat);
-    doorCanopy.position.set(32, 2.95, -13.6);
+    // Observation windows & recessed steel entry door facing South Security Concourse (-Z side at z = -10.1)
+    const obsWindowL = new THREE.Mesh(new THREE.BoxGeometry(3.1, 1.25, 0.2), obsGlassMat);
+    obsWindowL.position.set(22.9, 2.55, -10.12);
+    const obsWindowR = new THREE.Mesh(new THREE.BoxGeometry(3.1, 1.25, 0.2), obsGlassMat);
+    obsWindowR.position.set(29.1, 2.55, -10.12);
+    const doorRecess = new THREE.Mesh(new THREE.BoxGeometry(2.0, 2.55, 0.3), darkSteelMat);
+    doorRecess.position.set(26, 1.35, -10.05);
+    const doorCanopy = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.24, 1.4), darkSteelMat);
+    doorCanopy.position.set(26, 2.95, -10.7);
 
     // Rooftop comms dish + mast + twin floodlight stanchions
     const dishMast = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 2.2, 8), darkSteelMat);
-    dishMast.position.set(35.5, 5.9, -10);
+    dishMast.position.set(29.2, 5.9, -7.5);
     const dishBowl = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 0.2, 0.45, 12), dishMat);
-    dishBowl.position.set(35.5, 7.1, -10.3);
+    dishBowl.position.set(29.2, 7.1, -7.8);
     dishBowl.rotation.x = -0.65;
     const dishFeed = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.85, 6), darkSteelMat);
-    dishFeed.position.set(35.5, 7.35, -10.7);
+    dishFeed.position.set(29.2, 7.35, -8.2);
     dishFeed.rotation.x = -0.65;
 
     mpGroup.add(
@@ -1442,18 +1664,18 @@ export function createArea51World(
 
     // Twin illuminated rooftop floodlights
     const floodMat = new THREE.MeshBasicMaterial({ color: 0xfff7cc });
-    for (const fx of [27.5, 36.5]) {
+    for (const fx of [22.0, 30.0]) {
       const pole = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.2, 0.24), darkSteelMat);
-      pole.position.set(fx, 5.4, -12.6);
+      pole.position.set(fx, 5.4, -9.8);
       mpGroup.add(pole);
       const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.34, 0.32), floodMat);
-      lamp.position.set(fx, 6.0, -12.8);
+      lamp.position.set(fx, 6.0, -10.0);
       lamp.userData.noMerge = true;
       staticCastersGroup.add(lamp);
     }
 
     // Solid physics collider for the MP Bunker
-    addStaticBoxCollider(world, groundMaterial, 32, 2.4, -10, 12.2, 4.8, 6.2);
+    addStaticBoxCollider(world, groundMaterial, 26, 2.4, -7.5, 11.2, 4.8, 5.4);
 
     // Illuminated facade sign + ground turnaround stencil `MP TURN-IN BAY`
     const mpSignTex = getSignTexture(
@@ -1466,10 +1688,10 @@ export function createArea51World(
       '#86efac'
     );
     const mpSign = new THREE.Mesh(
-      new THREE.BoxGeometry(9.6, 1.65, 0.28),
+      new THREE.BoxGeometry(9.2, 1.6, 0.28),
       new THREE.MeshBasicMaterial({ map: mpSignTex ?? undefined, color: mpSignTex ? 0xffffff : 0xfacc15 })
     );
-    mpSign.position.set(32, 5.7, -13.15);
+    mpSign.position.set(26, 5.7, -10.25);
     mpSign.rotation.y = Math.PI;
     mpSign.userData.noMerge = true;
     staticCastersGroup.add(mpSign);
@@ -1484,12 +1706,12 @@ export function createArea51World(
       '#f8fafc'
     );
     const bayStencil = new THREE.Mesh(
-      new THREE.PlaneGeometry(11.0, 3.8),
+      new THREE.PlaneGeometry(10.5, 3.6),
       new THREE.MeshBasicMaterial({ map: bayStencilTex ?? undefined, color: bayStencilTex ? 0xffffff : 0xfacc15 })
     );
     bayStencil.rotation.x = -Math.PI / 2;
     bayStencil.rotation.z = Math.PI;
-    bayStencil.position.set(32, 0.028, -18);
+    bayStencil.position.set(26, 0.028, -15);
     bayStencil.userData.noMerge = true;
     staticGroundGroup.add(bayStencil);
 
@@ -1602,16 +1824,16 @@ export function createArea51World(
     staticCastersGroup.add(hg);
   };
 
-  // 11A. HANGAR 18 — UFO RECOVERY (-46, -58, 28 x 34, open South & North mouths)
+  // 11A. HANGAR 18 — UFO RECOVERY (-36, -50, 26 x 30, open South & North mouths)
   buildArchedHangar({
     id: 'hangar_18',
     label: 'Hangar 18 — UFO Recovery',
     signTitle: 'HANGAR 18 — UFO RECOVERY',
     signSub: 'PROTOTYPE SAUCER BAY • CLEARANCE OMEGA',
-    centerX: -46,
-    centerZ: -58,
-    width: 28,
-    length: 34,
+    centerX: -36,
+    centerZ: -50,
+    width: 26,
+    length: 30,
     closedNorthWall: false,
     accentColor: 0x39ff14,
     accentHex: '#39ff14',
@@ -1619,23 +1841,23 @@ export function createArea51World(
   hangars.push({
     id: 'hangar_18',
     label: 'Hangar 18 — UFO Recovery',
-    centerX: -46,
-    centerZ: -58,
-    width: 28,
-    length: 34,
+    centerX: -36,
+    centerZ: -50,
+    width: 26,
+    length: 30,
     roadAxis: 'z',
-    ufoX: -46,
-    ufoZ: -58,
+    ufoX: -36,
+    ufoZ: -50,
   });
 
-  // Illuminated Landing Cradle inside Hangar 18 at (-46, 0, -58) for the ONE Flyable UFO
+  // Illuminated Landing Cradle inside Hangar 18 at (-36, 0, -50) for the ONE Flyable UFO
   {
     const cradleRing = new THREE.Mesh(
       new THREE.RingGeometry(4.4, 5.2, 28),
       new THREE.MeshBasicMaterial({ color: 0x39ff14, side: THREE.DoubleSide })
     );
     cradleRing.rotation.x = -Math.PI / 2;
-    cradleRing.position.set(-46, 0.032, -58);
+    cradleRing.position.set(-36, 0.032, -50);
     cradleRing.userData.noMerge = true;
     staticGroundGroup.add(cradleRing);
 
@@ -1644,39 +1866,39 @@ export function createArea51World(
       new THREE.MeshBasicMaterial({ color: 0x00f5ff, side: THREE.DoubleSide })
     );
     cradleInner.rotation.x = -Math.PI / 2;
-    cradleInner.position.set(-46, 0.033, -58);
+    cradleInner.position.set(-36, 0.033, -50);
     cradleInner.userData.noMerge = true;
     staticGroundGroup.add(cradleInner);
 
-    // Adjacent Alien Containment Lab Annex on Hangar 18's East wall (x: -32..-29.8, z: -62..-54)
+    // Adjacent Alien Containment Lab Annex on Hangar 18's East wall (x: -23..-20.8, z: -54..-46)
     const annex = new THREE.Group();
     const annexBody = new THREE.Mesh(
       new THREE.BoxGeometry(2.2, 4.4, 8.0),
       flatMat(0x4b5563, 0.72, 0.25)
     );
-    annexBody.position.set(-30.9, 2.2, -58);
+    annexBody.position.set(-21.9, 2.2, -50);
     const annexTrim = new THREE.Mesh(
       new THREE.BoxGeometry(2.32, 0.35, 8.15),
       flatMat(0x39ff14, 0.4, 0.2, { emissive: 0x39ff14, emissiveIntensity: 0.45 })
     );
-    annexTrim.position.set(-30.9, 4.2, -58);
+    annexTrim.position.set(-21.9, 4.2, -50);
     const annexDoor = new THREE.Mesh(
       new THREE.BoxGeometry(0.18, 2.6, 1.9),
       flatMat(0x1f2937, 0.45, 0.5)
     );
-    annexDoor.position.set(-29.78, 1.3, -58);
+    annexDoor.position.set(-20.78, 1.3, -50);
     annex.add(annexBody, annexTrim, annexDoor);
     mergeStaticChildren(annex, { castShadow: true, receiveShadow: true });
     staticCastersGroup.add(annex);
-    addStaticBoxCollider(world, groundMaterial, -30.9, 2.2, -58, 2.2, 4.4, 8.0);
-    reserveCenter(-30, -58, 6, 10);
+    addStaticBoxCollider(world, groundMaterial, -21.9, 2.2, -50, 2.2, 4.4, 8.0);
+    reserveCenter(-21, -50, 6, 10);
 
     registerDoorway(
       {
         id: 'alien_lab',
         kind: 'alien_lab',
         label: 'Alien Containment Lab',
-        entryPos: new THREE.Vector3(-29, 0, -58),
+        entryPos: new THREE.Vector3(-20, 0, -50),
         exitYaw: Math.PI / 2,
         seed: 51904,
       },
@@ -1684,16 +1906,17 @@ export function createArea51World(
     );
   }
 
-  // 11B. HANGAR 51 — WORMHOLE DIVISION (STARGATE HANGAR, +46, -58, 28 x 34, closed North back wall!)
+  // 11B. HANGAR 51 — WORMHOLE DIVISION (STARGATE HANGAR, +36, -50, 26 x 30, closed North back wall!)
+  const hangar51CheckpointPos = new THREE.Vector3(36, 0, -28);
   buildArchedHangar({
     id: 'hangar_51',
     label: 'Hangar 51 — Wormhole Division',
     signTitle: 'HANGAR 51 — WORMHOLE DIVISION',
     signSub: 'INTERSTELLAR STARGATE PORTAL BAY',
-    centerX: 46,
-    centerZ: -58,
-    width: 28,
-    length: 34,
+    centerX: 36,
+    centerZ: -50,
+    width: 26,
+    length: 30,
     closedNorthWall: true,
     accentColor: 0x00f5ff,
     accentHex: '#00f5ff',
@@ -1701,63 +1924,133 @@ export function createArea51World(
   hangars.push({
     id: 'hangar_51',
     label: 'Hangar 51 — Wormhole Division',
-    centerX: 46,
-    centerZ: -58,
-    width: 28,
-    length: 34,
+    centerX: 36,
+    centerZ: -50,
+    width: 26,
+    length: 30,
     roadAxis: 'z',
-    ufoX: 46,
-    ufoZ: -58,
+    ufoX: 36,
+    ufoZ: -50,
   });
 
-  // Glowing cyan approach chevron guides leading straight into Stargate A at (46, 0, -64)
-  for (let z = -34; z >= -58; z -= 6) {
+  // Visible Hangar 51 Security Checkpoint (Guard Booth + Striped Barrier Frame right outside South entrance!)
+  {
+    const cpGroup = new THREE.Group();
+    const boothWallMat = flatMat(0x4b5563, 0.72, 0.25);
+    const steelMat = flatMat(0x1f2937, 0.48, 0.55);
+    const glassMat = flatMat(0x38bdf8, 0.16, 0.35);
+    const hazardTex = getHazardStripeTexture('h51_cp_hazard', '#facc15', '#18181b', 4, 1);
+    const hazardMat = new THREE.MeshBasicMaterial({ map: hazardTex ?? undefined, color: hazardTex ? 0xffffff : 0xfacc15 });
+
+    // West Security Guard Booth flanking Hangar 51's South entrance at (27.6, -30.6)
+    const boothBody = new THREE.Mesh(new THREE.BoxGeometry(3.2, 3.1, 3.4), boothWallMat);
+    boothBody.position.set(27.6, 1.55, -30.6);
+    const boothRoof = new THREE.Mesh(new THREE.BoxGeometry(3.7, 0.35, 3.9), steelMat);
+    boothRoof.position.set(27.6, 3.25, -30.6);
+    const boothWin = new THREE.Mesh(new THREE.BoxGeometry(2.5, 1.05, 3.48), glassMat);
+    boothWin.position.set(27.6, 2.05, -30.6);
+    const boothRoadWin = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.05, 2.4), glassMat);
+    boothRoadWin.position.set(29.22, 2.05, -30.6);
+    cpGroup.add(boothBody, boothRoof, boothWin, boothRoadWin);
+    addStaticBoxCollider(world, groundMaterial, 27.6, 1.65, -30.6, 3.3, 3.3, 3.5);
+
+    // East Gate Stanchion Post at (44.4, -30.6)
+    const eastPost = new THREE.Mesh(new THREE.BoxGeometry(1.1, 6.4, 1.1), steelMat);
+    eastPost.position.set(44.4, 3.2, -30.6);
+    const westPost = new THREE.Mesh(new THREE.BoxGeometry(0.75, 3.4, 0.75), steelMat);
+    westPost.position.set(27.6, 4.9, -30.6);
+    // Overhead Striped Barrier Frame Beam (clearance y = 6.0m so truck drives straight through!)
+    const headerBeam = new THREE.Mesh(new THREE.BoxGeometry(17.8, 0.85, 0.95), steelMat);
+    headerBeam.position.set(36, 6.45, -30.6);
+    // Raised Striped Barrier Arm beside booth (visibly explains alien security screening!)
+    const barrierPivot = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.15, 0.55), flatMat(0xfacc15, 0.5, 0.2));
+    barrierPivot.position.set(29.7, 0.58, -29.2);
+    cpGroup.add(eastPost, westPost, headerBeam, barrierPivot);
+    addStaticBoxCollider(world, groundMaterial, 44.4, 3.2, -30.6, 1.1, 6.4, 1.1);
+
+    const barrierArm = new THREE.Mesh(new THREE.BoxGeometry(0.18, 4.6, 0.18), hazardMat);
+    barrierArm.position.set(30.4, 2.85, -29.2);
+    barrierArm.rotation.z = -0.32;
+    barrierArm.userData.noMerge = true;
+    staticCastersGroup.add(barrierArm);
+
+    const cpStrip = new THREE.Mesh(new THREE.PlaneGeometry(14.0, 1.1), hazardMat);
+    cpStrip.rotation.x = -Math.PI / 2;
+    cpStrip.position.set(36, 0.029, -28.4);
+    cpStrip.userData.noMerge = true;
+    staticGroundGroup.add(cpStrip);
+
+    const cpSignTex = getSignTexture(
+      'h51_checkpoint_sign',
+      'STARGATE SECURITY CHECKPOINT',
+      'NO UNAUTHORIZED ALIENS • VEHICLE SCREENING',
+      '#0b1622',
+      '#00f5ff',
+      '#00f5ff',
+      '#facc15'
+    );
+    const cpSign = new THREE.Mesh(
+      new THREE.BoxGeometry(14.6, 1.75, 0.3),
+      new THREE.MeshBasicMaterial({ map: cpSignTex ?? undefined, color: cpSignTex ? 0xffffff : 0x00f5ff })
+    );
+    cpSign.position.set(36, 6.65, -30.0);
+    cpSign.userData.noMerge = true;
+    staticCastersGroup.add(cpSign);
+
+    reserveCenter(27.6, -30.6, 4.5, 4.5);
+    reserveCenter(44.4, -30.6, 3.0, 3.0);
+    mergeStaticChildren(cpGroup, { castShadow: true, receiveShadow: true });
+    staticCastersGroup.add(cpGroup);
+  }
+
+  // Glowing cyan approach chevron guides leading straight into Stargate A at (36, 0, -55)
+  for (let z = -31; z >= -50; z -= 4.75) {
     const strip = new THREE.Mesh(
       new THREE.PlaneGeometry(5.5, 0.55),
       new THREE.MeshBasicMaterial({ color: 0x00f5ff })
     );
     strip.rotation.x = -Math.PI / 2;
-    strip.position.set(46, 0.03, z);
+    strip.position.set(36, 0.03, z);
     strip.userData.noMerge = true;
     staticGroundGroup.add(strip);
   }
 
-  // 11C. HANGAR 23 — ENERGY WEAPONS LAB (-46, -128, 28 x 38, closed reinforced North wall!)
+  // 11C. HANGAR 23 — HELIO-VORTEX GARBAGE INCINERATOR LAB (-36, -106, 26 x 34, closed reinforced North wall!)
   buildArchedHangar({
     id: 'hangar_23',
-    label: 'Hangar 23 — Energy Weapons Lab',
-    signTitle: 'HANGAR 23 — ENERGY WEAPONS LAB',
-    signSub: 'HIGH-OUTPUT PLASMA BEAM TEST RANGE',
-    centerX: -46,
-    centerZ: -128,
-    width: 28,
-    length: 38,
+    label: 'Hangar 23 — Helio-Vortex Lab',
+    signTitle: 'HANGAR 23 — HELIO-VORTEX LAB',
+    signSub: 'GARBAGE INCINERATOR & PLASMA BEAM RANGE',
+    centerX: -36,
+    centerZ: -106,
+    width: 26,
+    length: 34,
     closedNorthWall: true,
     accentColor: 0x10b981,
     accentHex: '#34d399',
   });
   hangars.push({
     id: 'hangar_23',
-    label: 'Hangar 23 — Energy Weapons Lab',
-    centerX: -46,
-    centerZ: -128,
-    width: 28,
-    length: 38,
+    label: 'Hangar 23 — Helio-Vortex Lab',
+    centerX: -36,
+    centerZ: -106,
+    width: 26,
+    length: 34,
     roadAxis: 'z',
-    ufoX: -46,
-    ufoZ: -128,
+    ufoX: -36,
+    ufoZ: -106,
   });
 
-  // Shielded Target Plate inside Hangar 23 at (-46, 0, -143.5) behind energyBeamTargetPos (-46, 0, -141)
+  // Shielded Target Plate inside Hangar 23 at (-36, 0, -121.0) behind energyBeamTargetPos (-36, 0, -119)
   {
     const targetGroup = new THREE.Group();
     const shieldMat = flatMat(0x283038, 0.45, 0.65);
     const scorchMat = flatMat(0x111827, 0.85, 0.2);
-    const shieldPlate = new THREE.Mesh(new THREE.BoxGeometry(9.0, 5.2, 1.2), shieldMat);
-    shieldPlate.position.set(-46, 2.6, -143.6);
+    const shieldPlate = new THREE.Mesh(new THREE.BoxGeometry(8.6, 5.2, 1.2), shieldMat);
+    shieldPlate.position.set(-36, 2.6, -121.0);
     const scorchRing = new THREE.Mesh(new THREE.CylinderGeometry(1.8, 2.0, 0.24, 16), scorchMat);
     scorchRing.rotation.x = Math.PI / 2;
-    scorchRing.position.set(-46, 2.6, -142.9);
+    scorchRing.position.set(-36, 2.6, -120.3);
     targetGroup.add(shieldPlate, scorchRing);
     mergeStaticChildren(targetGroup, { castShadow: true, receiveShadow: true });
     staticCastersGroup.add(targetGroup);
@@ -1766,70 +2059,116 @@ export function createArea51World(
       new THREE.RingGeometry(1.2, 1.55, 18),
       new THREE.MeshBasicMaterial({ color: 0x00ff88, side: THREE.DoubleSide })
     );
-    bullseye.position.set(-46, 2.6, -142.74);
+    bullseye.position.set(-36, 2.6, -120.14);
     bullseye.userData.noMerge = true;
     staticCastersGroup.add(bullseye);
-    addStaticBoxCollider(world, groundMaterial, -46, 2.6, -143.6, 9.0, 5.2, 1.2);
+    addStaticBoxCollider(world, groundMaterial, -36, 2.6, -121.0, 8.6, 5.2, 1.2);
   }
 
-  // 11D. SINGULARITY REACTOR — BLACK HOLE LAB (+46, -128) — Iconic Purple-Trimmed Containment Pavilion!
+  // 11D. SINGULARITY REACTOR — BLACK HOLE LAB (+36, -106) — FULL-SPAN SOLID ROOF DECK (width 28 x length 30, y = 9.2)!
   {
-    reserveCenter(46, -128, 30, 32);
+    reserveCenter(36, -106, 30, 32);
     const bhGroup = new THREE.Group();
     const obsidianMat = flatMat(0x1f1d2e, 0.46, 0.58);
     const titaniumMat = flatMat(0x464b5e, 0.5, 0.55);
+    const roofDeckMat = flatMat(0x28253a, 0.55, 0.48, {
+      map: getRoofTexture('corrugated', 4, 4),
+    });
     const purpleGlowMat = new THREE.MeshBasicMaterial({ color: 0xc026d3 });
+    const skylightGlowMat = new THREE.MeshBasicMaterial({ color: 0xe879f9, side: THREE.DoubleSide });
     const violetTrimMat = flatMat(0x9333ea, 0.35, 0.3, {
       emissive: 0x9333ea,
       emissiveIntensity: 0.65,
     });
 
-    // Solid West (x=33.4), East (x=58.6), and North (z=-141.6) armored retaining walls
-    const westWall = new THREE.Mesh(new THREE.BoxGeometry(1.6, 7.6, 26.0), obsidianMat);
-    westWall.position.set(33.4, 3.8, -128.6);
-    const eastWall = new THREE.Mesh(new THREE.BoxGeometry(1.6, 7.6, 26.0), obsidianMat);
-    eastWall.position.set(58.6, 3.8, -128.6);
-    const northWall = new THREE.Mesh(new THREE.BoxGeometry(26.8, 8.2, 1.6), obsidianMat);
-    northWall.position.set(46, 4.1, -141.6);
+    // Solid full-height West (x=22.8), East (x=49.2), and North (z=-120.2) armored walls rising right up to y = 9.0!
+    const westWall = new THREE.Mesh(new THREE.BoxGeometry(1.6, 9.0, 30.0), obsidianMat);
+    westWall.position.set(22.8, 4.5, -106);
+    const eastWall = new THREE.Mesh(new THREE.BoxGeometry(1.6, 9.0, 30.0), obsidianMat);
+    eastWall.position.set(49.2, 4.5, -106);
+    const northWall = new THREE.Mesh(new THREE.BoxGeometry(28.0, 9.0, 1.6), obsidianMat);
+    northWall.position.set(36, 4.5, -120.2);
 
-    // Glowing horizontal purple containment bands along the retaining walls
-    const westTrim = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.45, 26.2), violetTrimMat);
-    westTrim.position.set(33.4, 6.8, -128.6);
-    const eastTrim = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.45, 26.2), violetTrimMat);
-    eastTrim.position.set(58.6, 6.8, -128.6);
-    const northTrim = new THREE.Mesh(new THREE.BoxGeometry(27.0, 0.45, 1.78), violetTrimMat);
-    northTrim.position.set(46, 7.2, -141.6);
+    // Glowing horizontal purple containment bands wrapping the outer & inner walls
+    const westTrim = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.48, 30.2), violetTrimMat);
+    westTrim.position.set(22.8, 7.6, -106);
+    const eastTrim = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.48, 30.2), violetTrimMat);
+    eastTrim.position.set(49.2, 7.6, -106);
+    const northTrim = new THREE.Mesh(new THREE.BoxGeometry(28.2, 0.48, 1.78), violetTrimMat);
+    northTrim.position.set(36, 7.6, -120.2);
 
-    // Twin tall purple-glowing front entrance pylons framing the open South courtyard at z = -114.5
-    for (const px of [34.0, 58.0]) {
-      const pylon = new THREE.Mesh(new THREE.BoxGeometry(2.2, 11.8, 2.2), titaniumMat);
-      pylon.position.set(px, 5.9, -114.5);
-      const pylonStrip = new THREE.Mesh(new THREE.BoxGeometry(0.42, 10.6, 2.38), purpleGlowMat);
-      pylonStrip.position.set(px, 5.9, -114.5);
+    // COMPLETE FULL-SPAN SOLID ROOF DECK covering the ENTIRE Black Hole Lab (width = 28, length = 30, y = 9.2)!
+    const fullRoofDeck = new THREE.Mesh(new THREE.BoxGeometry(28.0, 0.85, 30.0), roofDeckMat);
+    fullRoofDeck.position.set(36, 9.2, -106);
+    // Raised armored roof parapet fascia around all 4 edges
+    const parapetW = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.85, 30.4), titaniumMat);
+    parapetW.position.set(22.2, 9.85, -106);
+    const parapetE = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.85, 30.4), titaniumMat);
+    parapetE.position.set(49.8, 9.85, -106);
+    const parapetN = new THREE.Mesh(new THREE.BoxGeometry(28.4, 0.85, 0.8), titaniumMat);
+    parapetN.position.set(36, 9.85, -120.8);
+    const parapetS = new THREE.Mesh(new THREE.BoxGeometry(28.4, 1.15, 1.0), titaniumMat);
+    parapetS.position.set(36, 9.85, -91.2);
+
+    // Structural steel ceiling trusses spanning cleanly inside the lab beneath the roof deck!
+    for (const tz of [-117, -112, -107, -102, -97, -92]) {
+      const truss = new THREE.Mesh(new THREE.BoxGeometry(25.2, 0.52, 0.58), titaniumMat);
+      truss.position.set(36, 8.52, tz);
+      bhGroup.add(truss);
+    }
+
+    // Glowing Violet Skylight Strips visible from BOTH outside (top of roof) and inside (ceiling underside)!
+    for (const sx of [29.5, 36.0, 42.5]) {
+      const skyTop = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 24.0), skylightGlowMat);
+      skyTop.rotation.x = -Math.PI / 2;
+      skyTop.position.set(sx, 9.65, -106);
+      skyTop.userData.noMerge = true;
+      staticCastersGroup.add(skyTop);
+
+      const skyUnder = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 24.0), skylightGlowMat);
+      skyUnder.rotation.x = Math.PI / 2;
+      skyUnder.position.set(sx, 8.75, -106);
+      skyUnder.userData.noMerge = true;
+      staticCastersGroup.add(skyUnder);
+    }
+
+    // Twin tall purple-glowing front entrance pylons framing the South entrance at z = -91.0
+    for (const px of [23.0, 49.0]) {
+      const pylon = new THREE.Mesh(new THREE.BoxGeometry(2.2, 11.4, 2.2), titaniumMat);
+      pylon.position.set(px, 5.7, -91.0);
+      const pylonStrip = new THREE.Mesh(new THREE.BoxGeometry(0.42, 10.2, 2.38), purpleGlowMat);
+      pylonStrip.position.set(px, 5.7, -91.0);
       pylonStrip.userData.noMerge = true;
       staticCastersGroup.add(pylonStrip);
 
       const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.95, 0), purpleGlowMat);
-      orb.position.set(px, 12.6, -114.5);
+      orb.position.set(px, 12.2, -91.0);
       orb.userData.noMerge = true;
       staticCastersGroup.add(orb);
 
       bhGroup.add(pylon);
-      addStaticBoxCollider(world, groundMaterial, px, 5.9, -114.5, 2.2, 11.8, 2.2);
+      addStaticBoxCollider(world, groundMaterial, px, 5.7, -91.0, 2.2, 11.4, 2.2);
     }
 
-    // Overhead containment roof truss spanning across the pavilion (solid roof collider!)
-    const canopyBridge = new THREE.Mesh(new THREE.BoxGeometry(27.2, 1.4, 3.2), titaniumMat);
-    canopyBridge.position.set(46, 10.6, -114.5);
-    const rearCanopy = new THREE.Mesh(new THREE.BoxGeometry(27.0, 1.2, 12.0), obsidianMat);
-    rearCanopy.position.set(46, 8.8, -135.6);
-    bhGroup.add(westWall, eastWall, northWall, westTrim, eastTrim, northTrim, canopyBridge, rearCanopy);
+    bhGroup.add(
+      westWall,
+      eastWall,
+      northWall,
+      westTrim,
+      eastTrim,
+      northTrim,
+      fullRoofDeck,
+      parapetW,
+      parapetE,
+      parapetN,
+      parapetS
+    );
 
-    addStaticBoxCollider(world, groundMaterial, 33.4, 3.8, -128.6, 1.6, 7.6, 26.0);
-    addStaticBoxCollider(world, groundMaterial, 58.6, 3.8, -128.6, 1.6, 7.6, 26.0);
-    addStaticBoxCollider(world, groundMaterial, 46, 4.1, -141.6, 26.8, 8.2, 1.6);
-    addStaticBoxCollider(world, groundMaterial, 46, 8.8, -135.6, 27.0, 1.2, 12.0);
-    addStaticBoxCollider(world, groundMaterial, 46, 10.6, -114.5, 27.2, 1.4, 3.2);
+    // Solid physics colliders for all 3 walls AND the full-span roof deck (so Mech lands cleanly on top!)
+    addStaticBoxCollider(world, groundMaterial, 22.8, 4.5, -106, 1.6, 9.0, 30.0);
+    addStaticBoxCollider(world, groundMaterial, 49.2, 4.5, -106, 1.6, 9.0, 30.0);
+    addStaticBoxCollider(world, groundMaterial, 36, 4.5, -120.2, 28.0, 9.0, 1.6);
+    addStaticBoxCollider(world, groundMaterial, 36, 9.2, -106, 28.4, 1.0, 30.4);
 
     // Bold Illuminated Overhead Sign `SINGULARITY REACTOR • BLACK HOLE LAB`
     const bhSignTex = getSignTexture(
@@ -1845,49 +2184,132 @@ export function createArea51World(
       new THREE.BoxGeometry(20.6, 2.8, 0.4),
       new THREE.MeshBasicMaterial({ map: bhSignTex ?? undefined, color: bhSignTex ? 0xffffff : 0xd946ef })
     );
-    bhSign.position.set(46, 11.4, -112.8);
+    bhSign.position.set(36, 10.7, -90.4);
     bhSign.userData.noMerge = true;
     staticCastersGroup.add(bhSign);
 
-    // Glowing purple floor chevrons leading straight from Mid Research Concourse (z=-92) to (46, -128)
-    for (let z = -98; z >= -122; z -= 4.8) {
+    // Glowing purple floor chevrons leading straight from Mid Research Concourse (z=-78) to (36, -106)
+    for (let z = -85; z >= -101; z -= 4.0) {
       const chev = new THREE.Mesh(
         new THREE.PlaneGeometry(5.6, 0.65),
         purpleGlowMat
       );
       chev.rotation.x = -Math.PI / 2;
-      chev.position.set(46, 0.032, z);
+      chev.position.set(36, 0.032, z);
       chev.userData.noMerge = true;
       staticGroundGroup.add(chev);
     }
 
+    mergeTexturedChildren(bhGroup, { castShadow: true, receiveShadow: true });
     mergeStaticChildren(bhGroup, { castShadow: true, receiveShadow: true });
     staticCastersGroup.add(bhGroup);
   }
 
   // ============================================================================
-  // 12. Base Pads & Zones (Anti-Grav, Smuggler Drop, Launch Pad, Bio-Lab Containment)
+  // 12. Base Pads & Zones (Dedicated Anti-Grav Bay OFF THE ROAD, Smuggler Drop, Bio-Lab Containment)
   // ============================================================================
 
-  // 12A. Anti-Gravity Test Pad markings on expanded 24x24 plaza at (0, -58)
+  // 12A. Dedicated Anti-Gravity Research Bay in West Experimental Courtyard ((-96, 0, -106), OFF THE ROAD!)
   {
-    const hazardRing = new THREE.Mesh(
+    addPavedApron(-96, -106, 24, 24, 0x676f79, 0.018);
+
+    const agGroup = new THREE.Group();
+    const wallConcreteMat = flatMat(0x4b5563, 0.78, 0.18);
+    const steelMat = flatMat(0x28313b, 0.48, 0.54);
+    const hazardYellowMat = flatMat(0xfacc15, 0.5, 0.22);
+    const consoleMat = flatMat(0x1e293b, 0.55, 0.45);
+    const screenMat = new THREE.MeshBasicMaterial({ color: 0x00f5ff });
+
+    // Glowing cyan Anti-Gravity field containment rings centered at (-96, 0, -106)
+    const outerRing = new THREE.Mesh(
       new THREE.RingGeometry(7.2, 8.2, 32),
       new THREE.MeshBasicMaterial({ color: 0x00f5ff, side: THREE.DoubleSide })
     );
-    hazardRing.rotation.x = -Math.PI / 2;
-    hazardRing.position.set(0, 0.028, -58);
-    hazardRing.userData.noMerge = true;
-    staticGroundGroup.add(hazardRing);
+    outerRing.rotation.x = -Math.PI / 2;
+    outerRing.position.set(-96, 0.03, -106);
+    outerRing.userData.noMerge = true;
+    staticGroundGroup.add(outerRing);
+
+    const innerRing = new THREE.Mesh(
+      new THREE.RingGeometry(3.5, 4.1, 24),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide })
+    );
+    innerRing.rotation.x = -Math.PI / 2;
+    innerRing.position.set(-96, 0.031, -106);
+    innerRing.userData.noMerge = true;
+    staticGroundGroup.add(innerRing);
+
+    // Low Hazard Containment Walls framing North (z=-117.5), South (z=-94.5) & West (x=-107.5) — open East toward West Taxiway!
+    const northWall = new THREE.Mesh(new THREE.BoxGeometry(23.6, 1.35, 0.9), wallConcreteMat);
+    northWall.position.set(-96, 0.675, -117.5);
+    const southWall = new THREE.Mesh(new THREE.BoxGeometry(23.6, 1.35, 0.9), wallConcreteMat);
+    southWall.position.set(-96, 0.675, -94.5);
+    const westWall = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.55, 23.8), wallConcreteMat);
+    westWall.position.set(-107.5, 0.775, -106);
+    const northCap = new THREE.Mesh(new THREE.BoxGeometry(23.7, 0.22, 0.98), hazardYellowMat);
+    northCap.position.set(-96, 1.44, -117.5);
+    const southCap = new THREE.Mesh(new THREE.BoxGeometry(23.7, 0.22, 0.98), hazardYellowMat);
+    southCap.position.set(-96, 1.44, -94.5);
+    const westCap = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.22, 23.9), hazardYellowMat);
+    westCap.position.set(-107.5, 1.64, -106);
+    agGroup.add(northWall, southWall, westWall, northCap, southCap, westCap);
+
+    addStaticBoxCollider(world, groundMaterial, -96, 0.75, -117.5, 23.6, 1.5, 0.95);
+    addStaticBoxCollider(world, groundMaterial, -96, 0.75, -94.5, 23.6, 1.5, 0.95);
+    addStaticBoxCollider(world, groundMaterial, -107.5, 0.85, -106, 0.95, 1.7, 23.8);
+
+    // Overhead Steel Gantry Arch spanning the East entrance mouth at x = -84.6 (clearance y = 6.8m!)
+    for (const gz of [-114.5, -97.5]) {
+      const col = new THREE.Mesh(new THREE.BoxGeometry(0.9, 7.6, 0.9), steelMat);
+      col.position.set(-84.6, 3.8, gz);
+      agGroup.add(col);
+      addStaticBoxCollider(world, groundMaterial, -84.6, 3.8, gz, 0.95, 7.6, 0.95);
+    }
+    const gantryBeam = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.1, 18.2), steelMat);
+    gantryBeam.position.set(-84.6, 7.4, -106);
+    agGroup.add(gantryBeam);
+
+    // Control Console Desk neatly tucked near South-East corner at (-87.5, -96.5) beside facility bin (-86, -100)
+    const consoleDesk = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.3, 1.2), consoleMat);
+    consoleDesk.position.set(-87.5, 0.65, -96.5);
+    agGroup.add(consoleDesk);
+    addStaticBoxCollider(world, groundMaterial, -87.5, 0.65, -96.5, 2.6, 1.3, 1.2);
+    const consoleScreen = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 0.65), screenMat);
+    consoleScreen.position.set(-87.5, 1.38, -97.12);
+    consoleScreen.rotation.y = Math.PI;
+    consoleScreen.rotation.x = -0.35;
+    consoleScreen.userData.noMerge = true;
+    staticCastersGroup.add(consoleScreen);
+
+    const agSignTex = getSignTexture(
+      'antigrav_bay_sign',
+      'ANTI-GRAVITY RESEARCH BAY',
+      'ZERO-G LEVITATION FIELD • CAUTION',
+      '#0b1d26',
+      '#00f5ff',
+      '#00f5ff',
+      '#fde047'
+    );
+    const agSign = new THREE.Mesh(
+      new THREE.BoxGeometry(13.6, 2.0, 0.34),
+      new THREE.MeshBasicMaterial({ map: agSignTex ?? undefined, color: agSignTex ? 0xffffff : 0x00f5ff })
+    );
+    agSign.position.set(-83.9, 7.5, -106);
+    agSign.rotation.y = Math.PI / 2;
+    agSign.userData.noMerge = true;
+    staticCastersGroup.add(agSign);
+
+    mergeStaticChildren(agGroup, { castShadow: true, receiveShadow: true });
+    staticCastersGroup.add(agGroup);
   }
 
-  // 12B. Discreet Smuggler Drop-Off (`smuggleDropZone`: (-116, 0, -58), radius 9.0, ZERO blocking fences!)
+  // 12B. Discreet Smuggler Drop-Off (`smuggleDropZone`: (-96, 0, -50), radius 9.0, ZERO blocking fences!)
   const smuggleDropZone: TipZoneInfo = {
-    center: new THREE.Vector3(-116, 0, -58),
+    center: new THREE.Vector3(-96, 0, -50),
     radius: 9.0,
   };
   {
-    addPavedApron(-116, -58, 20, 20, 0x5d646d, 0.016);
+    addPavedApron(-96, -50, 20, 20, 0x5d646d, 0.016);
     const stencilTex = getSignTexture(
       'secret_drop_stencil',
       'SECRET DROP',
@@ -1903,19 +2325,19 @@ export function createArea51World(
     );
     stencil.rotation.x = -Math.PI / 2;
     stencil.rotation.z = Math.PI / 2;
-    stencil.position.set(-116, 0.028, -58);
+    stencil.position.set(-96, 0.028, -50);
     stencil.userData.noMerge = true;
     staticGroundGroup.add(stencil);
 
-    // Decorative cargo crates neatly tucked along the West edge (x = -126.5, zero road/zone obstruction!)
+    // Decorative cargo crates neatly tucked along the West edge (x = -106.5, zero road/zone obstruction!)
     const crateGroup = new THREE.Group();
     const crateMatA = flatMat(0x6b705c, 0.85, 0.08);
     const crateMatB = flatMat(0xa98467, 0.88, 0.05);
     const crates: ReadonlyArray<[number, number, number, number, number]> = [
-      [-126.5, -52.5, 2.6, 2.0, 2.6],
-      [-126.5, -56.0, 2.4, 2.6, 3.2],
-      [-126.5, -62.5, 2.8, 2.2, 3.0],
-      [-124.2, -65.0, 2.2, 1.6, 2.2],
+      [-106.5, -44.5, 2.6, 2.0, 2.6],
+      [-106.5, -48.0, 2.4, 2.6, 3.2],
+      [-106.5, -54.5, 2.8, 2.2, 3.0],
+      [-104.2, -57.0, 2.2, 1.6, 2.2],
     ];
     crates.forEach(([cx, cz, w, h, d], idx) => {
       const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), idx % 2 === 0 ? crateMatA : crateMatB);
@@ -1927,87 +2349,14 @@ export function createArea51World(
     staticCastersGroup.add(crateGroup);
   }
 
-  // 12C. Secret UFO Launch Pad (`launchPadZone`: (-116, 0, -128), radius 11.0)
-  const launchPadZone: TipZoneInfo = {
-    center: new THREE.Vector3(-116, 0, -128),
-    radius: 11.0,
-  };
-  {
-    addPavedApron(-116, -128, 26, 26, 0x4b5563, 0.017);
-
-    const outerGlow = new THREE.Mesh(
-      new THREE.RingGeometry(8.6, 9.6, 8),
-      new THREE.MeshBasicMaterial({ color: 0x00f5ff, side: THREE.DoubleSide })
-    );
-    outerGlow.rotation.x = -Math.PI / 2;
-    outerGlow.position.set(-116, 0.03, -128);
-    outerGlow.userData.noMerge = true;
-    staticGroundGroup.add(outerGlow);
-
-    const innerGlow = new THREE.Mesh(
-      new THREE.RingGeometry(4.2, 4.9, 8),
-      new THREE.MeshBasicMaterial({ color: 0x39ff14, side: THREE.DoubleSide })
-    );
-    innerGlow.rotation.x = -Math.PI / 2;
-    innerGlow.position.set(-116, 0.031, -128);
-    innerGlow.userData.noMerge = true;
-    staticGroundGroup.add(innerGlow);
-
-    // 4 Corner Launch Pad Beacon Pylons + Illuminated Sign on West edge
-    const lpGroup = new THREE.Group();
-    const steelMat = flatMat(0x28313b, 0.5, 0.5);
-    const beaconMat = new THREE.MeshBasicMaterial({ color: 0x00f5ff });
-    for (const [bx, bz] of [
-      [-127.5, -116.5],
-      [-127.5, -139.5],
-      [-104.5, -116.5],
-      [-104.5, -139.5],
-    ]) {
-      const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.9, 3.8, 0.9), steelMat);
-      pylon.position.set(bx, 1.9, bz);
-      lpGroup.add(pylon);
-      addStaticBoxCollider(world, groundMaterial, bx, 1.9, bz, 0.9, 3.8, 0.9);
-      const lamp = new THREE.Mesh(new THREE.OctahedronGeometry(0.55, 0), beaconMat);
-      lamp.position.set(bx, 4.2, bz);
-      lamp.userData.noMerge = true;
-      staticCastersGroup.add(lamp);
-    }
-
-    // Blast deflector + sign along West edge (x = -131)
-    const deflector = new THREE.Mesh(new THREE.BoxGeometry(1.6, 4.5, 16.0), steelMat);
-    deflector.position.set(-131.5, 2.25, -128);
-    lpGroup.add(deflector);
-    addStaticBoxCollider(world, groundMaterial, -131.5, 2.25, -128, 1.6, 4.5, 16.0);
-
-    const lpSignTex = getSignTexture(
-      'launch_pad_sign',
-      'SECRET UFO LAUNCH PAD',
-      'ROSWELL ALIEN EXTRACTION ZONE',
-      '#0b1d26',
-      '#00f5ff',
-      '#00f5ff',
-      '#39ff14'
-    );
-    const lpSign = new THREE.Mesh(
-      new THREE.BoxGeometry(13.0, 2.1, 0.34),
-      new THREE.MeshBasicMaterial({ map: lpSignTex ?? undefined, color: lpSignTex ? 0xffffff : 0x00f5ff })
-    );
-    lpSign.position.set(-130.5, 5.6, -128);
-    lpSign.rotation.y = Math.PI / 2;
-    lpSign.userData.noMerge = true;
-    staticCastersGroup.add(lpSign);
-
-    mergeStaticChildren(lpGroup, { castShadow: true, receiveShadow: true });
-    staticCastersGroup.add(lpGroup);
-  }
-
-  // 12D. Bio-Lab Containment Bunker (`containmentZone`: (+116, 0, -128), radius 11.0)
+  // 12C. Bio-Lab Containment Bunker (`containmentZone`: (+96, 0, -106), radius 11.0)
+  //      (Note: Alien smuggling drop-off has moved strictly to Planet Xenon-9!)
   const containmentZone: TipZoneInfo = {
-    center: new THREE.Vector3(116, 0, -128),
+    center: new THREE.Vector3(96, 0, -106),
     radius: 11.0,
   };
   {
-    addPavedApron(116, -128, 26, 26, 0x5c636d, 0.017);
+    addPavedApron(96, -106, 24, 24, 0x5c636d, 0.017);
 
     const bioHazardTex = getHazardStripeTexture('bio_hazard', '#facc15', '#18181b', 6, 1);
     for (const side of [-1, 1] as const) {
@@ -2016,12 +2365,12 @@ export function createArea51World(
         new THREE.MeshBasicMaterial({ map: bioHazardTex ?? undefined, color: bioHazardTex ? 0xffffff : 0xfacc15 })
       );
       stripe.rotation.x = -Math.PI / 2;
-      stripe.position.set(116, 0.028, -128 + side * 10.5);
+      stripe.position.set(96, 0.028, -106 + side * 10.5);
       stripe.userData.noMerge = true;
       staticGroundGroup.add(stripe);
     }
 
-    // Hazmat Bunker Facade along East edge (x = +128..+136)
+    // Hazmat Bunker Facade along East edge (x = +108..+116, 8m clear of East fence x = +124!)
     const bioGroup = new THREE.Group();
     const bunkerMat = flatMat(0x78827a, 0.8, 0.12, {
       map: getCommercialWallTexture(3, 1.5),
@@ -2030,23 +2379,23 @@ export function createArea51World(
     const steelMat = flatMat(0x2d3748, 0.5, 0.5);
 
     const bunker = new THREE.Mesh(new THREE.BoxGeometry(8.0, 6.2, 20.0), bunkerMat);
-    bunker.position.set(132, 3.1, -128);
+    bunker.position.set(112, 3.1, -106);
     const trim = new THREE.Mesh(new THREE.BoxGeometry(8.3, 0.55, 20.3), trimYellow);
-    trim.position.set(132, 5.8, -128);
+    trim.position.set(112, 5.8, -106);
     const airlock = new THREE.Mesh(new THREE.BoxGeometry(0.4, 3.6, 4.4), steelMat);
-    airlock.position.set(127.9, 1.8, -128);
+    airlock.position.set(107.9, 1.8, -106);
     bioGroup.add(bunker, trim, airlock);
-    addStaticBoxCollider(world, groundMaterial, 132, 3.1, -128, 8.0, 6.2, 20.0);
+    addStaticBoxCollider(world, groundMaterial, 112, 3.1, -106, 8.0, 6.2, 20.0);
 
     // Glowing green bio-containment cylinder tanks flanking the airlock
     const bioTankMat = new THREE.MeshBasicMaterial({ color: 0x39ff14 });
-    for (const tz of [-134.5, -121.5]) {
+    for (const tz of [-112.5, -99.5]) {
       const tank = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.0, 3.8, 12), bioTankMat);
-      tank.position.set(127.4, 2.2, tz);
+      tank.position.set(107.4, 2.2, tz);
       tank.userData.noMerge = true;
       staticCastersGroup.add(tank);
       const cap = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, 0.45, 12), steelMat);
-      cap.position.set(127.4, 4.2, tz);
+      cap.position.set(107.4, 4.2, tz);
       bioGroup.add(cap);
     }
 
@@ -2063,7 +2412,7 @@ export function createArea51World(
       new THREE.BoxGeometry(14.5, 2.1, 0.34),
       new THREE.MeshBasicMaterial({ map: bioSignTex ?? undefined, color: bioSignTex ? 0xffffff : 0xfacc15 })
     );
-    bioSign.position.set(127.8, 7.2, -128);
+    bioSign.position.set(107.8, 7.2, -106);
     bioSign.rotation.y = -Math.PI / 2;
     bioSign.userData.noMerge = true;
     staticCastersGroup.add(bioSign);
@@ -2164,14 +2513,14 @@ export function createArea51World(
       [-14, 122.2, Math.PI],
       [78, 122.2, Math.PI],
       // Along Base concourses (clean military flood-lamps off road edges!)
-      [-18, -34.5, 0],
-      [18, -34.5, 0],
-      [-18, -83.5, Math.PI],
-      [18, -83.5, Math.PI],
-      [-18, -100.5, 0],
-      [18, -100.5, 0],
-      [-18, -153.5, Math.PI],
-      [18, -153.5, Math.PI],
+      [-15, -30.5, 0],
+      [15, -30.5, 0],
+      [-15, -69.5, Math.PI],
+      [15, -69.5, Math.PI],
+      [-15, -86.5, 0],
+      [15, -86.5, 0],
+      [-15, -123.5, Math.PI],
+      [15, -123.5, Math.PI],
     ];
     for (const [lx, lz, lyaw] of townLampCandidates) {
       tryAddLamp(lx, lz, lyaw);
@@ -2228,32 +2577,41 @@ export function createArea51World(
   }
 
   // ============================================================================
-  // 15. ALIEN PLANET MINI-NEIGHBOURHOOD — "PLANET XENON-9" (center: (0, 0, -560), halfExtent: 84)
+  // 15. ALIEN PLANET MINI-NEIGHBOURHOOD — "PLANET XENON-9" (center: (0, 0, -1800), halfExtent: 84)
   // ============================================================================
+  const xenonCz = ALIEN_PLANET_CENTER_Z;
   const alienPlanetBinSpawns: Array<{ x: number; z: number; yaw: number }> = [
-    { x: -53, z: -540, yaw: Math.PI / 2 },
-    { x: 53, z: -540, yaw: -Math.PI / 2 },
-    { x: -53, z: -582, yaw: Math.PI / 2 },
-    { x: 53, z: -582, yaw: -Math.PI / 2 },
+    { x: -53, z: xenonCz + 20, yaw: Math.PI / 2 },
+    { x: 53, z: xenonCz + 20, yaw: -Math.PI / 2 },
+    { x: -53, z: xenonCz - 22, yaw: Math.PI / 2 },
+    { x: 53, z: xenonCz - 22, yaw: -Math.PI / 2 },
   ];
 
   const alienPlanetAlienSpawns: Array<{ x: number; z: number }> = [
-    { x: -16, z: -546 },
-    { x: 16, z: -546 },
-    { x: -16, z: -574 },
-    { x: 16, z: -574 },
-    { x: -54, z: -560 },
-    { x: 54, z: -560 },
-    { x: -24, z: -612 },
-    { x: 24, z: -612 },
+    { x: -16, z: xenonCz + 14 },
+    { x: 16, z: xenonCz + 14 },
+    { x: -16, z: xenonCz - 14 },
+    { x: 16, z: xenonCz - 14 },
+    { x: -54, z: xenonCz },
+    { x: 54, z: xenonCz },
+    { x: -24, z: xenonCz - 52 },
+    { x: 24, z: xenonCz - 52 },
   ];
+
+  // Hidden UFO Tractor-Beam Blueprints alcove tucked behind North-West Alien Dome Pod (-66, -1824)
+  const ufoBlueprintsPos = new THREE.Vector3(-68, 0, xenonCz - 38); // (-68, 0, -1838)
+  // Planet Xenon-9 Alien Smuggling Drop-Off right on the open Xenon-9 arrival plaza
+  const alienDropZone: TipZoneInfo = {
+    center: new THREE.Vector3(0, 0, xenonCz + 32), // (0, 0, -1768)
+    radius: 13.5,
+  };
 
   {
     const cx = ALIEN_PLANET_CENTER_X;
     const cz = ALIEN_PLANET_CENTER_Z;
     const half = ALIEN_PLANET_HALF_EXTENT;
 
-    // 15A. Alien Regolith Ground Sheet (190 x 190 centered at (0, 0.01, -560))
+    // 15A. Alien Regolith Ground Sheet (190 x 190 centered at (0, 0.01, -1800))
     const alienRegTex = getAlienRegolithTexture(14, 14);
     const alienGround = new THREE.Mesh(
       new THREE.PlaneGeometry(190, 190),
@@ -2271,10 +2629,11 @@ export function createArea51World(
     alienGround.userData.noMerge = true;
     alienPlanetGroup.add(alienGround);
 
-    // 15B. Alien Obsidian Glowing Roads (Arrival Blvd + Alien Ring Loop + Central Plaza)
+    // 15B. Alien Obsidian Glowing Roads (Arrival Blvd + Alien Ring Loop + Central Plaza + Arrival Drop Plaza)
     const obsidianRoadMat = flatMat(0x161229, 0.62, 0.34);
     const cyanEdgeMat = new THREE.MeshBasicMaterial({ color: 0x00f5ff });
     const magentaEdgeMat = new THREE.MeshBasicMaterial({ color: 0xe879f9 });
+    const alienGreenMat = new THREE.MeshBasicMaterial({ color: 0x39ff14, side: THREE.DoubleSide });
 
     const addAlienRoad = (rx1: number, rz1: number, rx2: number, rz2: number, width: number): void => {
       const dx = rx2 - rx1;
@@ -2319,21 +2678,62 @@ export function createArea51World(
       }
     };
 
-    // Arrival Boulevard: x = 0, z = -492..-560 (width 14m, unobstructed straight North from Stargate B!)
-    addAlienRoad(0, -492, 0, -560, 14);
-    // Wide smooth Alien Ring Loop around (0, -560)
-    addAlienRoad(-46, -516, -46, -604, 12);
-    addAlienRoad(46, -516, 46, -604, 12);
-    addAlienRoad(-46, -516, 46, -516, 12);
-    addAlienRoad(-46, -604, 46, -604, 12);
+    // Arrival Boulevard: x = 0, z = -1732..-1800 (width 14m, unobstructed straight North from Stargate B!)
+    addAlienRoad(0, cz + 68, 0, cz, 14);
+    // Wide smooth Alien Ring Loop around (0, -1800)
+    addAlienRoad(-46, cz + 44, -46, cz - 44, 12);
+    addAlienRoad(46, cz + 44, 46, cz - 44, 12);
+    addAlienRoad(-46, cz + 44, 46, cz + 44, 12);
+    addAlienRoad(-46, cz - 44, 46, cz - 44, 12);
 
-    // Glowing Central Alien Plaza Disc around Central Spire at (0, -560)
+    // Glowing Alien Smuggling Drop-Off Arrival Plaza at (0, 0, -1768)
+    const dropDisc = new THREE.Mesh(new THREE.CircleGeometry(12.2, 28), obsidianRoadMat);
+    dropDisc.rotation.x = -Math.PI / 2;
+    dropDisc.position.set(alienDropZone.center.x, 0.025, alienDropZone.center.z);
+    dropDisc.receiveShadow = true;
+    dropDisc.userData.noMerge = true;
+    alienPlanetGroup.add(dropDisc);
+
+    const dropOuterCyanRing = new THREE.Mesh(
+      new THREE.RingGeometry(8.6, 9.8, 36),
+      new THREE.MeshBasicMaterial({ color: 0x00f5ff, side: THREE.DoubleSide })
+    );
+    dropOuterCyanRing.rotation.x = -Math.PI / 2;
+    dropOuterCyanRing.position.set(alienDropZone.center.x, 0.032, alienDropZone.center.z);
+    dropOuterCyanRing.userData.noMerge = true;
+    alienPlanetGroup.add(dropOuterCyanRing);
+
+    const dropInnerGreenRing = new THREE.Mesh(
+      new THREE.RingGeometry(5.8, 6.8, 32),
+      alienGreenMat
+    );
+    dropInnerGreenRing.rotation.x = -Math.PI / 2;
+    dropInnerGreenRing.position.set(alienDropZone.center.x, 0.034, alienDropZone.center.z);
+    dropInnerGreenRing.userData.noMerge = true;
+    alienPlanetGroup.add(dropInnerGreenRing);
+
+    const dropGlowCore = new THREE.Mesh(
+      new THREE.CircleGeometry(5.7, 32),
+      new THREE.MeshBasicMaterial({
+        color: 0x39ff14,
+        transparent: true,
+        opacity: 0.16,
+        side: THREE.DoubleSide,
+      })
+    );
+    dropGlowCore.rotation.x = -Math.PI / 2;
+    dropGlowCore.position.set(alienDropZone.center.x, 0.03, alienDropZone.center.z);
+    dropGlowCore.userData.noMerge = true;
+    alienPlanetGroup.add(dropGlowCore);
+    reserveCenter(alienDropZone.center.x, alienDropZone.center.z, 24, 24);
+
+    // Glowing Central Alien Plaza Disc around Central Spire at (0, -1800)
     const plazaDisc = new THREE.Mesh(
       new THREE.CircleGeometry(15.5, 24),
       obsidianRoadMat
     );
     plazaDisc.rotation.x = -Math.PI / 2;
-    plazaDisc.position.set(0, 0.024, -560);
+    plazaDisc.position.set(0, 0.024, cz);
     plazaDisc.receiveShadow = true;
     plazaDisc.userData.noMerge = true;
     alienPlanetGroup.add(plazaDisc);
@@ -2343,13 +2743,13 @@ export function createArea51World(
       magentaEdgeMat
     );
     plazaRing.rotation.x = -Math.PI / 2;
-    plazaRing.position.set(0, 0.028, -560);
+    plazaRing.position.set(0, 0.028, cz);
     plazaRing.userData.noMerge = true;
     alienPlanetGroup.add(plazaRing);
-    reserveCenter(0, -560, 34, 34);
+    reserveCenter(0, cz, 34, 34);
 
-    // Reserve Stargate B arrival area (0, -492) + clear south margin
-    reserveCenter(0, -492, 22, 22);
+    // Reserve Stargate B arrival area (0, -1732) + clear south margin
+    reserveCenter(0, cz + 68, 22, 22);
 
     // 15C. Perimeter Glowing Basalt & Crystal Canyon Walls (±84m with SOLID boundary colliders!)
     const canyonGroup = new THREE.Group();
@@ -2359,10 +2759,10 @@ export function createArea51World(
     const crystalMagMat = new THREE.MeshBasicMaterial({ color: 0xd946ef });
 
     // 4 solid perimeter physics walls so players/vehicles can NEVER drive off Planet Xenon-9!
-    addStaticBoxCollider(world, groundMaterial, cx, 7.0, cz - half - 1.5, half * 2 + 8, 14.0, 3.0); // North z=-644
-    addStaticBoxCollider(world, groundMaterial, cx, 7.0, cz + half + 1.5, half * 2 + 8, 14.0, 3.0); // South z=-476
-    addStaticBoxCollider(world, groundMaterial, cx - half - 1.5, 7.0, cz, 3.0, 14.0, half * 2 + 8); // West x=-84
-    addStaticBoxCollider(world, groundMaterial, cx + half + 1.5, 7.0, cz, 3.0, 14.0, half * 2 + 8); // East x=+84
+    addStaticBoxCollider(world, groundMaterial, cx, 7.0, cz - half - 1.5, half * 2 + 8, 14.0, 3.0);
+    addStaticBoxCollider(world, groundMaterial, cx, 7.0, cz + half + 1.5, half * 2 + 8, 14.0, 3.0);
+    addStaticBoxCollider(world, groundMaterial, cx - half - 1.5, 7.0, cz, 3.0, 14.0, half * 2 + 8);
+    addStaticBoxCollider(world, groundMaterial, cx + half + 1.5, 7.0, cz, 3.0, 14.0, half * 2 + 8);
 
     const alienRand = mulberry32(90091);
     const buildCanyonWallSegment = (wx: number, wz: number, idx: number): void => {
@@ -2403,19 +2803,19 @@ export function createArea51World(
     mergeStaticChildren(canyonGroup, { castShadow: false, receiveShadow: true, freezeMatrix: true });
     alienPlanetGroup.add(canyonGroup);
 
-    // 15D. Alien Architecture — 6 Alien Dome Pods + Central Alien Spire Monument + Arrival Obelisks
+    // 15D. Alien Architecture — 6 Alien Dome Pods + SOLID Central Alien Spire Monument + Arrival Obelisks + Hidden Crystal Alcove!
     const alienArchGroup = new THREE.Group();
     const domeMetalMat = flatMat(0x4c3f7a, 0.36, 0.62);
     const domeBaseMat = flatMat(0x282042, 0.5, 0.5);
     const tealGlowMat = new THREE.MeshBasicMaterial({ color: 0x2dd4bf });
 
     const domeCoords: ReadonlyArray<[number, number]> = [
-      [-66, -536],
-      [-66, -584],
-      [66, -536],
-      [66, -584],
-      [-24, -624],
-      [24, -624],
+      [-66, cz + 24],
+      [-66, cz - 24], // North-West Alien Dome Pod (hides the glowing Tractor-Beam Blueprints crystal alcove behind it!)
+      [66, cz + 24],
+      [66, cz - 24],
+      [-24, cz - 64],
+      [24, cz - 64],
     ];
 
     domeCoords.forEach(([dx, dz], idx) => {
@@ -2453,14 +2853,72 @@ export function createArea51World(
       addStaticBoxCollider(world, groundMaterial, dx, 3.8, dz, 11.4, 7.6, 11.4);
     });
 
-    // Glowing Central Alien Spire Monument at (0, -560)
+    // Hidden Mysterious Glowing Alien Crystal Alcove behind North-West Dome at (-68, 0, -1838)
+    // Open walking path on South-East side around the NW dome!
+    {
+      const ax = ufoBlueprintsPos.x;
+      const az = ufoBlueprintsPos.z;
+      reserveCenter(ax, az, 12, 12);
+
+      // Glowing alien floor rune ring under the hidden blueprints pickup spot
+      const runeRing = new THREE.Mesh(
+        new THREE.RingGeometry(2.1, 2.65, 24),
+        new THREE.MeshBasicMaterial({ color: 0x00f5ff, side: THREE.DoubleSide })
+      );
+      runeRing.rotation.x = -Math.PI / 2;
+      runeRing.position.set(ax, 0.032, az);
+      runeRing.userData.noMerge = true;
+      alienPlanetGroup.add(runeRing);
+
+      const runeInner = new THREE.Mesh(
+        new THREE.CircleGeometry(2.05, 24),
+        new THREE.MeshBasicMaterial({
+          color: 0x2dd4bf,
+          transparent: true,
+          opacity: 0.22,
+          side: THREE.DoubleSide,
+        })
+      );
+      runeInner.rotation.x = -Math.PI / 2;
+      runeInner.position.set(ax, 0.028, az);
+      runeInner.userData.noMerge = true;
+      alienPlanetGroup.add(runeInner);
+
+      // Crescent of tall basalt spires & glowing cyan/emerald crystal formations framing NW/N/W of the alcove
+      const alcoveStones: ReadonlyArray<[number, number, number, number, boolean]> = [
+        [-4.2, -3.2, 5.4, 1.35, true],
+        [-2.2, -4.6, 6.2, 1.45, false],
+        [0.4, -4.8, 5.6, 1.25, true],
+        [2.8, -3.8, 4.4, 1.15, false],
+        [-4.8, -0.6, 4.8, 1.25, false],
+        [-4.2, 2.0, 3.8, 1.05, true],
+      ];
+      for (const [ox, oz, h, rad, isCyan] of alcoveStones) {
+        const rock = new THREE.Mesh(new THREE.CylinderGeometry(rad * 0.55, rad, h, 6), basaltDarkMat);
+        rock.position.set(ax + ox, h / 2 - 0.2, az + oz);
+        alienArchGroup.add(rock);
+
+        const crystal = new THREE.Mesh(
+          new THREE.ConeGeometry(rad * 0.45, h * 0.72, 5),
+          isCyan ? crystalCyanMat : tealGlowMat
+        );
+        crystal.position.set(ax + ox * 0.86, h * 0.55, az + oz * 0.86);
+        crystal.rotation.z = -ox * 0.06;
+        crystal.rotation.x = oz * 0.06;
+        crystal.userData.noMerge = true;
+        alienPlanetGroup.add(crystal);
+      }
+    }
+
+    // SOLID Glowing Central Alien Spire Monument at (0, 0, -1800)
+    // Sturdy COLLISION_GROUPS.STATIC physics box collider: halfExtents (2.9, 9.0, 2.9) centered at (0, 9.0, -1800)!
     {
       const plinth = new THREE.Mesh(new THREE.CylinderGeometry(4.6, 5.6, 1.6, 8), domeBaseMat);
-      plinth.position.set(0, 0.8, -560);
+      plinth.position.set(0, 0.8, cz);
       const obelisk = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 2.6, 16.5, 6), domeMetalMat);
-      obelisk.position.set(0, 9.8, -560);
+      obelisk.position.set(0, 9.8, cz);
       const tip = new THREE.Mesh(new THREE.OctahedronGeometry(2.2, 0), crystalCyanMat);
-      tip.position.set(0, 20.0, -560);
+      tip.position.set(0, 20.0, cz);
       tip.userData.noMerge = true;
       alienPlanetGroup.add(tip);
 
@@ -2470,52 +2928,29 @@ export function createArea51World(
           ry === 11.5 ? crystalMagMat : crystalCyanMat
         );
         ring.rotation.x = Math.PI / 2;
-        ring.position.set(0, ry, -560);
+        ring.position.set(0, ry, cz);
         ring.userData.noMerge = true;
         alienPlanetGroup.add(ring);
       }
 
       alienArchGroup.add(plinth, obelisk);
-      addStaticBoxCollider(world, groundMaterial, 0, 5.0, -560, 8.8, 10.0, 8.8);
+      addStaticBoxCollider(world, groundMaterial, 0, 9.0, cz, 5.8, 18.0, 5.8);
     }
 
-    // Twin Crystalline Arrival Obelisks flanking the arrival boulevard vista at (-22, -496) and (+22, -496)
+    // Twin Crystalline Arrival Obelisks flanking the arrival boulevard vista at (-22, -1736) and (+22, -1736)
     for (const ox of [-22, 22]) {
-      reserveCenter(ox, -496, 8, 8);
+      reserveCenter(ox, cz + 64, 8, 8);
       const base = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.4, 3.2), domeBaseMat);
-      base.position.set(ox, 0.7, -496);
+      base.position.set(ox, 0.7, cz + 64);
       const crystal = new THREE.Mesh(new THREE.ConeGeometry(1.6, 10.5, 5), domeMetalMat);
-      crystal.position.set(ox, 6.6, -496);
+      crystal.position.set(ox, 6.6, cz + 64);
       const glowTip = new THREE.Mesh(new THREE.OctahedronGeometry(1.05, 0), crystalMagMat);
-      glowTip.position.set(ox, 12.6, -496);
+      glowTip.position.set(ox, 12.6, cz + 64);
       glowTip.userData.noMerge = true;
       alienPlanetGroup.add(glowTip);
       alienArchGroup.add(base, crystal);
-      addStaticBoxCollider(world, groundMaterial, ox, 4.0, -496, 3.4, 8.0, 3.4);
+      addStaticBoxCollider(world, groundMaterial, ox, 4.0, cz + 64, 3.4, 8.0, 3.4);
     }
-
-    // Planet Xenon-9 Welcome Monolith Sign cleanly off the East edge of the arrival boulevard at (13, -504)
-    const xenonSignTex = getSignTexture(
-      'xenon9_sign',
-      'PLANET XENON-9',
-      'GALACTIC SANITATION SECTOR • STARGATE LINK',
-      '#140d29',
-      '#00f5ff',
-      '#00f5ff',
-      '#e879f9'
-    );
-    const xenonSign = new THREE.Mesh(
-      new THREE.BoxGeometry(9.2, 2.2, 0.35),
-      new THREE.MeshBasicMaterial({ map: xenonSignTex ?? undefined, color: xenonSignTex ? 0xffffff : 0x00f5ff })
-    );
-    xenonSign.position.set(14.5, 3.2, -504);
-    xenonSign.rotation.y = -Math.PI * 0.18;
-    xenonSign.userData.noMerge = true;
-    alienPlanetGroup.add(xenonSign);
-    const xenonPost = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.36, 2.6, 6), domeBaseMat);
-    xenonPost.position.set(14.5, 1.3, -504);
-    alienArchGroup.add(xenonPost);
-    reserveCenter(14.5, -504, 7, 5);
 
     mergeStaticChildren(alienArchGroup, { castShadow: true, receiveShadow: true });
     alienPlanetGroup.add(alienArchGroup);
@@ -2573,7 +3008,7 @@ export function createArea51World(
   }
 
   // ============================================================================
-  // 16. Optimize & Add Static Scene Groups
+  // 16. Optimize & Add Separated Earth & Alien Planet Scene Groups (ZERO Cross-Visibility!)
   // ============================================================================
   mergeStaticChildren(staticGroundGroup, {
     castShadow: false,
@@ -2588,50 +3023,63 @@ export function createArea51World(
     freezeMatrix: true,
   });
 
-  scene.add(staticGroundGroup);
-  scene.add(staticCastersGroup);
+  earthWorldGroup.add(staticGroundGroup);
+  earthWorldGroup.add(staticCastersGroup);
+  scene.add(earthWorldGroup);
   scene.add(alienPlanetGroup);
 
   // ============================================================================
   // 17. Assemble Exact Area51Info & SuburbLayout Return Object
   // ============================================================================
   const laserGates: Area51LaserGateSpawn[] = [
-    { id: 'gate_central_s', x: 0, z: -40, spanAxis: 'x', spanWidth: 12.6, phaseOffset: 0.0, cyclePeriod: 8.5 },
-    { id: 'gate_west', x: -86, z: -60, spanAxis: 'x', spanWidth: 12.6, phaseOffset: 2.2, cyclePeriod: 8.5 },
-    { id: 'gate_east', x: 86, z: -60, spanAxis: 'x', spanWidth: 12.6, phaseOffset: 4.4, cyclePeriod: 8.5 },
-    { id: 'gate_central_n', x: 0, z: -126, spanAxis: 'x', spanWidth: 12.6, phaseOffset: 6.1, cyclePeriod: 8.5 },
+    { id: 'gate_central_s', x: 0, z: -36, spanAxis: 'x', spanWidth: 12.6, phaseOffset: 0.0, cyclePeriod: 8.5 },
+    { id: 'gate_west', x: -72, z: -50, spanAxis: 'x', spanWidth: 12.6, phaseOffset: 2.2, cyclePeriod: 8.5 },
+    { id: 'gate_east', x: 72, z: -50, spanAxis: 'x', spanWidth: 12.6, phaseOffset: 4.4, cyclePeriod: 8.5 },
+    { id: 'gate_central_n', x: 0, z: -106, spanAxis: 'x', spanWidth: 12.6, phaseOffset: 6.1, cyclePeriod: 8.5 },
   ];
 
-  // 4 Dedicated Radioactive Facility Bins inside the Fenced Base
+  // 10 Dedicated Radioactive Facility Bins placed across EVERY experimental tech area inside the Secure Base
   const facilityBinSpawns: Array<{ x: number; z: number; yaw: number }> = [
-    { x: -24, z: -20, yaw: 0 },
-    { x: 20, z: -32, yaw: Math.PI },
-    { x: -79, z: -98, yaw: Math.PI / 2 },
-    { x: 79, z: -98, yaw: -Math.PI / 2 },
+    // 2 staged cleanly right beside Hangar 23's Fuel Bay entrance (outside the 3.4m Fuel Bay so it starts empty!)
+    { x: -24.5, z: -87.5, yaw: 0 },
+    { x: -23.0, z: -90.5, yaw: -Math.PI / 2 },
+    // 2 around the Black Hole Lab
+    { x: 25, z: -102, yaw: Math.PI / 2 },
+    { x: 47, z: -102, yaw: -Math.PI / 2 },
+    // 1 beside the Anti-Grav Bay consoles (+ the floating antiGravBinSpawn at (-96, -106)!)
+    { x: -86, z: -100, yaw: Math.PI },
+    // 2 around Hangar 18 / Alien Lab
+    { x: -22, z: -40, yaw: Math.PI / 2 },
+    { x: -52, z: -46, yaw: -Math.PI / 2 },
+    // 1 outside Hangar 51 Stargate Checkpoint
+    { x: 24, z: -30, yaw: 0 },
+    // 2 at Bio-Lab Containment & Checkpoint Plaza
+    { x: 88, z: -102, yaw: Math.PI / 2 },
+    { x: -16, z: -16, yaw: 0 },
   ];
 
   // 12 Radioactive Barrels placed cleanly in neat clusters beside hangars, containment pad, and disposal pit
   const barrelSpawns: Array<{ x: number; z: number }> = [
     // Hangar 18 West flank cluster
-    { x: -63, z: -50 },
-    { x: -63, z: -52.5 },
-    { x: -65, z: -51.2 },
+    { x: -53, z: -44 },
+    { x: -53, z: -46.5 },
+    { x: -55, z: -45.2 },
     // Hangar 23 West flank cluster
-    { x: -63, z: -120 },
-    { x: -63, z: -122.5 },
-    { x: -65, z: -121.2 },
+    { x: -53, z: -100 },
+    { x: -53, z: -102.5 },
+    { x: -55, z: -101.2 },
     // Bio-Lab Containment Pad North-East cluster
-    { x: 122, z: -118 },
-    { x: 124.2, z: -118 },
-    { x: 123.1, z: -116.2 },
+    { x: 102, z: -96 },
+    { x: 104.2, z: -96 },
+    { x: 103.1, z: -94.2 },
     // Classified Disposal Pit cluster (inside dump bay apron, off driving center)
     { x: 48.5, z: 128 },
     { x: 48.5, z: 130.4 },
     { x: 67.5, z: 129.2 },
   ];
 
-  const stargateA = new THREE.Vector3(46, 0, -64);
-  const stargateB = new THREE.Vector3(0, 0, -492);
+  const stargateA = new THREE.Vector3(36, 0, -55);
+  const stargateB = new THREE.Vector3(0, 0, xenonCz + 68); // (0, 0, -1732)
 
   const alienPlanet: Area51AlienPlanetInfo = {
     centerX: ALIEN_PLANET_CENTER_X,
@@ -2641,6 +3089,8 @@ export function createArea51World(
     stargateYaw: Math.PI,
     binSpawns: alienPlanetBinSpawns,
     alienSpawns: alienPlanetAlienSpawns,
+    ufoBlueprintsPos,
+    alienDropZone,
   };
 
   const area51: Area51Info = {
@@ -2650,22 +3100,29 @@ export function createArea51World(
     barrelSpawns,
     miniUfoSpawns: [], // Single UFO model only!
     securityFenceZ: 0,
-    secureZoneBounds: { minX: -148, maxX: 148, minZ: -184, maxZ: 0 },
+    secureZoneBounds: { minX: -124, maxX: 124, minZ: -152, maxZ: 0 },
     checkpointPos: new THREE.Vector3(0, 0, 0),
+    hangar51CheckpointPos,
     stargateA,
     stargateB,
     stargateAYaw: 0,
     stargateBYaw: Math.PI,
-    energyBeamPos: new THREE.Vector3(-46, 0, -116),
-    energyBeamTargetPos: new THREE.Vector3(-46, 0, -141),
-    antiGravPadPos: new THREE.Vector3(0, 0, -58),
-    blackHoleGenPos: new THREE.Vector3(46, 0, -128),
-    flyableUfoSpawn: new THREE.Vector3(-46, 0, -58),
+    energyBeamPos: new THREE.Vector3(-36, 0, -96),
+    energyBeamTargetPos: new THREE.Vector3(-36, 0, -119),
+    antiGravPadPos: new THREE.Vector3(-96, 0, -106),
+    antiGravBinSpawn: { x: -96, z: -106 },
+    blackHoleGenPos: new THREE.Vector3(36, 0, -106),
+    flyableUfoSpawn: new THREE.Vector3(-36, 0, -50),
     smuggleDropZone,
     securityDropZone,
     facilityBinSpawns,
     alienPlanet,
+    earthWorldGroup,
+    alienPlanetGroup,
   };
+
+  // Point launchPadZone strictly to Planet Xenon-9's alienDropZone so Alien drop-off is exclusively off-world!
+  const launchPadZone: TipZoneInfo = alienDropZone;
 
   const unusedSchoolZone: TipZoneInfo = { center: new THREE.Vector3(0, 0, 9999), radius: 1 };
   const unusedHospitalZone: TipZoneInfo = { center: new THREE.Vector3(0, 0, 9999), radius: 1 };
@@ -2724,6 +3181,7 @@ export function createArea51World(
     destructibleSpawns,
     parkedCarSpawns,
     doorways,
+    changeRooms,
     getHouseLawnAt,
     isInTipZone,
     isInSchoolZone: () => false,

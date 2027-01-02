@@ -1127,7 +1127,7 @@ export class BipedalMechController {
     maxZ: number;
   } {
     const ap = layout?.area51?.alienPlanet;
-    if (ap && currentZ < -340) {
+    if (ap && currentZ < -400) {
       const half = Math.max(12, ap.halfExtent - 6);
       return {
         minX: ap.centerX - half,

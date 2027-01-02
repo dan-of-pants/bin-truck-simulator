@@ -1,6 +1,7 @@
 import type {
   GraphicsQuality,
   NeighborhoodId,
+  OutfitId,
   SaveProgressData,
   UpgradeId,
   UpgradeLevels,
@@ -103,10 +104,155 @@ export interface UpgradeDefinition {
   description: string;
 }
 
-export const APP_VERSION = '0.6.0';
+export interface OutfitDefinition {
+  id: OutfitId;
+  name: string;
+  icon: string;
+  cost: number;
+  functional: boolean;
+  description: string;
+  speedMult: number;
+  sprintStaminaMult: number;
+  swimSpeedMult: number;
+  hpOffset: number;
+  radiationImmune: boolean;
+  iceAndSlopeGrip: boolean;
+}
+
+export const OUTFIT_CATALOG: readonly OutfitDefinition[] = [
+  {
+    id: 'default',
+    name: 'Council Hi-Vis Classic',
+    icon: '🦺',
+    cost: 0,
+    functional: false,
+    description: 'Standard-issue lime hi-vis vest & teal council cap. Balanced all-rounder.',
+    speedMult: 1.0,
+    sprintStaminaMult: 1.0,
+    swimSpeedMult: 1.0,
+    hpOffset: 0,
+    radiationImmune: false,
+    iceAndSlopeGrip: false,
+  },
+  {
+    id: 'hazmat',
+    name: 'Radiation Hazmat Suit',
+    icon: '☣️',
+    cost: 260,
+    functional: true,
+    description: '100% Radiation Immunity (no Geiger sickness or HP drain!). Slightly slower walk & higher sprint stamina use.',
+    speedMult: 0.86,
+    sprintStaminaMult: 1.28,
+    swimSpeedMult: 0.82,
+    hpOffset: 0,
+    radiationImmune: true,
+    iceAndSlopeGrip: false,
+  },
+  {
+    id: 'swimwear',
+    name: 'Boardies & Flippers',
+    icon: '🤿',
+    cost: 180,
+    functional: true,
+    description: 'Turbo 1.75× swim speed across Bayside ocean & ponds! Less padding (-25 Max HP).',
+    speedMult: 1.04,
+    sprintStaminaMult: 0.95,
+    swimSpeedMult: 1.75,
+    hpOffset: -25,
+    radiationImmune: false,
+    iceAndSlopeGrip: false,
+  },
+  {
+    id: 'cold_gear',
+    name: 'Alpine Parka & Crampons',
+    icon: '🧥',
+    cost: 220,
+    functional: true,
+    description: 'Full grip on black ice & walks right up Mt. Snowy Alpine ski slopes! Slightly heavier movement.',
+    speedMult: 0.88,
+    sprintStaminaMult: 1.25,
+    swimSpeedMult: 0.78,
+    hpOffset: 0,
+    radiationImmune: false,
+    iceAndSlopeGrip: true,
+  },
+  {
+    id: 'hivis_orange',
+    name: 'Night-Shift Orange Hi-Vis',
+    icon: '🟧',
+    cost: 75,
+    functional: false,
+    description: 'Cosmetic: blazing roadwork-orange high-visibility vest & dark beanie.',
+    speedMult: 1.0,
+    sprintStaminaMult: 1.0,
+    swimSpeedMult: 1.0,
+    hpOffset: 0,
+    radiationImmune: false,
+    iceAndSlopeGrip: false,
+  },
+  {
+    id: 'hivis_pink',
+    name: 'Hot-Pink Foreman Vest',
+    icon: '🩷',
+    cost: 95,
+    functional: false,
+    description: 'Cosmetic: unmistakable neon-pink council foreman vest & shades.',
+    speedMult: 1.0,
+    sprintStaminaMult: 1.0,
+    swimSpeedMult: 1.0,
+    hpOffset: 0,
+    radiationImmune: false,
+    iceAndSlopeGrip: false,
+  },
+  {
+    id: 'mib_suit',
+    name: 'Men in Black Suit',
+    icon: '🕶️',
+    cost: 160,
+    functional: false,
+    description: 'Cosmetic: crisp black suit, skinny tie & classified sunglasses.',
+    speedMult: 1.0,
+    sprintStaminaMult: 1.0,
+    swimSpeedMult: 1.0,
+    hpOffset: 0,
+    radiationImmune: false,
+    iceAndSlopeGrip: false,
+  },
+  {
+    id: 'alien_disguise',
+    name: 'Roswell Grey Disguise',
+    icon: '👽',
+    cost: 200,
+    functional: false,
+    description: 'Cosmetic: totally convincing Sector 51 Grey alien mask & silver jumpsuit.',
+    speedMult: 1.0,
+    sprintStaminaMult: 1.0,
+    swimSpeedMult: 1.0,
+    hpOffset: 0,
+    radiationImmune: false,
+    iceAndSlopeGrip: false,
+  },
+  {
+    id: 'tinfoil_hat',
+    name: 'Conspiracy Nutter Fit',
+    icon: '📡',
+    cost: 120,
+    functional: false,
+    description: 'Cosmetic: shiny hand-folded tinfoil hat & olive cargo jacket.',
+    speedMult: 1.0,
+    sprintStaminaMult: 1.0,
+    swimSpeedMult: 1.0,
+    hpOffset: 0,
+    radiationImmune: false,
+    iceAndSlopeGrip: false,
+  },
+] as const;
+
+export const APP_VERSION = '0.8.0';
 export const GAME_VERSION = APP_VERSION;
 export const JAIL_ARREST_FINE = 200;
 export const HOSPITAL_MEDICAL_BILL = 120;
+export const DAILY_DEBT_INTEREST_RATE = 0.1;
 
 const SAVE_STORAGE_KEY = 'bts_save_v1';
 const SETTINGS_STORAGE_KEY = 'bts_settings_v1';
@@ -157,16 +303,37 @@ export const UPGRADE_CATALOG: readonly UpgradeDefinition[] = [
     id: 'armTier',
     name: 'Hydraulic Grabber Arm',
     icon: '🦾',
-    maxLevel: 4,
-    costs: [150, 340, 650, 1100],
+    maxLevel: 5,
+    costs: [150, 340, 650, 1100, 1650],
     levelLabels: [
       'Extended Reach',
       'Heavy-Duty (Lift Cars!)',
-      'Doc-Ock Tentacle Arm (Lift Cars & Houses!)',
-      'Dual Doc-Ock Arms (Left + Right Sides!)',
+      'Sentient Servo-Tendril (Lift Cars & Houses!)',
+      'Dual Servo-Tendrils (Left + Right Sides!)',
+      'Quad Servo-Tendrils (Jump, Spider-Sprint & Wall-Climb!)',
     ],
     description:
-      'Lv1 Extended Reach, Lv2 Heavy-Duty (Lift Cars!), Lv3 Doc-Ock Tentacle Arm (Lift Cars & Houses!), Lv4 Dual Doc-Ock Arms (adds a second articulated arm on the right side so you can grab from BOTH sides of the street!).',
+      'Lv1 Reach, Lv2 Lift Cars, Lv3 Sentient Servo-Tendril (Lift Houses!), Lv4 Dual Servo-Tendrils (press [B] to toggle Single/All), Lv5 Quad Servo-Tendrils (4 spider tentacles: [J]/[RB] Jump, Turbo Spider-Sprint on all fours, and climb vertical walls!).',
+  },
+  {
+    id: 'armTractorUnlocked',
+    name: 'Graviton Tractor Beam [T]',
+    icon: '🛸',
+    maxLevel: 1,
+    costs: [820],
+    levelLabels: ['Primary Servo-Tendril Graviton Tractor Beam'],
+    description:
+      'Requires UFO Tractor Blueprints hidden on Planet Xenon-9! Cycle beam with [T] (Cyan LEDs), hold [Right-Click]/[LT] to aim & [Left-Click] to pull bins, props & people straight into your hopper!',
+  },
+  {
+    id: 'armLaserUnlocked',
+    name: 'Solar-Lance Melter Beam [T]',
+    icon: '☀️',
+    maxLevel: 1,
+    costs: [900],
+    levelLabels: ['Primary Servo-Tendril Solar-Lance Melter'],
+    description:
+      'Requires Solar-Lance Blueprints melted from Hangar 23’s safe! Cycle beam with [T] (Blazing Orange-Red LEDs), aim & fire to melt props, sear scorch trails & set objects and people ablaze!',
   },
   {
     id: 'turboTier',
@@ -281,6 +448,8 @@ export const DEFAULT_UPGRADES: UpgradeLevels = {
   hopperCapacity: 0,
   compactorTier: 0,
   armTier: 0,
+  armTractorUnlocked: 0,
+  armLaserUnlocked: 0,
   turboTier: 0,
   truckArmorTier: 0,
   amphibiousUnlocked: 0,
@@ -292,6 +461,28 @@ export const DEFAULT_UPGRADES: UpgradeLevels = {
   combatTier: 0,
   woodChipperUnlocked: 0,
 };
+
+const VALID_OUTFIT_IDS = new Set<OutfitId>(OUTFIT_CATALOG.map((o) => o.id));
+
+export function isValidOutfitId(value: unknown): value is OutfitId {
+  return typeof value === 'string' && VALID_OUTFIT_IDS.has(value as OutfitId);
+}
+
+export function getOutfitDefinition(id: OutfitId | undefined): OutfitDefinition {
+  return OUTFIT_CATALOG.find((o) => o.id === id) ?? OUTFIT_CATALOG[0];
+}
+
+function sanitizeOwnedOutfits(raw: unknown): OutfitId[] {
+  const result: OutfitId[] = ['default'];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (isValidOutfitId(item) && !result.includes(item)) {
+        result.push(item);
+      }
+    }
+  }
+  return result;
+}
 
 const VALID_NEIGHBORHOOD_IDS = new Set<NeighborhoodId>(
   NEIGHBORHOOD_CATALOG.map((entry) => entry.id),
@@ -314,6 +505,9 @@ function createFreshSave(): SaveProgressData {
     startInJailNextShift: false,
     singularityBlueprintsStolen: false,
     energyWeaponTechStolen: false,
+    ufoTractorBlueprintsStolen: false,
+    ownedOutfits: ['default'],
+    equippedOutfit: 'default',
   };
 }
 
@@ -358,6 +552,12 @@ function sanitizeSaveData(raw: unknown): SaveProgressData {
       ? obj.selectedNeighborhood
       : 'sunnyvale';
 
+  const ownedOutfits = sanitizeOwnedOutfits(obj.ownedOutfits);
+  const equippedOutfit: OutfitId =
+    isValidOutfitId(obj.equippedOutfit) && ownedOutfits.includes(obj.equippedOutfit)
+      ? obj.equippedOutfit
+      : 'default';
+
   return {
     version: SAVE_VERSION,
     bankCash: clampInt(obj.bankCash, 0, Number.MAX_SAFE_INTEGER, 0),
@@ -370,6 +570,9 @@ function sanitizeSaveData(raw: unknown): SaveProgressData {
     startInJailNextShift: Boolean(obj.startInJailNextShift),
     singularityBlueprintsStolen: Boolean(obj.singularityBlueprintsStolen),
     energyWeaponTechStolen: Boolean(obj.energyWeaponTechStolen),
+    ufoTractorBlueprintsStolen: Boolean(obj.ufoTractorBlueprintsStolen),
+    ownedOutfits,
+    equippedOutfit,
   };
 }
 
@@ -410,6 +613,8 @@ export function applyFineOrDebt(save: SaveProgressData, amount: number): FineRes
 export interface DebtPayoffResult {
   grossEarnings: number;
   debtPaid: number;
+  bankCashAppliedToDebt: number;
+  debtInterestAdded: number;
   netBanked: number;
   remainingDebt: number;
 }
@@ -423,20 +628,35 @@ export function applyShiftEarningsWithDebt(
     0,
     Math.floor(Number.isFinite(save.bankCash) ? save.bankCash : 0),
   );
-  const currentDebt = Math.max(
+  let remainingDebt = Math.max(
     0,
     Math.floor(Number.isFinite(save.debt) ? save.debt : 0),
   );
 
-  const debtPaid = Math.min(currentDebt, gross);
-  const netBanked = gross - debtPaid;
+  // 1. Shift earnings pay debt first
+  const debtPaidFromEarnings = Math.min(remainingDebt, gross);
+  remainingDebt -= debtPaidFromEarnings;
+  const netBanked = gross - debtPaidFromEarnings;
+  let cashAfterEarnings = currentCash + netBanked;
 
-  save.debt = currentDebt - debtPaid;
-  save.bankCash = currentCash + netBanked;
+  // 2. Leftover banked cash at end of day automatically pays down any remaining debt!
+  const bankCashAppliedToDebt = Math.min(remainingDebt, cashAfterEarnings);
+  remainingDebt -= bankCashAppliedToDebt;
+  cashAfterEarnings -= bankCashAppliedToDebt;
+
+  // 3. Any unpaid debt still remaining accrues 10% daily interest!
+  const debtInterestAdded =
+    remainingDebt > 0 ? Math.max(5, Math.round(remainingDebt * DAILY_DEBT_INTEREST_RATE)) : 0;
+  remainingDebt += debtInterestAdded;
+
+  save.debt = remainingDebt;
+  save.bankCash = cashAfterEarnings;
 
   return {
     grossEarnings: gross,
-    debtPaid,
+    debtPaid: debtPaidFromEarnings + bankCashAppliedToDebt,
+    bankCashAppliedToDebt,
+    debtInterestAdded,
     netBanked,
     remainingDebt: save.debt,
   };
@@ -757,4 +977,64 @@ export function importSaveCode(
       error: 'Could not decode save code — make sure it is an unmodified BTS1 code.',
     };
   }
+}
+
+export function getUpgradeRequirementLock(
+  save: SaveProgressData,
+  id: UpgradeId,
+): string | null {
+  const cur = save.upgrades[id] ?? 0;
+  if (id === 'compactorTier' && cur === 2 && !save.singularityBlueprintsStolen) {
+    return 'Requires Singularity Blueprints from Sector 51 Black Hole Lab';
+  }
+  if (id === 'armTractorUnlocked' && cur === 0) {
+    if (save.upgrades.armTier < 3) {
+      return 'Requires Sentient Servo-Tendril (Arm Lv3+)';
+    }
+    if (!save.ufoTractorBlueprintsStolen) {
+      return 'Requires UFO Tractor Blueprints hidden on Planet Xenon-9';
+    }
+  }
+  if (id === 'armLaserUnlocked' && cur === 0) {
+    if (save.upgrades.armTier < 3) {
+      return 'Requires Sentient Servo-Tendril (Arm Lv3+)';
+    }
+    if (!save.energyWeaponTechStolen) {
+      return 'Requires Solar-Lance Blueprints (melt Hangar 23 safe via Overcharge!)';
+    }
+  }
+  if (id === 'mechJetpackUnlocked' && cur === 0 && save.upgrades.mechUnlocked < 1) {
+    return 'Requires Bipedal Bin-Mech unlocked first';
+  }
+  return null;
+}
+
+export function purchaseOrEquipOutfit(
+  save: SaveProgressData,
+  outfitId: OutfitId,
+): { ok: boolean; bought: boolean; message: string } {
+  const def = getOutfitDefinition(outfitId);
+  const owned = sanitizeOwnedOutfits(save.ownedOutfits);
+  save.ownedOutfits = owned;
+
+  if (owned.includes(def.id)) {
+    save.equippedOutfit = def.id;
+    saveProgress(save);
+    return { ok: true, bought: false, message: `Equipped ${def.icon} ${def.name}!` };
+  }
+
+  if (save.bankCash < def.cost) {
+    return {
+      ok: false,
+      bought: false,
+      message: `Need $${def.cost} for ${def.name} (have $${save.bankCash}).`,
+    };
+  }
+
+  save.bankCash -= def.cost;
+  owned.push(def.id);
+  save.ownedOutfits = owned;
+  save.equippedOutfit = def.id;
+  saveProgress(save);
+  return { ok: true, bought: true, message: `Bought & equipped ${def.icon} ${def.name} (-$${def.cost})!` };
 }

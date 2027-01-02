@@ -27,6 +27,7 @@ import {
   HousePlot,
   NeighborhoodId,
   OceanInfo,
+  OutfitChangeRoomInfo,
   ParkedCarSpawn,
   PoliceStationInfo,
   PondZoneInfo,
@@ -2967,7 +2968,7 @@ function createSunnyParkBlock(
     centerPlanter.castShadow = true;
     centerPlanter.receiveShadow = true;
     parkCastersGroup.add(centerPlanter);
-    addStaticBox(world, cx, 1.4, cz, 1.35, 1.4, 1.35);
+    addStaticBox(world, cx, 2.6, cz, 1.35, 2.6, 1.35);
 
     const centerPalm = createPalmTree(0.86, 0.8);
     centerPalm.position.set(cx, 0.62, cz);
@@ -6755,7 +6756,8 @@ function createCoastalApartmentTower(
 function createBaysideGymBlock(
   staticGroundGroup: THREE.Group,
   staticCastersGroup: THREE.Group,
-  world: CANNON.World
+  world: CANNON.World,
+  destructibleSpawns: DestructibleSpawn[]
 ): TaxiZoneInfo {
   const center = new THREE.Vector3(-38, 0, -86.5);
   const radius = 9.5;
@@ -6963,7 +6965,7 @@ function createBaysideGymBlock(
   createCoastalApartmentTower(-52, -124, 5, 0x14b8a6, world, gymGround, gymCasters);
   createCoastalApartmentTower(-20, -124, 6, 0x38bdf8, world, gymGround, gymCasters);
 
-  // Coastal palms framing the Gym & Apartments plaza
+  // Coastal palms framing the Gym & Apartments plaza (destructible & solid!)
   const gymPalms: [number, number, number, number][] = [
     [-62, -88, 1.05, 0.4],
     [-14, -88, 1.08, 2.3],
@@ -6971,10 +6973,14 @@ function createBaysideGymBlock(
     [-13, -106, 1.04, 1.5],
     [-36, -128, 1.12, 3.2],
   ];
-  for (const [px, pz, sc, rot] of gymPalms) {
-    const palm = createPalmTree(sc, rot);
-    palm.position.set(px, 0, pz);
-    gymCasters.add(palm);
+  for (const [px, pz, _sc, rot] of gymPalms) {
+    destructibleSpawns.push({
+      kind: 'tree',
+      x: px,
+      z: pz,
+      yaw: rot,
+      treeVariant: 'palm',
+    });
   }
 
   staticGroundGroup.add(gymGround);
@@ -6991,7 +6997,8 @@ function createBaysideGymBlock(
 function createBaysideHotelBlock(
   staticGroundGroup: THREE.Group,
   staticCastersGroup: THREE.Group,
-  world: CANNON.World
+  world: CANNON.World,
+  destructibleSpawns: DestructibleSpawn[]
 ): TaxiZoneInfo {
   const center = new THREE.Vector3(38, 0, -86.5);
   const radius = 9.5;
@@ -7240,7 +7247,7 @@ function createBaysideHotelBlock(
   // --- 3rd High-Rise Upmarket Apartment Tower at (56, -124) ---
   createCoastalApartmentTower(56, -124, 6, 0xfb7185, world, hotelGround, hotelCasters);
 
-  // Tropical palms framing the Grand Hotel arrival court
+  // Tropical palms framing the Grand Hotel arrival court (destructible & solid!)
   const hotelPalms: [number, number, number, number][] = [
     [12, -90, 1.12, 0.8],
     [64, -90, 1.06, 2.9],
@@ -7248,10 +7255,14 @@ function createBaysideHotelBlock(
     [43, -134, 1.1, 1.6],
     [64, -104, 1.02, 5.1],
   ];
-  for (const [px, pz, sc, rot] of hotelPalms) {
-    const palm = createPalmTree(sc, rot);
-    palm.position.set(px, 0, pz);
-    hotelCasters.add(palm);
+  for (const [px, pz, _sc, rot] of hotelPalms) {
+    destructibleSpawns.push({
+      kind: 'tree',
+      x: px,
+      z: pz,
+      yaw: rot,
+      treeVariant: 'palm',
+    });
   }
 
   staticGroundGroup.add(hotelGround);
@@ -8102,7 +8113,7 @@ function createBaysideOceanfront(
     coastGround.add(patch);
   }
 
-  // Lush Palm Trees lining the boardwalk & beach verge (clear of Cafe, Bar & Lifeguard Towers!)
+  // Lush Palm Trees lining the boardwalk & beach verge (destructible & solid — clear of Cafe, Bar & Lifeguard Towers!)
   const palmSpots: [number, number, number, number][] = [
     [85.4, -142, 1.05, 0.5],
     [85.4, -118, 0.95, 2.2],
@@ -8121,10 +8132,14 @@ function createBaysideOceanfront(
     [88.0, 96, 1.08, 2.1],
     [98.0, 102, 1.12, 4.2],
   ];
-  for (const [px, pz, sc, rot] of palmSpots) {
-    const palm = createPalmTree(sc, rot);
-    palm.position.set(px, 0, pz);
-    coastCasters.add(palm);
+  for (const [px, pz, _sc, rot] of palmSpots) {
+    destructibleSpawns.push({
+      kind: 'tree',
+      x: px,
+      z: pz,
+      yaw: rot,
+      treeVariant: 'palm',
+    });
   }
 
   // Colorful Beach Umbrellas & Sunbathing Towels dotted along the golden sand (clear of Safe Zone, Towers & Sand Traps!)
@@ -11650,9 +11665,9 @@ function createInstancedFoliage(
     for (const rz of ROAD_Z_COORDS) {
       if (Math.abs(z - rz) < 8.4) return false;
     }
-    // Clear of Tip, Council Depot, Police Station, School/Gym/Chalet & Hospital/Hotel/Square pull-in bays
-    if (x > 25 && x < 71 && z > 80 && z < 114) return false;
-    if (x > -56 && x < -24 && z > 80 && z < 114) return false;
+    // Clear of Tip, Council Depot, Depot Lockers, Police Station, Pub/Tavern, School/Gym/Chalet & Hospital/Hotel/Square pull-in bays
+    if (x > 25 && x < 76 && z > 80 && z < 114) return false;
+    if (x > -71 && x < -24 && z > 80 && z < 114) return false;
     if (x > -54 && x < -22 && z > -100 && z < -78) return false;
     if (x > 22 && x < 54 && z > -100 && z < -78) return false;
     // Clear of Bayside, Alpine & Area 51 NW/NE Civic plaza slabs & Area 51 hangars/crater apron
@@ -11874,6 +11889,337 @@ function createInstancedFoliage(
   if (shrubInst.instanceColor) shrubInst.instanceColor.needsUpdate = true;
   shrubInst.matrixAutoUpdate = false;
   scene.add(shrubInst);
+}
+
+/**
+ * Builds a clean standalone neighborhood Drinking Establishment (`kind: 'bar'`) on the open
+ * South-West civic lot along South St (`center = (-62, 0, 96)`, facing North `-Z`, ZERO overlap!):
+ * - Sunnyvale: "The Rusty Bin Pub" (cozy corner brick pub, barrel terrace, glowing amber pub sign)
+ * - Mt. Snowy Alpine: "Alpine Snow-Bunny Tavern" (warm log-timber chalet tavern, snow gable roof, neon mug sign)
+ */
+function createNeighborhoodPub(
+  staticGroundGroup: THREE.Group,
+  staticCastersGroup: THREE.Group,
+  world: CANNON.World,
+  variant: 'sunnyvale' | 'alpine'
+): BuildingDoorway {
+  const isAlpinePub = variant === 'alpine';
+  const pubX = -62;
+  const pubZ = 96;
+  const pubGround = new THREE.Group();
+  const pubCasters = new THREE.Group();
+
+  // Paved forecourt & beer-garden terrace joining South St cleanly (x = -70..-54, z = 82..102)
+  const patioMat = flatMat(isAlpinePub ? 0xdbe6f0 : 0x7a7672, 0.9);
+  const patioSlab = new THREE.Mesh(new THREE.BoxGeometry(15.6, 0.05, 19.6), patioMat);
+  patioSlab.position.set(pubX, 0.02, 92.2);
+  patioSlab.receiveShadow = true;
+  pubGround.add(patioSlab);
+
+  const pub = new THREE.Group();
+  pub.position.set(pubX, 0, pubZ);
+
+  const wallMat = isAlpinePub
+    ? flatMat(0x6b4423, 0.88, 0.02, {
+        map: getHouseWallTexture('timber_log', 3, 1.5) ?? undefined,
+      })
+    : flatMat(0xa64b3a, 0.88, 0.04, {
+        map: getHouseWallTexture('brick', 3, 1.5) ?? undefined,
+      });
+  const trimMat = flatMat(isAlpinePub ? 0x3e2723 : 0x2d241e, 0.82);
+  const stoneMat = flatMat(0x64748b, 0.9);
+  const roofMat = flatMat(isAlpinePub ? 0x7f1d1d : 0x374151, 0.84, 0.08, {
+    map: getRoofTexture('shingle', 4, 2) ?? undefined,
+  });
+  const snowMat = flatMat(0xf8fafc, 0.8);
+  const amberGlowMat = new THREE.MeshStandardMaterial({
+    color: 0xfde047,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 1.15,
+    roughness: 0.25,
+    flatShading: true,
+  });
+  const neonMugMat = new THREE.MeshStandardMaterial({
+    color: isAlpinePub ? 0x38bdf8 : 0xfacc15,
+    emissive: isAlpinePub ? 0x0ea5e9 : 0xf59e0b,
+    emissiveIntensity: 1.25,
+    roughness: 0.25,
+    flatShading: true,
+  });
+
+  // Main Pub / Tavern Body (12.6m wide x 5.2m tall x 9.0m deep -> front wall at z = 91.5)
+  const body = new THREE.Mesh(new THREE.BoxGeometry(12.6, 5.2, 9.0), wallMat);
+  body.position.y = 2.6;
+  body.castShadow = true;
+  body.receiveShadow = true;
+  pub.add(body);
+
+  // Stone lower dado plinth & timber corner pilasters
+  const dado = new THREE.Mesh(new THREE.BoxGeometry(12.84, 1.35, 9.24), stoneMat);
+  dado.position.y = 0.68;
+  pub.add(dado);
+
+  for (const cx of [-6.32, 6.32]) {
+    for (const cz of [-4.52, 4.52]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.36, 5.3, 0.36), trimMat);
+      post.position.set(cx, 2.65, cz);
+      pub.add(post);
+    }
+  }
+
+  // Pitched Gable Roof (+ thick Alpine snow cap & rustic chimney!)
+  const roofHalfW = 7.1;
+  const roofRise = isAlpinePub ? 3.2 : 2.3;
+  const roofShape = new THREE.Shape();
+  roofShape.moveTo(-roofHalfW, 0);
+  roofShape.lineTo(roofHalfW, 0);
+  roofShape.lineTo(0, roofRise);
+  roofShape.closePath();
+  const roofGeo = new THREE.ExtrudeGeometry(roofShape, { depth: 10.2, bevelEnabled: false });
+  roofGeo.translate(0, 0, -5.1);
+  const roofMesh = new THREE.Mesh(roofGeo, roofMat);
+  roofMesh.position.y = 5.18;
+  roofMesh.castShadow = true;
+  roofMesh.receiveShadow = true;
+  pub.add(roofMesh);
+
+  if (isAlpinePub) {
+    const slopeLen = Math.hypot(roofHalfW, roofRise);
+    const slopeAng = Math.atan2(roofRise, roofHalfW);
+    for (const side of [-1, 1]) {
+      const snowSlab = new THREE.Mesh(new THREE.BoxGeometry(slopeLen + 0.3, 0.32, 10.35), snowMat);
+      snowSlab.position.set(side * (roofHalfW * 0.5), 5.34 + roofRise * 0.5, 0);
+      snowSlab.rotation.z = -side * slopeAng;
+      snowSlab.castShadow = true;
+      pub.add(snowSlab);
+    }
+  }
+
+  // Cozy Stone Fireplace Chimney on East roof flank
+  const chimney = new THREE.Mesh(new THREE.BoxGeometry(1.4, 3.6, 1.4), stoneMat);
+  chimney.position.set(4.2, 6.8, 1.6);
+  chimney.castShadow = true;
+  pub.add(chimney);
+
+  // North Front Entrance Portico, Double Timber Door & Glowing Amber Pub Windows (facing South St -Z!)
+  const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(2.3, 2.75, 0.28), trimMat);
+  doorFrame.position.set(0, 1.38, -4.54);
+  const doorLeaf = new THREE.Mesh(new THREE.BoxGeometry(1.85, 2.45, 0.32), flatMat(0x5c341f, 0.78));
+  doorLeaf.position.set(0, 1.25, -4.56);
+  const doorCanopy = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.28, 1.9), trimMat);
+  doorCanopy.position.set(0, 3.1, -5.35);
+  doorCanopy.castShadow = true;
+  pub.add(doorFrame, doorLeaf, doorCanopy);
+  if (isAlpinePub) {
+    const canopySnow = new THREE.Mesh(new THREE.BoxGeometry(3.9, 0.18, 1.98), snowMat);
+    canopySnow.position.set(0, 3.3, -5.35);
+    pub.add(canopySnow);
+  }
+
+  for (const wx of [-3.9, 3.9]) {
+    const winFrame = new THREE.Mesh(new THREE.BoxGeometry(3.1, 1.85, 0.22), trimMat);
+    winFrame.position.set(wx, 2.35, -4.52);
+    const winGlass = new THREE.Mesh(new THREE.BoxGeometry(2.75, 1.5, 0.26), amberGlowMat);
+    winGlass.position.set(wx, 2.35, -4.55);
+    pub.add(winFrame, winGlass);
+  }
+
+  // Glowing Neon Pub Signboard facing North (-Z)
+  const signTex = isAlpinePub
+    ? createAlpineSignTexture(
+        'ALPINE SNOW-BUNNY TAVERN',
+        'HOT TODDIES • APRES-SKI • COLD DRAUGHTS',
+        '#3b1818',
+        '#fde047',
+        '#f8fafc',
+        768,
+        160
+      )
+    : createCoastalSignTexture(
+        'THE RUSTY BIN PUB',
+        'COLD PINTS • PUB GRUB • LOCAL BANTER',
+        '#2b1810',
+        '#facc15',
+        '#fef08a'
+      );
+  const signFace = new THREE.MeshStandardMaterial({
+    map: signTex,
+    roughness: 0.36,
+    emissive: 0x3a2408,
+    emissiveIntensity: 0.38,
+    flatShading: true,
+  });
+  const signBoard = new THREE.Mesh(new THREE.BoxGeometry(11.4, 1.75, 0.34), [
+    trimMat,
+    trimMat,
+    trimMat,
+    trimMat,
+    signFace,
+    signFace,
+  ]);
+  signBoard.position.set(0, 4.45, -4.74);
+  signBoard.castShadow = false;
+  pub.add(signBoard);
+
+  // Glowing Neon Mug Icon mounted beside the signboard!
+  const mugBody = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.38, 0.85, 8), neonMugMat);
+  mugBody.position.set(-5.6, 4.45, -4.85);
+  const mugFoam = new THREE.Mesh(new THREE.SphereGeometry(0.45, 8, 6), snowMat);
+  mugFoam.position.set(-5.6, 4.92, -4.85);
+  pub.add(mugBody, mugFoam);
+
+  // Outdoor Oak Barrel Tables neatly flanking the front patio (clear of doorway!)
+  const barrelMat = flatMat(0x7c4a26, 0.88);
+  for (const bx of [-4.6, 4.6]) {
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.44, 0.96, 8), barrelMat);
+    barrel.position.set(bx, 0.48, -6.2);
+    barrel.castShadow = true;
+    pub.add(barrel);
+  }
+
+  pubCasters.add(pub);
+  addStaticBox(world, pubX, 2.8, pubZ, 6.4, 2.8, 4.6);
+
+  staticGroundGroup.add(pubGround);
+  staticCastersGroup.add(pubCasters);
+
+  return {
+    id: isAlpinePub ? 'alpine_bar' : 'sunnyvale_bar',
+    kind: 'bar',
+    label: isAlpinePub ? 'Alpine Snow-Bunny Tavern' : 'The Rusty Bin Pub',
+    entryPos: new THREE.Vector3(pubX, 0, pubZ - 6.0),
+    exitYaw: Math.PI,
+    seed: isAlpinePub ? 3931 : 1931,
+  };
+}
+
+/**
+ * Builds a compact, recognizable contextual Outdoor Outfit Change Room / Locker Booth:
+ * - Solid rear locker housing with physics collider (open front standing mat at exact `pos`!)
+ * - Colorful striped projecting canopy awning + crisp "CHANGE ROOM • OUTFITS" sign header
+ */
+function createOutfitChangeRoomBooth(
+  staticGroundGroup: THREE.Group,
+  staticCastersGroup: THREE.Group,
+  world: CANNON.World,
+  opts: {
+    id: string;
+    label: string;
+    signTitle: string;
+    pos: THREE.Vector3;
+    facingYaw: number;
+    accentColor: number;
+    accentHex: string;
+    isAlpine?: boolean;
+  }
+): OutfitChangeRoomInfo {
+  const { id, label, signTitle, pos, facingYaw, accentColor, accentHex, isAlpine } = opts;
+  const dirX = Math.sin(facingYaw);
+  const dirZ = Math.cos(facingYaw);
+  const backX = pos.x - dirX * 1.45;
+  const backZ = pos.z - dirZ * 1.45;
+
+  const booth = new THREE.Group();
+  booth.position.set(backX, pos.y, backZ);
+  booth.rotation.y = facingYaw;
+
+  const housingMat = flatMat(isAlpine ? 0x5c3d2e : 0x334155, 0.78, 0.16);
+  const lockerMat = flatMat(0x475569, 0.65, 0.32);
+  const accentMat = flatMat(accentColor, 0.52, 0.14);
+  const whiteMat = flatMat(0xf8fafc, 0.78, 0.05);
+
+  // Rear locker booth housing (2.8m wide x 2.7m tall x 1.35m deep)
+  const body = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.7, 1.35), housingMat);
+  body.position.set(0, 1.35, 0);
+  body.castShadow = true;
+  body.receiveShadow = true;
+  booth.add(body);
+
+  // Three individual locker doors along front face (+Z)
+  for (const lx of [-0.82, 0, 0.82]) {
+    const door = new THREE.Mesh(new THREE.BoxGeometry(0.72, 2.15, 0.1), lockerMat);
+    door.position.set(lx, 1.15, 0.7);
+    const louver = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.18, 0.12), accentMat);
+    louver.position.set(lx, 1.95, 0.71);
+    booth.add(door, louver);
+  }
+
+  // Striped canopy awning projecting over the open standing mat
+  for (let s = 0; s < 5; s++) {
+    const strip = new THREE.Mesh(
+      new THREE.BoxGeometry(0.56, 0.14, 1.55),
+      s % 2 === 0 ? accentMat : whiteMat
+    );
+    strip.position.set(-1.12 + s * 0.56, 2.68, 1.25);
+    strip.rotation.x = 0.22;
+    strip.castShadow = true;
+    booth.add(strip);
+  }
+
+  if (isAlpine) {
+    const roofSnow = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.22, 1.5), whiteMat);
+    roofSnow.position.set(0, 2.8, 0);
+    booth.add(roofSnow);
+  }
+
+  // Crisp illuminated sign header
+  const signTex = createCoastalSignTexture(
+    signTitle,
+    'OUTFITS • CHANGE ROOM',
+    '#0f172a',
+    accentHex,
+    '#f8fafc'
+  );
+  const signFace = new THREE.MeshStandardMaterial({
+    map: signTex,
+    roughness: 0.4,
+    emissive: 0x0b1724,
+    emissiveIntensity: 0.35,
+    flatShading: true,
+  });
+  const signBoard = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.72, 0.18), [
+    housingMat,
+    housingMat,
+    housingMat,
+    housingMat,
+    signFace,
+    signFace,
+  ]);
+  signBoard.position.set(0, 3.12, 0.62);
+  signBoard.castShadow = false;
+  booth.add(signBoard);
+
+  staticCastersGroup.add(booth);
+
+  // Open front standing mat at exact `pos`
+  const padMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(2.2, 0.045, 1.25),
+    new THREE.MeshStandardMaterial({
+      color: accentColor,
+      emissive: accentColor,
+      emissiveIntensity: 0.32,
+      roughness: 0.55,
+      flatShading: true,
+    })
+  );
+  padMesh.position.set(pos.x, pos.y + 0.032, pos.z);
+  padMesh.rotation.y = facingYaw;
+  padMesh.receiveShadow = true;
+  staticGroundGroup.add(padMesh);
+
+  // Solid static collider strictly on rear locker housing (leaving front mat completely open!)
+  const isEastWest = Math.abs(dirX) > Math.abs(dirZ);
+  addStaticBox(
+    world,
+    backX,
+    pos.y + 1.35,
+    backZ,
+    isEastWest ? 0.72 : 1.45,
+    1.35,
+    isEastWest ? 1.45 : 0.72
+  );
+
+  return { id, label, pos: pos.clone() };
 }
 
 export function createSuburb(
@@ -12172,8 +12518,18 @@ export function createSuburb(
   } else if (isBayside) {
     schoolZone = { center: new THREE.Vector3(0, 0, -999), radius: 0 };
     hospitalZone = { center: new THREE.Vector3(0, 0, -999), radius: 0 };
-    const gymZone = createBaysideGymBlock(staticGroundGroup, staticCastersGroup, world);
-    const hotelZone = createBaysideHotelBlock(staticGroundGroup, staticCastersGroup, world);
+    const gymZone = createBaysideGymBlock(
+      staticGroundGroup,
+      staticCastersGroup,
+      world,
+      destructibleSpawns
+    );
+    const hotelZone = createBaysideHotelBlock(
+      staticGroundGroup,
+      staticCastersGroup,
+      world,
+      destructibleSpawns
+    );
     baysideTaxiZones.push(hotelZone, gymZone);
   } else if (isAlpine) {
     schoolZone = { center: new THREE.Vector3(0, 0, -999), radius: 0 };
@@ -12834,6 +13190,7 @@ export function createSuburb(
 
   // 9b. Enterable Building Front Doorways & Batched Low-Poly Welcome Mats (0 extra draw calls!)
   const doorways: BuildingDoorway[] = [];
+  const changeRooms: OutfitChangeRoomInfo[] = [];
   const matSurfaceOffsets = new Map<string, number>();
   const neighborhoodSeedBase = isArea51 ? 4000 : isAlpine ? 3000 : isBayside ? 2000 : 1000;
 
@@ -12841,6 +13198,66 @@ export function createSuburb(
     doorways.push(doorway);
     matSurfaceOffsets.set(doorway.id, surfaceOffsetY);
   };
+
+  // Contextual Drinking Establishments (`kind: 'bar'`) in Sunnyvale ("The Rusty Bin Pub") & Mt. Snowy Alpine ("Alpine Snow-Bunny Tavern")!
+  // (Bayside already has Sunset Beach Tavern; Area 51 has The Little A'Le'Inn in area51Layout.ts!)
+  if (!isBayside && !isAlpine && !isArea51) {
+    const pubDoorway = createNeighborhoodPub(
+      staticGroundGroup,
+      staticCastersGroup,
+      world,
+      'sunnyvale'
+    );
+    registerDoorway(pubDoorway, 0.045);
+
+    // Sunnyvale Depot Gear Lockers right next to the Council Depot forecourt
+    changeRooms.push(
+      createOutfitChangeRoomBooth(staticGroundGroup, staticCastersGroup, world, {
+        id: 'sunnyvale_depot_lockers',
+        label: 'Depot Gear Lockers',
+        signTitle: 'DEPOT GEAR LOCKERS',
+        pos: new THREE.Vector3(71.5, 0, 92.0),
+        facingYaw: Math.PI,
+        accentColor: 0x38bdf8,
+        accentHex: '#38bdf8',
+      })
+    );
+  } else if (isBayside) {
+    // Bayside Heights Beachfront Surf Change Room right beside the sandy beach (x ~ +86, clear of roads & lifeguard zone!)
+    changeRooms.push(
+      createOutfitChangeRoomBooth(staticGroundGroup, staticCastersGroup, world, {
+        id: 'bayside_surf_change',
+        label: 'Beachfront Surf Change Room',
+        signTitle: 'SURF CHANGE ROOM',
+        pos: new THREE.Vector3(85.4, 0, -4.0),
+        facingYaw: -Math.PI / 2,
+        accentColor: 0x22d3ee,
+        accentHex: '#22d3ee',
+      })
+    );
+  } else if (isAlpine) {
+    const tavernDoorway = createNeighborhoodPub(
+      staticGroundGroup,
+      staticCastersGroup,
+      world,
+      'alpine'
+    );
+    registerDoorway(tavernDoorway, 0.045);
+
+    // Mt. Snowy Alpine Ski Base Gear Lockers right beside the bottom of the ski slopes (near liftBasePos!)
+    changeRooms.push(
+      createOutfitChangeRoomBooth(staticGroundGroup, staticCastersGroup, world, {
+        id: 'alpine_ski_lockers',
+        label: 'Ski Base Gear Lockers',
+        signTitle: 'SKI BASE LOCKERS',
+        pos: new THREE.Vector3(88.5, 0, 2.0),
+        facingYaw: -Math.PI / 2,
+        accentColor: 0xf97316,
+        accentHex: '#fb923c',
+        isAlpine: true,
+      })
+    );
+  }
 
   // Every residential HousePlot across all 4 neighbourhoods (aligned with front porch / front steps)
   for (let i = 0; i < houses.length; i++) {
@@ -13302,6 +13719,7 @@ export function createSuburb(
     destructibleSpawns,
     parkedCarSpawns,
     doorways,
+    changeRooms,
     getHouseLawnAt,
     isInTipZone,
     isInSchoolZone,

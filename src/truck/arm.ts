@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import {
   COLLISION_GROUPS,
+  type ArmBeamMode,
   type ArmPhase,
   type ArmTelemetry,
   type GrabbableEntity,
@@ -24,6 +25,20 @@ export interface ArmCallbacks {
   onHopperFull?: () => void;
   onTruckBounce?: (strength: number) => void;
   onSpawnCompactorParticles?: (worldPos: THREE.Vector3, count: number) => void;
+  onQuadJump?: () => void;
+  onSolarLanceHit?: (worldPos: THREE.Vector3, entity: GrabbableEntity | null) => void;
+  onSolarLanceScorch?: (worldPos: THREE.Vector3) => void;
+}
+
+interface RearDocOckArm {
+  side: -1 | 1;
+  baseGroup: THREE.Group;
+  segments: THREE.Group[];
+  ringMats: THREE.MeshStandardMaterial[];
+  head: THREE.Group;
+  prongs: THREE.Group[];
+  eyeMat: THREE.MeshStandardMaterial;
+  tipPos: THREE.Vector3;
 }
 
 interface ArmPose {
@@ -50,10 +65,10 @@ const RETICLE_Y = 0.06;
 const HOPPER_CAPACITY_MULTIPLIERS = [1.0, 1.35, 1.75, 2.25] as const;
 const COMPACTED_FLOOR_FRACTIONS = [0.48, 0.34, 0.22, 0.14] as const;
 const COMPACTOR_SQUISH_BY_TIER = [32, 42, 52, 64] as const;
-const ARM_REACH_RADII = [2.6, 3.6, 4.7, 6.4, 6.8] as const;
-const RETICLE_X_OFFSETS = [3.2, 3.6, 4.1, 4.8, 4.9] as const;
-const ARM_CYCLE_SPEED_MULTS = [1.0, 1.18, 1.35, 1.55, 1.72] as const;
-const ARM_MAX_EXT_X_BY_TIER = [1.45, 2.45, 3.65, 6.6, 7.0] as const;
+const ARM_REACH_RADII = [2.6, 3.6, 4.7, 6.4, 6.8, 7.8] as const;
+const RETICLE_X_OFFSETS = [3.2, 3.6, 4.1, 4.8, 4.9, 5.4] as const;
+const ARM_CYCLE_SPEED_MULTS = [1.0, 1.18, 1.35, 1.55, 1.72, 1.92] as const;
+const ARM_MAX_EXT_X_BY_TIER = [1.45, 2.45, 3.65, 6.6, 7.0, 7.8] as const;
 const DOC_OCK_SEGMENTS = 6;
 
 const BOOM_LENGTH = 1.85;
@@ -78,6 +93,11 @@ const COLOR_LIME = new THREE.Color(0x84cc16);
 const COLOR_GOLD = new THREE.Color(0xfacc15);
 const COLOR_ORANGE = new THREE.Color(0xf97316);
 const COLOR_RED = new THREE.Color(0xef4444);
+const LED_IDLE_CYAN = new THREE.Color(0x38d9c0);
+const LED_IDLE_AMBER = new THREE.Color(0xf59e0b);
+const LED_TRACTOR_COLOR = new THREE.Color(0x00ffbb);
+const LED_LASER_COLOR = new THREE.Color(0xff3b00);
+const LOCAL_X_AXIS = new THREE.Vector3(1, 0, 0);
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -121,6 +141,7 @@ function lerpPose(a: ArmPose, b: ArmPose, t: number, out: ArmPose): void {
 
 export class HydraulicArmSystem {
   private readonly scene: THREE.Scene;
+  private physicsWorld?: CANNON.World;
   private readonly truckBody: CANNON.Body;
   private readonly truckRig: TruckVisualRig;
   private readonly callbacks: ArmCallbacks;
@@ -152,7 +173,9 @@ export class HydraulicArmSystem {
   private readonly docOckGroup: THREE.Group;
   private readonly docOckSegments: THREE.Group[] = [];
   private readonly docOckRingMats: THREE.MeshStandardMaterial[] = [];
+  private readonly docOckLedMats: THREE.MeshStandardMaterial[] = [];
   private readonly docOckHead: THREE.Group;
+  private readonly docOckEmitterAnchor: THREE.Object3D;
   private readonly docOckProngs: THREE.Group[] = [];
   private readonly docOckEyeMat: THREE.MeshStandardMaterial;
   private docOckIdleBlend = 1;
@@ -167,6 +190,49 @@ export class HydraulicArmSystem {
   private readonly leftGrabAnchor: THREE.Object3D;
   private readonly leftEyeMat: THREE.MeshStandardMaterial;
   private leftDocOckIdleBlend = 1;
+
+  // Quad Doc-Ock Tier 5 Rear Left (-X, +Z) & Rear Right (+X, +Z) Servo-Tendrils
+  private readonly rearLeftArm: RearDocOckArm;
+  private readonly rearRightArm: RearDocOckArm;
+
+  // Multi-Arm Toggle ([B]) & Quad Spider Mobility state
+  private multiArmDeployed = true;
+  private quadJumpCooldown = 0;
+  private quadJumpAnimTimer = 0;
+  private quadSprintActive = false;
+  private quadSprintPhase = 0;
+  private quadClimbing = false;
+  private quadClimbPhase = 0;
+
+  // Primary Servo-Tendril Beam Upgrades (Graviton Tractor & Solar-Lance Melter)
+  private tractorUnlocked = false;
+  private laserUnlocked = false;
+  private beamMode: ArmBeamMode = 'none';
+  private beamAiming = false;
+  private beamFiring = false;
+  private readonly beamTargetPos = new THREE.Vector3();
+  private readonly beamEmitterWorldPos = new THREE.Vector3();
+  private solarLanceHitCooldown = 0;
+  private solarLanceScorchCooldown = 0;
+
+  // 3D Beam Targeting Reticle + Active Beam Meshes (in scene)
+  private readonly beamReticleGroup: THREE.Group;
+  private readonly beamReticleSpinGroup: THREE.Group;
+  private readonly beamReticleHalo: THREE.Mesh;
+  private readonly beamReticleRingMat: THREE.MeshBasicMaterial;
+  private readonly beamReticleCrossMat: THREE.MeshBasicMaterial;
+
+  private readonly tractorBeamGroup: THREE.Group;
+  private readonly tractorOuterMat: THREE.MeshBasicMaterial;
+  private readonly tractorInnerMat: THREE.MeshBasicMaterial;
+  private readonly tractorRings: THREE.Mesh[] = [];
+
+  private readonly laserBeamGroup: THREE.Group;
+  private readonly laserCoreMesh: THREE.Mesh;
+  private readonly laserOuterMesh: THREE.Mesh;
+  private readonly laserImpactGroup: THREE.Group;
+  private readonly laserImpactCore: THREE.Mesh;
+  private readonly laserImpactHalo: THREE.Mesh;
 
   // Right-side (+X) secondary kerb ground reach reticle (visible only when armTier >= 4)
   private readonly leftReticleGroup: THREE.Group;
@@ -302,16 +368,25 @@ export class HydraulicArmSystem {
   private readonly tmpQuatB = new THREE.Quaternion();
   private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   private readonly tmpColor = new THREE.Color();
+  private readonly tmpBeamOrigin = new THREE.Vector3();
+  private readonly tmpBeamDir = new THREE.Vector3();
+  private readonly tmpWallPos = new THREE.Vector3();
+  private readonly tmpWallLocal = new THREE.Vector3();
+  private readonly tmpWallQuat = new THREE.Quaternion();
+  private readonly tmpWallQuatInv = new THREE.Quaternion();
+  private readonly tmpWallShapeOffset = new THREE.Vector3();
+  private readonly tmpWallShapeQuat = new THREE.Quaternion();
 
   constructor(
     scene: THREE.Scene,
-    _world: CANNON.World,
+    world: CANNON.World | undefined,
     truckBody: CANNON.Body,
     truckRig: TruckVisualRig,
     callbacks: ArmCallbacks = {},
     hopperContents?: HopperContentsManager,
   ) {
     this.scene = scene;
+    this.physicsWorld = world;
     this.truckBody = truckBody;
     this.truckRig = truckRig;
     this.callbacks = callbacks;
@@ -557,14 +632,18 @@ export class HydraulicArmSystem {
       group: docOckGroup,
       segments: docOckSegments,
       ringMats: docOckRingMats,
+      ledMats: docOckLedMats,
       head: docOckHead,
+      emitterAnchor: docOckEmitterAnchor,
       prongs: docOckProngs,
       eyeMat: docOckEyeMat,
     } = this.buildDocOckTentacle();
     this.docOckGroup = docOckGroup;
     this.docOckSegments = docOckSegments;
     this.docOckRingMats = docOckRingMats;
+    this.docOckLedMats = docOckLedMats;
     this.docOckHead = docOckHead;
+    this.docOckEmitterAnchor = docOckEmitterAnchor;
     this.docOckProngs = docOckProngs;
     this.docOckEyeMat = docOckEyeMat;
     this.docOckGroup.visible = false;
@@ -591,6 +670,34 @@ export class HydraulicArmSystem {
     this.leftGrabAnchor = leftBuilt.grabAnchor;
     this.leftEyeMat = leftBuilt.eyeMat;
     this.leftBaseGroup.add(leftBuilt.group);
+
+    // Build Tier 5 Rear Left (-X, +Z) & Rear Right (+X, +Z) Doc-Ock Servo-Tendrils (hidden until armTier >= 5)
+    this.rearLeftArm = this.buildRearDocOckArm(-1, new THREE.Vector3(-1.15, 1.35, 1.65));
+    this.rearRightArm = this.buildRearDocOckArm(1, new THREE.Vector3(1.15, 1.35, 1.65));
+    this.truckRig.bodyGroup.add(this.rearLeftArm.baseGroup);
+    this.truckRig.bodyGroup.add(this.rearRightArm.baseGroup);
+
+    // Build 3D Beam Targeting Reticle + Active Graviton Tractor & Solar-Lance Melter Beam Visuals
+    const beamVisuals = this.buildBeamVisuals();
+    this.beamReticleGroup = beamVisuals.beamReticleGroup;
+    this.beamReticleSpinGroup = beamVisuals.beamReticleSpinGroup;
+    this.beamReticleHalo = beamVisuals.beamReticleHalo;
+    this.beamReticleRingMat = beamVisuals.beamReticleRingMat;
+    this.beamReticleCrossMat = beamVisuals.beamReticleCrossMat;
+    this.tractorBeamGroup = beamVisuals.tractorBeamGroup;
+    this.tractorOuterMat = beamVisuals.tractorOuterMat;
+    this.tractorInnerMat = beamVisuals.tractorInnerMat;
+    this.tractorRings = beamVisuals.tractorRings;
+    this.laserBeamGroup = beamVisuals.laserBeamGroup;
+    this.laserCoreMesh = beamVisuals.laserCoreMesh;
+    this.laserOuterMesh = beamVisuals.laserOuterMesh;
+    this.laserImpactGroup = beamVisuals.laserImpactGroup;
+    this.laserImpactCore = beamVisuals.laserImpactCore;
+    this.laserImpactHalo = beamVisuals.laserImpactHalo;
+    this.scene.add(this.beamReticleGroup);
+    this.scene.add(this.tractorBeamGroup);
+    this.scene.add(this.laserBeamGroup);
+    this.scene.add(this.laserImpactGroup);
 
     // Build kerbside ground reach reticle (single-arm full ring OR dual-arm sleek outward 195° arc bracket!)
     const DUAL_ARC_SPAN = THREE.MathUtils.degToRad(195);
@@ -833,8 +940,9 @@ export class HydraulicArmSystem {
     leftLockInner.position.y = 0.005;
     this.leftLockRingGroup.add(leftLockInner);
 
-    // Initialize arm in idle pose & hopper fill visuals
+    // Initialize arm in idle pose, LED mode color & hopper fill visuals
     this.applyPose(this.currentPose);
+    this.applyBeamLedColors();
     this.updateHopperFillVisual(0);
   }
 
@@ -842,7 +950,9 @@ export class HydraulicArmSystem {
     group: THREE.Group;
     segments: THREE.Group[];
     ringMats: THREE.MeshStandardMaterial[];
+    ledMats: THREE.MeshStandardMaterial[];
     head: THREE.Group;
+    emitterAnchor: THREE.Object3D;
     prongs: THREE.Group[];
     eyeMat: THREE.MeshStandardMaterial;
   } {
@@ -879,8 +989,8 @@ export class HydraulicArmSystem {
     group.add(socketBase);
 
     const socketGlowMat = new THREE.MeshStandardMaterial({
-      color: 0xff5a1f,
-      emissive: 0xff3b00,
+      color: 0xf59e0b,
+      emissive: 0xd97706,
       emissiveIntensity: 1.5,
       roughness: 0.25,
       metalness: 0.2,
@@ -893,9 +1003,10 @@ export class HydraulicArmSystem {
     socketRing.position.set(0.13, 0.08, -0.15);
     group.add(socketRing);
 
-    // 6-segment articulated chrome/gunmetal spine with glowing red-orange power rings
+    // 6-segment articulated chrome/gunmetal spine with glowing power rings + Beam-mode LED accent strips
     const segments: THREE.Group[] = [];
     const ringMats: THREE.MeshStandardMaterial[] = [socketGlowMat];
+    const ledMats: THREE.MeshStandardMaterial[] = [];
 
     for (let i = 0; i < DOC_OCK_SEGMENTS; i++) {
       const seg = new THREE.Group();
@@ -927,6 +1038,23 @@ export class HydraulicArmSystem {
       botPlate.position.set(0, -r * 0.84, 0);
       seg.add(botPlate);
 
+      // Emissive LED accent strips running along both flanks & spine crest (changes color with beamMode!)
+      const ledStripMat = new THREE.MeshStandardMaterial({
+        color: LED_IDLE_CYAN.clone(),
+        emissive: LED_IDLE_CYAN.clone(),
+        emissiveIntensity: 1.5,
+        roughness: 0.2,
+        metalness: 0.1,
+      });
+      ledMats.push(ledStripMat);
+
+      const topLedStrip = new THREE.Mesh(
+        new THREE.BoxGeometry(r * 0.34, r * 0.16, 0.68),
+        ledStripMat,
+      );
+      topLedStrip.position.set(0, r * 1.14, 0);
+      seg.add(topLedStrip);
+
       for (const side of [-1, 1]) {
         const rib = new THREE.Mesh(
           new THREE.BoxGeometry(r * 0.34, r * 0.62, 0.72),
@@ -934,12 +1062,19 @@ export class HydraulicArmSystem {
         );
         rib.position.set(side * r * 0.92, 0, 0);
         seg.add(rib);
+
+        const sideLed = new THREE.Mesh(
+          new THREE.BoxGeometry(r * 0.12, r * 0.24, 0.66),
+          ledStripMat,
+        );
+        sideLed.position.set(side * r * 1.12, 0, 0);
+        seg.add(sideLed);
       }
 
-      // Glowing red-orange power ring seated at the front joint of each segment
+      // Glowing power ring seated at the front joint of each segment
       const ringMat = new THREE.MeshStandardMaterial({
-        color: 0xff5a1f,
-        emissive: 0xff3b00,
+        color: 0xf59e0b,
+        emissive: 0xd97706,
         emissiveIntensity: 1.65,
         roughness: 0.22,
         metalness: 0.2,
@@ -956,7 +1091,7 @@ export class HydraulicArmSystem {
       segments.push(seg);
     }
 
-    // 4-prong mechanical Doc-Ock pincer head with glowing crimson central eye core
+    // 4-prong mechanical Doc-Ock pincer head with glowing central emitter eye & mode LED collar
     const head = new THREE.Group();
     head.name = 'docOckPincerHead';
 
@@ -979,6 +1114,23 @@ export class HydraulicArmSystem {
     headHousing.castShadow = true;
     head.add(headHousing);
 
+    // Beam emitter LED halo ring around front of claw head
+    const emitterRingMat = new THREE.MeshStandardMaterial({
+      color: LED_IDLE_CYAN.clone(),
+      emissive: LED_IDLE_CYAN.clone(),
+      emissiveIntensity: 2.0,
+      roughness: 0.18,
+      metalness: 0.15,
+    });
+    ledMats.push(emitterRingMat);
+    const emitterRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.21, 0.032, 8, 18),
+      emitterRingMat,
+    );
+    emitterRing.rotation.y = Math.PI / 2;
+    emitterRing.position.set(0.22, 0, 0);
+    head.add(emitterRing);
+
     const eyeSocket = new THREE.Mesh(
       new THREE.CylinderGeometry(0.12, 0.14, 0.08, 10),
       darkJointMat,
@@ -988,15 +1140,19 @@ export class HydraulicArmSystem {
     head.add(eyeSocket);
 
     const eyeMat = new THREE.MeshStandardMaterial({
-      color: 0xff1e38,
-      emissive: 0xdc2626,
-      emissiveIntensity: 2.3,
+      color: LED_IDLE_CYAN.clone(),
+      emissive: LED_IDLE_CYAN.clone(),
+      emissiveIntensity: 2.2,
       roughness: 0.15,
       metalness: 0.1,
     });
     const eyeCore = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 10), eyeMat);
     eyeCore.position.set(0.27, 0, 0);
     head.add(eyeCore);
+
+    const emitterAnchor = new THREE.Object3D();
+    emitterAnchor.position.set(0.35, 0, 0);
+    head.add(emitterAnchor);
 
     // 4 articulated mechanical pincer prongs arrayed at 45°, 135°, 225°, 315° around +X
     const prongs: THREE.Group[] = [];
@@ -1042,7 +1198,384 @@ export class HydraulicArmSystem {
 
     group.add(head);
 
-    return { group, segments, ringMats, head, prongs, eyeMat };
+    return { group, segments, ringMats, ledMats, head, emitterAnchor, prongs, eyeMat };
+  }
+
+  private buildRearDocOckArm(side: -1 | 1, mountLocalPos: THREE.Vector3): RearDocOckArm {
+    const baseGroup = new THREE.Group();
+    baseGroup.name = side < 0 ? 'rearLeftDocOckArmBase' : 'rearRightDocOckArmBase';
+    baseGroup.position.copy(mountLocalPos);
+    // Rear-left (-X) rotated PI around Y so local +X points outward left (-X truck) & +Z points forward (-Z truck)
+    // Rear-right (+X) rotation 0 so local +X points outward right (+X truck) & -Z points forward (-Z truck)
+    baseGroup.rotation.y = side < 0 ? Math.PI : 0;
+    baseGroup.visible = false;
+
+    const chromeMat = new THREE.MeshStandardMaterial({
+      color: 0xcbd5e1,
+      roughness: 0.18,
+      metalness: 0.9,
+      flatShading: true,
+    });
+    const gunmetalMat = new THREE.MeshStandardMaterial({
+      color: 0x222936,
+      roughness: 0.34,
+      metalness: 0.82,
+      flatShading: true,
+    });
+    const darkJointMat = new THREE.MeshStandardMaterial({
+      color: 0x13171f,
+      roughness: 0.46,
+      metalness: 0.68,
+      flatShading: true,
+    });
+
+    const socketBase = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.26, 0.32, 0.22, 10),
+      gunmetalMat,
+    );
+    socketBase.rotation.z = -Math.PI / 2;
+    socketBase.position.set(0.02, 0.04, 0);
+    socketBase.castShadow = true;
+    baseGroup.add(socketBase);
+
+    const accentHex = side < 0 ? 0xf59e0b : 0x38bdf8;
+    const accentEmissive = side < 0 ? 0xd97706 : 0x06b6d4;
+    const socketGlowMat = new THREE.MeshStandardMaterial({
+      color: accentHex,
+      emissive: accentEmissive,
+      emissiveIntensity: 1.55,
+      roughness: 0.22,
+      metalness: 0.2,
+    });
+    const socketRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.25, 0.032, 8, 16),
+      socketGlowMat,
+    );
+    socketRing.rotation.y = Math.PI / 2;
+    socketRing.position.set(0.12, 0.04, 0);
+    baseGroup.add(socketRing);
+
+    const segments: THREE.Group[] = [];
+    const ringMats: THREE.MeshStandardMaterial[] = [socketGlowMat];
+
+    for (let i = 0; i < DOC_OCK_SEGMENTS; i++) {
+      const seg = new THREE.Group();
+      const taper = 1 - (i / DOC_OCK_SEGMENTS) * 0.28;
+      const r = 0.145 * taper;
+
+      const vertebra = new THREE.Mesh(
+        new THREE.CylinderGeometry(r * 0.92, r * 1.06, 0.82, 8),
+        gunmetalMat,
+      );
+      vertebra.rotation.x = Math.PI / 2;
+      vertebra.castShadow = true;
+      seg.add(vertebra);
+
+      const topPlate = new THREE.Mesh(
+        new THREE.BoxGeometry(r * 1.22, r * 0.45, 0.64),
+        chromeMat,
+      );
+      topPlate.position.set(0, r * 0.84, 0);
+      topPlate.castShadow = true;
+      seg.add(topPlate);
+
+      const botPlate = new THREE.Mesh(
+        new THREE.BoxGeometry(r * 1.08, r * 0.35, 0.6),
+        chromeMat,
+      );
+      botPlate.position.set(0, -r * 0.82, 0);
+      seg.add(botPlate);
+
+      const ringMat = new THREE.MeshStandardMaterial({
+        color: i % 2 === 0 ? accentHex : 0x22d3ee,
+        emissive: i % 2 === 0 ? accentEmissive : 0x0891b2,
+        emissiveIntensity: 1.6,
+        roughness: 0.2,
+        metalness: 0.2,
+      });
+      ringMats.push(ringMat);
+      const powerRing = new THREE.Mesh(
+        new THREE.TorusGeometry(r * 1.02, 0.025 * taper, 8, 16),
+        ringMat,
+      );
+      powerRing.position.set(0, 0, 0.44);
+      seg.add(powerRing);
+
+      baseGroup.add(seg);
+      segments.push(seg);
+    }
+
+    const head = new THREE.Group();
+    const collar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.16, 0.13, 0.22, 10),
+      gunmetalMat,
+    );
+    collar.rotation.z = -Math.PI / 2;
+    collar.position.set(-0.02, 0, 0);
+    collar.castShadow = true;
+    head.add(collar);
+
+    const headHousing = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.2, 0.18, 0.2, 8),
+      chromeMat,
+    );
+    headHousing.rotation.z = -Math.PI / 2;
+    headHousing.position.set(0.12, 0, 0);
+    headHousing.castShadow = true;
+    head.add(headHousing);
+
+    const eyeMat = new THREE.MeshStandardMaterial({
+      color: accentHex,
+      emissive: accentEmissive,
+      emissiveIntensity: 2.2,
+      roughness: 0.15,
+      metalness: 0.1,
+    });
+    const eyeCore = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), eyeMat);
+    eyeCore.position.set(0.24, 0, 0);
+    head.add(eyeCore);
+
+    const prongs: THREE.Group[] = [];
+    for (let p = 0; p < 4; p++) {
+      const radialAngle = (p / 4) * Math.PI * 2 + Math.PI / 4;
+      const mount = new THREE.Group();
+      mount.rotation.x = radialAngle;
+      head.add(mount);
+
+      const prongPivot = new THREE.Group();
+      prongPivot.position.set(0.14, 0.16, 0);
+      mount.add(prongPivot);
+
+      const knuckle = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.04, 0.04, 0.08, 8),
+        darkJointMat,
+      );
+      knuckle.rotation.x = Math.PI / 2;
+      prongPivot.add(knuckle);
+
+      const prox = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.068, 0.072), chromeMat);
+      prox.position.set(0.13, 0.065, 0);
+      prox.rotation.z = 0.42;
+      prox.castShadow = true;
+      prongPivot.add(prox);
+
+      const dist = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.06, 0.064), gunmetalMat);
+      dist.position.set(0.37, 0.05, 0);
+      dist.rotation.z = -0.48;
+      dist.castShadow = true;
+      prongPivot.add(dist);
+
+      prongs.push(prongPivot);
+    }
+
+    baseGroup.add(head);
+
+    return {
+      side,
+      baseGroup,
+      segments,
+      ringMats,
+      head,
+      prongs,
+      eyeMat,
+      tipPos: new THREE.Vector3(1.18, 1.52, side < 0 ? -0.25 : 0.25),
+    };
+  }
+
+  private buildBeamVisuals(): {
+    beamReticleGroup: THREE.Group;
+    beamReticleSpinGroup: THREE.Group;
+    beamReticleHalo: THREE.Mesh;
+    beamReticleRingMat: THREE.MeshBasicMaterial;
+    beamReticleCrossMat: THREE.MeshBasicMaterial;
+    tractorBeamGroup: THREE.Group;
+    tractorOuterMat: THREE.MeshBasicMaterial;
+    tractorInnerMat: THREE.MeshBasicMaterial;
+    tractorRings: THREE.Mesh[];
+    laserBeamGroup: THREE.Group;
+    laserCoreMesh: THREE.Mesh;
+    laserOuterMesh: THREE.Mesh;
+    laserImpactGroup: THREE.Group;
+    laserImpactCore: THREE.Mesh;
+    laserImpactHalo: THREE.Mesh;
+  } {
+    // 1. 3D Beam Targeting Reticle
+    const beamReticleGroup = new THREE.Group();
+    beamReticleGroup.name = 'armBeamTargetReticle';
+    beamReticleGroup.visible = false;
+
+    const beamReticleRingMat = new THREE.MeshBasicMaterial({
+      color: LED_TRACTOR_COLOR.clone(),
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const beamReticleCrossMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+
+    const beamReticleSpinGroup = new THREE.Group();
+    beamReticleGroup.add(beamReticleSpinGroup);
+
+    const outerRetRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.95, 1.16, 32),
+      beamReticleRingMat,
+    );
+    outerRetRing.rotation.x = -Math.PI / 2;
+    beamReticleSpinGroup.add(outerRetRing);
+
+    const innerRetRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.35, 0.44, 20),
+      beamReticleCrossMat,
+    );
+    innerRetRing.rotation.x = -Math.PI / 2;
+    innerRetRing.position.y = 0.01;
+    beamReticleSpinGroup.add(innerRetRing);
+
+    const tickGeo = new THREE.PlaneGeometry(0.52, 0.09);
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2;
+      const tick = new THREE.Mesh(tickGeo, beamReticleCrossMat);
+      tick.rotation.x = -Math.PI / 2;
+      tick.rotation.z = -a;
+      tick.position.set(Math.cos(a) * 1.18, 0.015, Math.sin(a) * 1.18);
+      beamReticleSpinGroup.add(tick);
+    }
+
+    const beamReticleHalo = new THREE.Mesh(
+      new THREE.SphereGeometry(0.24, 12, 10),
+      beamReticleRingMat,
+    );
+    beamReticleHalo.position.y = 0.25;
+    beamReticleGroup.add(beamReticleHalo);
+
+    // 2. Graviton Tractor Beam luminous cone (extends from z=0 to z=1 along local +Z)
+    const tractorBeamGroup = new THREE.Group();
+    tractorBeamGroup.name = 'gravitonTractorBeam';
+    tractorBeamGroup.visible = false;
+
+    const tractorOuterMat = new THREE.MeshBasicMaterial({
+      color: 0x00ffbb,
+      transparent: true,
+      opacity: 0.34,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const tractorInnerMat = new THREE.MeshBasicMaterial({
+      color: 0xa7ffeb,
+      transparent: true,
+      opacity: 0.52,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+
+    const outerConeGeo = new THREE.CylinderGeometry(2.15, 0.16, 1.0, 18, 1, true);
+    outerConeGeo.rotateX(Math.PI / 2);
+    outerConeGeo.translate(0, 0, 0.5);
+    const outerCone = new THREE.Mesh(outerConeGeo, tractorOuterMat);
+    tractorBeamGroup.add(outerCone);
+
+    const innerConeGeo = new THREE.CylinderGeometry(0.82, 0.07, 1.0, 12, 1, true);
+    innerConeGeo.rotateX(Math.PI / 2);
+    innerConeGeo.translate(0, 0, 0.5);
+    const innerCone = new THREE.Mesh(innerConeGeo, tractorInnerMat);
+    tractorBeamGroup.add(innerCone);
+
+    const tractorRings: THREE.Mesh[] = [];
+    const tRingGeo = new THREE.TorusGeometry(1.0, 0.045, 6, 20);
+    for (let i = 0; i < 3; i++) {
+      const rMesh = new THREE.Mesh(tRingGeo, tractorInnerMat);
+      tractorBeamGroup.add(rMesh);
+      tractorRings.push(rMesh);
+    }
+
+    // 3. Solar-Lance Melter Beam (blazing orange-gold core + fiery outer beam + impact orb)
+    const laserBeamGroup = new THREE.Group();
+    laserBeamGroup.name = 'solarLanceMelterBeam';
+    laserBeamGroup.visible = false;
+
+    const laserCoreGeo = new THREE.CylinderGeometry(0.11, 0.09, 1.0, 10, 1, true);
+    laserCoreGeo.rotateX(Math.PI / 2);
+    laserCoreGeo.translate(0, 0, 0.5);
+    const laserCoreMat = new THREE.MeshBasicMaterial({
+      color: 0xfff5c0,
+      transparent: true,
+      opacity: 0.96,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const laserCoreMesh = new THREE.Mesh(laserCoreGeo, laserCoreMat);
+    laserBeamGroup.add(laserCoreMesh);
+
+    const laserOuterGeo = new THREE.CylinderGeometry(0.32, 0.22, 1.0, 14, 1, true);
+    laserOuterGeo.rotateX(Math.PI / 2);
+    laserOuterGeo.translate(0, 0, 0.5);
+    const laserOuterMat = new THREE.MeshBasicMaterial({
+      color: 0xff3b00,
+      transparent: true,
+      opacity: 0.58,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const laserOuterMesh = new THREE.Mesh(laserOuterGeo, laserOuterMat);
+    laserBeamGroup.add(laserOuterMesh);
+
+    const laserImpactGroup = new THREE.Group();
+    laserImpactGroup.name = 'solarLanceImpactOrb';
+    laserImpactGroup.visible = false;
+
+    const laserImpactCore = new THREE.Mesh(
+      new THREE.SphereGeometry(0.34, 12, 10),
+      new THREE.MeshBasicMaterial({
+        color: 0xfff8cc,
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    laserImpactGroup.add(laserImpactCore);
+
+    const laserImpactHalo = new THREE.Mesh(
+      new THREE.SphereGeometry(0.75, 14, 12),
+      new THREE.MeshBasicMaterial({
+        color: 0xff4500,
+        transparent: true,
+        opacity: 0.52,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    laserImpactGroup.add(laserImpactHalo);
+
+    return {
+      beamReticleGroup,
+      beamReticleSpinGroup,
+      beamReticleHalo,
+      beamReticleRingMat,
+      beamReticleCrossMat,
+      tractorBeamGroup,
+      tractorOuterMat,
+      tractorInnerMat,
+      tractorRings,
+      laserBeamGroup,
+      laserCoreMesh,
+      laserOuterMesh,
+      laserImpactGroup,
+      laserImpactCore,
+      laserImpactHalo,
+    };
   }
 
   private buildLeftDocOckTentacle(): {
@@ -1269,14 +1802,159 @@ export class HydraulicArmSystem {
     };
   }
 
+  private isDualArmActive(): boolean {
+    return this.armTier >= 4 && this.multiArmDeployed;
+  }
+
+  private isQuadArmActive(): boolean {
+    return this.armTier >= 5 && this.multiArmDeployed;
+  }
+
+  public setPhysicsWorld(world: CANNON.World): void {
+    this.physicsWorld = world;
+  }
+
+  public toggleMultiArm(): boolean {
+    this.multiArmDeployed = !this.multiArmDeployed;
+    if (!this.isDualArmActive()) {
+      this.leftLockRingGroup.visible = false;
+      this.leftTargetedEntity = null;
+      if (this.leftHeldEntity !== null || this.leftPhase !== 'idle') {
+        this.forceReleaseLeftArm();
+      }
+    }
+    if (!this.isQuadArmActive()) {
+      this.quadClimbing = false;
+      this.quadSprintActive = false;
+    }
+    this.refreshMultiArmVisibility();
+    return this.multiArmDeployed;
+  }
+
+  public isMultiArmDeployed(): boolean {
+    return this.multiArmDeployed;
+  }
+
+  public isQuadClimbing(): boolean {
+    return this.quadClimbing;
+  }
+
+  public cycleBeamMode(): ArmBeamMode {
+    if (this.armTier < 3) {
+      this.beamMode = 'none';
+      this.applyBeamLedColors();
+      this.hideBeamVisuals();
+      return this.beamMode;
+    }
+    const order: ArmBeamMode[] = ['none'];
+    if (this.tractorUnlocked) order.push('tractor');
+    if (this.laserUnlocked) order.push('laser');
+    const idx = order.indexOf(this.beamMode);
+    this.beamMode = order[(idx + 1) % order.length];
+    this.applyBeamLedColors();
+    if (this.beamMode === 'none') {
+      this.beamAiming = false;
+      this.beamFiring = false;
+      this.hideBeamVisuals();
+    }
+    return this.beamMode;
+  }
+
+  public getBeamMode(): ArmBeamMode {
+    return this.beamMode;
+  }
+
+  public isBeamAiming(): boolean {
+    return this.beamAiming;
+  }
+
+  public isBeamFiring(): boolean {
+    return this.beamFiring;
+  }
+
+  private hideBeamVisuals(): void {
+    this.beamReticleGroup.visible = false;
+    this.tractorBeamGroup.visible = false;
+    this.laserBeamGroup.visible = false;
+    this.laserImpactGroup.visible = false;
+  }
+
+  private applyBeamLedColors(): void {
+    if (this.beamMode === 'tractor') {
+      for (let i = 0; i < this.docOckLedMats.length; i++) {
+        this.docOckLedMats[i].color.copy(LED_TRACTOR_COLOR);
+        this.docOckLedMats[i].emissive.copy(LED_TRACTOR_COLOR);
+      }
+      for (let i = 0; i < this.docOckRingMats.length; i++) {
+        this.docOckRingMats[i].color.copy(LED_TRACTOR_COLOR);
+        this.docOckRingMats[i].emissive.copy(LED_TRACTOR_COLOR);
+      }
+      this.docOckEyeMat.color.copy(LED_TRACTOR_COLOR);
+      this.docOckEyeMat.emissive.copy(LED_TRACTOR_COLOR);
+    } else if (this.beamMode === 'laser') {
+      for (let i = 0; i < this.docOckLedMats.length; i++) {
+        this.docOckLedMats[i].color.copy(LED_LASER_COLOR);
+        this.docOckLedMats[i].emissive.copy(LED_LASER_COLOR);
+      }
+      for (let i = 0; i < this.docOckRingMats.length; i++) {
+        this.docOckRingMats[i].color.copy(LED_LASER_COLOR);
+        this.docOckRingMats[i].emissive.copy(LED_LASER_COLOR);
+      }
+      this.docOckEyeMat.color.copy(LED_LASER_COLOR);
+      this.docOckEyeMat.emissive.copy(LED_LASER_COLOR);
+    } else {
+      // Classic soft cyan-amber idle glow
+      for (let i = 0; i < this.docOckLedMats.length; i++) {
+        this.docOckLedMats[i].color.copy(LED_IDLE_CYAN);
+        this.docOckLedMats[i].emissive.copy(LED_IDLE_CYAN);
+      }
+      for (let i = 0; i < this.docOckRingMats.length; i++) {
+        const useCyan = i % 2 === 1;
+        const c = useCyan ? LED_IDLE_CYAN : LED_IDLE_AMBER;
+        this.docOckRingMats[i].color.copy(c);
+        this.docOckRingMats[i].emissive.copy(c);
+      }
+      this.docOckEyeMat.color.copy(LED_IDLE_CYAN);
+      this.docOckEyeMat.emissive.copy(LED_IDLE_AMBER);
+    }
+  }
+
+  private refreshMultiArmVisibility(): void {
+    const isDocOck = this.armTier >= 3;
+    const isDualActive = this.isDualArmActive();
+    const isQuadActive = this.isQuadArmActive();
+
+    for (let i = 0; i < this.standardArmMeshes.length; i++) {
+      this.standardArmMeshes[i].visible = !isDocOck;
+    }
+    this.docOckGroup.visible = isDocOck;
+    this.reticleFullGroup.visible = !isDualActive;
+    this.reticleDualArcGroup.visible = isDualActive;
+    this.leftBaseGroup.visible = this.isVisible && isDualActive;
+    this.leftReticleGroup.visible = this.isVisible && isDualActive && this.showRangeCircles;
+    this.rearLeftArm.baseGroup.visible = this.isVisible && isQuadActive;
+    this.rearRightArm.baseGroup.visible = this.isVisible && isQuadActive;
+
+    if (!this.isVisible) {
+      this.lockRingGroup.visible = false;
+      this.leftLockRingGroup.visible = false;
+      this.hideBeamVisuals();
+    } else if (!isDualActive) {
+      this.leftLockRingGroup.visible = false;
+    }
+  }
+
   public applyUpgrades(upgrades: UpgradeLevels): void {
     const capTier = clamp(Math.floor(upgrades.hopperCapacity), 0, 3);
-    const armTier = clamp(Math.floor(upgrades.armTier), 0, 4);
+    const armTier = clamp(Math.floor(upgrades.armTier), 0, 5);
     this.hopperCapacityTier = capTier;
     this.compactorTier = clamp(Math.floor(upgrades.compactorTier ?? 0), 0, 3);
     if (this.compactorTier < 3) {
       this.compactedDensity = 0;
     }
+
+    this.tractorUnlocked = (upgrades.armTractorUnlocked ?? 0) >= 1;
+    this.laserUnlocked = (upgrades.armLaserUnlocked ?? 0) >= 1;
 
     this.hopperCapacityMultiplier = HOPPER_CAPACITY_MULTIPLIERS[capTier];
     this.armTier = armTier;
@@ -1286,30 +1964,47 @@ export class HydraulicArmSystem {
     this.targetReticleOffsetX = RETICLE_X_OFFSETS[armTier];
     this.targetReticleScale = this.reachScanRadius / BASE_REACH_SCAN_RADIUS;
 
-    const isDocOck = armTier >= 3;
-    const isDualDocOck = armTier >= 4;
-    for (let i = 0; i < this.standardArmMeshes.length; i++) {
-      this.standardArmMeshes[i].visible = !isDocOck;
+    if (
+      armTier < 3 ||
+      (this.beamMode === 'tractor' && !this.tractorUnlocked) ||
+      (this.beamMode === 'laser' && !this.laserUnlocked)
+    ) {
+      this.beamMode = 'none';
+      this.beamAiming = false;
+      this.beamFiring = false;
+      this.hideBeamVisuals();
     }
-    this.docOckGroup.visible = isDocOck;
-    this.reticleFullGroup.visible = !isDualDocOck;
-    this.reticleDualArcGroup.visible = isDualDocOck;
-    this.leftBaseGroup.visible = this.isVisible && isDualDocOck;
-    this.leftReticleGroup.visible = this.isVisible && isDualDocOck && this.showRangeCircles;
-    if (!isDualDocOck) {
-      this.leftLockRingGroup.visible = false;
+    this.applyBeamLedColors();
+
+    const isDocOck = armTier >= 3;
+    const isDualActive = this.isDualArmActive();
+    const isQuadActive = this.isQuadArmActive();
+
+    if (!isDualActive) {
       this.leftTargetedEntity = null;
       if (this.leftHeldEntity !== null || this.leftPhase !== 'idle') {
         this.forceReleaseLeftArm();
       }
     }
+    if (!isQuadActive) {
+      this.quadClimbing = false;
+      this.quadSprintActive = false;
+    }
+
+    this.refreshMultiArmVisibility();
+
     if (isDocOck) {
       this.truckRig.root.updateMatrixWorld(true);
       this.updateDocOckTentacle(0);
     }
-    if (isDualDocOck) {
+    if (isDualActive) {
       this.truckRig.root.updateMatrixWorld(true);
       this.updateLeftDocOckTentacle(0);
+    }
+    if (isQuadActive) {
+      this.truckRig.root.updateMatrixWorld(true);
+      this.updateRearDocOckArm(this.rearLeftArm, 0);
+      this.updateRearDocOckArm(this.rearRightArm, 0);
     }
   }
 
@@ -1317,19 +2012,20 @@ export class HydraulicArmSystem {
     this.isVisible = visible;
     this.baseGroup.visible = visible;
     this.reticleGroup.visible = visible && this.showRangeCircles;
-    const showLeft = visible && this.armTier >= 4;
-    this.leftBaseGroup.visible = showLeft;
-    this.leftReticleGroup.visible = showLeft && this.showRangeCircles;
     if (!visible) {
-      this.lockRingGroup.visible = false;
-      this.leftLockRingGroup.visible = false;
+      this.beamAiming = false;
+      this.beamFiring = false;
+      this.quadClimbing = false;
+      this.quadSprintActive = false;
     }
+    this.refreshMultiArmVisibility();
   }
 
   public setShowRangeCircles(show: boolean): void {
     this.showRangeCircles = show;
     this.reticleGroup.visible = this.isVisible && this.showRangeCircles;
-    this.leftReticleGroup.visible = this.isVisible && this.armTier >= 4 && this.showRangeCircles;
+    this.leftReticleGroup.visible =
+      this.isVisible && this.isDualArmActive() && this.showRangeCircles;
   }
 
   public setWoodChipperActive(active: boolean): void {
@@ -1404,20 +2100,48 @@ export class HydraulicArmSystem {
     dt: number,
     input: TruckInputState,
     grabbables: GrabbableEntity[],
+    camera?: THREE.Camera,
   ): ArmTelemetry {
     const stepDt = Math.min(Math.max(dt, 0.0001), 0.05);
     this.elapsed += stepDt;
 
+    if (this.quadJumpCooldown > 0) {
+      this.quadJumpCooldown = Math.max(0, this.quadJumpCooldown - stepDt);
+    }
+    if (this.quadJumpAnimTimer > 0) {
+      this.quadJumpAnimTimer = Math.max(0, this.quadJumpAnimTimer - stepDt);
+    }
+    if (this.solarLanceHitCooldown > 0) {
+      this.solarLanceHitCooldown = Math.max(0, this.solarLanceHitCooldown - stepDt);
+    }
+    if (this.solarLanceScorchCooldown > 0) {
+      this.solarLanceScorchCooldown = Math.max(0, this.solarLanceScorchCooldown - stepDt);
+    }
+
+    const dualEnabled = this.isDualArmActive();
+    const quadEnabled = this.isQuadArmActive();
+
+    // 0a. Quad-Tendril Spider Mobility (Jump, All-Fours Sprint, Vertical Wall Climbing)
+    if (this.isVisible && quadEnabled && this.skiLiftRideAnchor === null) {
+      this.updateQuadSpiderMobility(stepDt, input);
+    } else {
+      this.quadSprintActive = false;
+      this.quadClimbing = false;
+    }
+
+    // 0b. Pre-compute Primary Servo-Tendril Beam Aim Target & state
+    this.computeBeamAimTarget(input, grabbables, camera);
+
     // 1. Update kerbside reticle position(s) in world space
     this.updateReticlePosition(stepDt);
 
-    // 2. Scan for best eligible grabbable entity in reach (both sides when armTier >= 4)
+    // 2. Scan for best eligible grabbable entity in reach (both sides when multi-arm >= 4)
     this.targetedEntity = this.findBestTarget(
       grabbables,
       this.reticleWorldPos,
       this.leftHeldEntity,
     );
-    if (this.armTier >= 4) {
+    if (dualEnabled) {
       this.leftTargetedEntity = this.findBestTarget(
         grabbables,
         this.leftReticleWorldPos,
@@ -1449,10 +2173,10 @@ export class HydraulicArmSystem {
       }
     }
 
-    // 5. Handle primary arm button (Space / E / Gamepad A)
-    if (input.armActionPressed && this.skiLiftRideAnchor === null) {
+    // 5. Handle primary arm button (Space / E / Gamepad A) — skip claw grab when aiming/firing arm beam
+    const beamOverride = this.beamAiming || this.beamFiring;
+    if (input.armActionPressed && this.skiLiftRideAnchor === null && !beamOverride) {
       let triggeredHopperFull = false;
-      const dualEnabled = this.armTier >= 4;
       const rightHasTarget = this.targetedEntity !== null;
       const leftHasTarget = dualEnabled && this.leftTargetedEntity !== null;
 
@@ -1482,7 +2206,7 @@ export class HydraulicArmSystem {
         this.phaseSpeedBoost = Math.min(2.1, this.phaseSpeedBoost + 0.55);
       }
 
-      // Left arm simultaneous action (Tier 4 Dual Doc-Ock!)
+      // Left arm simultaneous action (Tier 4/5 Dual/Quad Doc-Ock!)
       if (dualEnabled) {
         if (this.leftPhase === 'idle' && leftHasTarget) {
           if (
@@ -1509,19 +2233,29 @@ export class HydraulicArmSystem {
     // 6. Step right & left arm state machines & apply poses to meshes
     this.stepStateMachine(stepDt);
     this.applyPose(this.currentPose);
-    if (this.armTier >= 4) {
+    if (dualEnabled) {
       this.stepLeftStateMachine(stepDt);
     }
 
-    // 7. Refresh world matrices so claw grabAnchors are exact for this frame
+    // 7. Refresh world matrices so claw grabAnchors & beam emitter anchor are exact for this frame
     this.truckRig.root.updateMatrixWorld(true);
     if (this.docOckGroup.visible) {
       this.updateDocOckTentacle(stepDt);
     }
-    if (this.armTier >= 4) {
+    if (dualEnabled) {
       this.updateLeftDocOckTentacle(stepDt);
       this.leftBaseGroup.updateMatrixWorld(true);
       this.updateLeftGrabVelocity(stepDt);
+    }
+    if (quadEnabled && this.isVisible) {
+      this.updateRearDocOckArm(this.rearLeftArm, stepDt);
+      this.updateRearDocOckArm(this.rearRightArm, stepDt);
+    }
+    if (this.beamAiming || this.beamFiring) {
+      this.truckRig.root.updateMatrixWorld(true);
+      this.updateBeamEffectsAndVisuals(stepDt, grabbables);
+    } else {
+      this.hideBeamVisuals();
     }
     this.updateGrabVelocity(stepDt);
 
@@ -1631,6 +2365,11 @@ export class HydraulicArmSystem {
 
   public forceRelease(): void {
     this.skiLiftRideAnchor = null;
+    this.beamAiming = false;
+    this.beamFiring = false;
+    this.quadClimbing = false;
+    this.quadSprintActive = false;
+    this.hideBeamVisuals();
     if (this.heldEntity !== null) {
       const entity = this.heldEntity;
       this.restoreEntityPhysics(entity);
@@ -2665,24 +3404,42 @@ export class HydraulicArmSystem {
 
   private updateDocOckTentacle(dt: number): void {
     const ridingSkiLift = this.skiLiftRideAnchor !== null;
-    const targetIdle = this.phase === 'idle' && !ridingSkiLift ? 1 : 0;
+    const isBeamAim = this.beamAiming && this.phase === 'idle' && !ridingSkiLift;
+    const isSpiderOverride =
+      !isBeamAim &&
+      this.phase === 'idle' &&
+      !ridingSkiLift &&
+      this.isQuadArmActive() &&
+      (this.quadClimbing || this.quadSprintActive || this.quadJumpAnimTimer > 0);
+    const targetIdle = this.phase === 'idle' && !ridingSkiLift && !isBeamAim && !isSpiderOverride ? 1 : 0;
     const blendRate = dt > 0 ? Math.min(1, dt * 8) : 1;
     this.docOckIdleBlend = lerp(this.docOckIdleBlend, targetIdle, blendRate);
 
     // Shoulder mount origin in baseGroup local space (z = -0.15 aligns with hopper front flank)
     const p0 = this.tmpVecA.set(0.14, 0.08, -0.15);
 
-    // Active wrist tip position in baseGroup local space (directly reaches skiLiftRideAnchor when riding lift!)
+    const t = this.elapsed;
+    // Active wrist tip position in baseGroup local space
     if (ridingSkiLift && this.skiLiftRideAnchor !== null) {
       this.tmpVecB.copy(this.skiLiftRideAnchor);
       this.baseGroup.worldToLocal(this.tmpVecB);
+    } else if (isBeamAim) {
+      // Elevated aiming perch beside left shoulder leaning slightly toward the 3D beam target
+      this.tmpVecG.copy(this.beamTargetPos);
+      this.baseGroup.worldToLocal(this.tmpVecG);
+      this.tmpVecB.set(
+        1.45 + clamp(this.tmpVecG.x * 0.08, -0.35, 0.7),
+        2.05 + clamp((this.tmpVecG.y - 1.2) * 0.12, -0.45, 0.8),
+        clamp(this.tmpVecG.z * 0.08, -0.55, 1.15),
+      );
+    } else if (isSpiderOverride) {
+      this.computeSpiderLegLocalTip(-1, false, this.tmpVecB);
     } else {
       this.wristPivot.getWorldPosition(this.tmpVecB);
       this.baseGroup.worldToLocal(this.tmpVecB);
     }
 
     // Coiled, snaking idle hover tip beside/above the left side of the truck
-    const t = this.elapsed;
     const idleTip = this.tmpVecC.set(
       1.12 + Math.sin(t * 1.9) * 0.22,
       1.68 + Math.cos(t * 2.3) * 0.24,
@@ -2738,37 +3495,78 @@ export class HydraulicArmSystem {
     // Position 4-prong mechanical Doc-Ock head at the tentacle tip
     this.docOckHead.position.copy(p3);
 
-    // Match exact wristPivot orientation when active; menacingly scan outward when idling
-    this.baseGroup.getWorldQuaternion(this.tmpQuatA).invert();
-    this.wristPivot.getWorldQuaternion(this.tmpQuatB);
-    this.tmpQuatA.multiply(this.tmpQuatB);
+    if (isBeamAim) {
+      // Aim emitter (+X local axis of docOckHead) smoothly right at beamTargetPos!
+      this.tmpSegStart.copy(this.beamTargetPos);
+      this.baseGroup.worldToLocal(this.tmpSegStart);
+      this.tmpSegDir.subVectors(this.tmpSegStart, p3);
+      if (this.tmpSegDir.lengthSq() > 1e-4) {
+        this.tmpSegDir.normalize();
+        if (this.tmpSegDir.x < -0.999) {
+          this.tmpQuatA.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+        } else {
+          this.tmpQuatA.setFromUnitVectors(LOCAL_X_AXIS, this.tmpSegDir);
+        }
+        const aimAlpha = dt > 0 ? Math.min(1, dt * 18) : 1;
+        this.docOckHead.quaternion.slerp(this.tmpQuatA, aimAlpha);
+      }
+    } else if (isSpiderOverride) {
+      // Point claw downward toward road when sprinting/jumping, or forward into wall when climbing
+      const spiderEuler = this.quadClimbing
+        ? this.tmpEuler.set(0, -Math.PI * 0.45, 0.25, 'YXZ')
+        : this.tmpEuler.set(0, 0, -Math.PI * 0.46, 'YXZ');
+      this.tmpQuatA.setFromEuler(spiderEuler);
+      const spAlpha = dt > 0 ? Math.min(1, dt * 16) : 1;
+      this.docOckHead.quaternion.slerp(this.tmpQuatA, spAlpha);
+    } else {
+      // Match exact wristPivot orientation when active; menacingly scan outward when idling
+      this.baseGroup.getWorldQuaternion(this.tmpQuatA).invert();
+      this.wristPivot.getWorldQuaternion(this.tmpQuatB);
+      this.tmpQuatA.multiply(this.tmpQuatB);
 
-    const idleHeadEuler = this.tmpEuler.set(
-      Math.sin(t * 1.6) * 0.18,
-      Math.cos(t * 1.4) * 0.28,
-      -0.42 + Math.sin(t * 2.1) * 0.14,
-      'YXZ',
-    );
-    this.tmpQuatB.setFromEuler(idleHeadEuler);
-    this.docOckHead.quaternion.copy(this.tmpQuatA).slerp(this.tmpQuatB, this.docOckIdleBlend);
+      const idleHeadEuler = this.tmpEuler.set(
+        Math.sin(t * 1.6) * 0.18,
+        Math.cos(t * 1.4) * 0.28,
+        -0.42 + Math.sin(t * 2.1) * 0.14,
+        'YXZ',
+      );
+      this.tmpQuatB.setFromEuler(idleHeadEuler);
+      this.docOckHead.quaternion.copy(this.tmpQuatA).slerp(this.tmpQuatB, this.docOckIdleBlend);
+    }
 
-    // Animate 4 radial mechanical prongs (opening/closing with clawOpen + idle predatory flex)
+    // Animate 4 radial mechanical prongs
     const idleFlex = 0.22 + 0.16 * Math.sin(t * 3.1);
-    const effectiveOpen = lerp(this.currentPose.clawOpen, idleFlex, this.docOckIdleBlend);
+    const effectiveOpen = isBeamAim
+      ? this.beamFiring
+        ? 0.72 + 0.12 * Math.sin(t * 22)
+        : 0.56 + 0.08 * Math.sin(t * 8)
+      : isSpiderOverride
+        ? this.quadClimbing
+          ? 0.25 + 0.35 * Math.max(0, Math.sin(this.quadClimbPhase))
+          : 0.45
+        : lerp(this.currentPose.clawOpen, idleFlex, this.docOckIdleBlend);
     const prongAngle = lerp(-0.18, 0.62, effectiveOpen);
     for (let p = 0; p < this.docOckProngs.length; p++) {
       this.docOckProngs[p].rotation.z = prongAngle;
     }
 
-    // Pulse crimson central eye core & red-orange power rings
-    const eyePulse = 0.5 + 0.5 * Math.sin(t * 6.0);
+    // Pulse central emitter eye core, mode LED strips & power rings
+    const eyePulse = 0.5 + 0.5 * Math.sin(t * (this.beamFiring ? 18.0 : 6.0));
+    const beamIntensityBoost = this.beamFiring ? 1.6 : this.beamAiming ? 0.9 : 0;
     const alertBoost =
       this.heldEntity !== null || this.targetedEntity !== null || ridingSkiLift ? 0.75 : 0;
-    this.docOckEyeMat.emissiveIntensity = 1.7 + eyePulse * 0.9 + alertBoost;
+    this.docOckEyeMat.emissiveIntensity = 1.7 + eyePulse * 0.9 + alertBoost + beamIntensityBoost;
 
     for (let r = 0; r < this.docOckRingMats.length; r++) {
       const wave = 0.5 + 0.5 * Math.sin(t * 5.2 - r * 0.75);
-      this.docOckRingMats[r].emissiveIntensity = 1.15 + wave * 0.85 + alertBoost * 0.4;
+      this.docOckRingMats[r].emissiveIntensity =
+        1.15 + wave * 0.85 + alertBoost * 0.4 + beamIntensityBoost * 0.65;
+    }
+    for (let l = 0; l < this.docOckLedMats.length; l++) {
+      const wave = 0.5 + 0.5 * Math.sin(t * (this.beamFiring ? 14.0 : 4.5) - l * 0.6);
+      const baseGlow = this.beamMode === 'none' ? 1.05 : 1.75;
+      this.docOckLedMats[l].emissiveIntensity =
+        baseGlow + wave * 0.75 + beamIntensityBoost * 0.85;
     }
   }
 
@@ -3017,7 +3815,7 @@ export class HydraulicArmSystem {
       return;
     }
 
-    const isDualMode = this.armTier >= 4;
+    const isDualMode = this.isDualArmActive();
     this.reticleFullGroup.visible = !isDualMode;
     this.reticleDualArcGroup.visible = isDualMode;
 
@@ -3714,7 +4512,11 @@ export class HydraulicArmSystem {
   }
 
   private updateLeftDocOckTentacle(dt: number): void {
-    const targetIdle = this.leftPhase === 'idle' ? 1 : 0;
+    const isSpiderOverride =
+      this.leftPhase === 'idle' &&
+      this.isQuadArmActive() &&
+      (this.quadClimbing || this.quadSprintActive || this.quadJumpAnimTimer > 0);
+    const targetIdle = this.leftPhase === 'idle' && !isSpiderOverride ? 1 : 0;
     const blendRate = dt > 0 ? Math.min(1, dt * 8) : 1;
     this.leftDocOckIdleBlend = lerp(this.leftDocOckIdleBlend, targetIdle, blendRate);
 
@@ -3725,7 +4527,13 @@ export class HydraulicArmSystem {
     const idleTip = this.tmpVecC;
     this.getLeftIdleTipPos(idleTip);
 
-    const p3 = this.tmpVecD.lerpVectors(this.leftTipPos, idleTip, this.leftDocOckIdleBlend);
+    if (isSpiderOverride) {
+      this.computeSpiderLegLocalTip(1, false, this.tmpVecB);
+    } else {
+      this.tmpVecB.copy(this.leftTipPos);
+    }
+
+    const p3 = this.tmpVecD.lerpVectors(this.tmpVecB, idleTip, this.leftDocOckIdleBlend);
 
     // Cubic Bezier S-curve arching high on the +X right side of the truck
     const span = p0.distanceTo(p3);
@@ -3769,26 +4577,37 @@ export class HydraulicArmSystem {
       seg.scale.set(1, 1, segLen / 0.86);
     }
 
-    // Position and orient left twin glowing pincer claw pivot
+    // Position and orient right twin glowing pincer claw pivot
     this.leftClawPivot.position.copy(p3);
 
-    const activeEuler = this.tmpEuler.set(0, this.leftTipYaw, this.leftWristTilt, 'YXZ');
-    this.tmpQuatA.setFromEuler(activeEuler);
+    if (isSpiderOverride) {
+      const spiderEuler = this.quadClimbing
+        ? this.tmpEuler.set(0, Math.PI * 0.45, 0.25, 'YXZ')
+        : this.tmpEuler.set(0, 0, -Math.PI * 0.46, 'YXZ');
+      this.tmpQuatA.setFromEuler(spiderEuler);
+      const spAlpha = dt > 0 ? Math.min(1, dt * 16) : 1;
+      this.leftClawPivot.quaternion.slerp(this.tmpQuatA, spAlpha);
+    } else {
+      const activeEuler = this.tmpEuler.set(0, this.leftTipYaw, this.leftWristTilt, 'YXZ');
+      this.tmpQuatA.setFromEuler(activeEuler);
 
-    const idleEuler = this.tmpEuler.set(
-      Math.sin(t * 1.6 + 0.9) * 0.18,
-      Math.cos(t * 1.4 + 0.5) * 0.28,
-      -0.42 + Math.sin(t * 2.1 + 1.1) * 0.14,
-      'YXZ',
-    );
-    this.tmpQuatB.setFromEuler(idleEuler);
-    this.leftClawPivot.quaternion
-      .copy(this.tmpQuatA)
-      .slerp(this.tmpQuatB, this.leftDocOckIdleBlend);
+      const idleEuler = this.tmpEuler.set(
+        Math.sin(t * 1.6 + 0.9) * 0.18,
+        Math.cos(t * 1.4 + 0.5) * 0.28,
+        -0.42 + Math.sin(t * 2.1 + 1.1) * 0.14,
+        'YXZ',
+      );
+      this.tmpQuatB.setFromEuler(idleEuler);
+      this.leftClawPivot.quaternion
+        .copy(this.tmpQuatA)
+        .slerp(this.tmpQuatB, this.leftDocOckIdleBlend);
+    }
 
     // Animate twin pincer jaws symmetrically
     const idleFlex = 0.24 + 0.16 * Math.sin(t * 3.1 + 1.2);
-    const effectiveOpen = lerp(this.leftClawOpen, idleFlex, this.leftDocOckIdleBlend);
+    const effectiveOpen = isSpiderOverride
+      ? 0.42
+      : lerp(this.leftClawOpen, idleFlex, this.leftDocOckIdleBlend);
     const jawAngle = 0.62 * effectiveOpen;
     this.leftClawLeft.rotation.y = jawAngle;
     this.leftClawRight.rotation.y = -jawAngle;
@@ -3805,7 +4624,7 @@ export class HydraulicArmSystem {
   }
 
   private updateLeftReticleVisuals(_dt: number): void {
-    const showArm = this.isVisible && this.armTier >= 4;
+    const showArm = this.isVisible && this.isDualArmActive();
     this.leftReticleGroup.visible = showArm && this.showRangeCircles;
     if (!showArm) {
       this.leftLockRingGroup.visible = false;
@@ -3865,6 +4684,710 @@ export class HydraulicArmSystem {
       this.leftLockRingMat.color.copy(isFull ? COLOR_RED : this.tmpColor);
     } else {
       this.leftLockRingGroup.visible = false;
+    }
+  }
+
+  // =========================================================================
+  // Tier 5 Quad Servo-Tendrils: Spider Mobility (Jump, Sprint, Wall Climbing)
+  // =========================================================================
+
+  private computeSpiderLegLocalTip(
+    side: -1 | 1,
+    isRear: boolean,
+    out: THREE.Vector3,
+  ): THREE.Vector3 {
+    // side === -1 (left arms) have baseGroup.rotation.y = Math.PI -> local +Z is truck forward (-Z world)
+    // side === +1 (right arms) have baseGroup.rotation.y = 0      -> local -Z is truck forward (-Z world)
+    const fwdZSign = side < 0 ? 1 : -1;
+
+    if (this.quadJumpAnimTimer > 0) {
+      // Snappy downward tentacle spring-push impulse off the asphalt!
+      const p = clamp(this.quadJumpAnimTimer / 0.42, 0, 1);
+      const push = Math.sin(p * Math.PI);
+      out.set(
+        1.75 + push * 0.55,
+        lerp(0.85, -1.35, push),
+        fwdZSign * (isRear ? -0.35 : 0.35),
+      );
+      return out;
+    }
+
+    if (this.quadClimbing) {
+      // Alternating 4-arm hand-over-hand wall climb pulling up vertical faces
+      const phaseOffset = isRear
+        ? side < 0
+          ? Math.PI * 0.5
+          : Math.PI * 1.5
+        : side < 0
+          ? 0
+          : Math.PI;
+      const c = this.quadClimbPhase + phaseOffset;
+      const reachY = Math.sin(c);
+      const pullOut = Math.max(0, Math.cos(c));
+      out.set(
+        0.92 + pullOut * 0.45,
+        1.05 + reachY * 1.45,
+        fwdZSign * ((isRear ? 3.85 : 2.65) - pullOut * 0.28),
+      );
+      return out;
+    }
+
+    if (this.quadSprintActive) {
+      // Diagonal-pair 4-legged spider-gallop scuttle touching the road alongside the truck
+      const phaseOffset =
+        (side < 0 && !isRear) || (side > 0 && isRear) ? 0 : Math.PI;
+      const cycle = this.quadSprintPhase + phaseOffset;
+      const stride = Math.sin(cycle);
+      const lift = Math.max(0, Math.cos(cycle));
+      out.set(
+        1.85 + lift * 0.38,
+        -1.22 + lift * 0.92,
+        fwdZSign * ((isRear ? -0.25 : 0.35) + stride * 1.15),
+      );
+      return out;
+    }
+
+    // Coiled rear guard idle pose
+    const t = this.elapsed;
+    const phase = side < 0 ? 2.1 : 3.4;
+    out.set(
+      1.18 + Math.sin(t * 1.8 + phase) * 0.24,
+      1.55 + Math.cos(t * 2.1 + phase) * 0.22,
+      fwdZSign * (-0.28 + Math.sin(t * 1.4 + phase) * 0.32),
+    );
+    return out;
+  }
+
+  private updateRearDocOckArm(arm: RearDocOckArm, dt: number): void {
+    const t = this.elapsed;
+    const p0 = this.tmpVecA.set(0.12, 0.04, 0);
+
+    this.computeSpiderLegLocalTip(arm.side, true, this.tmpVecB);
+    const blend = dt > 0 ? Math.min(1, dt * 14) : 1;
+    arm.tipPos.lerp(this.tmpVecB, blend);
+    const p3 = this.tmpVecD.copy(arm.tipPos);
+
+    const isAction = this.quadClimbing || this.quadSprintActive || this.quadJumpAnimTimer > 0;
+    const span = p0.distanceTo(p3);
+    const archLift = isAction
+      ? Math.max(0.7, Math.min(2.1, span * 0.42))
+      : Math.max(0.95, Math.min(2.3, span * 0.5));
+    const swayPhase = arm.side < 0 ? 1.8 : 4.2;
+    const swayZ = Math.sin(t * 2.3 + swayPhase) * (isAction ? 0.08 : 0.24);
+    const swayY = Math.cos(t * 2.7 + swayPhase) * (isAction ? 0.06 : 0.16);
+
+    const p1 = this.tmpVecE.set(
+      lerp(p0.x, p3.x, 0.3) + 0.22,
+      Math.max(p0.y, p3.y) + archLift + swayY,
+      lerp(p0.z, p3.z, 0.28) + swayZ,
+    );
+    const p2 = this.tmpVecF.set(
+      lerp(p0.x, p3.x, 0.72) + 0.25,
+      lerp(p0.y, p3.y, 0.65) + archLift * 0.62 - swayY * 0.7,
+      lerp(p0.z, p3.z, 0.74) - swayZ,
+    );
+
+    const segStart = this.tmpSegStart;
+    const segEnd = this.tmpSegEnd;
+    const segMid = this.tmpVecG;
+    const segDir = this.tmpSegDir;
+    const zAxis = this.tmpZAxis;
+
+    for (let i = 0; i < DOC_OCK_SEGMENTS; i++) {
+      const u0 = i / DOC_OCK_SEGMENTS;
+      const u1 = (i + 1) / DOC_OCK_SEGMENTS;
+      this.evalCubicBezier(p0, p1, p2, p3, u0, segStart);
+      this.evalCubicBezier(p0, p1, p2, p3, u1, segEnd);
+
+      segMid.addVectors(segStart, segEnd).multiplyScalar(0.5);
+      segDir.subVectors(segEnd, segStart);
+      const segLen = Math.max(0.12, segDir.length());
+      segDir.multiplyScalar(1 / segLen);
+
+      const seg = arm.segments[i];
+      seg.position.copy(segMid);
+      this.tmpQuatA.setFromUnitVectors(zAxis, segDir);
+      seg.quaternion.copy(this.tmpQuatA);
+      seg.scale.set(1, 1, segLen / 0.84);
+    }
+
+    arm.head.position.copy(p3);
+    if (this.quadClimbing) {
+      this.tmpEuler.set(0, arm.side < 0 ? -Math.PI * 0.45 : Math.PI * 0.45, 0.25, 'YXZ');
+    } else if (this.quadSprintActive || this.quadJumpAnimTimer > 0) {
+      this.tmpEuler.set(0, 0, -Math.PI * 0.46, 'YXZ');
+    } else {
+      this.tmpEuler.set(
+        Math.sin(t * 1.5 + swayPhase) * 0.16,
+        Math.cos(t * 1.3 + swayPhase) * 0.28,
+        -0.38 + Math.sin(t * 2.0 + swayPhase) * 0.14,
+        'YXZ',
+      );
+    }
+    this.tmpQuatA.setFromEuler(this.tmpEuler);
+    arm.head.quaternion.slerp(this.tmpQuatA, dt > 0 ? Math.min(1, dt * 14) : 1);
+
+    const openAmt = isAction
+      ? 0.44 + 0.16 * Math.sin(t * 12 + swayPhase)
+      : 0.24 + 0.15 * Math.sin(t * 2.8 + swayPhase);
+    const prongAngle = lerp(-0.18, 0.6, openAmt);
+    for (let p = 0; p < arm.prongs.length; p++) {
+      arm.prongs[p].rotation.z = prongAngle;
+    }
+
+    const pulse = 0.5 + 0.5 * Math.sin(t * (isAction ? 11.0 : 5.2) + swayPhase);
+    arm.eyeMat.emissiveIntensity = 1.65 + pulse * 0.9 + (isAction ? 0.7 : 0);
+    for (let r = 0; r < arm.ringMats.length; r++) {
+      const wave = 0.5 + 0.5 * Math.sin(t * 5.0 - r * 0.75 + swayPhase);
+      arm.ringMats[r].emissiveIntensity = 1.15 + wave * 0.8 + (isAction ? 0.5 : 0);
+    }
+  }
+
+  private isTruckGrounded(): boolean {
+    if (this.physicsWorld) {
+      const contacts = this.physicsWorld.contacts;
+      for (let i = 0; i < contacts.length; i++) {
+        const c = contacts[i];
+        if (c.bi === this.truckBody && c.ni.y < -0.35) return true;
+        if (c.bj === this.truckBody && c.ni.y > 0.35) return true;
+      }
+    }
+    return this.truckBody.position.y <= 1.55 && Math.abs(this.truckBody.velocity.y) < 2.2;
+  }
+
+  /**
+   * Probes COLLISION_GROUPS.STATIC CANNON.Box walls/buildings/hangars/mesas within 3.6m
+   * directly ahead of the truck nose (excluding ground plane & low curbs < 1.4m tall).
+   * Returns { hit: true, nearRoofLip } when a tall climbable wall is right ahead.
+   */
+  private detectTallWallAhead(
+    fwdX: number,
+    fwdZ: number,
+  ): { hit: boolean; nearRoofLip: boolean } {
+    if (!this.physicsWorld) return { hit: false, nearRoofLip: false };
+
+    const truckX = this.truckBody.position.x;
+    const truckY = this.truckBody.position.y;
+    const truckZ = this.truckBody.position.z;
+    const bodies = this.physicsWorld.bodies;
+
+    for (let b = 0; b < bodies.length; b++) {
+      const body = bodies[b];
+      if (body === this.truckBody) continue;
+      if ((body.collisionFilterGroup & COLLISION_GROUPS.STATIC) === 0) continue;
+
+      for (let s = 0; s < body.shapes.length; s++) {
+        const shape = body.shapes[s];
+        if (!(shape instanceof CANNON.Box)) continue;
+
+        const he = shape.halfExtents;
+        const fullHeight = he.y * 2;
+        // Exclude ground planes & low kerbs (< 1.4m tall)
+        if (fullHeight < 1.4) continue;
+        if (he.x > 40 && he.z > 40 && he.y < 1.5) continue;
+
+        // Compute world transform of this box shape
+        this.tmpWallQuat.set(
+          body.quaternion.x,
+          body.quaternion.y,
+          body.quaternion.z,
+          body.quaternion.w,
+        );
+        const offset = body.shapeOffsets[s];
+        if (offset) {
+          this.tmpWallShapeOffset
+            .set(offset.x, offset.y, offset.z)
+            .applyQuaternion(this.tmpWallQuat);
+        } else {
+          this.tmpWallShapeOffset.set(0, 0, 0);
+        }
+        this.tmpWallPos.set(
+          body.position.x + this.tmpWallShapeOffset.x,
+          body.position.y + this.tmpWallShapeOffset.y,
+          body.position.z + this.tmpWallShapeOffset.z,
+        );
+
+        const shapeOrient = body.shapeOrientations[s];
+        if (shapeOrient) {
+          this.tmpWallShapeQuat.set(
+            shapeOrient.x,
+            shapeOrient.y,
+            shapeOrient.z,
+            shapeOrient.w,
+          );
+          this.tmpWallQuat.multiply(this.tmpWallShapeQuat);
+        }
+
+        // Skip roofs / floors we are already sitting on top of
+        const boxTopY = this.tmpWallPos.y + he.y;
+        if (boxTopY <= truckY - 0.35) continue;
+
+        // Quick horizontal bounding-radius rejection
+        const maxRad = Math.hypot(he.x, he.z) + 4.4;
+        const dxCenter = truckX + fwdX * 3.0 - this.tmpWallPos.x;
+        const dzCenter = truckZ + fwdZ * 3.0 - this.tmpWallPos.z;
+        if (dxCenter * dxCenter + dzCenter * dzCenter > maxRad * maxRad) continue;
+
+        this.tmpWallQuatInv.copy(this.tmpWallQuat).invert();
+
+        // Check two probes directly ahead of the front bumper (2.6m and 3.6m)
+        for (const probeDist of [2.6, 3.6]) {
+          this.tmpWallLocal
+            .set(
+              truckX + fwdX * probeDist - this.tmpWallPos.x,
+              truckY - 0.1 - this.tmpWallPos.y,
+              truckZ + fwdZ * probeDist - this.tmpWallPos.z,
+            )
+            .applyQuaternion(this.tmpWallQuatInv);
+
+          const padXZ = 0.65;
+          if (
+            Math.abs(this.tmpWallLocal.x) <= he.x + padXZ &&
+            Math.abs(this.tmpWallLocal.z) <= he.z + padXZ &&
+            this.tmpWallLocal.y >= -he.y - 0.6 &&
+            this.tmpWallLocal.y <= he.y + 0.55
+          ) {
+            const nearRoofLip = this.tmpWallLocal.y > he.y - 0.45;
+            return { hit: true, nearRoofLip };
+          }
+        }
+      }
+    }
+
+    return { hit: false, nearRoofLip: false };
+  }
+
+  private updateQuadSpiderMobility(dt: number, input: TruckInputState): void {
+    this.tmpQuatA.set(
+      this.truckBody.quaternion.x,
+      this.truckBody.quaternion.y,
+      this.truckBody.quaternion.z,
+      this.truckBody.quaternion.w,
+    );
+    this.tmpVecA.set(0, 0, -1).applyQuaternion(this.tmpQuatA);
+    const horizLen = Math.hypot(this.tmpVecA.x, this.tmpVecA.z);
+    const fwdX = horizLen > 1e-4 ? this.tmpVecA.x / horizLen : 0;
+    const fwdZ = horizLen > 1e-4 ? this.tmpVecA.z / horizLen : -1;
+
+    const grounded = this.isTruckGrounded();
+
+    // 1. Quad Spider Jump (J / Alt / Gamepad RB)
+    if (input.quadJumpPressed && this.quadJumpCooldown <= 0 && (grounded || this.quadClimbing)) {
+      this.truckBody.velocity.y = Math.max(this.truckBody.velocity.y, 13.8);
+      this.quadJumpAnimTimer = 0.42;
+      this.quadJumpCooldown = 1.35;
+      this.quadClimbing = false;
+      this.quadSprintActive = false;
+      this.callbacks.onQuadJump?.();
+      this.callbacks.onTruckBounce?.(1.1);
+      return;
+    }
+
+    // 2. Vertical Wall Climbing (drive nose into tall wall with throttle > 0.25)
+    if (input.throttle > 0.25 && this.physicsWorld) {
+      const wall = this.detectTallWallAhead(fwdX, fwdZ);
+      if (wall.hit) {
+        this.quadClimbing = true;
+        this.quadSprintActive = false;
+        this.quadClimbPhase += dt * 9.0;
+
+        // Cancel downward gravity & drive smoothly upward along wall
+        this.truckBody.velocity.y = 9.2;
+
+        // Gentle forward cling (stronger right at roof edge so truck rolls onto rooftop cleanly!)
+        const targetCling = wall.nearRoofLip ? 4.6 : 2.5;
+        const curFwd = this.truckBody.velocity.x * fwdX + this.truckBody.velocity.z * fwdZ;
+        const deltaFwd = (targetCling - curFwd) * Math.min(1, dt * 10);
+        this.truckBody.velocity.x += fwdX * deltaFwd;
+        this.truckBody.velocity.z += fwdZ * deltaFwd;
+
+        // Keep chassis stable while scaling vertical facades
+        this.truckBody.angularVelocity.x *= Math.exp(-8 * dt);
+        this.truckBody.angularVelocity.z *= Math.exp(-8 * dt);
+        return;
+      }
+    }
+    this.quadClimbing = false;
+
+    // 3. All-Fours Spider Sprint (Boost while grounded)
+    if (input.boost && grounded) {
+      this.quadSprintActive = true;
+      this.quadSprintPhase += dt * 14.0;
+
+      const curFwd = this.truckBody.velocity.x * fwdX + this.truckBody.velocity.z * fwdZ;
+      const maxSpiderSpeed = 38.0;
+      if (curFwd < maxSpiderSpeed) {
+        const addSpeed = Math.min(12.0 * dt, maxSpiderSpeed - curFwd);
+        this.truckBody.velocity.x += fwdX * addSpeed;
+        this.truckBody.velocity.z += fwdZ * addSpeed;
+      }
+    } else {
+      this.quadSprintActive = false;
+    }
+  }
+
+  // =========================================================================
+  // Primary Servo-Tendril Beam Upgrades (Graviton Tractor & Solar-Lance Melter)
+  // =========================================================================
+
+  private computeBeamAimTarget(
+    input: TruckInputState,
+    grabbables: GrabbableEntity[],
+    camera?: THREE.Camera,
+  ): void {
+    const canUseBeam =
+      this.isVisible &&
+      this.armTier >= 3 &&
+      this.beamMode !== 'none' &&
+      this.skiLiftRideAnchor === null &&
+      Boolean(input.armBeamAimHeld || input.armBeamFireHeld);
+
+    if (!canUseBeam) {
+      this.beamAiming = false;
+      this.beamFiring = false;
+      return;
+    }
+
+    this.beamAiming = true;
+    this.beamFiring = Boolean(input.armBeamFireHeld);
+
+    const truckX = this.truckBody.position.x;
+    const truckY = this.truckBody.position.y;
+    const truckZ = this.truckBody.position.z;
+
+    if (camera) {
+      camera.getWorldPosition(this.tmpBeamOrigin);
+      camera.getWorldDirection(this.tmpBeamDir).normalize();
+    } else {
+      this.tmpQuatA.set(
+        this.truckBody.quaternion.x,
+        this.truckBody.quaternion.y,
+        this.truckBody.quaternion.z,
+        this.truckBody.quaternion.w,
+      );
+      this.tmpBeamOrigin.set(truckX, truckY + 1.8, truckZ);
+      this.tmpBeamDir.set(0, -0.08, -1).applyQuaternion(this.tmpQuatA).normalize();
+    }
+
+    const camToTruck = Math.hypot(
+      truckX - this.tmpBeamOrigin.x,
+      truckY - this.tmpBeamOrigin.y,
+      truckZ - this.tmpBeamOrigin.z,
+    );
+    const minT = Math.max(4.0, camToTruck + 3.0);
+    const maxT = camToTruck + 27.0;
+    const defaultT = camToTruck + 23.0;
+    const floorY = Math.max(0.4, truckY - 0.95 + 0.4);
+
+    // Intersect aim ray with ground plane or clamp ~22-27m ahead of truck
+    let targetT = defaultT;
+    if (this.tmpBeamDir.y < -0.03) {
+      const hitT = (floorY - this.tmpBeamOrigin.y) / this.tmpBeamDir.y;
+      if (hitT >= minT && hitT <= maxT) {
+        targetT = hitT;
+      } else if (hitT > maxT) {
+        targetT = maxT;
+      }
+    }
+    this.beamTargetPos
+      .copy(this.tmpBeamOrigin)
+      .addScaledVector(this.tmpBeamDir, targetT);
+    this.beamTargetPos.y = Math.max(0.4, this.beamTargetPos.y);
+
+    // Snap cleanly to any grabbable entity near the aim ray!
+    let bestEntity: GrabbableEntity | null = null;
+    let bestPerp = 2.65;
+    for (let i = 0; i < grabbables.length; i++) {
+      const entity = grabbables[i];
+      if (entity.isInHopper || entity.isGrabbed) continue;
+
+      const ex = entity.body.position.x;
+      const ey = Math.max(0.4, entity.body.position.y + (entity.grabOffsetY ?? 0));
+      const ez = entity.body.position.z;
+
+      const rx = ex - this.tmpBeamOrigin.x;
+      const ry = ey - this.tmpBeamOrigin.y;
+      const rz = ez - this.tmpBeamOrigin.z;
+      const proj = rx * this.tmpBeamDir.x + ry * this.tmpBeamDir.y + rz * this.tmpBeamDir.z;
+      if (proj < minT - 2.0 || proj > maxT + 2.0) continue;
+
+      const px = rx - this.tmpBeamDir.x * proj;
+      const py = ry - this.tmpBeamDir.y * proj;
+      const pz = rz - this.tmpBeamDir.z * proj;
+      const perpDist = Math.hypot(px, py, pz);
+      if (perpDist < bestPerp) {
+        bestPerp = perpDist;
+        bestEntity = entity;
+      }
+    }
+
+    if (bestEntity !== null) {
+      this.beamTargetPos.set(
+        bestEntity.body.position.x,
+        Math.max(0.4, bestEntity.body.position.y + (bestEntity.grabOffsetY ?? 0)),
+        bestEntity.body.position.z,
+      );
+    }
+  }
+
+  private distancePointToSegment(
+    px: number,
+    py: number,
+    pz: number,
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number,
+  ): number {
+    const abx = bx - ax;
+    const aby = by - ay;
+    const abz = bz - az;
+    const lenSq = abx * abx + aby * aby + abz * abz;
+    if (lenSq < 1e-6) {
+      return Math.hypot(px - ax, py - ay, pz - az);
+    }
+    const t = clamp(
+      ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / lenSq,
+      0,
+      1,
+    );
+    return Math.hypot(px - (ax + abx * t), py - (ay + aby * t), pz - (az + abz * t));
+  }
+
+  private autoLoadEntityIntoHopper(entity: GrabbableEntity): void {
+    entity.isInHopper = true;
+    entity.isGrabbed = false;
+
+    entity.body.collisionFilterGroup = COLLISION_GROUPS.GRABBED;
+    entity.body.collisionFilterMask = 0;
+    entity.body.velocity.set(0, 0, 0);
+    entity.body.angularVelocity.set(0, 0, 0);
+    entity.body.position.set(0, -60, 0);
+    entity.body.sleep();
+
+    if (this.hopperContents) {
+      this.hopperContents.addEntity(
+        entity,
+        entity.kind === 'patient' || entity.kind === 'stranded_skier'
+          ? 'injured'
+          : 'healthy',
+      );
+    } else {
+      entity.mesh.visible = false;
+    }
+
+    const added =
+      entity.kind === 'vehicle'
+        ? Math.max(26, entity.hopperFillValue / this.hopperCapacityMultiplier)
+        : Math.max(0, entity.hopperFillValue) / this.hopperCapacityMultiplier;
+    const wasFull = this.hopperFill >= 100;
+    this.hopperFill = clamp(this.hopperFill + added, 0, 100);
+    this.compactedFloor = clamp(
+      this.compactedFloor + added * COMPACTED_FLOOR_FRACTIONS[this.compactorTier],
+      0,
+      100,
+    );
+    this.nonBinItemsInHopper += 1;
+
+    entity.onHoppered?.();
+    this.callbacks.onEntityHoppered?.(entity);
+    this.callbacks.onTruckBounce?.(entity.kind === 'vehicle' ? 1.25 : 0.75);
+
+    if (!wasFull && this.hopperFill >= 100) {
+      this.callbacks.onHopperFull?.();
+    }
+  }
+
+  private updateBeamEffectsAndVisuals(dt: number, grabbables: GrabbableEntity[]): void {
+    const isTractor = this.beamMode === 'tractor';
+    const isLaser = this.beamMode === 'laser';
+
+    // Update 3D Beam Targeting Reticle
+    this.beamReticleGroup.visible = true;
+    this.beamReticleGroup.position.set(
+      this.beamTargetPos.x,
+      Math.max(0.08, this.beamTargetPos.y),
+      this.beamTargetPos.z,
+    );
+    this.beamReticleRingMat.color.copy(isTractor ? LED_TRACTOR_COLOR : LED_LASER_COLOR);
+    this.beamReticleCrossMat.color.setHex(isTractor ? 0xa7ffeb : 0xffe066);
+    this.beamReticleSpinGroup.rotation.y = this.elapsed * (isLaser ? 4.8 : 2.2);
+    const retPulse = 1.0 + Math.sin(this.elapsed * (this.beamFiring ? 16 : 6)) * 0.1;
+    const retScale = (this.beamFiring ? 1.15 : 0.95) * retPulse;
+    this.beamReticleGroup.scale.set(retScale, 1, retScale);
+    this.beamReticleHalo.scale.setScalar(0.85 + 0.25 * Math.sin(this.elapsed * 10));
+
+    if (!this.beamFiring) {
+      this.tractorBeamGroup.visible = false;
+      this.laserBeamGroup.visible = false;
+      this.laserImpactGroup.visible = false;
+      return;
+    }
+
+    // Emitter world position right at the primary Doc-Ock claw tip
+    this.docOckEmitterAnchor.getWorldPosition(this.beamEmitterWorldPos);
+    const beamDist = Math.max(0.5, this.beamEmitterWorldPos.distanceTo(this.beamTargetPos));
+
+    if (isTractor) {
+      this.laserBeamGroup.visible = false;
+      this.laserImpactGroup.visible = false;
+
+      // Render luminous cyan-emerald Graviton Tractor Beam cone
+      this.tractorBeamGroup.visible = true;
+      this.tractorBeamGroup.position.copy(this.beamEmitterWorldPos);
+      this.tractorBeamGroup.lookAt(this.beamTargetPos);
+      this.tractorBeamGroup.scale.set(1, 1, beamDist);
+      this.tractorOuterMat.opacity = 0.28 + 0.1 * Math.sin(this.elapsed * 14);
+      this.tractorInnerMat.opacity = 0.48 + 0.14 * Math.cos(this.elapsed * 18);
+
+      // Animate suction rings streaming back from target -> claw
+      for (let i = 0; i < this.tractorRings.length; i++) {
+        const ring = this.tractorRings[i];
+        const phase = 1.0 - ((this.elapsed * 1.35 + i / this.tractorRings.length) % 1.0);
+        ring.position.set(0, 0, phase);
+        const radius = lerp(0.18, 1.85, phase);
+        ring.scale.set(radius, radius, 1 / beamDist);
+      }
+
+      // Pull grabbables near beamTargetPos (<= 3.8m) or along the beam (<= 2.2m) into hopper!
+      const hopperWorldPos = this.getHopperWorldPos(this.tmpVecC);
+      const unshreddableFull =
+        (this.hopperContents?.getUnshreddableFillFloor(this.hopperCapacityMultiplier) ?? 0) >= 99.5;
+      const hopperFull = (!this.woodChipperActive || unshreddableFull) && this.hopperFill >= 99.5;
+
+      for (let i = 0; i < grabbables.length; i++) {
+        const entity = grabbables[i];
+        if (entity.isInHopper || entity.isGrabbed || entity.kind === 'ski_lift_chair') continue;
+
+        const ex = entity.body.position.x;
+        const ey = entity.body.position.y;
+        const ez = entity.body.position.z;
+
+        const distToTarget = Math.hypot(
+          ex - this.beamTargetPos.x,
+          ey - this.beamTargetPos.y,
+          ez - this.beamTargetPos.z,
+        );
+        const distToBeam =
+          distToTarget <= 3.8
+            ? 0
+            : this.distancePointToSegment(
+                ex,
+                ey,
+                ez,
+                this.beamEmitterWorldPos.x,
+                this.beamEmitterWorldPos.y,
+                this.beamEmitterWorldPos.z,
+                this.beamTargetPos.x,
+                this.beamTargetPos.y,
+                this.beamTargetPos.z,
+              );
+
+        if (distToTarget > 3.8 && distToBeam > 2.2) continue;
+
+        const dxH = hopperWorldPos.x - ex;
+        const dyH = hopperWorldPos.y + 0.75 - ey;
+        const dzH = hopperWorldPos.z - ez;
+        const distToHopper = Math.hypot(dxH, dyH, dzH);
+
+        // Auto-load or auto-empty once pulled within 2.2m of the hopper!
+        if (distToHopper <= 2.2) {
+          if (entity.isBin && !entity.isEmptied) {
+            if (hopperFull) {
+              this.callbacks.onHopperFull?.();
+            } else {
+              this.performBinDump(entity);
+              // Gently push emptied bin clear of the hopper so it drops back to the kerb
+              entity.body.wakeUp();
+              entity.body.velocity.set(
+                (ex - hopperWorldPos.x) * 2.2,
+                3.2,
+                (ez - hopperWorldPos.z) * 2.2,
+              );
+            }
+          } else if (!hopperFull) {
+            this.autoLoadEntityIntoHopper(entity);
+          } else {
+            this.callbacks.onHopperFull?.();
+          }
+          continue;
+        }
+
+        // Strongly levitate & pull entity toward hopper
+        entity.body.wakeUp();
+        const invDist = 1 / Math.max(0.05, distToHopper);
+        const pullSpeed = entity.kind === 'vehicle' ? 12.5 : 16.5;
+        const steerAlpha = Math.min(1, dt * 8.5);
+        const targetVx = dxH * invDist * pullSpeed + this.truckBody.velocity.x * 0.55;
+        const targetVy = dyH * invDist * pullSpeed + 2.4;
+        const targetVz = dzH * invDist * pullSpeed + this.truckBody.velocity.z * 0.55;
+        entity.body.velocity.set(
+          lerp(entity.body.velocity.x, targetVx, steerAlpha),
+          lerp(entity.body.velocity.y, targetVy, steerAlpha),
+          lerp(entity.body.velocity.z, targetVz, steerAlpha),
+        );
+        entity.body.angularVelocity.set(
+          lerp(entity.body.angularVelocity.x, 2.5, dt * 4),
+          lerp(entity.body.angularVelocity.y, 3.8, dt * 4),
+          lerp(entity.body.angularVelocity.z, -2.0, dt * 4),
+        );
+      }
+    } else if (isLaser) {
+      this.tractorBeamGroup.visible = false;
+
+      // Render blazing Solar-Lance Melter Beam + bright impact glow orb
+      this.laserBeamGroup.visible = true;
+      this.laserBeamGroup.position.copy(this.beamEmitterWorldPos);
+      this.laserBeamGroup.lookAt(this.beamTargetPos);
+      this.laserBeamGroup.scale.set(1, 1, beamDist);
+
+      const flicker = 0.85 + 0.3 * Math.sin(this.elapsed * 48);
+      this.laserCoreMesh.scale.set(flicker, flicker, 1);
+      const outerFlicker = 0.9 + 0.25 * Math.cos(this.elapsed * 37);
+      this.laserOuterMesh.scale.set(outerFlicker, outerFlicker, 1);
+
+      this.laserImpactGroup.visible = true;
+      this.laserImpactGroup.position.copy(this.beamTargetPos);
+      this.laserImpactCore.scale.setScalar(0.85 + 0.3 * Math.sin(this.elapsed * 42));
+      this.laserImpactHalo.scale.setScalar(0.9 + 0.35 * Math.cos(this.elapsed * 31));
+
+      // Apply thermal impulse & find closest target within 2.6m of beamTargetPos
+      let closestHit: GrabbableEntity | null = null;
+      let closestDist = 2.6;
+      for (let i = 0; i < grabbables.length; i++) {
+        const entity = grabbables[i];
+        if (entity.isInHopper || entity.isGrabbed) continue;
+        const dist = Math.hypot(
+          entity.body.position.x - this.beamTargetPos.x,
+          entity.body.position.y - this.beamTargetPos.y,
+          entity.body.position.z - this.beamTargetPos.z,
+        );
+        if (dist <= 2.6) {
+          entity.body.wakeUp();
+          const dirX = entity.body.position.x - this.beamEmitterWorldPos.x;
+          const dirZ = entity.body.position.z - this.beamEmitterWorldPos.z;
+          const hLen = Math.max(0.1, Math.hypot(dirX, dirZ));
+          const push = (entity.kind === 'vehicle' ? 3.5 : 8.5) * dt;
+          entity.body.velocity.x += (dirX / hLen) * push;
+          entity.body.velocity.y += 2.2 * dt;
+          entity.body.velocity.z += (dirZ / hLen) * push;
+          if (dist < closestDist) {
+            closestDist = dist;
+            closestHit = entity;
+          }
+        }
+      }
+
+      if (this.solarLanceHitCooldown <= 0) {
+        this.solarLanceHitCooldown = 0.16;
+        this.callbacks.onSolarLanceHit?.(this.beamTargetPos.clone(), closestHit);
+      }
+      if (this.solarLanceScorchCooldown <= 0) {
+        this.solarLanceScorchCooldown = 0.14;
+        this.callbacks.onSolarLanceScorch?.(this.beamTargetPos.clone());
+      }
     }
   }
 }

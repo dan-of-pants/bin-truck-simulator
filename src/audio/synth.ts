@@ -1,4 +1,4 @@
-import type { AudioSynth, CrashKind, VehicleHornStyle } from '../types';
+import type { ArmBeamMode, AudioSynth, CrashKind, VehicleHornStyle } from '../types';
 
 const MASTER_VOLUME = 0.85;
 const REVERSE_BEEP_INTERVAL_MS = 620;
@@ -196,6 +196,17 @@ export class ProceduralAudioSynth implements AudioSynth {
   private chipperActive = false;
   private chipperLoad = 0;
 
+  // Continuous Servo-Tendril Beam Hum nodes (Graviton Tractor + Solar-Lance Laser)
+  private beamTractorGain: GainNode | null = null;
+  private beamLaserGain: GainNode | null = null;
+  private beamMode: ArmBeamMode = 'none';
+  private beamFiring = false;
+
+  // Procedural Geiger-Müller counter click scheduler
+  private geigerRateHz = 0;
+  private geigerTimer: number | null = null;
+  private geigerNextFireMs = 0;
+
   // Track continuous scheduled sources for clean disposal
   private continuousSources: AudioScheduledSourceNode[] = [];
 
@@ -278,6 +289,7 @@ export class ProceduralAudioSynth implements AudioSynth {
       this.setupBlackHoleHum(ctx, compressor);
       this.setupUfoHum(ctx, compressor);
       this.setupWoodChipper(ctx, compressor);
+      this.setupBeamHums(ctx, compressor);
 
       // Dedicated bus for Title Menu Music with gentle lowpass warmth -> compressor -> masterGain
       const menuMusicFilter = ctx.createBiquadFilter();
@@ -340,6 +352,12 @@ export class ProceduralAudioSynth implements AudioSynth {
       if (this.chipperActive) {
         this.setWoodChipperWhir(true, this.chipperLoad);
       }
+      if (this.beamFiring && this.beamMode !== 'none') {
+        this.setBeamHum(this.beamMode, true);
+      }
+      if (this.geigerRateHz > 0.1 && !this.muted) {
+        this.scheduleNextGeigerTick(true);
+      }
       if (this.turboActive && this.turboGain && this.turboSpoolOsc && this.turboNoiseFilter) {
         const now = ctx.currentTime;
         this.turboGain.gain.cancelScheduledValues(now);
@@ -379,6 +397,19 @@ export class ProceduralAudioSynth implements AudioSynth {
     if (this.jukeboxMusicGain) {
       const jbTarget = muted || !this.jukeboxMusicDesired ? 0 : 0.56;
       this.jukeboxMusicGain.gain.setTargetAtTime(jbTarget, now, 0.04);
+    }
+    if (this.beamTractorGain && this.beamLaserGain) {
+      const tractorTarget =
+        !muted && this.beamFiring && this.beamMode === 'tractor' ? 0.17 : 0;
+      const laserTarget =
+        !muted && this.beamFiring && this.beamMode === 'laser' ? 0.19 : 0;
+      this.beamTractorGain.gain.setTargetAtTime(tractorTarget, now, 0.04);
+      this.beamLaserGain.gain.setTargetAtTime(laserTarget, now, 0.04);
+    }
+    if (muted) {
+      this.stopGeigerLoop();
+    } else if (this.geigerRateHz > 0.1 && this.initialized) {
+      this.scheduleNextGeigerTick(true);
     }
   }
 
@@ -4861,10 +4892,265 @@ export class ProceduralAudioSynth implements AudioSynth {
     }
   }
 
+  public setGeigerRate(rateHz: number): void {
+    const clampedRate = Number.isFinite(rateHz) ? clamp(rateHz, 0, 35) : 0;
+    this.geigerRateHz = clampedRate;
+
+    if (clampedRate <= 0.1 || this.muted) {
+      this.stopGeigerLoop();
+      return;
+    }
+
+    if (!this.initialized || !this.ctx) {
+      return;
+    }
+
+    if (this.geigerTimer === null) {
+      this.scheduleNextGeigerTick(true);
+      return;
+    }
+
+    // If radiation spiked sharply higher, shorten any long pending wait immediately
+    const expectedMeanMs = 1000 / clampedRate;
+    const nowMs = performance.now();
+    if (this.geigerNextFireMs - nowMs > expectedMeanMs * 1.45) {
+      this.scheduleNextGeigerTick(false);
+    }
+  }
+
+  public setBeamHum(mode: ArmBeamMode, firing: boolean): void {
+    this.beamMode = mode;
+    this.beamFiring = firing;
+
+    if (!this.initialized || !this.ctx || !this.beamTractorGain || !this.beamLaserGain) {
+      return;
+    }
+
+    if (firing && mode !== 'none' && this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => undefined);
+    }
+
+    const now = this.ctx.currentTime;
+    const tractorActive = !this.muted && firing && mode === 'tractor';
+    const laserActive = !this.muted && firing && mode === 'laser';
+
+    this.beamTractorGain.gain.setTargetAtTime(
+      tractorActive ? 0.17 : 0,
+      now,
+      tractorActive ? 0.045 : 0.055
+    );
+    this.beamLaserGain.gain.setTargetAtTime(
+      laserActive ? 0.19 : 0,
+      now,
+      laserActive ? 0.04 : 0.055
+    );
+  }
+
+  public playCthulhuRoar(): void {
+    if (!this.canPlay() || !this.ctx || !this.compressor) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const dest = this.compressor;
+    const now = ctx.currentTime;
+    const dur = 2.15;
+
+    // 1. Deep eldritch sub-bass abyssal groan sweeping downward
+    const subOsc = ctx.createOscillator();
+    subOsc.type = 'sine';
+    subOsc.frequency.setValueAtTime(74, now);
+    subOsc.frequency.exponentialRampToValueAtTime(48, now + 0.65);
+    subOsc.frequency.exponentialRampToValueAtTime(32, now + dur);
+
+    const subEnv = ctx.createGain();
+    subEnv.gain.setValueAtTime(0.0001, now);
+    subEnv.gain.linearRampToValueAtTime(0.32, now + 0.16);
+    subEnv.gain.setTargetAtTime(0.24, now + 0.35, 0.35);
+    subEnv.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    subOsc.connect(subEnv);
+    subEnv.connect(dest);
+    subOsc.start(now);
+    subOsc.stop(now + dur + 0.04);
+
+    // 2. Detuned brassy sawtooth eldritch horn groan with eerie slowing vibrato
+    const sawA = ctx.createOscillator();
+    sawA.type = 'sawtooth';
+    sawA.frequency.setValueAtTime(118, now);
+    sawA.frequency.exponentialRampToValueAtTime(72, now + 0.72);
+    sawA.frequency.exponentialRampToValueAtTime(43, now + dur);
+
+    const sawB = ctx.createOscillator();
+    sawB.type = 'sawtooth';
+    sawB.frequency.setValueAtTime(124.5, now);
+    sawB.frequency.exponentialRampToValueAtTime(69.5, now + 0.72);
+    sawB.frequency.exponentialRampToValueAtTime(40.5, now + dur);
+
+    const vibratoLfo = ctx.createOscillator();
+    vibratoLfo.type = 'sine';
+    vibratoLfo.frequency.setValueAtTime(4.8, now);
+    vibratoLfo.frequency.exponentialRampToValueAtTime(2.2, now + dur);
+
+    const vibratoDepth = ctx.createGain();
+    vibratoDepth.gain.setValueAtTime(11.5, now);
+    vibratoDepth.gain.exponentialRampToValueAtTime(4.5, now + dur);
+
+    vibratoLfo.connect(vibratoDepth);
+    vibratoDepth.connect(sawA.frequency);
+    vibratoDepth.connect(sawB.frequency);
+
+    const shaper = ctx.createWaveShaper();
+    if (this.crunchCurve) {
+      shaper.curve = this.crunchCurve;
+      shaper.oversample = '2x';
+    }
+
+    const brassLp = ctx.createBiquadFilter();
+    brassLp.type = 'lowpass';
+    brassLp.Q.setValueAtTime(3.2, now);
+    brassLp.frequency.setValueAtTime(1200, now);
+    brassLp.frequency.exponentialRampToValueAtTime(520, now + 0.75);
+    brassLp.frequency.exponentialRampToValueAtTime(220, now + dur);
+
+    const brassEnv = ctx.createGain();
+    brassEnv.gain.setValueAtTime(0.0001, now);
+    brassEnv.gain.linearRampToValueAtTime(0.18, now + 0.14);
+    brassEnv.gain.setTargetAtTime(0.14, now + 0.4, 0.35);
+    brassEnv.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    sawA.connect(shaper);
+    sawB.connect(shaper);
+    shaper.connect(brassLp);
+    brassLp.connect(brassEnv);
+    brassEnv.connect(dest);
+
+    vibratoLfo.start(now);
+    sawA.start(now);
+    sawB.start(now);
+    vibratoLfo.stop(now + dur + 0.04);
+    sawA.stop(now + dur + 0.04);
+    sawB.stop(now + dur + 0.04);
+
+    // 3. Wet abyssal breath/rasp layer
+    if (this.pinkNoiseBuffer) {
+      const breath = ctx.createBufferSource();
+      breath.buffer = this.pinkNoiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.setValueAtTime(1.8, now);
+      bp.frequency.setValueAtTime(480, now);
+      bp.frequency.exponentialRampToValueAtTime(155, now + dur);
+
+      const nEnv = ctx.createGain();
+      nEnv.gain.setValueAtTime(0.0001, now);
+      nEnv.gain.linearRampToValueAtTime(0.2, now + 0.18);
+      nEnv.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      breath.connect(bp);
+      bp.connect(nEnv);
+      nEnv.connect(dest);
+      breath.start(now, Math.random() * 0.4, dur + 0.04);
+    }
+  }
+
+  public playMetalMelt(): void {
+    if (!this.canPlay() || !this.ctx || !this.compressor || !this.whiteNoiseBuffer) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const dest = this.compressor;
+    const now = ctx.currentTime;
+    const dur = 0.78;
+
+    // 1. Intense high-frequency white-noise steam/sizzle hiss with crackling low-pass modulation
+    const hiss = ctx.createBufferSource();
+    hiss.buffer = this.whiteNoiseBuffer;
+
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(2400, now);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.Q.setValueAtTime(2.4, now);
+    lp.frequency.setValueAtTime(8800, now);
+    lp.frequency.exponentialRampToValueAtTime(3400, now + dur);
+
+    const crackleLfo = ctx.createOscillator();
+    crackleLfo.type = 'triangle';
+    crackleLfo.frequency.setValueAtTime(32, now);
+    crackleLfo.frequency.linearRampToValueAtTime(19, now + dur);
+
+    const crackleDepth = ctx.createGain();
+    crackleDepth.gain.setValueAtTime(1850, now);
+    crackleDepth.gain.exponentialRampToValueAtTime(520, now + dur);
+
+    crackleLfo.connect(crackleDepth);
+    crackleDepth.connect(lp.frequency);
+
+    const hissEnv = ctx.createGain();
+    hissEnv.gain.setValueAtTime(0.0001, now);
+    hissEnv.gain.linearRampToValueAtTime(0.24, now + 0.02);
+    hissEnv.gain.setTargetAtTime(0.16, now + 0.14, 0.16);
+    hissEnv.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    hiss.connect(hp);
+    hp.connect(lp);
+    lp.connect(hissEnv);
+    hissEnv.connect(dest);
+
+    crackleLfo.start(now);
+    hiss.start(now, Math.random() * 0.9, dur + 0.04);
+    crackleLfo.stop(now + dur + 0.04);
+
+    // 2. Molten splatter micro-pops + brief metallic thermal zing
+    const popOffsets = [0.03, 0.11, 0.21, 0.34, 0.49, 0.62];
+    for (let i = 0; i < popOffsets.length; i++) {
+      const t = now + popOffsets[i] + Math.random() * 0.025;
+      const pop = ctx.createBufferSource();
+      pop.buffer = this.whiteNoiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(3800 + Math.random() * 2600, t);
+      bp.Q.setValueAtTime(3.2, t);
+
+      const pEnv = ctx.createGain();
+      const amp = 0.14 * (1 - i / (popOffsets.length + 1));
+      pEnv.gain.setValueAtTime(0.0001, t);
+      pEnv.gain.linearRampToValueAtTime(amp, t + 0.002);
+      pEnv.gain.exponentialRampToValueAtTime(0.0001, t + 0.028);
+
+      pop.connect(bp);
+      bp.connect(pEnv);
+      pEnv.connect(dest);
+      pop.start(t, Math.random() * 1.4, 0.035);
+    }
+
+    const zing = ctx.createOscillator();
+    zing.type = 'triangle';
+    zing.frequency.setValueAtTime(1650, now);
+    zing.frequency.exponentialRampToValueAtTime(520, now + 0.26);
+
+    const zEnv = ctx.createGain();
+    zEnv.gain.setValueAtTime(0.0001, now);
+    zEnv.gain.linearRampToValueAtTime(0.065, now + 0.008);
+    zEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
+
+    zing.connect(zEnv);
+    zEnv.connect(dest);
+    zing.start(now);
+    zing.stop(now + 0.3);
+  }
+
   public dispose(): void {
     this.stopReverseBeepLoop();
     this.stopMenuMusicLoop();
     this.stopJukeboxMusicLoop();
+    this.stopGeigerLoop();
     if (this.ctx && this.menuMusicGain) {
       const now = this.ctx.currentTime;
       this.menuMusicGain.gain.cancelScheduledValues(now);
@@ -4889,6 +5175,16 @@ export class ProceduralAudioSynth implements AudioSynth {
       const now = this.ctx.currentTime;
       this.chipperGain.gain.cancelScheduledValues(now);
       this.chipperGain.gain.setValueAtTime(0, now);
+    }
+    if (this.ctx && this.beamTractorGain) {
+      const now = this.ctx.currentTime;
+      this.beamTractorGain.gain.cancelScheduledValues(now);
+      this.beamTractorGain.gain.setValueAtTime(0, now);
+    }
+    if (this.ctx && this.beamLaserGain) {
+      const now = this.ctx.currentTime;
+      this.beamLaserGain.gain.cancelScheduledValues(now);
+      this.beamLaserGain.gain.setValueAtTime(0, now);
     }
     for (const source of this.continuousSources) {
       try {
@@ -4951,6 +5247,12 @@ export class ProceduralAudioSynth implements AudioSynth {
     this.chipperGain = null;
     this.chipperActive = false;
     this.chipperLoad = 0;
+    this.beamTractorGain = null;
+    this.beamLaserGain = null;
+    this.beamMode = 'none';
+    this.beamFiring = false;
+    this.geigerRateHz = 0;
+    this.geigerNextFireMs = 0;
     this.initialized = false;
   }
 
@@ -5433,6 +5735,229 @@ export class ProceduralAudioSynth implements AudioSynth {
     this.ufoWarbleLfo = warbleLfo;
     this.ufoFilter = ufoFilter;
     this.ufoGain = ufoGain;
+  }
+
+  private setupBeamHums(ctx: AudioContext, dest: AudioNode): void {
+    const now = ctx.currentTime;
+
+    // 1. Ethereal oscillating cyan sine/triangle harmonic hum for Graviton Tractor Beam
+    const trOscA = ctx.createOscillator();
+    trOscA.type = 'sine';
+    trOscA.frequency.setValueAtTime(220, now);
+
+    const trOscB = ctx.createOscillator();
+    trOscB.type = 'triangle';
+    trOscB.frequency.setValueAtTime(330, now);
+
+    const trOscShimmer = ctx.createOscillator();
+    trOscShimmer.type = 'sine';
+    trOscShimmer.frequency.setValueAtTime(660, now);
+
+    const trMixA = ctx.createGain();
+    trMixA.gain.setValueAtTime(0.55, now);
+    const trMixB = ctx.createGain();
+    trMixB.gain.setValueAtTime(0.38, now);
+    const trMixShimmer = ctx.createGain();
+    trMixShimmer.gain.setValueAtTime(0.16, now);
+
+    const trFilter = ctx.createBiquadFilter();
+    trFilter.type = 'bandpass';
+    trFilter.frequency.setValueAtTime(560, now);
+    trFilter.Q.setValueAtTime(2.3, now);
+
+    const trLfo = ctx.createOscillator();
+    trLfo.type = 'sine';
+    trLfo.frequency.setValueAtTime(5.6, now);
+
+    const trPitchDepthA = ctx.createGain();
+    trPitchDepthA.gain.setValueAtTime(11, now);
+    const trPitchDepthB = ctx.createGain();
+    trPitchDepthB.gain.setValueAtTime(17, now);
+    const trFilterDepth = ctx.createGain();
+    trFilterDepth.gain.setValueAtTime(190, now);
+
+    trLfo.connect(trPitchDepthA);
+    trLfo.connect(trPitchDepthB);
+    trLfo.connect(trFilterDepth);
+    trPitchDepthA.connect(trOscA.frequency);
+    trPitchDepthB.connect(trOscB.frequency);
+    trFilterDepth.connect(trFilter.frequency);
+
+    const trGain = ctx.createGain();
+    trGain.gain.setValueAtTime(0, now);
+
+    trOscA.connect(trMixA);
+    trOscB.connect(trMixB);
+    trOscShimmer.connect(trMixShimmer);
+    trMixA.connect(trFilter);
+    trMixB.connect(trFilter);
+    trMixShimmer.connect(trFilter);
+    trFilter.connect(trGain);
+    trGain.connect(dest);
+
+    trOscA.start(now);
+    trOscB.start(now);
+    trOscShimmer.start(now);
+    trLfo.start(now);
+    this.continuousSources.push(trOscA, trOscB, trOscShimmer, trLfo);
+    this.beamTractorGain = trGain;
+
+    // 2. Aggressive crackling sawtooth/bandpass plasma roar for Solar-Lance Laser Beam
+    const lsOscA = ctx.createOscillator();
+    lsOscA.type = 'sawtooth';
+    lsOscA.frequency.setValueAtTime(108, now);
+
+    const lsOscB = ctx.createOscillator();
+    lsOscB.type = 'sawtooth';
+    lsOscB.frequency.setValueAtTime(163, now);
+
+    const lsMixA = ctx.createGain();
+    lsMixA.gain.setValueAtTime(0.55, now);
+    const lsMixB = ctx.createGain();
+    lsMixB.gain.setValueAtTime(0.45, now);
+
+    const lsShaper = ctx.createWaveShaper();
+    if (this.crunchCurve) {
+      lsShaper.curve = this.crunchCurve;
+      lsShaper.oversample = '2x';
+    }
+
+    const lsFilter = ctx.createBiquadFilter();
+    lsFilter.type = 'bandpass';
+    lsFilter.frequency.setValueAtTime(920, now);
+    lsFilter.Q.setValueAtTime(2.6, now);
+
+    const lsCrackleLfo = ctx.createOscillator();
+    lsCrackleLfo.type = 'triangle';
+    lsCrackleLfo.frequency.setValueAtTime(27, now);
+
+    const lsFilterDepth = ctx.createGain();
+    lsFilterDepth.gain.setValueAtTime(360, now);
+    lsCrackleLfo.connect(lsFilterDepth);
+    lsFilterDepth.connect(lsFilter.frequency);
+
+    const lsGain = ctx.createGain();
+    lsGain.gain.setValueAtTime(0, now);
+
+    lsOscA.connect(lsMixA);
+    lsOscB.connect(lsMixB);
+    lsMixA.connect(lsShaper);
+    lsMixB.connect(lsShaper);
+    lsShaper.connect(lsFilter);
+    lsFilter.connect(lsGain);
+
+    if (this.whiteNoiseBuffer) {
+      const lsNoise = ctx.createBufferSource();
+      lsNoise.buffer = this.whiteNoiseBuffer;
+      lsNoise.loop = true;
+
+      const lsNoiseBp = ctx.createBiquadFilter();
+      lsNoiseBp.type = 'bandpass';
+      lsNoiseBp.frequency.setValueAtTime(2600, now);
+      lsNoiseBp.Q.setValueAtTime(1.5, now);
+
+      const lsNoiseGain = ctx.createGain();
+      lsNoiseGain.gain.setValueAtTime(0.32, now);
+
+      lsNoise.connect(lsNoiseBp);
+      lsNoiseBp.connect(lsNoiseGain);
+      lsNoiseGain.connect(lsGain);
+      lsNoise.start(now);
+      this.continuousSources.push(lsNoise);
+    }
+
+    lsGain.connect(dest);
+
+    lsOscA.start(now);
+    lsOscB.start(now);
+    lsCrackleLfo.start(now);
+    this.continuousSources.push(lsOscA, lsOscB, lsCrackleLfo);
+    this.beamLaserGain = lsGain;
+  }
+
+  private stopGeigerLoop(): void {
+    if (this.geigerTimer !== null) {
+      window.clearTimeout(this.geigerTimer);
+      this.geigerTimer = null;
+    }
+    this.geigerNextFireMs = 0;
+  }
+
+  private scheduleNextGeigerTick(fireImmediately: boolean): void {
+    this.stopGeigerLoop();
+    if (!this.initialized || !this.ctx || this.muted || this.geigerRateHz <= 0.1) {
+      return;
+    }
+
+    if (fireImmediately) {
+      this.triggerGeigerClick();
+    }
+
+    // Authentic Poisson-like random interval around 1 / rateHz
+    const rate = Math.max(0.15, this.geigerRateHz);
+    const u = Math.max(0.06, Math.random());
+    const poissonSec = -Math.log(u) / rate;
+    const delayMs = clamp(poissonSec * 1000, 18, Math.max(120, (2400 / rate)));
+    this.geigerNextFireMs = performance.now() + delayMs;
+
+    this.geigerTimer = window.setTimeout(() => {
+      this.geigerTimer = null;
+      if (this.muted || this.geigerRateHz <= 0.1 || !this.initialized) {
+        return;
+      }
+      this.triggerGeigerClick();
+      this.scheduleNextGeigerTick(false);
+    }, delayMs);
+  }
+
+  private triggerGeigerClick(): void {
+    if (!this.canPlay() || !this.ctx || !this.compressor || !this.whiteNoiseBuffer) {
+      return;
+    }
+    if (this.ctx.state !== 'running') {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const dest = this.compressor;
+    const now = ctx.currentTime;
+    const dur = 0.0024 + Math.random() * 0.0016; // crisp 2.4–4.0ms Geiger tube click
+    const amp = 0.14 + Math.random() * 0.09;
+
+    // 1. Ultra-short high-passed noise impulse
+    const tick = ctx.createBufferSource();
+    tick.buffer = this.whiteNoiseBuffer;
+
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(3400 + Math.random() * 2000, now);
+    hp.Q.setValueAtTime(1.5, now);
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(amp, now + 0.0005);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    tick.connect(hp);
+    hp.connect(env);
+    env.connect(dest);
+    tick.start(now, Math.random() * 1.6, dur + 0.004);
+
+    // 2. Sharp crisp piezo snap transient (~2ms)
+    const snap = ctx.createOscillator();
+    snap.type = 'triangle';
+    snap.frequency.setValueAtTime(4800 + Math.random() * 1400, now);
+    snap.frequency.exponentialRampToValueAtTime(1400, now + 0.0022);
+
+    const sEnv = ctx.createGain();
+    sEnv.gain.setValueAtTime(0.0001, now);
+    sEnv.gain.linearRampToValueAtTime(amp * 0.5, now + 0.0004);
+    sEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.0024);
+
+    snap.connect(sEnv);
+    sEnv.connect(dest);
+    snap.start(now);
+    snap.stop(now + 0.004);
   }
 
   private setupWoodChipper(ctx: AudioContext, dest: AudioNode): void {

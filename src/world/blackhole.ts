@@ -10,6 +10,7 @@ export interface BlackHoleCallbacks {
   onTruckSwallowed?: () => void;
   onEntityAbsorbed?: (entity: GrabbableEntity) => void;
   onEjected?: (worldPos: THREE.Vector3) => void;
+  onPlayerSuckedIn?: (worldPos: THREE.Vector3) => void;
 }
 
 interface OrbitingMote {
@@ -81,6 +82,7 @@ export class BlackHoleManager {
   private readonly absorbedIds = new Set<string>();
   private readonly pulledEntities = new Set<GrabbableEntity>();
   private readonly lastTruckPos = new THREE.Vector3();
+  private playerSuckCooldown = 0;
 
   // Shared geometries & materials for efficient spawning of multiple singularities
   private readonly horizonGeo: THREE.SphereGeometry;
@@ -410,7 +412,7 @@ export class BlackHoleManager {
     const reachRing = new THREE.Mesh(this.reachRingGeo, this.reachRingMat);
     reachRing.rotation.x = -Math.PI / 2;
     reachRing.position.set(spawnPos.x, 0.14, spawnPos.z);
-    reachRing.scale.setScalar(INITIAL_PULL_RADIUS * 1.2);
+    reachRing.scale.setScalar(INITIAL_PULL_RADIUS * 1.35);
     reachRing.castShadow = false;
     reachRing.receiveShadow = false;
     this.scene.add(reachRing);
@@ -426,7 +428,7 @@ export class BlackHoleManager {
       hoverPhase: Math.random() * Math.PI * 2,
       currentScale: 1.25,
       targetScale: 1.35,
-      pullRadius: INITIAL_PULL_RADIUS * 1.25,
+      pullRadius: INITIAL_PULL_RADIUS * 1.35,
       absorbRadius: INITIAL_ABSORB_RADIUS * 1.15,
       age: 0,
     });
@@ -514,6 +516,7 @@ export class BlackHoleManager {
       entity.mesh.userData.blackHolePulled = false;
     }
     this.pulledEntities.clear();
+    this.playerSuckCooldown = 0;
   }
 
   public update(
@@ -521,8 +524,12 @@ export class BlackHoleManager {
     truckBody: CANNON.Body,
     grabbables: GrabbableEntity[],
     isTruckBoosting = false,
+    onFootBody?: CANNON.Body | null,
   ): void {
     const stepDt = clamp(dt, 0.0005, 0.05);
+    if (this.playerSuckCooldown > 0) {
+      this.playerSuckCooldown = Math.max(0, this.playerSuckCooldown - stepDt);
+    }
     this.lastTruckPos.set(
       truckBody.position.x,
       truckBody.position.y,
@@ -544,7 +551,14 @@ export class BlackHoleManager {
 
     // Phase 2: Update all loose black holes hovering in the neighbourhood
     for (let i = 0; i < this.looseHoles.length; i++) {
-      this.updateLooseHole(this.looseHoles[i], stepDt, truckBody, grabbables, isTruckBoosting);
+      this.updateLooseHole(
+        this.looseHoles[i],
+        stepDt,
+        truckBody,
+        grabbables,
+        isTruckBoosting,
+        onFootBody ?? null,
+      );
     }
   }
 
@@ -605,6 +619,7 @@ export class BlackHoleManager {
     truckBody: CANNON.Body,
     grabbables: GrabbableEntity[],
     isTruckBoosting: boolean,
+    onFootBody: CANNON.Body | null,
   ): void {
     hole.age += dt;
     hole.launchAge += dt;
@@ -701,22 +716,27 @@ export class BlackHoleManager {
       const tz = dx * invH;
 
       const prox = clamp(1 - dist / pullRadius, 0, 1);
-      const heavyMult = entity.kind === 'vehicle' ? 0.8 : 1.0;
-      const radialAccel = (11.5 + prox * prox * 48.0) * heavyMult;
-      const swirlAccel = (5.0 + prox * 17.5) * heavyMult;
-      const belowHoleFactor = clamp((hy + 0.6 - body.position.y) / 1.8, 0, 1);
-      const baseLiftAccel = 6.0 + prox * 16.0;
-      const liftAccel = baseLiftAccel * (0.25 + 0.75 * belowHoleFactor);
+      // Unlock upright NPC angular constraints so scientists/locals/aliens tumble into swirling orbits!
+      if (prox > 0.12 && body.angularFactor.x === 0 && body.angularFactor.z === 0) {
+        body.angularFactor.set(1, 1, 1);
+      }
+
+      const heavyMult = entity.kind === 'vehicle' ? 0.85 : 1.0;
+      const radialAccel = (17.5 + prox * prox * 62.0) * heavyMult;
+      const swirlAccel = (7.2 + prox * 23.0) * heavyMult;
+      const belowHoleFactor = clamp((hy + 0.8 - body.position.y) / 1.8, 0, 1);
+      const baseLiftAccel = 9.5 + prox * 21.0;
+      const liftAccel = baseLiftAccel * (0.28 + 0.72 * belowHoleFactor);
 
       const mass = body.mass;
       body.force.x += (rx * radialAccel + tx * swirlAccel) * mass;
       body.force.y += (ry * radialAccel + liftAccel) * mass;
       body.force.z += (rz * radialAccel + tz * swirlAccel) * mass;
 
-      // Direct inward velocity delta overrides ground friction & AI locomotion on locals/cops/cyclists/vehicles
-      const velPull = (10.5 + prox * prox * 30.0) * heavyMult;
-      const velSwirl = (3.6 + prox * 10.5) * heavyMult;
-      const velLift = baseLiftAccel * 0.55 * belowHoleFactor;
+      // Direct inward velocity delta overrides ground friction & AI locomotion on lab props/scientists/locals/vehicles
+      const velPull = (14.5 + prox * prox * 38.0) * heavyMult;
+      const velSwirl = (5.0 + prox * 13.5) * heavyMult;
+      const velLift = baseLiftAccel * 0.65 * belowHoleFactor;
       body.velocity.x += (rx * velPull + tx * velSwirl) * dt;
       body.velocity.y += (ry * velPull + velLift) * dt;
       body.velocity.z += (rz * velPull + tz * velSwirl) * dt;
@@ -810,6 +830,72 @@ export class BlackHoleManager {
               truckBody.velocity.x += outX * breakawayAccel * 0.6 * dt;
               truckBody.velocity.z += outZ * breakawayAccel * 0.6 * dt;
             }
+          }
+        }
+      }
+    }
+
+    // 4. Strong radial gravitational pull on the On-Foot Player (must sprint away to escape!)
+    const playerRamp = clamp((hole.launchAge - 0.15) / 0.55, 0, 1);
+    if (onFootBody && onFootBody.mass > 0 && playerRamp > 0) {
+      const pdx = hx - onFootBody.position.x;
+      const pdy = hy - onFootBody.position.y;
+      const pdz = hz - onFootBody.position.z;
+      const pDist = Math.hypot(pdx, pdy, pdz);
+
+      if (pDist < pullRadius) {
+        if (pDist <= absorbRadius) {
+          // Violently fling player outward & upward if sucked right into the event horizon!
+          if (this.playerSuckCooldown <= 0) {
+            this.playerSuckCooldown = 1.65;
+            const horiz = Math.hypot(pdx, pdz);
+            let outX: number;
+            let outZ: number;
+            if (horiz > 0.08) {
+              outX = -pdx / horiz;
+              outZ = -pdz / horiz;
+            } else {
+              const randAngle = Math.random() * Math.PI * 2;
+              outX = Math.cos(randAngle);
+              outZ = Math.sin(randAngle);
+            }
+            onFootBody.wakeUp();
+            onFootBody.velocity.set(outX * 19.5, 13.5, outZ * 19.5);
+            this.callbacks.onPlayerSuckedIn?.(hole.pos.clone());
+          }
+        } else {
+          const invPDist = 1 / Math.max(pDist, 0.05);
+          const rx = pdx * invPDist;
+          const ry = pdy * invPDist;
+          const rz = pdz * invPDist;
+
+          const prox = clamp(1 - pDist / pullRadius, 0, 1);
+          // Scales smoothly from 10 m/s^2 at the outer edge up to 38 m/s^2 near the core!
+          const pullAccel = (10.0 + prox * prox * 28.0) * playerRamp;
+
+          onFootBody.wakeUp();
+          onFootBody.force.x += rx * pullAccel * onFootBody.mass;
+          onFootBody.force.z += rz * pullAccel * onFootBody.mass;
+          // Direct velocity delta overcomes on-foot ground damping so the player visibly feels pulled!
+          onFootBody.velocity.x += rx * pullAccel * 0.72 * dt;
+          onFootBody.velocity.z += rz * pullAccel * 0.72 * dt;
+
+          if (prox > 0.32) {
+            const liftPull = ry * pullAccel * 0.32 + prox * 4.8;
+            onFootBody.force.y += liftPull * onFootBody.mass;
+            onFootBody.velocity.y += liftPull * 0.55 * dt;
+          }
+
+          const pSpd = Math.hypot(
+            onFootBody.velocity.x,
+            onFootBody.velocity.y,
+            onFootBody.velocity.z,
+          );
+          if (pSpd > 24) {
+            const clampScale = 24 / pSpd;
+            onFootBody.velocity.x *= clampScale;
+            onFootBody.velocity.y *= clampScale;
+            onFootBody.velocity.z *= clampScale;
           }
         }
       }

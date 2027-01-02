@@ -57,7 +57,9 @@ export interface InteriorActionContext {
       | 'drink'
       | 'toilet'
       | 'shower'
+      | 'cthulhu'
   ) => void;
+  triggerCameraShake?: (intensity: number, duration: number) => void;
   addDrunk?: (amount: number) => void;
   setJukeboxPlaying?: (playing: boolean) => void;
   setActivityPose?: (
@@ -227,6 +229,48 @@ interface SavedNpcState {
   state: 'idle' | 'panicking' | 'ko';
 }
 
+interface CthulhuTentacleChain {
+  basePivot: THREE.Group;
+  midPivot: THREE.Group;
+  tipPivot: THREE.Group;
+  phase: number;
+  baseRotX: number;
+  baseRotZ: number;
+  isBodyTentacle: boolean;
+}
+
+interface CthulhuRig {
+  root: THREE.Group;
+  bodyPivot: THREE.Group;
+  headGroup: THREE.Group;
+  leftWingPivot: THREE.Group;
+  rightWingPivot: THREE.Group;
+  leftArmPivot: THREE.Group;
+  rightArmPivot: THREE.Group;
+  leftLegPivot: THREE.Group;
+  rightLegPivot: THREE.Group;
+  tentacles: CthulhuTentacleChain[];
+  eyeMeshes: THREE.Mesh[];
+}
+
+interface InteriorParticle {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  rotVel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+  gravity: number;
+}
+
+type InteriorBinKind = 'bin_red' | 'bin_yellow' | 'bin_green';
+
+interface DroppedInteriorBin {
+  binId: string;
+  kind: InteriorBinKind;
+  localPos: THREE.Vector3;
+  group: THREE.Group;
+}
+
 interface BuildingInteriorState {
   props: Record<string, SavedPropState>;
   npcs: Record<string, SavedNpcState>;
@@ -238,6 +282,9 @@ interface BuildingInteriorState {
   jailWallCracks?: number;
   jailEscaped?: boolean;
   atmRobbed?: boolean;
+  tankShattered?: boolean;
+  tankBinTaken?: boolean;
+  droppedBin?: { binId: string; kind: InteriorBinKind; x: number; z: number } | null;
 }
 
 interface RoomResourceTracker {
@@ -1436,6 +1483,31 @@ export class InteriorManager {
   private servoAtmShakeTimer = 0;
   private servoAtmHitFn: ((ctx: InteriorActionContext, viaPunch: boolean) => void) | null = null;
 
+  // Alien Lab Cthulhu Stasis Tank, Klaxon & Interior Wheelie Bin state
+  private alienTankShattered = false;
+  private alienTankBinTaken = false;
+  private alienTankBinGroup: THREE.Group | null = null;
+  private readonly alienTankBinLocalPos = new THREE.Vector3(0.72, 0.38, -2.92);
+  private alienTankGlassMesh: THREE.Mesh | null = null;
+  private alienTankBrokenRimGroup: THREE.Group | null = null;
+  private alienTankPuddleMesh: THREE.Mesh | null = null;
+  private alienTankBubbles: THREE.Object3D[] = [];
+  private alienTankVibrateTimer = 0;
+  private cthulhuRig: CthulhuRig | null = null;
+  private readonly cthulhuLocalPos = new THREE.Vector3();
+  private cthulhuYaw = 0;
+  private cthulhuLeapTimer = 0;
+  private cthulhuSnapTimer = 0;
+  private cthulhuBiteCooldown = 0;
+  private cthulhuRoarTimer = 0;
+  private readonly cthulhuWanderTarget = new THREE.Vector3(0, 0, 1.8);
+  private cthulhuBubble: SpeechBubbleSource | null = null;
+  private alienKlaxonTimer = 0;
+  private alienKlaxonLights: THREE.PointLight[] = [];
+  private alienKlaxonBeacons: THREE.MeshStandardMaterial[] = [];
+  private interiorParticles: InteriorParticle[] = [];
+  private droppedInteriorBin: DroppedInteriorBin | null = null;
+
   private elapsedTime = 0;
   private hotelBellRings = 0;
   private hideSpotPos: THREE.Vector3 | null = null;
@@ -1478,6 +1550,89 @@ export class InteriorManager {
     this.jailWallCracks = 0;
     this.jailEscaped = false;
     this.servoAtmRobbed = false;
+    this.alienTankShattered = false;
+    this.alienTankBinTaken = false;
+  }
+
+  public getInteriorLooseBinPos(): THREE.Vector3 | null {
+    if (!this.isInside()) return null;
+    if (this.droppedInteriorBin) {
+      return new THREE.Vector3(
+        this.droppedInteriorBin.localPos.x,
+        INTERIOR_FLOOR_Y + this.droppedInteriorBin.localPos.y,
+        this.droppedInteriorBin.localPos.z
+      );
+    }
+    if (
+      this.currentDoorway?.kind === 'alien_lab' &&
+      this.alienTankShattered &&
+      !this.alienTankBinTaken &&
+      this.alienTankBinGroup &&
+      this.alienTankBinGroup.visible
+    ) {
+      return new THREE.Vector3(
+        this.alienTankBinLocalPos.x,
+        INTERIOR_FLOOR_Y + this.alienTankBinLocalPos.y,
+        this.alienTankBinLocalPos.z
+      );
+    }
+    return null;
+  }
+
+  public pickupInteriorBin(): { binId: string; kind: InteriorBinKind } | null {
+    if (!this.isInside()) return null;
+    if (this.droppedInteriorBin) {
+      const { binId, kind, group } = this.droppedInteriorBin;
+      group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh && obj.geometry) {
+          obj.geometry.dispose();
+        }
+      });
+      if (group.parent) {
+        group.parent.remove(group);
+      }
+      this.droppedInteriorBin = null;
+      return { binId, kind };
+    }
+    if (
+      this.currentDoorway?.kind === 'alien_lab' &&
+      this.alienTankShattered &&
+      !this.alienTankBinTaken
+    ) {
+      this.alienTankBinTaken = true;
+      if (this.alienTankBinGroup) {
+        this.alienTankBinGroup.visible = false;
+      }
+      return { binId: 'area51_cthulhu_tank_bin', kind: 'bin_green' };
+    }
+    return null;
+  }
+
+  public dropInteriorBin(binId: string, kind: InteriorBinKind, worldPos: THREE.Vector3): void {
+    if (!this.isInside()) return;
+    if (this.droppedInteriorBin) {
+      const prev = this.droppedInteriorBin.group;
+      prev.traverse((obj) => {
+        if (obj instanceof THREE.Mesh && obj.geometry) {
+          obj.geometry.dispose();
+        }
+      });
+      if (prev.parent) {
+        prev.parent.remove(prev);
+      }
+      this.droppedInteriorBin = null;
+    }
+    const cx = THREE.MathUtils.clamp(worldPos.x, -ROOM_HALF_W + 0.72, ROOM_HALF_W - 0.72);
+    const cz = THREE.MathUtils.clamp(worldPos.z, -ROOM_HALF_D + 0.72, ROOM_HALF_D - 0.72);
+    const binGroup = this.buildWheelieBinMesh(kind);
+    binGroup.position.set(cx, 0, cz);
+    this.roomRoot.add(binGroup);
+    this.droppedInteriorBin = {
+      binId,
+      kind,
+      localPos: new THREE.Vector3(cx, 0, cz),
+      group: binGroup,
+    };
   }
 
   public isInside(): boolean {
@@ -1645,6 +1800,31 @@ export class InteriorManager {
     }
     if (bestStation) {
       return bestStation.getPrompt ? bestStation.getPrompt() : bestStation.prompt;
+    }
+
+    // Hint near exposed Cthulhu Stasis Tank Wheelie Bin or any dropped interior bin!
+    if (
+      this.currentDoorway?.kind === 'alien_lab' &&
+      this.alienTankShattered &&
+      !this.alienTankBinTaken &&
+      this.alienTankBinGroup?.visible
+    ) {
+      const dist = Math.hypot(
+        lx - this.alienTankBinLocalPos.x,
+        lz - this.alienTankBinLocalPos.z
+      );
+      if (dist <= 2.65) {
+        return '🗑️ [V]/[Y] Grab Tank Wheelie Bin (Wheel it outside!)';
+      }
+    }
+    if (this.droppedInteriorBin) {
+      const dist = Math.hypot(
+        lx - this.droppedInteriorBin.localPos.x,
+        lz - this.droppedInteriorBin.localPos.z
+      );
+      if (dist <= 2.55) {
+        return '🗑️ [V]/[Y] Grab Wheelie Bin';
+      }
     }
 
     // Hint near Gym Heavy Punching Bag
@@ -1891,6 +2071,9 @@ export class InteriorManager {
         out.push(b);
       }
     }
+    if (this.cthulhuBubble && this.cthulhuBubble.ttl > 0) {
+      out.push(this.cthulhuBubble);
+    }
     return out;
   }
 
@@ -2034,6 +2217,10 @@ export class InteriorManager {
 
     // 6. Animate indoor NPCs & speech bubbles
     this.updateNpcs(safeDt, playerPos);
+
+    // 7. Animate Alien Lab Cthulhu Rampage, Emergency Klaxon Strobes & Glass/Spark Particles
+    this.updateCthulhuAndLabFx(safeDt, playerPos);
+    this.updateInteriorParticles(safeDt);
   }
 
   public dispose(): void {
@@ -2213,6 +2400,18 @@ export class InteriorManager {
       jailEscaped:
         this.currentDoorway.kind === 'police_lobby' ? this.jailEscaped : prev?.jailEscaped,
       atmRobbed: this.currentDoorway.kind === 'servo' ? this.servoAtmRobbed : prev?.atmRobbed,
+      tankShattered:
+        this.currentDoorway.kind === 'alien_lab' ? this.alienTankShattered : prev?.tankShattered,
+      tankBinTaken:
+        this.currentDoorway.kind === 'alien_lab' ? this.alienTankBinTaken : prev?.tankBinTaken,
+      droppedBin: this.droppedInteriorBin
+        ? {
+            binId: this.droppedInteriorBin.binId,
+            kind: this.droppedInteriorBin.kind,
+            x: this.droppedInteriorBin.localPos.x,
+            z: this.droppedInteriorBin.localPos.z,
+          }
+        : null,
     };
 
     this.shiftStates.set(id, state);
@@ -2223,6 +2422,19 @@ export class InteriorManager {
     if (!saved) return;
 
     this.currentConsumedStations = { ...saved.consumedStations };
+
+    if (saved.droppedBin) {
+      const db = saved.droppedBin;
+      const binGroup = this.buildWheelieBinMesh(db.kind);
+      binGroup.position.set(db.x, 0, db.z);
+      this.roomRoot.add(binGroup);
+      this.droppedInteriorBin = {
+        binId: db.binId,
+        kind: db.kind,
+        localPos: new THREE.Vector3(db.x, 0, db.z),
+        group: binGroup,
+      };
+    }
 
     // Restore dynamic props
     for (let i = 0; i < this.props.length; i++) {
@@ -2380,38 +2592,26 @@ export class InteriorManager {
         }
       } else if (g.kind === 'alien_tank') {
         const boost = Math.min(1, g.pulseBoost);
-        if (g.mesh) {
-          g.mesh.position.y = g.baseY + Math.sin(t * 1.9) * 0.14 + Math.sin(t * 9.0) * boost * 0.05;
-          g.mesh.rotation.y = Math.sin(t * 0.85) * 0.24;
+        if (this.alienTankShattered) {
+          if (g.light) {
+            g.light.intensity = 0.75 + Math.sin(t * 2.6) * 0.14;
+          }
+          continue;
         }
         if (g.light) {
-          g.light.intensity = g.baseIntensity + Math.sin(t * 3.4) * 0.28 + boost * 1.85;
+          g.light.intensity = g.baseIntensity + Math.sin(t * 3.4) * 0.3 + boost * 1.9;
         }
         if (g.mat) {
-          g.mat.emissiveIntensity = Math.min(0.65, 0.32 + Math.sin(t * 3.4) * 0.05 + boost * 0.28);
-        }
-        if (g.alienLeftArm && g.alienRightArm) {
-          if (boost > 0.05) {
-            g.alienLeftArm.rotation.z = 0.65 + Math.sin(t * 20) * 0.45 * boost;
-            g.alienRightArm.rotation.z = -2.35 + Math.sin(t * 22) * 0.52 * boost;
-          } else {
-            g.alienLeftArm.rotation.z = 0.22 + Math.sin(t * 1.7) * 0.08;
-            g.alienRightArm.rotation.z = -0.22 - Math.sin(t * 1.7 + 1.1) * 0.08;
-          }
-        }
-        if (g.alienLeftEye && g.alienRightEye) {
-          const blinkWave = boost > 0.15 ? Math.abs(Math.sin(t * 14)) : Math.sin(t * 0.9) > 0.96 ? 0.15 : 1.0;
-          const eyeSy = Math.max(0.12, blinkWave);
-          g.alienLeftEye.scale.y = eyeSy;
-          g.alienRightEye.scale.y = eyeSy;
+          g.mat.emissiveIntensity = Math.min(0.68, 0.32 + Math.sin(t * 3.4) * 0.05 + boost * 0.32);
         }
         if (g.bubbles) {
-          const riseSpeed = 0.55 + boost * 1.85;
+          const riseSpeed = 0.58 + boost * 2.0;
           for (let b = 0; b < g.bubbles.length; b++) {
             const bub = g.bubbles[b];
+            if (!bub.visible) continue;
             bub.position.y += dt * riseSpeed * (0.75 + (b % 3) * 0.22);
-            if (bub.position.y > 3.35) {
-              bub.position.y = 0.72;
+            if (bub.position.y > 3.45) {
+              bub.position.y = 0.52;
             }
             const s = 1.0 + boost * 0.45;
             bub.scale.setScalar(s);
@@ -2488,21 +2688,70 @@ export class InteriorManager {
         p.vel.z = -Math.abs(p.vel.z) * 0.55;
       }
 
+      // Bounce knocked props off static furniture, consoles, tanks & partition walls!
+      const propR = Math.max(0.24, Math.min(0.45, p.radius * 0.65));
+      for (let c = 0; c < this.colliders.length; c++) {
+        const box = this.colliders[c];
+        const closestX = THREE.MathUtils.clamp(p.group.position.x, box.minX, box.maxX);
+        const closestZ = THREE.MathUtils.clamp(p.group.position.z, box.minZ, box.maxZ);
+        const dx = p.group.position.x - closestX;
+        const dz = p.group.position.z - closestZ;
+        const distSq = dx * dx + dz * dz;
+        if (distSq < propR * propR) {
+          let nx = 0;
+          let nz = 0;
+          let overlap = 0;
+          if (distSq > 1e-6) {
+            const dist = Math.sqrt(distSq);
+            nx = dx / dist;
+            nz = dz / dist;
+            overlap = propR - dist;
+          } else {
+            const penLeft = p.group.position.x - box.minX;
+            const penRight = box.maxX - p.group.position.x;
+            const penTop = p.group.position.z - box.minZ;
+            const penBottom = box.maxZ - p.group.position.z;
+            const minPen = Math.min(penLeft, penRight, penTop, penBottom);
+            if (minPen === penLeft) {
+              nx = -1;
+              overlap = penLeft + propR;
+            } else if (minPen === penRight) {
+              nx = 1;
+              overlap = penRight + propR;
+            } else if (minPen === penTop) {
+              nz = -1;
+              overlap = penTop + propR;
+            } else {
+              nz = 1;
+              overlap = penBottom + propR;
+            }
+          }
+          p.group.position.x += nx * overlap;
+          p.group.position.z += nz * overlap;
+          const vn = p.vel.x * nx + p.vel.z * nz;
+          if (vn < 0) {
+            p.vel.x -= 1.55 * vn * nx;
+            p.vel.z -= 1.55 * vn * nz;
+          }
+        }
+      }
+
       if (p.group.position.y > maxY) {
         p.group.position.y = maxY;
         p.vel.y = -Math.abs(p.vel.y) * 0.45;
       }
 
-      if (p.group.position.y <= p.restOffsetY) {
-        p.group.position.y = p.restOffsetY;
+      const floorRestY = p.knocked ? Math.max(p.restOffsetY, 0.14) : p.restOffsetY;
+      if (p.group.position.y <= floorRestY) {
+        p.group.position.y = floorRestY;
         if (Math.abs(p.vel.y) > 1.2) {
           p.vel.y = -p.vel.y * 0.42;
         } else {
           p.vel.y = 0;
         }
-        p.vel.x *= 0.78;
-        p.vel.z *= 0.78;
-        p.angVel.multiplyScalar(0.72);
+        p.vel.x *= 0.76;
+        p.vel.z *= 0.76;
+        p.angVel.multiplyScalar(0.68);
 
         const speedSq = p.vel.lengthSq() + p.angVel.lengthSq() * 0.08;
         if (speedSq < 0.06 && p.vel.y === 0) {
@@ -2810,6 +3059,25 @@ export class InteriorManager {
     this.servoAtmSparks = [];
     this.servoAtmShakeTimer = 0;
     this.servoAtmHitFn = null;
+    this.alienTankShattered = false;
+    this.alienTankBinTaken = false;
+    this.alienTankBinGroup = null;
+    this.alienTankGlassMesh = null;
+    this.alienTankBrokenRimGroup = null;
+    this.alienTankPuddleMesh = null;
+    this.alienTankBubbles = [];
+    this.alienTankVibrateTimer = 0;
+    this.cthulhuRig = null;
+    this.cthulhuLeapTimer = 0;
+    this.cthulhuSnapTimer = 0;
+    this.cthulhuBiteCooldown = 0;
+    this.cthulhuRoarTimer = 0;
+    this.cthulhuBubble = null;
+    this.alienKlaxonTimer = 0;
+    this.alienKlaxonLights = [];
+    this.alienKlaxonBeacons = [];
+    this.interiorParticles = [];
+    this.droppedInteriorBin = null;
   }
 
   private buildRoomForDoorway(doorway: BuildingDoorway): void {
@@ -2877,7 +3145,7 @@ export class InteriorManager {
         this.buildDepotRoom(staticGroup, dynamicGroup, npcGroup);
         break;
       case 'alien_lab':
-        this.buildAlienLabRoom(staticGroup, dynamicGroup, npcGroup);
+        this.buildAlienLabRoom(staticGroup, dynamicGroup, npcGroup, saved);
         break;
     }
 
@@ -5093,9 +5361,12 @@ export class InteriorManager {
         cooldown: 1.0,
         cooldownTimer: 0,
         onInteract: (ctx) => {
+          // Bed mattress spans x = -6.59..-4.37, pillows at x = -6.32, headboard at x = -6.75.
+          // Lying with yaw = +PI/2 places feet near anchorPos.x and head ~1.45m toward -X,
+          // so x = -4.72 centers the torso squarely on the mattress with head resting on the pillows!
           ctx.setActivityPose?.(
             'nap',
-            new THREE.Vector3(-5.25, INTERIOR_FLOOR_Y + 0.58, -4.15),
+            new THREE.Vector3(-4.72, INTERIOR_FLOOR_Y + 0.58, -4.15),
             Math.PI * 0.5,
             'Napping on Bed'
           );
@@ -5172,7 +5443,7 @@ export class InteriorManager {
   }
 
   // =========================================================================
-  // 3. SUNSET BEACH TAVERN (BAR)
+  // 3. THEMED NEIGHBOURHOOD PUBS / TAVERNS (ALL 4 NEIGHBOURHOODS!)
   // =========================================================================
   private buildBarRoom(
     staticGroup: THREE.Group,
@@ -5180,56 +5451,333 @@ export class InteriorManager {
     npcGroup: THREE.Group,
     saved: BuildingInteriorState | undefined
   ): void {
-    this.buildRoomShell(staticGroup, {
-      wallColor: 0x3b1e28,
-      wainscotColor: 0x452617,
-      trimColor: 0x854d0e,
-      ceilingColor: 0x261712,
-      beamColor: 0x5c361a,
-      floorStyle: 'tavern_boards',
-    });
+    const labelUpper = (this.currentDoorway?.label ?? '').toUpperCase();
+    const pubTheme: NeighborhoodId =
+      labelUpper.includes("A'LE'INN") || labelUpper.includes('ALIEN') || this.neighborhoodId === 'area51'
+        ? 'area51'
+        : labelUpper.includes('SNOW') || labelUpper.includes('ALPINE') || this.neighborhoodId === 'alpine'
+        ? 'alpine'
+        : labelUpper.includes('RUSTY') || this.neighborhoodId === 'sunnyvale'
+        ? 'sunnyvale'
+        : 'bayside';
 
-    // Consistent high-contrast SUNSET BEACH TAVERN signage!
+    const themeCfg =
+      pubTheme === 'sunnyvale'
+        ? {
+            shell: {
+              wallColor: 0x4b2c1d,
+              wainscotColor: 0x361d11,
+              trimColor: 0xb45309,
+              ceilingColor: 0x2b180f,
+              beamColor: 0x6b3e1f,
+              floorStyle: 'tavern_boards' as FloorTextureStyle,
+            },
+            bannerBg: '#14261c',
+            bannerFg: '#f59e0b',
+            bannerTitle: 'THE RUSTY BIN PUB',
+            bannerSub: 'COLD TINS & SCHOONERS $8 • PARMI & SCHNITTY $12 • LIVE JUKEBOX',
+            bannerEmissive: 0xd97706,
+            bannerEmissiveInt: 0.2,
+            windowFrame: 0x6b3e1f,
+            counterBase: 0x5c3317,
+            counterTop: 0x92400e,
+            feltColor: 0x15803d,
+            jukeColor: 0x9a3412,
+            jukeFaceColor: 0xfbbf24,
+            jukeEmissive: 0xf59e0b,
+            stoolColor: 0xb91c1c,
+            bartenderName: 'Bartender Bazza',
+            bartenderShirt: 0x166534,
+            bartenderApron: 0x1c1917,
+            bartenderGreets: [
+              "G'day cobber! Welcome to The Rusty Bin Pub! Cold tins & schooners on tap!",
+              'Pull up a stool! Best cold tins & chicken parmi in Sunnyvale!',
+            ],
+            patronName: 'Pub Regular Reg',
+            patronShirt: 0xf59e0b,
+            patronHat: 0x15803d,
+            patronGreets: [
+              'Carn the Bin Chickens! Crank another Aussie classic on the jukebox!',
+              'Best cold tins & schooners in Sunnyvale, right here mate!',
+            ],
+            drinkPrompt: '🍺 [E] Buy Cold Tin / Schooner ($8) — Repeatable!',
+            drinkPopup: '🍺 COLD TIN! +1 BUZZ',
+            drinkToast: '🍺 Cracked an ice-cold schooner at The Rusty Bin Pub!',
+            drinkReply: 'Down the hatch, legend! Ready for another cold tin?',
+            foodPrompt: '🍽️ [E] Buy Chicken Parmi ($12) — +45 HP & Full Stamina',
+            foodToast: '🍽️ Golden Chicken Parmi & chips at The Rusty Bin Pub! (+45 HP)',
+            foodReply: 'Melted cheese & napoli sauce done proper, cobber!',
+          }
+        : pubTheme === 'alpine'
+        ? {
+            shell: {
+              wallColor: 0x593722,
+              wainscotColor: 0x3b2313,
+              trimColor: 0xc2851e,
+              ceilingColor: 0x2e1b10,
+              beamColor: 0x6b3e1f,
+              floorStyle: 'chalet_timber' as FloorTextureStyle,
+            },
+            bannerBg: '#3b111a',
+            bannerFg: '#fbbf24',
+            bannerTitle: 'ALPINE SNOW-BUNNY TAVERN',
+            bannerSub: 'GLÜHWEIN & SCHNAPPS $8 • HOT FONDUE $12 • APRÈS-SKI JUKEBOX',
+            bannerEmissive: 0xf59e0b,
+            bannerEmissiveInt: 0.22,
+            windowFrame: 0x6b3e1f,
+            counterBase: 0x6b3e1f,
+            counterTop: 0xa16207,
+            feltColor: 0x991b1b,
+            jukeColor: 0x7f1d1d,
+            jukeFaceColor: 0xfde047,
+            jukeEmissive: 0xf97316,
+            stoolColor: 0x991b1b,
+            bartenderName: 'Bartender Hans',
+            bartenderShirt: 0xf1f5f9,
+            bartenderApron: 0x7f1d1d,
+            bartenderGreets: [
+              'Willkommen to the Snow-Bunny Tavern! Hot Glühwein & Schnapps $8!',
+              'Warm up by the hearth, bin driver! Fresh fondue & spiced Glühwein!',
+            ],
+            patronName: 'Ski Bum Franz',
+            patronShirt: 0x2563eb,
+            patronHat: 0xdc2626,
+            patronGreets: [
+              'Fresh powder out there! Crank the après-ski jukebox, ja?!',
+              'Zwei Glühwein bitte! My ski boots are frozen solid!',
+            ],
+            drinkPrompt: '🍷 [E] Buy Glühwein / Schnapps ($8) — Repeatable!',
+            drinkPopup: '🍷 GLÜHWEIN! +1 BUZZ',
+            drinkToast: '🍷 Downed a steaming mug of Glühwein & Schnapps at Snow-Bunny Tavern!',
+            drinkReply: 'Prost! That alpine schnapps puts hair on your chest!',
+            foodPrompt: '🧀 [E] Buy Alpine Fondue Platter ($12) — +45 HP & Full Stamina',
+            foodToast: '🧀 Piping hot Alpine Cheese Fondue & crusty bread! (+45 HP)',
+            foodReply: 'Wunderbar! Nothing beats melted Swiss cheese after a blizzard!',
+          }
+        : pubTheme === 'area51'
+        ? {
+            shell: {
+              wallColor: 0x1a2621,
+              wainscotColor: 0x38281c,
+              trimColor: 0x22c55e,
+              ceilingColor: 0x111815,
+              beamColor: 0x293630,
+              floorStyle: 'tavern_boards' as FloorTextureStyle,
+            },
+            bannerBg: '#041a10',
+            bannerFg: '#4ade80',
+            bannerTitle: "THE LITTLE A'LE'INN",
+            bannerSub: 'ROSWELLED IPA & QUANTUM RUM $8 • SAUCER BURGER $12 • UFO JUKEBOX',
+            bannerEmissive: 0x22c55e,
+            bannerEmissiveInt: 0.28,
+            windowFrame: 0x334155,
+            counterBase: 0x27332d,
+            counterTop: 0x14532d,
+            feltColor: 0x16a34a,
+            jukeColor: 0x1e293b,
+            jukeFaceColor: 0x4ade80,
+            jukeEmissive: 0x22c55e,
+            stoolColor: 0x15803d,
+            bartenderName: 'Bartender Connie',
+            bartenderShirt: 0x111827,
+            bartenderApron: 0x15803d,
+            bartenderGreets: [
+              "Welcome to The Little A'Le'Inn! Roswelled IPA & Quantum Rum — $8!",
+              'Keep your voice down, MIB agents drink here too... fancy a Quantum Rum?',
+            ],
+            patronName: 'Conspiracy Dale',
+            patronShirt: 0x4d7c0f,
+            patronHat: 0x94a3b8,
+            patronGreets: [
+              'I swear a saucer abducted my yellow recycling bin last Tuesday, man!',
+              'Put some cosmic desert rock on that UFO jukebox!',
+            ],
+            drinkPrompt: '👽 [E] Buy Roswelled IPA / Quantum Rum ($8) — Repeatable!',
+            drinkPopup: '👽 QUANTUM RUM! +1 BUZZ',
+            drinkToast: "👽 Sunk a glowing Roswelled IPA & Quantum Rum at The Little A'Le'Inn!",
+            drinkReply: 'Careful — Quantum Rum hits you in three parallel dimensions!',
+            foodPrompt: '🛸 [E] Buy Alien Saucer Burger ($12) — +45 HP & Full Stamina',
+            foodToast: "🛸 Devoured a sizzling Alien Saucer Burger at The Little A'Le'Inn! (+45 HP)",
+            foodReply: 'Secret sauce straight from Hangar 18! (Legally not radioactive.)',
+          }
+        : {
+            shell: {
+              wallColor: 0x3b1e28,
+              wainscotColor: 0x452617,
+              trimColor: 0x854d0e,
+              ceilingColor: 0x261712,
+              beamColor: 0x5c361a,
+              floorStyle: 'tavern_boards' as FloorTextureStyle,
+            },
+            bannerBg: '#141538',
+            bannerFg: '#22d3ee',
+            bannerTitle: 'SUNSET BEACH TAVERN',
+            bannerSub: 'COLD ONES $8 • PUB SCHNITTY $12 • LIVE JUKEBOX',
+            bannerEmissive: 0x22d3ee,
+            bannerEmissiveInt: 0.24,
+            windowFrame: 0x5c3317,
+            counterBase: 0x5c3317,
+            counterTop: 0x92400e,
+            feltColor: 0x15803d,
+            jukeColor: 0x7c2d12,
+            jukeFaceColor: 0xf472b6,
+            jukeEmissive: 0xec4899,
+            stoolColor: 0xb91c1c,
+            bartenderName: 'Bartender Mick',
+            bartenderShirt: 0xeaeef2,
+            bartenderApron: 0x18181b,
+            bartenderGreets: [
+              'Welcome to Sunset Beach Tavern! $8 Cold Ones & $12 Schnittys!',
+              'Pull up a stool! Best cold schooners on the coast!',
+            ],
+            patronName: 'Pub Regular Davo',
+            patronShirt: 0x0ea5e9,
+            patronHat: 0x16a34a,
+            patronGreets: ['Rack ’em up, mate! Jukebox is pumping tonight!'],
+            drinkPrompt: '🍺 [E] Buy Cold One / Schooner ($8) — Repeatable!',
+            drinkPopup: '🍺 COLD ONE! +1 BUZZ',
+            drinkToast: '🍺 Sunk an ice-cold schooner at Sunset Beach Tavern!',
+            drinkReply: 'Down the hatch! Ready for another cold one, legend?',
+            foodPrompt: '🍽️ [E] Buy Pub Schnitty ($12) — +45 HP & Full Stamina',
+            foodToast: '🍽️ Crispy golden Pub Schnitty with gravy! (+45 HP)',
+            foodReply: 'Extra peppercorn gravy on the side, cobber!',
+          };
+
+    this.buildRoomShell(staticGroup, themeCfg.shell);
+
+    // High-contrast neighbourhood pub banner!
     this.addWallBanner(
       staticGroup,
-      5.2,
+      5.4,
       1.25,
-      [-1.4, 3.15, -ROOM_HALF_D + 0.06],
+      [-1.4, 3.18, -ROOM_HALF_D + 0.06],
       0,
-      '#141538',
-      '#22d3ee',
-      'SUNSET BEACH TAVERN',
-      'COLD ONES $8 • PUB SCHNITTY $12 • LIVE JUKEBOX',
-      0x22d3ee,
-      0.24
+      themeCfg.bannerBg,
+      themeCfg.bannerFg,
+      themeCfg.bannerTitle,
+      themeCfg.bannerSub,
+      themeCfg.bannerEmissive,
+      themeCfg.bannerEmissiveInt
     );
 
     // Scenic windows on West & East walls
-    this.buildScenicWindow(staticGroup, 2.2, 1.35, [-ROOM_HALF_W + 0.04, 2.25, 0.8], Math.PI * 0.5, 0x5c3317);
-    this.buildScenicWindow(staticGroup, 2.2, 1.35, [ROOM_HALF_W - 0.04, 2.25, 1.4], -Math.PI * 0.5, 0x5c3317);
+    this.buildScenicWindow(
+      staticGroup,
+      2.2,
+      1.35,
+      [-ROOM_HALF_W + 0.04, 2.25, 0.8],
+      Math.PI * 0.5,
+      themeCfg.windowFrame,
+      false,
+      pubTheme
+    );
+    this.buildScenicWindow(
+      staticGroup,
+      2.2,
+      1.35,
+      [ROOM_HALF_W - 0.04, 2.25, 1.4],
+      -Math.PI * 0.5,
+      themeCfg.windowFrame,
+      false,
+      pubTheme
+    );
 
     // Long Timber Bar Counter
-    staticGroup.add(this.makeBox(5.2, 1.12, 1.05, 0x5c3317, -1.8, 0.56, -3.65));
-    staticGroup.add(this.makeBox(5.4, 0.1, 1.24, 0x92400e, -1.8, 1.16, -3.65));
+    staticGroup.add(this.makeBox(5.2, 1.12, 1.05, themeCfg.counterBase, -1.8, 0.56, -3.65));
+    staticGroup.add(this.makeBox(5.4, 0.1, 1.24, themeCfg.counterTop, -1.8, 1.16, -3.65));
     this.addBoxCollider(-1.8, -3.65, 5.42, 1.26);
 
-    // Brass beer tap tower + chilled mug
-    staticGroup.add(this.makeCyl(0.08, 0.11, 0.55, 0xd4a017, -2.8, 1.48, -3.55, 8, 0.35, 0.75));
-    staticGroup.add(this.makeBox(0.55, 0.12, 0.12, 0xd4a017, -2.8, 1.72, -3.55, 0.35, 0.75));
-    // Schnitty platter display on right of bar
+    // Brass / chrome beer tap tower + food display on bar
+    const tapCol = pubTheme === 'area51' ? 0x4ade80 : 0xd4a017;
+    staticGroup.add(this.makeCyl(0.08, 0.11, 0.55, tapCol, -2.8, 1.48, -3.55, 8, 0.35, 0.75));
+    staticGroup.add(this.makeBox(0.55, 0.12, 0.12, tapCol, -2.8, 1.72, -3.55, 0.35, 0.75));
     staticGroup.add(this.makeCyl(0.24, 0.24, 0.06, 0xe2e8f0, -0.6, 1.24, -3.52, 8));
-    staticGroup.add(this.makeBox(0.32, 0.07, 0.24, 0xd97706, -0.6, 1.29, -3.52));
+    staticGroup.add(
+      this.makeBox(0.32, 0.07, 0.24, pubTheme === 'alpine' ? 0xfacc15 : 0xd97706, -0.6, 1.29, -3.52)
+    );
 
     // Backlit bottle shelf
     staticGroup.add(this.makeBox(4.4, 0.12, 0.38, 0x451a03, -1.8, 1.75, -5.7));
-    const bottleCols = [0x22c55e, 0xf59e0b, 0xef4444, 0x38bdf8, 0xa855f7];
+    const bottleCols =
+      pubTheme === 'area51'
+        ? [0x4ade80, 0x22c55e, 0xa855f7, 0x38bdf8, 0x84cc16]
+        : [0x22c55e, 0xf59e0b, 0xef4444, 0x38bdf8, 0xa855f7];
     for (let i = 0; i < 8; i++) {
-      staticGroup.add(this.makeCyl(0.06, 0.07, 0.34, bottleCols[i % bottleCols.length], -3.6 + i * 0.5, 1.98, -5.7, 6));
+      const bCol = bottleCols[i % bottleCols.length];
+      staticGroup.add(
+        this.makeCyl(
+          0.06,
+          0.07,
+          0.34,
+          bCol,
+          -3.6 + i * 0.5,
+          1.98,
+          -5.7,
+          6,
+          0.35,
+          0.15,
+          pubTheme === 'area51' ? bCol : 0x000000,
+          pubTheme === 'area51' ? 0.35 : 0
+        )
+      );
     }
 
-    // Pool Table (green felt + collider)
-    staticGroup.add(this.makeBox(2.8, 0.28, 1.65, 0x5c3317, 2.5, 0.86, 0.8));
-    staticGroup.add(this.makeBox(2.5, 0.06, 1.38, 0x15803d, 2.5, 1.02, 0.8));
+    // Pub-Specific Signature Decor!
+    if (pubTheme === 'sunnyvale') {
+      // Decorative Golden/Rusty Wheelie Bin Trophy mounted behind the bar!
+      staticGroup.add(this.makeBox(0.42, 0.56, 0.38, 0xb45309, -4.75, 1.55, -5.55, 0.55, 0.45));
+      staticGroup.add(this.makeBox(0.46, 0.08, 0.42, 0x92400e, -4.75, 1.86, -5.55, 0.5, 0.5));
+      const warmPubLight = new THREE.PointLight(0xf59e0b, 1.15, 9, 1.5);
+      warmPubLight.position.set(-1.8, 2.5, -2.5);
+      this.roomRoot.add(warmPubLight);
+    } else if (pubTheme === 'alpine') {
+      // Cozy Glowing Stone Fireplace along West Wall!
+      const fx = -6.45;
+      const fz = -2.25;
+      staticGroup.add(this.makeBox(1.05, 1.55, 2.15, 0x57534e, fx, 0.775, fz, 0.92, 0.04));
+      staticGroup.add(this.makeBox(0.75, 2.85, 1.35, 0x44403c, fx - 0.12, 2.95, fz, 0.92, 0.04));
+      staticGroup.add(this.makeBox(1.16, 0.14, 2.32, 0x78350f, fx + 0.05, 1.58, fz));
+      staticGroup.add(this.makeBox(0.6, 0.85, 1.25, 0x1c1917, fx + 0.25, 0.52, fz));
+      this.addBoxCollider(fx, fz, 1.15, 2.25);
+
+      const fireGroup = new THREE.Group();
+      fireGroup.position.set(fx + 0.35, 0.35, fz);
+      fireGroup.add(
+        this.makeBox(0.28, 0.34, 0.56, 0xf97316, 0, 0.16, 0, 0.4, 0.05, 0xf97316, 0.65)
+      );
+      fireGroup.add(
+        this.makeBox(0.18, 0.46, 0.32, 0xfacc15, 0.05, 0.24, 0, 0.3, 0.05, 0xfde047, 0.75)
+      );
+      this.roomRoot.add(fireGroup);
+
+      const fireLight = new THREE.PointLight(0xf97316, 1.85, 10, 1.4);
+      fireLight.position.set(fx + 0.95, 1.05, fz);
+      this.roomRoot.add(fireLight);
+      this.animatedGlows.push({
+        kind: 'fire',
+        light: fireLight,
+        mesh: fireGroup,
+        baseIntensity: 1.85,
+        baseY: 0.35,
+        pulseBoost: 0,
+      });
+    } else if (pubTheme === 'area51') {
+      // Retro Hanging Mini-UFO Saucer from ceiling + Neon Green Bar Under-Glow!
+      staticGroup.add(
+        this.makeCyl(0.18, 0.95, 0.22, 0x64748b, 0.1, 3.65, -0.35, 12, 0.35, 0.65)
+      );
+      staticGroup.add(
+        this.makeCyl(0.38, 0.42, 0.22, 0x4ade80, 0.1, 3.82, -0.35, 10, 0.25, 0.15, 0x22c55e, 0.55)
+      );
+      staticGroup.add(this.makeBox(5.2, 0.07, 0.07, 0x4ade80, -1.8, 1.1, -3.02, 0.3, 0.1, 0x22c55e, 0.55));
+      const neonBarLight = new THREE.PointLight(0x22c55e, 1.35, 10, 1.5);
+      neonBarLight.position.set(-1.6, 2.35, -2.2);
+      this.roomRoot.add(neonBarLight);
+    }
+
+    // Pool Table (themed felt + collider)
+    staticGroup.add(this.makeBox(2.8, 0.28, 1.65, themeCfg.counterBase, 2.5, 0.86, 0.8));
+    staticGroup.add(this.makeBox(2.5, 0.06, 1.38, themeCfg.feltColor, 2.5, 1.02, 0.8));
     for (const [lx, lz] of [
       [-1.15, -0.64],
       [1.15, -0.64],
@@ -5245,21 +5793,26 @@ export class InteriorManager {
     const jx = 5.35;
     const jz = -4.4;
     this.jukeboxPos = new THREE.Vector3(jx, 0, jz);
-    staticGroup.add(this.makeBox(1.25, 2.05, 0.95, 0x7c2d12, jx, 1.025, jz, 0.5, 0.2));
+    staticGroup.add(this.makeBox(1.25, 2.05, 0.95, themeCfg.jukeColor, jx, 1.025, jz, 0.5, 0.2));
     this.addBoxCollider(jx, jz, 1.34, 1.04);
 
     const jukeMat = createFlatMat(
       this.resources,
-      0xf472b6,
+      themeCfg.jukeFaceColor,
       0.4,
       0.1,
-      0xec4899,
+      themeCfg.jukeEmissive,
       this.activeJukeboxPlaying ? 0.28 : 0.04
     );
     const jukeFace = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.35, 0.12), jukeMat);
     jukeFace.position.set(jx, 1.15, jz + 0.46);
     staticGroup.add(jukeFace);
-    const jukeLight = new THREE.PointLight(0xf472b6, this.activeJukeboxPlaying ? 1.15 : 0.15, 7, 1.5);
+    const jukeLight = new THREE.PointLight(
+      themeCfg.jukeFaceColor,
+      this.activeJukeboxPlaying ? 1.15 : 0.15,
+      7,
+      1.5
+    );
     jukeLight.position.set(jx, 1.5, jz + 0.9);
     this.roomRoot.add(jukeLight);
     const jukeGlow: AnimatedGlowTarget = {
@@ -5275,21 +5828,18 @@ export class InteriorManager {
     // NPCs
     const bartender = this.registerNpc(npcGroup, {
       id: 'npc_bartender',
-      name: 'Bartender Mick',
+      name: themeCfg.bartenderName,
       x: -1.8,
       z: -4.75,
       yaw: 0,
       style: {
-        shirtColor: 0xeaeef2,
+        shirtColor: themeCfg.bartenderShirt,
         pantsColor: 0x1e293b,
         skinColor: 0xe8b490,
         hairColor: 0x3b2314,
-        apronColor: 0x18181b,
+        apronColor: themeCfg.bartenderApron,
       },
-      greetQuotes: [
-        'Welcome to Sunset Beach Tavern! $8 Cold Ones & $12 Schnittys!',
-        'Pull up a stool! Best cold schooners on the coast!',
-      ],
+      greetQuotes: themeCfg.bartenderGreets,
       panicQuotes: ['OI!! TAKE IT OUTSIDE!!', 'BARRED FOR LIFE, MATE!!'],
       koQuotes: ['Ugh... last drinks... called early...'],
       propAngryQuotes: ['HEY!! NOT THE BAR STOOLS!!', 'WHO’S PAYING FOR THAT CRATE?!'],
@@ -5297,19 +5847,19 @@ export class InteriorManager {
 
     const patron = this.registerNpc(npcGroup, {
       id: 'npc_bar_patron',
-      name: 'Pub Regular Davo',
+      name: themeCfg.patronName,
       x: 4.75,
       z: 0.85,
       yaw: -Math.PI * 0.55,
       style: {
-        shirtColor: 0x0ea5e9,
+        shirtColor: themeCfg.patronShirt,
         pantsColor: 0x475569,
         skinColor: 0xf1c27d,
         hairColor: 0x92400e,
-        hatStyle: 'cap',
-        hatColor: 0x16a34a,
+        hatStyle: pubTheme === 'alpine' ? 'beanie' : 'cap',
+        hatColor: themeCfg.patronHat,
       },
-      greetQuotes: ['Rack ’em up, mate! Jukebox is pumping tonight!'],
+      greetQuotes: themeCfg.patronGreets,
       panicQuotes: ['WHOA! EASY TIGER!!', 'I ONLY HAD TWO SCHOONERS!!'],
       koQuotes: ['Zzz... great night out...'],
       propAngryQuotes: ['OI! WATCH MY POOL SHOT!!'],
@@ -5345,38 +5895,38 @@ export class InteriorManager {
       {
         id: 'bar_cold_one',
         localPos: new THREE.Vector3(-3.0, 0, -2.3),
-        prompt: '🍺 [E] Buy Cold One / Schooner ($8) — Repeatable!',
-        cooldown: 0.75,
+        prompt: themeCfg.drinkPrompt,
+        cooldown: 0.65,
         cooldownTimer: 0,
         onInteract: (ctx) => {
           if (!ctx.spendCash(8)) {
-            ctx.showToast('Need $8 for a frosty Cold One!', 'info');
+            ctx.showToast('Need $8 for a drink at the bar!', 'info');
             if (bartender.state !== 'ko') {
-              this.setNpcBubble(bartender, 'No tick on schooners, mate — $8 cash!', 'annoyed', 2.8);
+              this.setNpcBubble(bartender, 'No tick on drinks, mate — $8 cash!', 'annoyed', 2.8);
             }
             return;
           }
           ctx.addDrunk?.(1.0);
           ctx.refillStamina(25);
           ctx.playSound('drink');
-          ctx.spawnPopup('🍺 COLD ONE! +1 BUZZ', new THREE.Vector3(-3.0, INTERIOR_FLOOR_Y + 1.95, -3.1), 'gold');
-          ctx.showToast('🍺 Sunk an ice-cold schooner at Sunset Beach Tavern!', 'cash');
+          ctx.spawnPopup(themeCfg.drinkPopup, new THREE.Vector3(-3.0, INTERIOR_FLOOR_Y + 1.95, -3.1), 'gold');
+          ctx.showToast(themeCfg.drinkToast, 'cash');
           if (bartender.state !== 'ko') {
-            this.setNpcBubble(bartender, 'Down the hatch! Ready for another cold one, legend?', 'cheer', 3.0);
+            this.setNpcBubble(bartender, themeCfg.drinkReply, 'cheer', 3.0);
           }
         },
       },
       {
         id: 'bar_schnitty',
         localPos: new THREE.Vector3(-0.6, 0, -2.3),
-        prompt: '🍽️ [E] Buy Pub Schnitty ($12) — +45 HP & Full Stamina',
+        prompt: themeCfg.foodPrompt,
         cooldown: 1.0,
         cooldownTimer: 0,
         onInteract: (ctx) => {
           if (!ctx.spendCash(12)) {
-            ctx.showToast('Need $12 for a Golden Pub Schnitty!', 'info');
+            ctx.showToast('Need $12 for a hot pub feed!', 'info');
             if (bartender.state !== 'ko') {
-              this.setNpcBubble(bartender, 'Tab’s closed, mate — $12 for the schnitty!', 'annoyed', 2.8);
+              this.setNpcBubble(bartender, 'Tab’s closed, mate — $12 for food!', 'annoyed', 2.8);
             }
             return;
           }
@@ -5385,9 +5935,9 @@ export class InteriorManager {
           ctx.playSound('cash');
           ctx.playSound('heal');
           ctx.spawnPopup('🍽️ +45 HP • FULL STAMINA', new THREE.Vector3(-0.6, INTERIOR_FLOOR_Y + 1.95, -3.1), 'green');
-          ctx.showToast('🍽️ Crispy golden Pub Schnitty with gravy! (+45 HP)', 'cash');
+          ctx.showToast(themeCfg.foodToast, 'cash');
           if (bartender.state !== 'ko') {
-            this.setNpcBubble(bartender, 'Extra peppercorn gravy on the side, cobber!', 'cheer', 3.0);
+            this.setNpcBubble(bartender, themeCfg.foodReply, 'cheer', 3.0);
           }
         },
       },
@@ -5403,21 +5953,21 @@ export class InteriorManager {
       }
     );
 
-    // Punchable Props
-    this.registerProp(dynamicGroup, 'bar_stool_1', 'Bar Stool', this.buildStoolGroup(0xb91c1c), -3.5, 0, -2.1);
-    this.registerProp(dynamicGroup, 'bar_stool_2', 'Bar Stool', this.buildStoolGroup(0xb91c1c), -1.7, 0, -2.1);
+    // Punchable Props (individual separate props!)
+    this.registerProp(dynamicGroup, 'bar_stool_1', 'Bar Stool', this.buildStoolGroup(themeCfg.stoolColor), -3.5, 0, -2.1);
+    this.registerProp(dynamicGroup, 'bar_stool_2', 'Bar Stool', this.buildStoolGroup(themeCfg.stoolColor), -1.7, 0, -2.1);
 
     const crate = new THREE.Group();
     crate.add(this.makeBox(0.75, 0.56, 0.58, 0x92400e, 0, 0.28, 0));
     for (const bx of [-0.18, 0, 0.18]) {
       crate.add(this.makeCyl(0.06, 0.06, 0.34, 0x16a34a, bx, 0.62, 0, 6));
     }
-    this.registerProp(dynamicGroup, 'bar_crate', 'Bottle Crate', crate, -5.4, 0, -1.7);
+    this.registerProp(dynamicGroup, 'bar_crate', 'Bottle Crate', crate, -5.0, 0, 0.15);
 
     const pubTbl = new THREE.Group();
-    pubTbl.add(this.makeCyl(0.55, 0.55, 0.08, 0x7c2d12, 0, 0.96, 0, 8));
+    pubTbl.add(this.makeCyl(0.55, 0.55, 0.08, themeCfg.counterBase, 0, 0.96, 0, 8));
     pubTbl.add(this.makeCyl(0.09, 0.14, 0.94, 0x292524, 0, 0.47, 0, 6));
-    this.registerProp(dynamicGroup, 'bar_table', 'Pub Table', pubTbl, -4.6, 0, 1.5);
+    this.registerProp(dynamicGroup, 'bar_table', 'Pub Table', pubTbl, -4.4, 0, 2.35);
   }
 
   // =========================================================================
@@ -7129,11 +7679,570 @@ export class InteriorManager {
   // =========================================================================
   // 11. HANGAR 18 — ALIEN CONTAINMENT LAB (SECTOR 51)
   // =========================================================================
+  private buildWheelieBinMesh(kind: InteriorBinKind): THREE.Group {
+    const bodyHex =
+      kind === 'bin_red' ? 0xdc2626 : kind === 'bin_yellow' ? 0xeab308 : 0x16a34a;
+    const lidHex =
+      kind === 'bin_red' ? 0xef4444 : kind === 'bin_yellow' ? 0xfacc15 : 0x22c55e;
+    const g = new THREE.Group();
+    // Main tapered wheelie bin body
+    g.add(this.makeBox(0.54, 0.84, 0.56, bodyHex, 0, 0.49, 0, 0.58, 0.08));
+    // Upper rim collar
+    g.add(this.makeBox(0.6, 0.08, 0.62, bodyHex, 0, 0.92, 0, 0.55, 0.08));
+    // Hinged lid
+    g.add(this.makeBox(0.58, 0.07, 0.6, lidHex, 0, 0.99, 0, 0.5, 0.08));
+    // Rear grab handle bar
+    g.add(this.makeBox(0.46, 0.06, 0.08, 0x1e293b, 0, 0.97, -0.34, 0.65, 0.25));
+    // Two chunky black rear wheels + steel axle
+    const wheelL = this.makeCyl(0.11, 0.11, 0.07, 0x111827, -0.31, 0.11, -0.22, 10, 0.8, 0.1);
+    wheelL.rotation.z = Math.PI * 0.5;
+    const wheelR = this.makeCyl(0.11, 0.11, 0.07, 0x111827, 0.31, 0.11, -0.22, 10, 0.8, 0.1);
+    wheelR.rotation.z = Math.PI * 0.5;
+    const axle = this.makeCyl(0.025, 0.025, 0.64, 0x64748b, 0, 0.11, -0.22, 6, 0.4, 0.6);
+    axle.rotation.z = Math.PI * 0.5;
+    g.add(wheelL, wheelR, axle);
+    // Cute bio-hazard / council stripe on front
+    g.add(this.makeBox(0.32, 0.16, 0.02, 0xf8fafc, 0, 0.58, 0.29, 0.6, 0.05));
+    return g;
+  }
+
+  private buildCthulhuRig(): CthulhuRig {
+    const root = new THREE.Group();
+    const bodyPivot = new THREE.Group();
+    root.add(bodyPivot);
+
+    const skinGreenMat = createFlatMat(this.resources, 0x1b634b, 0.68, 0.08, 0x0b3324, 0.16);
+    const bellyPurpleMat = createFlatMat(this.resources, 0x3b1f54, 0.72, 0.06, 0x1e0e30, 0.14);
+    const tentacleTipMat = createFlatMat(this.resources, 0x2d8a68, 0.6, 0.05, 0x14532d, 0.2);
+    const wingMembraneMat = createFlatMat(this.resources, 0x2b1942, 0.78, 0.04);
+    const wingBoneMat = createFlatMat(this.resources, 0x174a38, 0.72, 0.08);
+    const eyeMat = createFlatMat(this.resources, 0xfde047, 0.18, 0.1, 0xfacc15, 0.78);
+    const clawMat = createFlatMat(this.resources, 0xd4d4c8, 0.5, 0.12);
+
+    // Muscular hunched sea-green & dark-purple eldritch torso
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.34, 0.92, 9), skinGreenMat);
+    torso.position.set(0, 1.08, 0);
+    bodyPivot.add(torso);
+
+    const chestPlate = new THREE.Mesh(new THREE.SphereGeometry(0.39, 9, 8), bellyPurpleMat);
+    chestPlate.scale.set(0.95, 1.08, 0.76);
+    chestPlate.position.set(0, 1.02, 0.16);
+    bodyPivot.add(chestPlate);
+
+    const shoulders = new THREE.Mesh(new THREE.BoxGeometry(1.04, 0.28, 0.48), skinGreenMat);
+    shoulders.position.set(0, 1.46, -0.02);
+    bodyPivot.add(shoulders);
+
+    // Sturdy muscular legs
+    const makeLeg = (sx: number): THREE.Group => {
+      const pivot = new THREE.Group();
+      pivot.position.set(sx * 0.24, 0.66, 0);
+      const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.12, 0.42, 7), skinGreenMat);
+      thigh.position.set(0, -0.18, 0.04);
+      thigh.rotation.x = -0.18;
+      const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.38, 7), bellyPurpleMat);
+      shin.position.set(0, -0.48, -0.02);
+      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.1, 0.34), skinGreenMat);
+      foot.position.set(0, -0.62, 0.08);
+      pivot.add(thigh, shin, foot);
+      bodyPivot.add(pivot);
+      return pivot;
+    };
+    const leftLegPivot = makeLeg(-1);
+    const rightLegPivot = makeLeg(1);
+
+    // Muscular clawed arms
+    const makeArm = (sx: number): THREE.Group => {
+      const pivot = new THREE.Group();
+      pivot.position.set(sx * 0.56, 1.42, 0.02);
+      const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.11, 0.48, 7), skinGreenMat);
+      upper.position.set(0, -0.22, 0.04);
+      const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.09, 0.46, 7), bellyPurpleMat);
+      forearm.position.set(0, -0.58, 0.16);
+      forearm.rotation.x = -0.45;
+      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.11, 7, 7), skinGreenMat);
+      hand.position.set(0, -0.78, 0.28);
+      for (let c = -1; c <= 1; c++) {
+        const claw = new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.16, 5), clawMat);
+        claw.position.set(c * 0.055, -0.88, 0.36);
+        claw.rotation.x = Math.PI * 0.72;
+        pivot.add(claw);
+      }
+      pivot.add(upper, forearm, hand);
+      bodyPivot.add(pivot);
+      return pivot;
+    };
+    const leftArmPivot = makeArm(-1);
+    const rightArmPivot = makeArm(1);
+
+    // Small Folded Bat-Like Wings on Back!
+    const makeWing = (sx: number): THREE.Group => {
+      const pivot = new THREE.Group();
+      pivot.position.set(sx * 0.28, 1.46, -0.26);
+      const spar = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.045, 0.92, 6), wingBoneMat);
+      spar.position.set(sx * 0.32, 0.24, -0.14);
+      spar.rotation.z = -sx * 0.88;
+      spar.rotation.x = -0.25;
+      const memUpper = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.48, 0.04), wingMembraneMat);
+      memUpper.position.set(sx * 0.44, 0.16, -0.2);
+      memUpper.rotation.z = -sx * 0.32;
+      memUpper.rotation.y = sx * 0.35;
+      const memTip = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.62, 4), wingMembraneMat);
+      memTip.position.set(sx * 0.78, -0.04, -0.28);
+      memTip.rotation.z = -sx * 1.15;
+      pivot.add(spar, memUpper, memTip);
+      bodyPivot.add(pivot);
+      return pivot;
+    };
+    const leftWingPivot = makeWing(-1);
+    const rightWingPivot = makeWing(1);
+
+    // Oversized Bulbous Octopus Head + Brow Ridges + 4 Glowing Yellow Eldritch Eyes
+    const headGroup = new THREE.Group();
+    headGroup.position.set(0, 1.78, 0.08);
+    bodyPivot.add(headGroup);
+
+    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.44, 12, 10), skinGreenMat);
+    skull.scale.set(1.04, 1.24, 1.1);
+    skull.position.set(0, 0.16, -0.02);
+    headGroup.add(skull);
+
+    const crownRidge = new THREE.Mesh(new THREE.SphereGeometry(0.26, 8, 8), bellyPurpleMat);
+    crownRidge.scale.set(1.15, 0.75, 1.35);
+    crownRidge.position.set(0, 0.48, -0.1);
+    headGroup.add(crownRidge);
+
+    // 4 Glowing Yellow Eldritch Eyes (2 big lower + 2 upper)
+    const eyeMeshes: THREE.Mesh[] = [];
+    const eyeSpecs: readonly [number, number, number, number][] = [
+      [-0.17, 0.14, 0.4, 0.088],
+      [0.17, 0.14, 0.4, 0.088],
+      [-0.12, 0.31, 0.38, 0.062],
+      [0.12, 0.31, 0.38, 0.062],
+    ];
+    for (const [ex, ey, ez, er] of eyeSpecs) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(er, 8, 8), eyeMat);
+      eye.scale.set(1.05, 0.72, 0.6);
+      eye.position.set(ex, ey, ez);
+      headGroup.add(eye);
+      eyeMeshes.push(eye);
+    }
+
+    // 6 Articulated 3-Segment Writhing Tentacles (4 facial beard tentacles + 2 sweeping body tentacles!)
+    const tentacles: CthulhuTentacleChain[] = [];
+    const addTentacle = (
+      parent: THREE.Object3D,
+      px: number,
+      py: number,
+      pz: number,
+      baseRotX: number,
+      baseRotZ: number,
+      segLen: number,
+      r0: number,
+      phase: number,
+      isBodyTentacle: boolean
+    ): void => {
+      const basePivot = new THREE.Group();
+      basePivot.position.set(px, py, pz);
+      basePivot.rotation.set(baseRotX, 0, baseRotZ);
+      const seg1 = new THREE.Mesh(
+        new THREE.CylinderGeometry(r0 * 0.78, r0, segLen, 7),
+        skinGreenMat
+      );
+      seg1.position.y = -segLen * 0.5;
+      basePivot.add(seg1);
+
+      const midPivot = new THREE.Group();
+      midPivot.position.set(0, -segLen, 0);
+      const seg2 = new THREE.Mesh(
+        new THREE.CylinderGeometry(r0 * 0.52, r0 * 0.76, segLen * 0.92, 7),
+        bellyPurpleMat
+      );
+      seg2.position.y = -segLen * 0.46;
+      midPivot.add(seg2);
+      basePivot.add(midPivot);
+
+      const tipPivot = new THREE.Group();
+      tipPivot.position.set(0, -segLen * 0.92, 0);
+      const seg3 = new THREE.Mesh(
+        new THREE.ConeGeometry(r0 * 0.5, segLen * 0.88, 6),
+        tentacleTipMat
+      );
+      seg3.rotation.x = Math.PI;
+      seg3.position.y = -segLen * 0.44;
+      tipPivot.add(seg3);
+      midPivot.add(tipPivot);
+
+      parent.add(basePivot);
+      tentacles.push({
+        basePivot,
+        midPivot,
+        tipPivot,
+        phase,
+        baseRotX,
+        baseRotZ,
+        isBodyTentacle,
+      });
+    };
+
+    // 4 Facial Writhing Tentacles sprouting from Cthulhu's jaw
+    addTentacle(headGroup, -0.22, -0.1, 0.34, -0.22, -0.35, 0.3, 0.068, 0.0, false);
+    addTentacle(headGroup, -0.08, -0.14, 0.4, -0.32, -0.1, 0.34, 0.072, 1.3, false);
+    addTentacle(headGroup, 0.08, -0.14, 0.4, -0.32, 0.1, 0.34, 0.072, 2.5, false);
+    addTentacle(headGroup, 0.22, -0.1, 0.34, -0.22, 0.35, 0.3, 0.068, 3.8, false);
+
+    // 2 Large Grasping Body Tentacles sweeping from flanks!
+    addTentacle(bodyPivot, -0.38, 0.98, 0.08, -0.55, -0.95, 0.44, 0.085, 0.7, true);
+    addTentacle(bodyPivot, 0.38, 0.98, 0.08, -0.55, 0.95, 0.44, 0.085, 2.1, true);
+
+    return {
+      root,
+      bodyPivot,
+      headGroup,
+      leftWingPivot,
+      rightWingPivot,
+      leftArmPivot,
+      rightArmPivot,
+      leftLegPivot,
+      rightLegPivot,
+      tentacles,
+      eyeMeshes,
+    };
+  }
+
+  private spawnInteriorBurst(
+    origin: THREE.Vector3,
+    count: number,
+    colors: readonly number[],
+    speed: number,
+    size: number,
+    gravity = 16.5,
+    emissiveHex = 0x000000,
+    emissiveInt = 0
+  ): void {
+    for (let i = 0; i < count; i++) {
+      const col = colors[i % colors.length];
+      const mat = createFlatMat(this.resources, col, 0.25, 0.1, emissiveHex, emissiveInt);
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(
+          size * (0.65 + Math.random() * 0.9),
+          size * (0.55 + Math.random() * 0.8),
+          size * 0.35
+        ),
+        mat
+      );
+      mesh.position.copy(origin);
+      this.roomRoot.add(mesh);
+      const angle = Math.random() * Math.PI * 2;
+      const spd = speed * (0.45 + Math.random() * 0.85);
+      this.interiorParticles.push({
+        mesh,
+        vel: new THREE.Vector3(
+          Math.cos(angle) * spd,
+          2.2 + Math.random() * speed * 0.85,
+          Math.sin(angle) * spd
+        ),
+        rotVel: new THREE.Vector3(
+          (Math.random() - 0.5) * 16,
+          (Math.random() - 0.5) * 16,
+          (Math.random() - 0.5) * 16
+        ),
+        life: 0,
+        maxLife: 0.75 + Math.random() * 0.55,
+        gravity,
+      });
+    }
+  }
+
+  private updateInteriorParticles(dt: number): void {
+    for (let i = this.interiorParticles.length - 1; i >= 0; i--) {
+      const p = this.interiorParticles[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        if (p.mesh.parent) p.mesh.parent.remove(p.mesh);
+        p.mesh.geometry.dispose();
+        this.interiorParticles.splice(i, 1);
+        continue;
+      }
+      p.vel.y -= p.gravity * dt;
+      p.mesh.position.addScaledVector(p.vel, dt);
+      if (p.mesh.position.y < 0.04) {
+        p.mesh.position.y = 0.04;
+        p.vel.y = Math.abs(p.vel.y) * 0.35;
+        p.vel.x *= 0.75;
+        p.vel.z *= 0.75;
+      }
+      p.mesh.rotation.x += p.rotVel.x * dt;
+      p.mesh.rotation.y += p.rotVel.y * dt;
+      p.mesh.rotation.z += p.rotVel.z * dt;
+      const fade = 1 - p.life / p.maxLife;
+      p.mesh.scale.setScalar(Math.max(0.05, fade));
+    }
+  }
+
+  private setCthulhuBubble(text: string, duration = 2.8): void {
+    this.cthulhuBubble = {
+      id: `cthulhu_${Math.floor(this.elapsedTime * 100)}`,
+      text,
+      worldPos: new THREE.Vector3(
+        this.cthulhuLocalPos.x,
+        INTERIOR_FLOOR_Y + this.cthulhuLocalPos.y + 2.65,
+        this.cthulhuLocalPos.z
+      ),
+      mood: 'furious',
+      ttl: duration,
+      maxTtl: duration,
+    };
+  }
+
+  private updateCthulhuAndLabFx(dt: number, _playerPos: THREE.Vector3): void {
+    if (this.currentDoorway?.kind !== 'alien_lab') return;
+
+    const t = this.elapsedTime;
+
+    // 1. Emergency Klaxon Strobes (from Big Red Button!)
+    if (this.alienKlaxonTimer > 0) {
+      this.alienKlaxonTimer = Math.max(0, this.alienKlaxonTimer - dt);
+      const pulse = Math.sin(t * 22) > 0 ? 1 : 0;
+      const altPulse = 1 - pulse;
+      for (let i = 0; i < this.alienKlaxonLights.length; i++) {
+        this.alienKlaxonLights[i].intensity = (i % 2 === 0 ? pulse : altPulse) * 3.8;
+      }
+      for (let i = 0; i < this.alienKlaxonBeacons.length; i++) {
+        this.alienKlaxonBeacons[i].emissiveIntensity = (i % 2 === 0 ? pulse : altPulse) * 0.95;
+      }
+    } else if (this.alienKlaxonLights.length > 0) {
+      for (let i = 0; i < this.alienKlaxonLights.length; i++) {
+        this.alienKlaxonLights[i].intensity = 0;
+      }
+      for (let i = 0; i < this.alienKlaxonBeacons.length; i++) {
+        this.alienKlaxonBeacons[i].emissiveIntensity = 0.08;
+      }
+    }
+
+    if (this.cthulhuBubble) {
+      this.cthulhuBubble.ttl -= dt;
+      this.cthulhuBubble.worldPos.set(
+        this.cthulhuLocalPos.x,
+        INTERIOR_FLOOR_Y + this.cthulhuLocalPos.y + 2.65,
+        this.cthulhuLocalPos.z
+      );
+      if (this.cthulhuBubble.ttl <= 0) {
+        this.cthulhuBubble = null;
+      }
+    }
+
+    const rig = this.cthulhuRig;
+    if (!rig) return;
+
+    // 2. Intact Stasis Tank Mode (Floating + Eerie Tentacle Writhing + Vibrate on Red Button!)
+    if (!this.alienTankShattered) {
+      if (this.alienTankVibrateTimer > 0) {
+        this.alienTankVibrateTimer = Math.max(0, this.alienTankVibrateTimer - dt);
+      }
+      const vib = this.alienTankVibrateTimer > 0 ? Math.sin(t * 52) * 0.08 : 0;
+      this.cthulhuLocalPos.set(-0.42 + vib, 0.72 + Math.sin(t * 1.7) * 0.14, -3.55);
+      rig.root.position.copy(this.cthulhuLocalPos);
+      rig.root.rotation.y = Math.sin(t * 0.7) * 0.28 + vib * 2.5;
+      rig.bodyPivot.position.y = 0;
+      rig.bodyPivot.rotation.set(0, 0, 0);
+      rig.leftWingPivot.rotation.y = -0.35 + Math.sin(t * 1.8) * 0.1;
+      rig.rightWingPivot.rotation.y = 0.35 - Math.sin(t * 1.8) * 0.1;
+      rig.leftArmPivot.rotation.x = -0.45 + Math.sin(t * 1.9) * 0.12;
+      rig.rightArmPivot.rotation.x = -0.45 - Math.sin(t * 1.9) * 0.12;
+      rig.leftLegPivot.rotation.x = 0.14 + Math.sin(t * 1.5) * 0.08;
+      rig.rightLegPivot.rotation.x = 0.14 - Math.sin(t * 1.5) * 0.08;
+
+      const waveSpeed = this.alienTankVibrateTimer > 0 ? 11.5 : 3.2;
+      for (let i = 0; i < rig.tentacles.length; i++) {
+        const tc = rig.tentacles[i];
+        const amp = this.alienTankVibrateTimer > 0 ? 0.55 : 0.26;
+        tc.basePivot.rotation.x = tc.baseRotX + Math.sin(t * waveSpeed + tc.phase) * amp;
+        tc.basePivot.rotation.z = tc.baseRotZ + Math.cos(t * waveSpeed * 0.85 + tc.phase) * amp;
+        tc.midPivot.rotation.x = Math.sin(t * waveSpeed + tc.phase + 0.9) * amp * 1.25;
+        tc.midPivot.rotation.z = Math.cos(t * waveSpeed * 0.9 + tc.phase + 0.9) * amp;
+        tc.tipPivot.rotation.x = Math.sin(t * waveSpeed * 1.15 + tc.phase + 1.8) * amp * 1.4;
+      }
+      return;
+    }
+
+    // 3. SHATTERED -> CTHULHU RAMPAGE AI!
+    if (this.cthulhuBiteCooldown > 0) this.cthulhuBiteCooldown = Math.max(0, this.cthulhuBiteCooldown - dt);
+    if (this.cthulhuSnapTimer > 0) this.cthulhuSnapTimer = Math.max(0, this.cthulhuSnapTimer - dt);
+    if (this.cthulhuRoarTimer > 0) this.cthulhuRoarTimer = Math.max(0, this.cthulhuRoarTimer - dt);
+
+    if (this.cthulhuLeapTimer > 0) {
+      // Dramatic leap out of the shattered stasis tank onto the lab floor!
+      this.cthulhuLeapTimer = Math.max(0, this.cthulhuLeapTimer - dt);
+      const frac = 1 - this.cthulhuLeapTimer / 0.65;
+      const startX = -0.42;
+      const startZ = -3.55;
+      const endX = 0.0;
+      const endZ = 0.25;
+      this.cthulhuLocalPos.set(
+        THREE.MathUtils.lerp(startX, endX, frac),
+        Math.sin(frac * Math.PI) * 1.85 + THREE.MathUtils.lerp(0.72, 0.0, frac),
+        THREE.MathUtils.lerp(startZ, endZ, frac)
+      );
+      this.cthulhuYaw = 0;
+    } else {
+      // Pick closest awake NPC (scientist or MIB agent) to hunt!
+      let targetNpc: InteriorNpc | null = null;
+      let bestDistSq = Infinity;
+      for (let i = 0; i < this.npcs.length; i++) {
+        const npc = this.npcs[i];
+        if (npc.state === 'ko') continue;
+        const dx = npc.localPos.x - this.cthulhuLocalPos.x;
+        const dz = npc.localPos.z - this.cthulhuLocalPos.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          targetNpc = npc;
+        }
+      }
+
+      // Scientists flee wildly away from Cthulhu!
+      const panicLines = [
+        "IT'S OUT!! RUN FOR YOUR LIVES!!",
+        'MY LAB COAT!!',
+        'CONTAINMENT LEVEL 5 BREACH!!',
+        'WHO TAPPED THE GLASS?!',
+        'SOMEBODY CALL THE PENTAGON!!',
+      ];
+      for (let i = 0; i < this.npcs.length; i++) {
+        const npc = this.npcs[i];
+        if (npc.state === 'ko') continue;
+        npc.state = 'panicking';
+        npc.panicTimer = Math.max(npc.panicTimer, 2.5);
+
+        const awayX = npc.localPos.x - this.cthulhuLocalPos.x;
+        const awayZ = npc.localPos.z - this.cthulhuLocalPos.z;
+        const dist = Math.hypot(awayX, awayZ) || 0.01;
+        if (dist < 6.5) {
+          // Flee away from Cthulhu with a slight tangential swerve so they orbit the lab instead of pinning into corners
+          const inv = 1 / dist;
+          const swerve = i % 2 === 0 ? 0.52 : -0.52;
+          const fx = awayX * inv - awayZ * inv * swerve;
+          const fz = awayZ * inv + awayX * inv * swerve;
+          const flen = Math.hypot(fx, fz) || 1;
+          npc.vel.x = THREE.MathUtils.lerp(npc.vel.x, (fx / flen) * 3.1, Math.min(1, dt * 6));
+          npc.vel.z = THREE.MathUtils.lerp(npc.vel.z, (fz / flen) * 3.1, Math.min(1, dt * 6));
+        }
+        if (!npc.bubble && Math.random() < dt * 0.55) {
+          this.setNpcBubble(
+            npc,
+            panicLines[Math.floor(Math.random() * panicLines.length)],
+            'panic',
+            2.6
+          );
+        }
+      }
+
+      const goalX = targetNpc ? targetNpc.localPos.x : this.cthulhuWanderTarget.x;
+      const goalZ = targetNpc ? targetNpc.localPos.z : this.cthulhuWanderTarget.z;
+      const dx = goalX - this.cthulhuLocalPos.x;
+      const dz = goalZ - this.cthulhuLocalPos.z;
+      const dist = Math.hypot(dx, dz);
+
+      if (!targetNpc && dist < 1.0) {
+        this.cthulhuWanderTarget.set(
+          (Math.random() - 0.5) * 8.4,
+          0,
+          -0.4 + Math.random() * 4.4
+        );
+      }
+
+      if (dist > 0.15) {
+        const moveSpeed = targetNpc ? 4.45 : 3.2;
+        const step = Math.min(dist, moveSpeed * dt);
+        this.cthulhuLocalPos.x += (dx / dist) * step;
+        this.cthulhuLocalPos.z += (dz / dist) * step;
+        const desiredYaw = Math.atan2(dx, dz);
+        const diff = Math.atan2(Math.sin(desiredYaw - this.cthulhuYaw), Math.cos(desiredYaw - this.cthulhuYaw));
+        this.cthulhuYaw += diff * Math.min(1, dt * 9);
+      }
+
+      // Clamp Cthulhu cleanly inside room bounds & bounce off static lab furniture
+      this.cthulhuLocalPos.x = THREE.MathUtils.clamp(this.cthulhuLocalPos.x, -5.6, 5.6);
+      this.cthulhuLocalPos.z = THREE.MathUtils.clamp(this.cthulhuLocalPos.z, -1.65, 4.55);
+      this.cthulhuLocalPos.y = 0;
+
+      // Tentacle Snap / Eat NPC on contact!
+      if (targetNpc && dist < 1.28 && this.cthulhuBiteCooldown <= 0) {
+        this.cthulhuBiteCooldown = 1.45;
+        this.cthulhuSnapTimer = 0.72;
+        const snapQuotes = [
+          "PH'NGLUI NOM NOM!!",
+          'CRUNCHY HAZMAT SUIT!!',
+          '*ELDRITCH SLURP!*',
+          'MY WHEELIE BIN!!',
+        ];
+        this.setCthulhuBubble(snapQuotes[Math.floor(Math.random() * snapQuotes.length)], 2.6);
+
+        // Knock scientist flying across the lab & bite them!
+        const pushLen = dist || 1;
+        targetNpc.vel.set((dx / pushLen) * 9.5, 0, (dz / pushLen) * 9.5);
+        targetNpc.hitFlashTimer = 0.35;
+        targetNpc.hp = Math.max(0, targetNpc.hp - 34);
+        if (targetNpc.hp <= 0) {
+          targetNpc.state = 'ko';
+          targetNpc.rig.koHaloGroup.visible = true;
+          this.setNpcBubble(targetNpc, 'MY LAB COAT!! IT ATE MY CLIPBOARD!!', 'panic', 3.6);
+        } else {
+          this.setNpcBubble(targetNpc, "IT'S GOT MY LEG!! RUN FOR YOUR LIVES!!", 'panic', 2.8);
+        }
+      } else if (this.cthulhuRoarTimer <= 0 && !this.cthulhuBubble) {
+        this.cthulhuRoarTimer = 4.2 + Math.random() * 2.5;
+        const roars = [
+          "PH'NGLUI NOM NOM!!",
+          "R'LYEH DEMANDS SNACKS!!",
+          'WHO TAPPED MY GLASS?!',
+          '*WET TENTACLE SLAPPING*',
+        ];
+        this.setCthulhuBubble(roars[Math.floor(Math.random() * roars.length)], 2.6);
+      }
+    }
+
+    // Animate Cthulhu stomping gait, flapping bat wings, lunging claws, and 6 frantically writhing tentacles!
+    const stomp = t * 11.5;
+    const snapBoost = this.cthulhuSnapTimer > 0 ? 1 : 0;
+    rig.root.position.copy(this.cthulhuLocalPos);
+    rig.root.rotation.y = this.cthulhuYaw;
+    rig.bodyPivot.position.y = Math.abs(Math.sin(stomp)) * 0.14;
+    rig.bodyPivot.rotation.x = 0.16 + snapBoost * 0.24;
+    rig.bodyPivot.rotation.z = Math.sin(stomp) * 0.08;
+
+    rig.leftLegPivot.rotation.x = Math.sin(stomp) * 0.65;
+    rig.rightLegPivot.rotation.x = -Math.sin(stomp) * 0.65;
+    rig.leftArmPivot.rotation.x = -1.35 + Math.sin(stomp * 1.2) * 0.45 - snapBoost * 0.7;
+    rig.rightArmPivot.rotation.x = -1.35 - Math.sin(stomp * 1.2) * 0.45 - snapBoost * 0.7;
+    rig.leftWingPivot.rotation.y = -0.2 + Math.sin(t * 14) * 0.52;
+    rig.rightWingPivot.rotation.y = 0.2 - Math.sin(t * 14) * 0.52;
+    rig.headGroup.rotation.y = Math.sin(t * 7.5) * 0.22;
+
+    const tentacleFreq = 11.0 + snapBoost * 7.0;
+    for (let i = 0; i < rig.tentacles.length; i++) {
+      const tc = rig.tentacles[i];
+      const amp = tc.isBodyTentacle ? 0.68 : 0.54;
+      tc.basePivot.rotation.x =
+        tc.baseRotX - snapBoost * 0.55 + Math.sin(t * tentacleFreq + tc.phase) * amp;
+      tc.basePivot.rotation.z =
+        tc.baseRotZ + Math.cos(t * tentacleFreq * 0.9 + tc.phase) * amp;
+      tc.midPivot.rotation.x = Math.sin(t * tentacleFreq + tc.phase + 0.8) * amp * 1.25;
+      tc.midPivot.rotation.z = Math.cos(t * tentacleFreq * 0.95 + tc.phase + 0.8) * amp;
+      tc.tipPivot.rotation.x = Math.sin(t * tentacleFreq * 1.2 + tc.phase + 1.6) * amp * 1.45;
+    }
+  }
+
   private buildAlienLabRoom(
     staticGroup: THREE.Group,
     dynamicGroup: THREE.Group,
-    npcGroup: THREE.Group
+    npcGroup: THREE.Group,
+    saved: BuildingInteriorState | undefined
   ): void {
+    this.alienTankShattered = Boolean(saved?.tankShattered);
+    this.alienTankBinTaken = Boolean(saved?.tankBinTaken);
+
     this.buildRoomShell(staticGroup, {
       wallColor: 0xc9d3db,
       wainscotColor: 0x34424d,
@@ -7147,8 +8256,8 @@ export class InteriorManager {
     this.addWallBanner(
       staticGroup,
       5.4,
-      1.05,
-      [0, 3.48, -ROOM_HALF_D + 0.06],
+      1.0,
+      [0, 3.62, -ROOM_HALF_D + 0.06],
       0,
       '#061c14',
       '#4ade80',
@@ -7194,34 +8303,52 @@ export class InteriorManager {
       'area51'
     );
 
+    // Dual Ceiling Emergency Klaxon Beacons (flash crimson when Big Red Button is pressed!)
+    for (const kx of [-3.4, 3.4]) {
+      staticGroup.add(this.makeCyl(0.22, 0.26, 0.14, 0x1e293b, kx, ROOM_HEIGHT - 0.08, -0.6, 8));
+      const beaconMat = createFlatMat(this.resources, 0xdc2626, 0.25, 0.1, 0xef4444, 0.08);
+      this.alienKlaxonBeacons.push(beaconMat);
+      const beaconMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.22, 10), beaconMat);
+      beaconMesh.position.set(kx, ROOM_HEIGHT - 0.24, -0.6);
+      this.roomRoot.add(beaconMesh);
+      const kLight = new THREE.PointLight(0xff1e1e, 0, 14, 1.35);
+      kLight.position.set(kx, ROOM_HEIGHT - 0.55, -0.6);
+      this.roomRoot.add(kLight);
+      this.alienKlaxonLights.push(kLight);
+    }
+
     // =========================================================================
-    // LANDMARK 1: GLOWING NEON-GREEN ALIEN STASIS TANK (Center-Back)
+    // LANDMARK 1: GIANT STASIS TANK (radius = 1.85m, height = 3.2m) + CTHULHU + TANK WHEELIE BIN!
     // =========================================================================
     const tankX = 0;
-    const tankZ = -3.85;
-    // Heavy octagonal steel pedestal & hazard trim ring
-    staticGroup.add(this.makeCyl(1.18, 1.26, 0.52, 0x2a343f, tankX, 0.26, tankZ, 12, 0.5, 0.55));
-    staticGroup.add(this.makeCyl(1.22, 1.22, 0.09, 0xd4a017, tankX, 0.54, tankZ, 12, 0.6, 0.25));
+    const tankZ = -3.5;
+    const tankRadius = 1.85;
+    const tankHeight = 3.2;
+
+    // Heavy octagonal steel pedestal & yellow hazard trim ring
+    staticGroup.add(this.makeCyl(1.98, 2.08, 0.34, 0x2a343f, tankX, 0.17, tankZ, 14, 0.5, 0.55));
+    staticGroup.add(this.makeCyl(2.02, 2.02, 0.06, 0xd4a017, tankX, 0.36, tankZ, 14, 0.6, 0.25));
     // Glowing emerald liquid floor glow plate
     staticGroup.add(
-      this.makeCyl(0.92, 0.92, 0.05, 0x4ade80, tankX, 0.6, tankZ, 12, 0.35, 0.05, 0x10b981, 0.55)
+      this.makeCyl(1.78, 1.78, 0.04, 0x4ade80, tankX, 0.39, tankZ, 14, 0.35, 0.05, 0x10b981, 0.55)
     );
     // Upper steel containment cap + ceiling conduit pipes
-    staticGroup.add(this.makeCyl(1.22, 1.18, 0.44, 0x2a343f, tankX, 3.68, tankZ, 12, 0.5, 0.55));
-    staticGroup.add(this.makeCyl(1.24, 1.24, 0.08, 0xd4a017, tankX, 3.44, tankZ, 12, 0.6, 0.25));
-    staticGroup.add(this.makeCyl(0.32, 0.38, 0.55, 0x3f4c59, tankX, 4.12, tankZ, 10, 0.45, 0.6));
-    // 4 Vertical Steel Reinforcement Struts framing the glass cylinder
+    staticGroup.add(this.makeCyl(2.02, 1.98, 0.36, 0x2a343f, tankX, 3.78, tankZ, 14, 0.5, 0.55));
+    staticGroup.add(this.makeCyl(2.04, 2.04, 0.07, 0xd4a017, tankX, 3.59, tankZ, 14, 0.6, 0.25));
+    staticGroup.add(this.makeCyl(0.42, 0.48, 0.48, 0x3f4c59, tankX, 4.18, tankZ, 10, 0.45, 0.6));
+
+    // 4 Vertical Steel Reinforcement Struts framing the 1.85m glass cylinder (wide front walk-in gap!)
     for (let s = 0; s < 4; s++) {
       const a = Math.PI * 0.25 + (s * Math.PI) / 2;
       staticGroup.add(
         this.makeCyl(
-          0.06,
-          0.06,
-          2.96,
+          0.07,
+          0.07,
+          tankHeight + 0.06,
           0x475569,
-          tankX + Math.cos(a) * 1.04,
-          2.02,
-          tankZ + Math.sin(a) * 1.04,
+          tankX + Math.cos(a) * (tankRadius + 0.09),
+          0.38 + tankHeight * 0.5,
+          tankZ + Math.sin(a) * (tankRadius + 0.09),
           6,
           0.45,
           0.65
@@ -7229,136 +8356,144 @@ export class InteriorManager {
       );
     }
     // Coolant hoses connecting tank to North wall
-    for (const hx of [-0.65, 0.65]) {
-      staticGroup.add(this.makeBox(0.14, 0.14, 1.4, 0x16a34a, tankX + hx, 3.72, tankZ - 1.35, 0.4, 0.3));
+    for (const hx of [-0.95, 0.95]) {
+      staticGroup.add(this.makeBox(0.16, 0.16, 1.15, 0x16a34a, tankX + hx, 3.82, tankZ - 2.05, 0.4, 0.3));
     }
-    this.addBoxCollider(tankX, tankZ, 2.58, 2.58);
 
-    // Translucent Glowing Emerald Stasis Cylinder (kept on roomRoot for smooth alpha + emissive pulse!)
+    // Back coolant collider stays permanent; front glass collider is removed on shatter so player can walk inside!
+    this.addBoxCollider(tankX, tankZ - 1.65, 3.4, 0.95, 'alien_tank_back');
+    if (!this.alienTankShattered) {
+      this.addBoxCollider(tankX, tankZ, tankRadius * 2.05, tankRadius * 2.05, 'alien_tank_glass');
+    }
+
+    // Translucent Glowing Emerald Stasis Cylinder (1.85m radius, 3.2m height!)
     const tankGlassMat = new THREE.MeshStandardMaterial({
       color: 0x34d399,
       emissive: 0x10b981,
       emissiveIntensity: 0.32,
-      roughness: 0.16,
+      roughness: 0.15,
       metalness: 0.08,
       transparent: true,
-      opacity: 0.32,
+      opacity: 0.3,
       depthWrite: false,
     });
     this.resources.materials.push(tankGlassMat);
-    const tankGlass = new THREE.Mesh(new THREE.CylinderGeometry(0.96, 0.96, 2.84, 18), tankGlassMat);
-    tankGlass.position.set(tankX, 2.02, tankZ);
+    const tankGlass = new THREE.Mesh(
+      new THREE.CylinderGeometry(tankRadius, tankRadius, tankHeight, 24),
+      tankGlassMat
+    );
+    tankGlass.position.set(tankX, 0.38 + tankHeight * 0.5, tankZ);
+    tankGlass.visible = !this.alienTankShattered;
     this.roomRoot.add(tankGlass);
+    this.alienTankGlassMesh = tankGlass;
 
-    // Floating Roswell Grey Alien Rig suspended inside the Stasis Tank!
-    const alienGroup = new THREE.Group();
-    alienGroup.position.set(tankX, 1.85, tankZ);
-    const alienSkinMat = createFlatMat(this.resources, 0x9ab89c, 0.65, 0.05, 0x14532d, 0.14);
-    const alienEyeMat = createFlatMat(this.resources, 0x05070a, 0.12, 0.45);
-
-    // Slender torso & neck
-    const alienTorso = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.12, 0.56, 8), alienSkinMat);
-    alienTorso.position.y = 0;
-    alienGroup.add(alienTorso);
-    const alienNeck = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.14, 7), alienSkinMat);
-    alienNeck.position.y = 0.33;
-    alienGroup.add(alienNeck);
-
-    // Oversized classic Roswell bulbous head
-    const alienHead = new THREE.Mesh(new THREE.SphereGeometry(0.28, 12, 10), alienSkinMat);
-    alienHead.scale.set(0.92, 1.24, 0.96);
-    alienHead.position.set(0, 0.66, 0.02);
-    alienGroup.add(alienHead);
-
-    // Huge glossy slanted black almond eyes (individually scalable for blinking!)
-    const eyeGeo = new THREE.SphereGeometry(0.09, 8, 8);
-    const alienLeftEye = new THREE.Mesh(eyeGeo, alienEyeMat);
-    alienLeftEye.scale.set(0.82, 1.22, 0.42);
-    alienLeftEye.rotation.z = 0.32;
-    alienLeftEye.position.set(-0.11, 0.66, 0.25);
-    const alienRightEye = new THREE.Mesh(eyeGeo, alienEyeMat);
-    alienRightEye.scale.set(0.82, 1.22, 0.42);
-    alienRightEye.rotation.z = -0.32;
-    alienRightEye.position.set(0.11, 0.66, 0.25);
-    alienGroup.add(alienLeftEye, alienRightEye);
-
-    // Articulated alien arms (wave enthusiastically when player taps glass!)
-    const alienLeftArm = new THREE.Group();
-    alienLeftArm.position.set(-0.2, 0.22, 0);
-    const lArmMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.036, 0.54, 6), alienSkinMat);
-    lArmMesh.position.y = -0.25;
-    alienLeftArm.add(lArmMesh);
-
-    const alienRightArm = new THREE.Group();
-    alienRightArm.position.set(0.2, 0.22, 0);
-    const rArmMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.036, 0.54, 6), alienSkinMat);
-    rArmMesh.position.y = -0.25;
-    alienRightArm.add(rArmMesh);
-    alienGroup.add(alienLeftArm, alienRightArm);
-
-    // Dangling slender legs
-    for (const lx of [-0.085, 0.085]) {
-      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.038, 0.58, 6), alienSkinMat);
-      leg.position.set(lx, -0.54, 0.02);
-      leg.rotation.x = 0.14;
-      alienGroup.add(leg);
+    // Broken Glass Shard Rim & Spilled Emerald Puddle (shown after tank shatters!)
+    const brokenRim = new THREE.Group();
+    const shardMat = createFlatMat(this.resources, 0x6ee7b7, 0.18, 0.12, 0x10b981, 0.25);
+    for (let s = 0; s < 14; s++) {
+      const a = (s / 14) * Math.PI * 2;
+      // Leave clean front walk-in gap toward +Z
+      if (Math.sin(a) > 0.45) continue;
+      const shH = 0.28 + (s % 4) * 0.16;
+      const shard = new THREE.Mesh(new THREE.ConeGeometry(0.14, shH, 3), shardMat);
+      shard.position.set(
+        tankX + Math.cos(a) * tankRadius,
+        0.38 + shH * 0.45,
+        tankZ + Math.sin(a) * tankRadius
+      );
+      shard.rotation.y = -a;
+      brokenRim.add(shard);
     }
-    this.roomRoot.add(alienGroup);
+    brokenRim.visible = this.alienTankShattered;
+    this.roomRoot.add(brokenRim);
+    this.alienTankBrokenRimGroup = brokenRim;
+
+    const puddleMat = new THREE.MeshStandardMaterial({
+      color: 0x34d399,
+      emissive: 0x10b981,
+      emissiveIntensity: 0.38,
+      roughness: 0.15,
+      metalness: 0.1,
+      transparent: true,
+      opacity: 0.58,
+    });
+    this.resources.materials.push(puddleMat);
+    const puddle = new THREE.Mesh(new THREE.CylinderGeometry(2.45, 2.55, 0.025, 18), puddleMat);
+    puddle.position.set(tankX, 0.015, tankZ + 1.05);
+    puddle.visible = this.alienTankShattered;
+    this.roomRoot.add(puddle);
+    this.alienTankPuddleMesh = puddle;
+
+    // COLLECTIBLE GREEN WHEELIE BIN standing RIGHT INSIDE the Stasis Tank next to Cthulhu!
+    this.alienTankBinLocalPos.set(tankX + 0.72, 0.38, tankZ + 0.58);
+    const tankBin = this.buildWheelieBinMesh('bin_green');
+    tankBin.position.copy(this.alienTankBinLocalPos);
+    tankBin.rotation.y = -0.35;
+    tankBin.visible = !this.alienTankBinTaken;
+    this.roomRoot.add(tankBin);
+    this.alienTankBinGroup = tankBin;
+
+    // TERRIFYINGLY FUNNY TENTACLED CTHULHU ELDRITCH CREATURE!
+    const cthulhuRig = this.buildCthulhuRig();
+    this.cthulhuRig = cthulhuRig;
+    if (this.alienTankShattered) {
+      this.cthulhuLocalPos.set(0.0, 0, 0.65);
+      this.cthulhuYaw = 0;
+    } else {
+      this.cthulhuLocalPos.set(tankX - 0.42, 0.72, tankZ - 0.05);
+      this.cthulhuYaw = 0.15;
+    }
+    cthulhuRig.root.position.copy(this.cthulhuLocalPos);
+    this.roomRoot.add(cthulhuRig.root);
 
     // Rising glowing emerald stasis bubbles inside tank
     const bubbleMat = createFlatMat(this.resources, 0x86efac, 0.25, 0.05, 0x4ade80, 0.65);
     const bubbles: THREE.Object3D[] = [];
     const bubbleOffsets: readonly [number, number, number, number][] = [
-      [-0.52, 0.9, 0.35, 0.06],
-      [0.48, 1.45, 0.38, 0.075],
-      [-0.36, 2.25, -0.45, 0.055],
-      [0.56, 2.65, -0.22, 0.065],
-      [0.14, 1.15, 0.58, 0.05],
-      [-0.62, 1.9, -0.1, 0.07],
+      [-1.12, 0.9, 0.55, 0.08],
+      [1.05, 1.45, 0.62, 0.09],
+      [-0.78, 2.25, -0.85, 0.075],
+      [1.15, 2.65, -0.45, 0.085],
+      [0.24, 1.15, 1.25, 0.07],
+      [-1.25, 1.9, -0.18, 0.09],
+      [0.65, 2.95, 0.95, 0.075],
     ];
     for (const [bx, by, bz, br] of bubbleOffsets) {
       const bMesh = new THREE.Mesh(new THREE.SphereGeometry(br, 6, 6), bubbleMat);
       bMesh.position.set(tankX + bx, by, tankZ + bz);
+      bMesh.visible = !this.alienTankShattered;
       this.roomRoot.add(bMesh);
       bubbles.push(bMesh);
     }
+    this.alienTankBubbles = bubbles;
 
-    const tankLight = new THREE.PointLight(0x34d399, 2.2, 10, 1.4);
-    tankLight.position.set(tankX, 2.05, tankZ + 0.55);
+    const tankLight = new THREE.PointLight(0x34d399, this.alienTankShattered ? 0.75 : 2.3, 11, 1.4);
+    tankLight.position.set(tankX, 2.15, tankZ + 0.85);
     this.roomRoot.add(tankLight);
 
     const tankAnim: AnimatedGlowTarget = {
       kind: 'alien_tank',
       light: tankLight,
-      mesh: alienGroup,
       mat: tankGlassMat,
-      baseIntensity: 2.2,
+      baseIntensity: 2.3,
       baseY: 1.85,
       pulseBoost: 0,
-      alienLeftArm,
-      alienRightArm,
-      alienLeftEye,
-      alienRightEye,
       bubbles,
     };
     this.animatedGlows.push(tankAnim);
 
     // =========================================================================
-    // LANDMARK 2: UFO REVERSE-ENGINEERING CONSOLE + BIG RED CLASSIFIED BUTTON
+    // LANDMARK 2: UFO REVERSE-ENGINEERING CONSOLE + BIG RED BUTTON (STATIC!)
     // =========================================================================
-    const conX = -4.55;
+    const conX = -4.95;
     const conZ = -3.65;
-    // Metallic computer bank chassis
-    staticGroup.add(this.makeBox(2.75, 1.02, 1.18, 0x2f3b47, conX, 0.51, conZ, 0.5, 0.45));
-    // Angled control deck
-    const deck = this.makeBox(2.78, 0.14, 0.82, 0x475569, conX, 1.08, conZ + 0.24, 0.45, 0.5);
+    staticGroup.add(this.makeBox(2.45, 1.02, 1.18, 0x2f3b47, conX, 0.51, conZ, 0.5, 0.45));
+    const deck = this.makeBox(2.48, 0.14, 0.82, 0x475569, conX, 1.08, conZ + 0.24, 0.45, 0.5);
     deck.rotation.x = 0.22;
     staticGroup.add(deck);
-    // Upright back display hood
-    staticGroup.add(this.makeBox(2.75, 1.08, 0.46, 0x1e293b, conX, 1.56, conZ - 0.34, 0.5, 0.45));
-    this.addBoxCollider(conX, conZ, 2.86, 1.32);
+    staticGroup.add(this.makeBox(2.45, 1.08, 0.46, 0x1e293b, conX, 1.56, conZ - 0.34, 0.5, 0.45));
+    this.addBoxCollider(conX, conZ, 2.58, 1.32);
 
-    // UFO Telemetry Blueprint Monitor Canvas
     const ufoScreenPair = createCanvasTexture(
       384,
       192,
@@ -7368,7 +8503,6 @@ export class InteriorManager {
         ctx.strokeStyle = '#22c55e';
         ctx.lineWidth = 4;
         ctx.strokeRect(6, 6, w - 12, h - 12);
-        // Subtle green grid
         ctx.strokeStyle = 'rgba(34, 197, 94, 0.22)';
         ctx.lineWidth = 1;
         for (let gx = 32; gx < w; gx += 32) {
@@ -7377,7 +8511,6 @@ export class InteriorManager {
           ctx.lineTo(gx, h - 10);
           ctx.stroke();
         }
-        // Wireframe UFO saucer diagram
         ctx.strokeStyle = '#4ade80';
         ctx.lineWidth = 3;
         ctx.beginPath();
@@ -7389,12 +8522,12 @@ export class InteriorManager {
         ctx.fillStyle = '#86efac';
         drawAutoFitText(ctx, 'UFO REVERSE-ENG TELEMETRY', w * 0.5, 26, w - 30, 20, 12, 'bold', 'monospace');
         ctx.fillStyle = '#facc15';
-        drawAutoFitText(ctx, 'WARP CORE: STANDBY • DO NOT TOUCH', w * 0.5, h - 22, w - 30, 16, 11, 'bold', 'monospace');
+        drawAutoFitText(ctx, 'DO NOT PRESS BIG RED BUTTON', w * 0.5, h - 22, w - 30, 16, 11, 'bold', 'monospace');
       },
       this.resources
     );
     const ufoScreen = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.38, 0.88),
+      new THREE.PlaneGeometry(2.12, 0.88),
       createSignMat(this.resources, ufoScreenPair?.tex ?? null, 0x10b981, 0x22c55e, 0.26)
     );
     ufoScreen.position.set(conX, 1.58, conZ - 0.1);
@@ -7403,18 +8536,17 @@ export class InteriorManager {
     // GIANT RED CLASSIFIED BUTTON in yellow-black hazard housing
     staticGroup.add(this.makeBox(0.56, 0.14, 0.46, 0xeab308, conX, 1.16, conZ + 0.32, 0.55, 0.2));
     staticGroup.add(
-      this.makeCyl(0.16, 0.18, 0.14, 0xdc2626, conX, 1.28, conZ + 0.32, 12, 0.3, 0.15, 0xef4444, 0.45)
+      this.makeCyl(0.18, 0.2, 0.16, 0xdc2626, conX, 1.29, conZ + 0.32, 12, 0.3, 0.15, 0xef4444, 0.55)
     );
 
-    // Blinking Colored Console LEDs (added to roomRoot so they blink & flash on button press!)
     const ledColors = [0xef4444, 0x22c55e, 0x38bdf8, 0xfacc15, 0x4ade80, 0xf97316];
     const ledMats: THREE.MeshStandardMaterial[] = [];
     for (let i = 0; i < ledColors.length; i++) {
       const col = ledColors[i];
       const mat = createFlatMat(this.resources, col, 0.3, 0.1, col, 0.35);
       ledMats.push(mat);
-      const lx = i < 3 ? conX - 1.05 + i * 0.28 : conX + 0.48 + (i - 3) * 0.28;
-      const led = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.08, 0.13), mat);
+      const lx = i < 3 ? conX - 0.94 + i * 0.24 : conX + 0.46 + (i - 3) * 0.24;
+      const led = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.08, 0.12), mat);
       led.position.set(lx, 1.16, conZ + 0.26);
       this.roomRoot.add(led);
     }
@@ -7433,13 +8565,12 @@ export class InteriorManager {
     this.animatedGlows.push(consoleAnim);
 
     // =========================================================================
-    // LANDMARK 3: SPECIMEN MINI-FRIDGE (North-East)
+    // LANDMARK 3: SPECIMEN MINI-FRIDGE (North-East, STATIC!)
     // =========================================================================
-    const frX = 4.95;
+    const frX = 5.35;
     const frZ = -4.65;
     staticGroup.add(this.makeBox(1.22, 1.75, 0.96, 0x334155, frX, 0.875, frZ, 0.42, 0.55));
     staticGroup.add(this.makeBox(1.24, 0.16, 0.98, 0xeab308, frX, 1.78, frZ, 0.55, 0.15));
-    // Glowing green specimen window showing neon-green energy cans
     staticGroup.add(
       this.makeBox(0.92, 1.18, 0.08, 0x86efac, frX, 0.98, frZ + 0.46, 0.25, 0.1, 0x22c55e, 0.28)
     );
@@ -7466,13 +8597,12 @@ export class InteriorManager {
     this.addBoxCollider(frX, frZ, 1.32, 1.06);
 
     // =========================================================================
-    // LANDMARK 4: CLASSIFIED FILING DESK (East-Center)
+    // LANDMARK 4: CLASSIFIED FILING DESK & HEAVY OSCILLOSCOPE TABLE (STATIC!)
     // =========================================================================
-    const deskX = 5.35;
-    const deskZ = -0.55;
+    const deskX = 5.45;
+    const deskZ = -0.35;
     staticGroup.add(this.makeBox(1.32, 0.92, 2.05, 0x374151, deskX, 0.46, deskZ, 0.55, 0.45));
     staticGroup.add(this.makeBox(1.42, 0.08, 2.15, 0x94a3b8, deskX, 0.96, deskZ, 0.45, 0.5));
-    // Manila TOP SECRET folders + red stamp + desk monitor
     staticGroup.add(this.makeBox(0.42, 0.05, 0.32, 0xe8d094, deskX - 0.2, 1.03, deskZ - 0.45));
     staticGroup.add(this.makeBox(0.22, 0.055, 0.08, 0xdc2626, deskX - 0.2, 1.035, deskZ - 0.45));
     staticGroup.add(this.makeBox(0.38, 0.05, 0.3, 0xe2c785, deskX - 0.14, 1.03, deskZ + 0.45));
@@ -7482,15 +8612,37 @@ export class InteriorManager {
     );
     this.addBoxCollider(deskX, deskZ, 1.48, 2.18);
 
+    // Static Oscilloscope Monitor Workstation (West side, solidly bolted down with collider!)
+    const monX = -5.75;
+    const monZ = 0.25;
+    staticGroup.add(this.makeBox(1.05, 0.88, 1.35, 0x475569, monX, 0.44, monZ, 0.5, 0.45));
+    staticGroup.add(this.makeBox(0.55, 0.52, 0.68, 0x1e293b, monX - 0.1, 1.14, monZ, 0.45, 0.4));
+    staticGroup.add(
+      this.makeBox(0.05, 0.38, 0.54, 0x4ade80, monX + 0.19, 1.15, monZ, 0.25, 0.08, 0x22c55e, 0.32)
+    );
+    this.addBoxCollider(monX, monZ, 1.15, 1.45);
+
+    // Static Heavy Steel Specimen Crates (bolted in corners with individual colliders!)
+    const addStaticCrate = (cx: number, cz: number, accentHex: number): void => {
+      staticGroup.add(this.makeBox(0.86, 0.68, 0.72, 0x3b4754, cx, 0.34, cz, 0.55, 0.4));
+      staticGroup.add(this.makeBox(0.9, 0.1, 0.76, 0x1e293b, cx, 0.64, cz, 0.5, 0.45));
+      staticGroup.add(
+        this.makeBox(0.54, 0.14, 0.06, accentHex, cx, 0.35, cz + 0.36, 0.35, 0.1, accentHex, 0.32)
+      );
+      this.addBoxCollider(cx, cz, 0.96, 0.82);
+    };
+    addStaticCrate(-5.9, -1.65, 0x22c55e);
+    addStaticCrate(3.45, -5.05, 0xeab308);
+
     // =========================================================================
-    // 2 INDOOR NPCs: LAB SCIENTIST (YELLOW HAZMAT) & MEN IN BLACK AGENT
+    // 3 INDOOR NPCs: 2 HAZMAT LAB SCIENTISTS + 1 MEN IN BLACK GUARD!
     // =========================================================================
-    const scientist = this.registerNpc(npcGroup, {
+    const scientist1 = this.registerNpc(npcGroup, {
       id: 'npc_lab_scientist',
       name: 'Dr. Zoid (Hazmat Lab)',
-      x: -2.25,
-      z: -3.55,
-      yaw: 0.3,
+      x: -2.85,
+      z: -1.65,
+      yaw: 0.35,
       style: {
         shirtColor: 0xeab308,
         pantsColor: 0xca8a04,
@@ -7501,26 +8653,54 @@ export class InteriorManager {
         hatColor: 0xeab308,
       },
       greetQuotes: [
-        'WHOA! Clearance check! Please do NOT tap the stasis glass or press the big red button!',
-        'Welcome to Hangar 18! Try the glowing Alien Energy in the specimen fridge — only $12!',
+        'WHOA! Clearance check! Whatever you do, DO NOT tap the stasis glass or press the big red button!',
+        'We have no idea how that wheelie bin got inside the tank with Specimen Cthulhu!',
       ],
       panicQuotes: [
+        "IT'S OUT!! RUN FOR YOUR LIVES!!",
+        'MY LAB COAT!!',
         'HAZMAT SUIT BREACH!! CALL BIO-CONTAINMENT!!',
-        'I’M A SCIENTIST, NOT A PUNCHING BAG!!',
       ],
       koQuotes: ['Ugh... peer review... rejected...'],
       propAngryQuotes: [
-        'HEY!! THAT CRATE HAD ANTI-GRAVITY BOLTS IN IT!!',
-        'STOP SMASHING GOVERNMENT HARDWARE!!',
+        'HEY!! STOP THROWING LAB FURNITURE!!',
+        'THAT CHAIR COST $800 IN PENTAGON FUNDING!!',
       ],
+    });
+
+    const scientist2 = this.registerNpc(npcGroup, {
+      id: 'npc_lab_scientist_2',
+      name: 'Dr. Beaker (Containment)',
+      x: 2.95,
+      z: -2.35,
+      yaw: -0.45,
+      style: {
+        shirtColor: 0xfacc15,
+        pantsColor: 0xb45309,
+        skinColor: 0xfad4c0,
+        hairColor: 0x451a03,
+        apronColor: 0xf8fafc,
+        hatStyle: 'hazmat',
+        hatColor: 0xfacc15,
+      },
+      greetQuotes: [
+        'Shhh! Specimen 51 has 6 tentacles and a terrible temper — do NOT wake it!',
+        'Keep back from the emerald glass, bin driver!',
+      ],
+      panicQuotes: [
+        "IT'S OUT!! RUN FOR YOUR LIVES!!",
+        'MY LAB COAT!! MY GLASSES!!',
+      ],
+      koQuotes: ['Ugh... swallowed... by eldritch horror...'],
+      propAngryQuotes: ['HEY!! MY CLIPBOARD!!', 'STOP SMASHING THE LAB!!'],
     });
 
     const mibAgent = this.registerNpc(npcGroup, {
       id: 'npc_mib_agent',
       name: 'Agent X (MIB Guard)',
-      x: 2.45,
-      z: -3.55,
-      yaw: -0.3,
+      x: 3.15,
+      z: 0.45,
+      yaw: -0.5,
       style: {
         shirtColor: 0x111418,
         pantsColor: 0x0b0e12,
@@ -7531,16 +8711,16 @@ export class InteriorManager {
         tieColor: 0x090b0f,
       },
       greetQuotes: [
-        'You are NOT authorized in Hangar 18, citizen. And you definitely didn’t see an alien.',
-        'That’s just a swamp-gas weather balloon in the tank. Move along.',
+        'You are NOT authorized in Hangar 18, citizen. That is definitely just a swamp-gas weather balloon.',
+        'Nothing to see here — move along before I grab the neuralyzer.',
       ],
       panicQuotes: [
-        'HOSTILE CIVILIAN IN HANGAR 18!! ENGAGE NEURALYZER!!',
-        'NOT THE BESPOKE BLACK SUIT!!',
+        'CONTAINMENT BREACH!! MY BESPOKE BLACK SUIT!!',
+        'THE NEURALYZER DOES NOT WORK ON OCTOPUS GODS!!',
       ],
       koQuotes: ['Ugh... flash me... when I wake up...'],
       propAngryQuotes: [
-        'CITIZEN!! STEP AWAY FROM THE CLASSIFIED CRATES!!',
+        'CITIZEN!! STEP AWAY FROM GOVERNMENT PROPERTY!!',
         'THAT’S COMING OUT OF THE BLACK BUDGET!!',
       ],
     });
@@ -7548,38 +8728,30 @@ export class InteriorManager {
     // =========================================================================
     // INTERACTIVE STATIONS
     // =========================================================================
-    const alienTelepathicToasts = [
-      "👽 *TELEPATHIC VOICE:* 'HEY! GOT ANY SERVO MEAT PIES OUT THERE?'",
-      "👽 *TELEPATHIC VOICE:* 'STOP TAPPING THE GLASS, EARTHLING! MY ANTENNA HURTS!'",
-      "👽 *TELEPATHIC VOICE:* 'YOUR BIN TRUCK HAS BETTER TECH THAN OUR MOTHERSHIP!'",
-      "👽 *TELEPATHIC VOICE:* 'TELL MY MOM I MISSED THE SAUCER BACK TO ZETA RETICULI!'",
-    ];
-    let tankTapCount = 0;
-
     const redButtonEvents = [
       {
-        popup: '📡 ALPHA CENTAURI PINGED!',
-        toast: '⚠️ ACCIDENTALLY PINGED ALPHA CENTAURI! (Read receipt received!)',
-        sciQuote: 'NOOO!! YOU JUST SENT OUR GPS TO ALPHA CENTAURI!!',
+        popup: '🚨 SELF-DESTRUCT CANCELLED!',
+        toast: '🚨 SELF-DESTRUCT SEQUENCE... CANCELLED (INSUFFICIENT BUDGET)! (+12 Menace)',
+        sciQuote: 'NOOO!! YOU PRESSED THE BIG RED BUTTON!!',
         mibQuote: 'GREAT. NOW I HAVE TO FILL OUT 400 PAGES OF INTERGALACTIC PAPERWORK.',
       },
       {
-        popup: '🛸 WARP DRIVE CALIBRATED!',
-        toast: '🛸 WARP DRIVE CALIBRATED! (The break-room microwave just teleported!)',
-        sciQuote: 'WHOA!! THE WARP CORE ACTUALLY STABILIZED!!',
+        popup: '📡 ALPHA CENTAURI PINGED!',
+        toast: '⚠️ ACCIDENTALLY PINGED ALPHA CENTAURI! (Read receipt received! +12 Menace)',
+        sciQuote: 'YOU JUST BROADCASTED OUR LOCATION TO THE ENTIRE GALAXY!!',
         mibQuote: 'STEP AWAY FROM THE CLASSIFIED CONSOLE, BIN MAN!',
       },
       {
         popup: '☢️ GRAVITY REVERSAL ABORTED!',
-        toast: '⚠️ GRAVITY REVERSAL ABORTED AT 99%! Everybody’s hair is standing up!',
+        toast: '⚠️ GRAVITY REVERSAL ABORTED AT 99%! Everybody’s hair is standing up! (+12 Menace)',
         sciQuote: 'MY CLIPBOARD WAS FLOATING!! STOP PRESSING THAT!!',
-        mibQuote: 'THAT WAS THE SELF-DESTRUCT... I MEAN, WEATHER BALLOON BUTTON!',
+        mibQuote: 'LOOK RIGHT HERE INTO THE NEURALYZER, PLEASE...',
       },
       {
-        popup: '👽 BIN ROUTE BROADCASTED!',
-        toast: '📡 BROADCASTED YOUR WHEELIE BIN SCHEDULE TO THE ANDROMEDA GALAXY!',
-        sciQuote: 'WHY ARE 14 MOTHERSHIPS PUTTING OUT YELLOW RECYCLING BINS?!',
-        mibQuote: 'LOOK RIGHT HERE INTO THE NEURALYZER, PLEASE...',
+        popup: '🛸 MICROWAVE TELEPORTED!',
+        toast: '🛸 WARP CORE OVERLOAD! The break-room microwave just teleported to Mars! (+12 Menace)',
+        sciQuote: 'MY LEFTOVER LASAGNA WAS IN THERE!!',
+        mibQuote: 'THAT WAS NOT A WEATHER BALLOON BUTTON!!',
       },
     ];
     let redButtonCount = 0;
@@ -7587,42 +8759,123 @@ export class InteriorManager {
     this.stations.push(
       {
         id: 'alien_stasis_tank',
-        localPos: new THREE.Vector3(tankX, 0, -1.95),
-        prompt: '👽 [E] Tap Stasis Tank Glass',
-        cooldown: 1.2,
+        localPos: new THREE.Vector3(tankX, 0, -1.15),
+        prompt: '🐙 [E] Tap Stasis Tank Glass (DO NOT TAP!)',
+        condition: () => !this.alienTankShattered,
+        cooldown: 1.0,
         cooldownTimer: 0,
         onInteract: (ctx) => {
-          tankAnim.pulseBoost = 2.2;
-          const msg = alienTelepathicToasts[tankTapCount % alienTelepathicToasts.length];
-          tankTapCount++;
+          if (this.alienTankShattered) return;
+          this.alienTankShattered = true;
+          tankAnim.pulseBoost = 3.2;
+
+          // Hide glass cylinder & bubbles, show broken shard rim + emerald floor puddle!
+          if (this.alienTankGlassMesh) this.alienTankGlassMesh.visible = false;
+          if (this.alienTankBrokenRimGroup) this.alienTankBrokenRimGroup.visible = true;
+          if (this.alienTankPuddleMesh) this.alienTankPuddleMesh.visible = true;
+          for (let b = 0; b < this.alienTankBubbles.length; b++) {
+            this.alienTankBubbles[b].visible = false;
+          }
+
+          // Remove front glass collider so player can walk right up to the Wheelie Bin inside!
+          this.removeColliderById('alien_tank_glass');
+
+          // Dramatic burst of flying emerald glass shards + stasis fluid splash!
+          this.spawnInteriorBurst(
+            new THREE.Vector3(tankX, 1.9, tankZ + 1.25),
+            28,
+            [0x6ee7b7, 0x34d399, 0xa7f3d0, 0x10b981],
+            7.2,
+            0.16,
+            16.5,
+            0x10b981,
+            0.45
+          );
+
+          // Wake Cthulhu up -> dramatic leap onto the lab floor & RAMPAGE!
+          this.cthulhuLeapTimer = 0.65;
+          this.cthulhuBiteCooldown = 0.85;
+          this.setCthulhuBubble("PH'NGLUI NOM NOM!! I'M FREE!!", 3.4);
+
+          ctx.playSound('crash');
+          ctx.playSound('cthulhu');
           ctx.playSound('gibberish');
-          ctx.playSound('bell');
-          ctx.spawnPopup('👽 *TELEPATHIC WAVE!*', new THREE.Vector3(tankX, INTERIOR_FLOOR_Y + 2.75, tankZ + 0.5), 'green');
-          ctx.showToast(msg, 'info');
+          ctx.triggerCameraShake?.(0.75, 0.85);
+          ctx.adjustMenace(18);
+          ctx.spawnPopup('🐙 CONTAINMENT BREACH!!', new THREE.Vector3(tankX, INTERIOR_FLOOR_Y + 2.8, tankZ + 0.9), 'green');
+          ctx.showToast(
+            '🐙 STASIS GLASS SHATTERED! Cthulhu is rampaging — grab the Wheelie Bin inside the tank!',
+            'menace'
+          );
+
+          // Panic every scientist & MIB guard immediately!
+          for (let i = 0; i < this.npcs.length; i++) {
+            const npc = this.npcs[i];
+            if (npc.state === 'ko') continue;
+            npc.state = 'panicking';
+            npc.panicTimer = 8.0;
+          }
+          if (scientist1.state !== 'ko') {
+            this.setNpcBubble(scientist1, "IT'S OUT!! RUN FOR YOUR LIVES!!", 'panic', 3.6);
+          }
+          if (scientist2.state !== 'ko') {
+            this.setNpcBubble(scientist2, 'MY LAB COAT!!', 'panic', 3.6);
+          }
           if (mibAgent.state !== 'ko') {
-            this.setNpcBubble(mibAgent, 'HEY! DO NOT COMMUNICATE WITH THE WEATHER BALLOON!', 'police', 3.2);
-          } else if (scientist.state !== 'ko') {
-            this.setNpcBubble(scientist, 'WHOA! Specimen 51 actually waved back at you!!', 'cheer', 3.2);
+            this.setNpcBubble(mibAgent, 'CODE OMEGA!! THAT IS NOT A WEATHER BALLOON!!', 'police', 3.6);
           }
         },
       },
       {
         id: 'alien_red_button',
-        localPos: new THREE.Vector3(conX, 0, -2.35),
-        prompt: '🔴 [E] Press Big Red Classified Button',
-        cooldown: 1.6,
+        localPos: new THREE.Vector3(conX + 0.45, 0, -2.25),
+        prompt: '🔴 [E] Press BIG RED BUTTON (DO NOT PRESS!)',
+        cooldown: 1.5,
         cooldownTimer: 0,
         onInteract: (ctx) => {
-          consoleAnim.pulseBoost = 2.4;
+          consoleAnim.pulseBoost = 3.0;
+          this.alienKlaxonTimer = 6.5;
+
+          // Zap bright sparks off the telemetry console!
+          this.spawnInteriorBurst(
+            new THREE.Vector3(conX, 1.38, conZ + 0.35),
+            20,
+            [0xfde047, 0x38bdf8, 0xf97316, 0xffffff],
+            6.2,
+            0.09,
+            18.0,
+            0xfacc15,
+            0.85
+          );
+
+          // Vibrate the stasis tank furiously if Cthulhu is still inside!
+          if (!this.alienTankShattered) {
+            tankAnim.pulseBoost = 3.0;
+            this.alienTankVibrateTimer = 2.4;
+            this.setCthulhuBubble('*ANGRY TENTACLE THUMPING ON GLASS*', 2.6);
+          }
+
           const ev = redButtonEvents[redButtonCount % redButtonEvents.length];
           redButtonCount++;
           ctx.playSound('arcade');
           ctx.playSound('bell');
-          ctx.spawnPopup(ev.popup, new THREE.Vector3(conX, INTERIOR_FLOOR_Y + 2.1, conZ + 0.4), 'red');
+          ctx.playSound('crash');
+          ctx.triggerCameraShake?.(0.55, 0.72);
+          ctx.adjustMenace(12);
+          ctx.spawnPopup(ev.popup, new THREE.Vector3(conX, INTERIOR_FLOOR_Y + 2.15, conZ + 0.45), 'red');
           ctx.showToast(ev.toast, 'menace');
-          if (scientist.state !== 'ko') {
-            scientist.waveTimer = 1.3;
-            this.setNpcBubble(scientist, ev.sciQuote, 'panic', 3.4);
+
+          for (let i = 0; i < this.npcs.length; i++) {
+            const npc = this.npcs[i];
+            if (npc.state === 'ko') continue;
+            npc.state = 'panicking';
+            npc.panicTimer = Math.max(npc.panicTimer, 5.5);
+          }
+          if (scientist1.state !== 'ko') {
+            this.setNpcBubble(scientist1, ev.sciQuote, 'panic', 3.4);
+          }
+          if (scientist2.state !== 'ko') {
+            this.setNpcBubble(scientist2, 'RED ALERT!! WHO HIT THE KLAXON?!', 'panic', 3.2);
           }
           if (mibAgent.state !== 'ko') {
             this.setNpcBubble(mibAgent, ev.mibQuote, 'police', 3.4);
@@ -7631,15 +8884,15 @@ export class InteriorManager {
       },
       {
         id: 'alien_energy_fridge',
-        localPos: new THREE.Vector3(4.65, 0, -3.35),
+        localPos: new THREE.Vector3(4.85, 0, -3.35),
         prompt: '🧪 [E] Drink Glowing Alien Energy ($12) — +45 HP & Full Stamina',
         cooldown: 1.0,
         cooldownTimer: 0,
         onInteract: (ctx) => {
           if (!ctx.spendCash(12)) {
             ctx.showToast('Need $12 for Glowing Alien Energy!', 'info');
-            if (scientist.state !== 'ko') {
-              this.setNpcBubble(scientist, 'Funding is tight — $12 per radioactive energy can!', 'annoyed', 2.8);
+            if (scientist1.state !== 'ko') {
+              this.setNpcBubble(scientist1, 'Funding is tight — $12 per radioactive energy can!', 'annoyed', 2.8);
             }
             return;
           }
@@ -7652,52 +8905,55 @@ export class InteriorManager {
             '🧪 Chugged Glowing Alien Energy! Your teeth are glowing neon green! (+45 HP & Full Stamina)',
             'cash'
           );
-          if (scientist.state !== 'ko') {
-            this.setNpcBubble(scientist, 'Side effects include mild levitation and glowing molars!', 'cheer', 3.2);
+          if (scientist1.state !== 'ko') {
+            this.setNpcBubble(scientist1, 'Side effects include mild levitation and glowing molars!', 'cheer', 3.2);
           }
         },
       }
     );
 
     // =========================================================================
-    // PUNCHABLE LAB CRATES, CHAIRS & TELEMETRY MONITOR CART
+    // LIGHTWEIGHT INDIVIDUAL KNOCKABLE LAB PROPS (NEVER GROUPED TOGETHER!)
     // =========================================================================
-    const makeLabCrate = (accentHex: number): THREE.Group => {
-      const g = new THREE.Group();
-      g.add(this.makeBox(0.82, 0.66, 0.66, 0x3b4754, 0, 0.33, 0, 0.55, 0.4));
-      g.add(this.makeBox(0.86, 0.1, 0.7, 0x1e293b, 0, 0.62, 0, 0.5, 0.45));
-      g.add(this.makeBox(0.54, 0.14, 0.06, accentHex, 0, 0.34, 0.33, 0.35, 0.1, accentHex, 0.35));
-      return g;
-    };
-    this.registerProp(dynamicGroup, 'lab_crate_1', 'Specimen Crate', makeLabCrate(0x22c55e), -5.2, 0, -0.35);
-    this.registerProp(dynamicGroup, 'lab_crate_2', 'UFO Parts Crate', makeLabCrate(0xeab308), 2.85, 0, -4.95);
-
     this.registerProp(
       dynamicGroup,
       'lab_chair_1',
       'Lab Chair',
       this.buildChairGroup(0x334155, 0x0f766e),
-      3.85,
+      4.05,
       0,
-      -0.55
+      -0.35
     );
     this.registerProp(
       dynamicGroup,
       'lab_chair_2',
       'Lab Chair',
       this.buildChairGroup(0x334155, 0x1e293b),
-      3.25,
+      3.45,
       0,
-      2.15
+      2.45
+    );
+    this.registerProp(
+      dynamicGroup,
+      'lab_stool_1',
+      'Lab Stool',
+      this.buildStoolGroup(0x0f766e),
+      -3.45,
+      0,
+      1.65
     );
 
-    // Rolling Lab Oscilloscope Monitor Cart
-    const monitorCart = new THREE.Group();
-    monitorCart.add(this.makeBox(0.76, 0.86, 0.58, 0x475569, 0, 0.43, 0, 0.5, 0.45));
-    monitorCart.add(this.makeBox(0.66, 0.52, 0.42, 0x1e293b, 0, 1.12, 0, 0.45, 0.4));
-    monitorCart.add(
-      this.makeBox(0.54, 0.38, 0.05, 0x4ade80, 0, 1.14, 0.21, 0.25, 0.08, 0x22c55e, 0.32)
-    );
-    this.registerProp(dynamicGroup, 'lab_monitor_cart', 'Lab Monitor', monitorCart, -2.55, 0, 1.45);
+    // Individual Knockable Classified Clipboard
+    const clipboard = new THREE.Group();
+    clipboard.add(this.makeBox(0.32, 0.04, 0.42, 0x92400e, 0, 0.02, 0));
+    clipboard.add(this.makeBox(0.26, 0.02, 0.34, 0xf8fafc, 0, 0.045, 0.02));
+    clipboard.add(this.makeBox(0.14, 0.04, 0.06, 0x94a3b8, 0, 0.05, -0.17, 0.4, 0.6));
+    this.registerProp(dynamicGroup, 'lab_clipboard', 'Classified Clipboard', clipboard, -2.55, 0, 2.85, 0, 0.28);
+
+    // Individual Knockable Radioactive Coffee Mug
+    const mug = new THREE.Group();
+    mug.add(this.makeCyl(0.08, 0.075, 0.16, 0xf8fafc, 0, 0.08, 0, 8));
+    mug.add(this.makeCyl(0.065, 0.065, 0.03, 0x4ade80, 0, 0.155, 0, 8, 0.3, 0.05, 0x22c55e, 0.45));
+    this.registerProp(dynamicGroup, 'lab_mug', 'Radioactive Mug', mug, 1.85, 0, 2.95, 0, 0.22);
   }
 }

@@ -7,6 +7,7 @@ import {
   type GrabbableEntity,
   type GraphicsQuality,
   type NeighborhoodId,
+  type OutfitId,
   type ShiftObjective,
   type SpeechBubbleSource,
   type TaxiZoneInfo,
@@ -35,10 +36,12 @@ import {
   deleteSavedProgress,
   exportSaveCode,
   getPlayerMaxHp,
+  getUpgradeRequirementLock,
   hasExistingSave,
   importSaveCode,
   loadProgress,
   loadUserSettings,
+  purchaseOrEquipOutfit,
   saveProgress,
   saveUserSettings,
   unlockAllNeighborhoods,
@@ -363,6 +366,10 @@ function bootstrap(): void {
       debt: saveData.debt,
       upgrades: { ...saveData.upgrades },
       singularityBlueprintsStolen: Boolean(saveData.singularityBlueprintsStolen),
+      energyWeaponTechStolen: Boolean(saveData.energyWeaponTechStolen),
+      ufoTractorBlueprintsStolen: Boolean(saveData.ufoTractorBlueprintsStolen),
+      ownedOutfits: [...(saveData.ownedOutfits ?? ['default'])],
+      equippedOutfit: saveData.equippedOutfit ?? 'default',
       truckHp: truckController.getTruckHp(),
       truckMaxHp: truckController.getTruckMaxHp(),
       repairCost: truckController.getRepairCost(),
@@ -389,6 +396,7 @@ function bootstrap(): void {
     truckController.setAmphibiousMode(saveData.upgrades.amphibiousUnlocked >= 1);
     mechController.setJetpackUnlocked(saveData.upgrades.mechJetpackUnlocked >= 1);
     onFootPlayer.setMaxHp(getPlayerMaxHp(saveData.upgrades.vestTier));
+    onFootPlayer.setOutfit(saveData.equippedOutfit ?? 'default');
     onFootPlayer.applyStaminaUpgrade(saveData.upgrades.staminaTier);
     onFootPlayer.applyCombatUpgrade(saveData.upgrades.combatTier);
   }
@@ -402,9 +410,15 @@ function bootstrap(): void {
     audio.setJukeboxMusic(false);
     onFootPlayer.clearActivityPose();
     drunkLevel = 0;
+    radiationLevel = 0;
+    stargateRadTimer = 0;
     vomitTimer = 0;
+    audio.setGeigerRate(0);
+    audio.setBeamHum('none', false);
     onFootPlayer.setDrunkLevel(0);
+    onFootPlayer.setRadiationLevel(0);
     truckController.setDrunkLevel(0);
+    hud.closeWardrobeModal();
     depotModal = null;
     isPaused = false;
     const { payout } = computeShiftPayout(binsEmptied, totalTownBins);
@@ -460,6 +474,8 @@ function bootstrap(): void {
       lastShiftEarnings: payoff.netBanked,
       grossShiftEarnings: payoff.grossEarnings,
       debtPaid: payoff.debtPaid,
+      bankCashAppliedToDebt: payoff.bankCashAppliedToDebt,
+      debtInterestAdded: payoff.debtInterestAdded,
       remainingDebt: payoff.remainingDebt,
       jailFine,
       lastShiftBins: binsEmptied,
@@ -580,11 +596,9 @@ function bootstrap(): void {
       if (!def) return;
       const curLvl = saveData.upgrades[upgradeId];
       if (curLvl >= def.maxLevel) return;
-      if (upgradeId === 'compactorTier' && curLvl === 2 && !saveData.singularityBlueprintsStolen) {
-        hud.showToast(
-          '🔒 Steal the Singularity Blueprints from Sector 51\'s Black Hole Generator to unlock Tier 3!',
-          'info'
-        );
+      const lockReason = getUpgradeRequirementLock(saveData, upgradeId);
+      if (lockReason) {
+        hud.showToast(`🔒 ${lockReason}`, 'info');
         return;
       }
       const cost = def.costs[curLvl];
@@ -600,6 +614,28 @@ function bootstrap(): void {
       hud.showToast(`UPGRADED: ${def.name} → ${def.levelLabels[curLvl]}!`, 'cash');
       refreshDepotModal();
       refreshShopModal();
+    },
+    onSelectOutfit: (outfitId: OutfitId) => {
+      const res = purchaseOrEquipOutfit(saveData, outfitId);
+      if (!res.ok) {
+        hud.showToast(res.message, 'info');
+        return;
+      }
+      onFootPlayer.setOutfit(saveData.equippedOutfit ?? 'default');
+      audio.playCashRegister();
+      hud.showToast(res.message, res.bought ? 'cash' : 'info');
+      refreshDepotModal();
+      if (hud.isWardrobeModalOpen()) {
+        hud.updateWardrobeModal({
+          bankCash: saveData.bankCash,
+          ownedOutfits: [...(saveData.ownedOutfits ?? ['default'])],
+          equippedOutfit: saveData.equippedOutfit ?? 'default',
+          roomLabel: activeWardrobeRoomLabel,
+        });
+      }
+    },
+    onCloseWardrobe: () => {
+      hud.closeWardrobeModal();
     },
     onSelectNeighborhood: (id: NeighborhoodId) => {
       if (!saveData.unlockedNeighborhoods.includes(id)) return;
@@ -713,10 +749,63 @@ function bootstrap(): void {
     return false;
   }
 
+  // Radiation, Stargate sickness, Wardrobe & Interior-Wheeled-Bin state
+  let radiationLevel = 0;
+  let stargateRadTimer = 0;
+  let radDamageAccum = 0;
+  let radVomitCooldown = 0;
+  let hopperHasRadioactive = false;
+  let activeWardrobeRoomLabel = 'Outfit Lockers';
+  let carriedInteriorBin: {
+    binId: string;
+    kind: 'bin_red' | 'bin_yellow' | 'bin_green';
+    exteriorEntity?: GrabbableEntity;
+  } | null = null;
+
   function teleportFromInterior(pos: THREE.Vector3, yaw?: number): void {
     onFootPlayer.clearActivityPose();
     const exitingOutdoors = pos.y > -20;
-    onFootPlayer.teleportTo(pos, yaw, exitingOutdoors);
+
+    if (!exitingOutdoors) {
+      // Entering an interior: if player is wheeling an exterior bin, carry it cleanly inside!
+      const extBin = onFootPlayer.getWheeledBin();
+      if (extBin) {
+        onFootPlayer.releaseWheeledBin(new THREE.Vector3(0, -240, 0));
+        extBin.mesh.visible = false;
+        extBin.body.type = CANNON.Body.KINEMATIC;
+        extBin.body.collisionFilterMask = 0;
+        extBin.body.position.set(0, -240, 0);
+        const binKind =
+          extBin.kind === 'bin_red' || extBin.kind === 'bin_yellow' || extBin.kind === 'bin_green'
+            ? extBin.kind
+            : 'bin_green';
+        carriedInteriorBin = { binId: extBin.id, kind: binKind, exteriorEntity: extBin };
+      }
+      onFootPlayer.teleportTo(pos, yaw, false);
+    } else {
+      // Exiting outdoors: if player is carrying a bin from inside (e.g. Cthulhu tank bin!), bring it straight out!
+      onFootPlayer.teleportTo(pos, yaw, true);
+      if (carriedInteriorBin) {
+        const carried = carriedInteriorBin;
+        carriedInteriorBin = null;
+        const binSpawn = new THREE.Vector3(pos.x, Math.max(0.6, pos.y + 0.5), pos.z);
+        let realBin: GrabbableEntity | null = carried.exteriorEntity ?? null;
+        if (!realBin) {
+          realBin =
+            propsManager.releaseSpecialBinAt(carried.binId, binSpawn) ??
+            propsManager.findBinById(carried.binId);
+        } else {
+          realBin.mesh.visible = true;
+          realBin.body.type = CANNON.Body.DYNAMIC;
+          realBin.body.position.set(binSpawn.x, binSpawn.y, binSpawn.z);
+          realBin.body.wakeUp();
+        }
+        if (realBin) {
+          onFootPlayer.attachWheeledBin(realBin);
+          hud.showToast(`🗑️ Wheeled ${realBin.label} straight outside!`, 'cash');
+        }
+      }
+    }
   }
 
   function chargeFine(amount: number, reason: string, popupPos?: THREE.Vector3): void {
@@ -818,6 +907,10 @@ function bootstrap(): void {
         else if (sfx === 'drink') audio.playDrinkGulp();
         else if (sfx === 'toilet') audio.playToiletFlush();
         else if (sfx === 'shower') audio.playShowerSplash();
+        else if (sfx === 'cthulhu') audio.playCthulhuRoar();
+      },
+      triggerCameraShake: (strength, duration) => {
+        truckController.triggerCameraShake(strength, duration);
       },
     };
   }
@@ -1015,10 +1108,37 @@ function bootstrap(): void {
       audio.playAlienChatter();
       spawnWorldPopup(`🛸 BEAMED UP ${entity.label.toUpperCase()}!`, new THREE.Vector3(entity.body.position.x, entity.body.position.y + 1.2, entity.body.position.z), 'cyan');
     },
+    onCargoAbducted: (entity, cargoFill, cargoCount) => {
+      audio.playCashRegister();
+      if (entity.isBin && propsManager.markBinCollectedExternally(entity)) {
+        binsEmptied += 1;
+        adjustMenace(-4);
+        incrementObjective('empty_bins', 1);
+        hud.showToast(
+          `🛸 UFO ABDUCTED ${entity.label.toUpperCase()}! (${binsEmptied}/${totalTownBins} bins • Bay ${Math.round(cargoFill)}%)`,
+          'cash'
+        );
+      } else {
+        hud.showToast(
+          `🛸 STORED ${entity.label.toUpperCase()} IN ABDUCTION BAY! (${Math.round(cargoFill)}% • ${cargoCount} items)`,
+          'info'
+        );
+      }
+    },
+    onCargoEjected: (ejectPos, count) => {
+      audio.playRubbishSpill();
+      truckController.triggerCameraShake(0.35, 0.22);
+      spawnWorldPopup(`🛸 EJECTED ×${count}!`, ejectPos, 'gold');
+      hud.showToast(`🛸 EJECTED ${count} ITEM(S) FROM UFO ABDUCTION BAY!`, 'menace');
+    },
+    onCargoFull: () => {
+      audio.playCompactorMaxed();
+      hud.showToast('🛸 ABDUCTION BAY FULL (100%)! Press [Shift+Q] / [LB+X] to eject!', 'info');
+    },
     onBoarded: () => {
       audio.playAlienChatter();
       hud.showToast(
-        '🛸 FLYABLE UFO BOARDED! [WASD] Fly • [Space] Up • [C] Down • [F] Tractor Beam-Up • [G] Smooth Land!',
+        '🛸 FLYABLE UFO BOARDED! [WASD] Fly • [Space] Up • [C] Down • [F] Tractor Beam Collect • [Shift+Q/LB+X] Eject • [G] Land!',
         'cash'
       );
     },
@@ -1108,13 +1228,54 @@ function bootstrap(): void {
     onPortalTeleport: (destPos, _destYaw, destGateId) => {
       audio.playPortalWhoosh();
       truckController.triggerCameraShake(0.55, 0.35);
+      // Stargate Radiation Sickness spike (wears off after ~7.5 seconds; Hazmat Suit grants immunity!)
+      stargateRadTimer = 7.5;
+      radiationLevel = Math.max(radiationLevel, 90);
+      if (!onFootPlayer.isRadiationImmune()) {
+        vomitTimer = 2.4;
+        audio.playVomit();
+        onFootPlayer.triggerVomit();
+        hud.showToast('☢️🤮 STARGATE RADIATION SICKNESS! Wears off in ~7s (Hazmat Suit blocks this!)', 'menace');
+      }
       if (destGateId === 'B') {
         spawnWorldPopup('🪐 PLANET XENON-9!', destPos, 'cyan');
-        hud.showToast('🪐 WARPED TO PLANET XENON-9! Collect the alien kerbside bins & warp back via the Stargate!', 'cash');
+        hud.showToast('🪐 WARPED TO PLANET XENON-9! Collect alien bins, smuggle aliens home, & hunt hidden UFO Blueprints!', 'cash');
       } else {
         spawnWorldPopup('🌀 SECTOR 51 — HANGAR 51!', destPos, 'cyan');
         hud.showToast('🏜️ RETURNED TO SECTOR 51 — HANGAR 51!', 'info');
       }
+    },
+    onGarbageBinConsumed: (binEntity) => {
+      if (propsManager.markBinCollectedExternally(binEntity)) {
+        binsEmptied += 1;
+        adjustMenace(-4);
+        incrementObjective('empty_bins', 1);
+        hud.showToast(
+          `🔥 HELIO-VORTEX CONSUMED ${binEntity.label.toUpperCase()}! (${binsEmptied}/${totalTownBins} bins collected!)`,
+          'cash'
+        );
+      }
+    },
+    onFuelBayEmpty: () => {
+      audio.playCompactorMaxed();
+      hud.showToast('🗑️ FUEL BAY EMPTY! Walk up to a full wheelie bin, press [V]/[Y] to wheel it into the Fuel Bay!', 'info');
+    },
+    onSafeMelted: (pos) => {
+      audio.playMetalMelt();
+      truckController.triggerCameraShake(0.5, 0.3);
+      spawnWorldPopup('🔥 SAFE MELTED!!', pos, 'gold');
+      hud.showToast('🔥 LOCKED SAFE MELTED DOWN! Grab the undamaged Solar-Lance Blueprints [E]!', 'cash');
+    },
+    onStealUfoBlueprints: (pos) => {
+      saveData.ufoTractorBlueprintsStolen = true;
+      saveProgress(saveData);
+      audio.playCashRegister();
+      adjustMenace(15);
+      spawnWorldPopup('🛸 UFO BLUEPRINTS STOLEN!', pos, 'cyan');
+      hud.showToast(
+        '🛸 FOUND HIDDEN UFO TRACTOR-BEAM BLUEPRINTS! Graviton Tractor Beam unlocked at the Depot!',
+        'cash'
+      );
     },
     onEnergyBeamHit: (pos, isOnFoot) => {
       audio.playLaserZap();
@@ -1186,6 +1347,7 @@ function bootstrap(): void {
   });
   area51Manager.setBlueprintsStolen(Boolean(saveData.singularityBlueprintsStolen));
   area51Manager.setEnergyWeaponTechStolen(Boolean(saveData.energyWeaponTechStolen));
+  area51Manager.setUfoBlueprintsStolen(Boolean(saveData.ufoTractorBlueprintsStolen));
 
   const tipWorkers = new TipWorkersManager(scene, world, layout, propMaterial, {
     onWorkerSpeak: () => {
@@ -1970,6 +2132,15 @@ function bootstrap(): void {
       blackHole.clearAll();
       openEndOfShiftGarage(false);
     },
+    onPlayerSuckedIn: (bhPos) => {
+      audio.playProjectileHit();
+      truckController.triggerCameraShake(0.75, 0.4);
+      if (onFootPlayer.isActive() && !interiorManager.isInside()) {
+        onFootPlayer.takeDamage(28, 'Black Hole Singularity');
+      }
+      spawnWorldPopup('🕳️ SPAGHETTIFIED!!', bhPos, 'red');
+      hud.showToast('🕳️ SINGULARITY PULLED YOU IN! Sprint away!', 'menace');
+    },
     onEntityAbsorbed: (entity) => {
       adjustMenace(2);
       if (entity.kind === 'police_officer') {
@@ -2025,6 +2196,9 @@ function bootstrap(): void {
         }
       },
       onBinEmptied: (entity) => {
+        if (propsManager.isEntityRadioactive(entity)) {
+          hopperHasRadioactive = true;
+        }
         binsEmptied += 1;
         bumpChaosCombo();
         adjustMenace(-6);
@@ -2042,6 +2216,9 @@ function bootstrap(): void {
         audio.playRubbishSpill();
       },
       onEntityHoppered: (entity) => {
+        if (propsManager.isEntityRadioactive(entity) || entity.kind === 'radioactive_barrel') {
+          hopperHasRadioactive = true;
+        }
         audio.playBinClatter(0.95);
         if (entity.kind === 'vehicle') {
           bumpChaosCombo();
@@ -2131,6 +2308,26 @@ function bootstrap(): void {
       },
       onSpawnCompactorParticles: (worldPos, count) => {
         propsManager.spawnRubbishBurst(worldPos, count, 4.2);
+      },
+      onQuadJump: () => {
+        audio.playTrampolineBoing();
+        truckController.triggerCameraShake(0.24, 0.16);
+      },
+      onSolarLanceHit: (pos, hitEntity) => {
+        localsManager.igniteLocalsNear(pos, 3.8);
+        sideJobsManager.ignitePassengersNear(pos, 3.8);
+        area51Manager.igniteAliensNear(pos, 3.8);
+        recentPlayerActionTimer = Math.max(recentPlayerActionTimer, 3.0);
+        if (hitEntity) {
+          adjustMenace(3);
+          audio.playMetalMelt();
+          if (hitEntity.kind === 'radioactive_barrel') {
+            audio.playExplosion();
+          }
+        }
+      },
+      onSolarLanceScorch: (pos) => {
+        area51Manager.spawnScorchMark(pos, 0.95);
       },
     },
     hopperContents
@@ -2455,7 +2652,8 @@ function bootstrap(): void {
       isPaused = !isPaused;
     }
 
-    const modalOpen = isPaused || depotModal !== null || upgradeShopModal !== null;
+    const modalOpen =
+      isPaused || depotModal !== null || upgradeShopModal !== null || hud.isWardrobeModalOpen();
     atmosphere.setClockPaused(modalOpen);
 
     // Full Gamepad / Arrow Modal Navigation (Bug 2 Fix!)
@@ -2566,9 +2764,107 @@ function bootstrap(): void {
         ? area51Manager.getInteractPrompt(
             onFootPlayer.getWorldPosition(),
             Boolean(saveData.singularityBlueprintsStolen),
-            Boolean(saveData.energyWeaponTechStolen)
+            Boolean(saveData.energyWeaponTechStolen),
+            Boolean(saveData.ufoTractorBlueprintsStolen)
           )
         : null;
+    const nearbyChangeRoom =
+      onFootPlayer.isActive() && !insideBuilding && !jailedInside && layout.changeRooms
+        ? layout.changeRooms.find((cr) => {
+            const fp = onFootPlayer.getWorldPosition();
+            return Math.hypot(fp.x - cr.pos.x, fp.z - cr.pos.z) <= 3.6;
+          }) ?? null
+        : null;
+    const interiorLooseBinPos =
+      onFootPlayer.isActive() && insideBuilding ? interiorManager.getInteriorLooseBinPos() : null;
+    const nearInteriorBin =
+      interiorLooseBinPos !== null &&
+      Math.hypot(
+        onFootPlayer.getWorldPosition().x - interiorLooseBinPos.x,
+        onFootPlayer.getWorldPosition().z - interiorLooseBinPos.z
+      ) <= 2.9;
+    const outdoorBinAction =
+      onFootPlayer.isActive() && !insideBuilding && !jailedInside
+        ? onFootPlayer.getNearbyBinAction(combinedGrabbables)
+        : null;
+    const wheelBinPrompt: string | null = !onFootPlayer.isActive() || jailedInside
+      ? null
+      : insideBuilding
+        ? carriedInteriorBin
+          ? '🗑️ [V]/[Y] Set Wheelie Bin Down Inside'
+          : nearInteriorBin
+            ? '🗑️ [V]/[Y] Wheel Bin Behind You (Carry Outside!)'
+            : null
+        : outdoorBinAction?.prompt ?? null;
+
+    // --- On-Foot Right Tipped Bin / Wheel Upright Bin ([V] / Gamepad Y) ---
+    if (!modalOpen && onFootPlayer.isActive() && !jailedInside && input.wheelBinPressed) {
+      if (insideBuilding) {
+        if (carriedInteriorBin) {
+          const fp = onFootPlayer.getWorldPosition();
+          interiorManager.dropInteriorBin(carriedInteriorBin.binId, carriedInteriorBin.kind, fp);
+          carriedInteriorBin = null;
+          audio.playBinClatter(0.5);
+          hud.showToast('🗑️ Set wheelie bin down inside.', 'info');
+        } else if (nearInteriorBin) {
+          const picked = interiorManager.pickupInteriorBin();
+          if (picked) {
+            carriedInteriorBin = { binId: picked.binId, kind: picked.kind };
+            audio.playGrabClank();
+            hud.showToast('🗑️ Grabbed wheelie bin! Walk out the door [E] to wheel it outside!', 'cash');
+          }
+        }
+      } else {
+        const res = onFootPlayer.rightOrWheelBin(combinedGrabbables);
+        if (res) {
+          audio.playGrabClank();
+          if (res.action === 'righted') {
+            hud.showToast(`🗑️ Stood ${res.bin.label} back upright! Press [V]/[Y] again to wheel it!`, 'info');
+          } else if (res.action === 'wheeled') {
+            hud.showToast(`🗑️ Wheeling ${res.bin.label}! Press [V]/[Y] to release, or [E] to bring indoors!`, 'info');
+          } else {
+            hud.showToast(`🗑️ Released ${res.bin.label}.`, 'info');
+          }
+        }
+      }
+    }
+
+    // --- Truck Servo-Tendril Beam Cycle ([T] / D-Pad Left) & Multi-Arm Toggle ([B]) ---
+    if (
+      !modalOpen &&
+      !onFootPlayer.isActive() &&
+      !mechController.isActive() &&
+      !borrowedVehicle.isActive() &&
+      !flyableUfo.isActive()
+    ) {
+      if (input.armBeamCyclePressed) {
+        if (saveData.upgrades.armTractorUnlocked >= 1 || saveData.upgrades.armLaserUnlocked >= 1) {
+          const nextBeam = armSystem.cycleBeamMode();
+          audio.playComboChime(nextBeam === 'none' ? 1 : nextBeam === 'tractor' ? 4 : 6);
+          const label =
+            nextBeam === 'tractor'
+              ? '🛸 GRAVITON TRACTOR BEAM DEPLOYED! (Cyan LEDs — Hold [RMB/Z/LT] Aim + [LMB] Fire)'
+              : nextBeam === 'laser'
+                ? '☀️ SOLAR-LANCE MELTER BEAM DEPLOYED! (Orange-Red LEDs — Hold [RMB/Z/LT] Aim + [LMB] Fire)'
+                : '🦾 Arm Beam Disengaged (Standard Grabber Mode)';
+          hud.showToast(label, nextBeam === 'none' ? 'info' : 'cash');
+        } else {
+          hud.showToast('🔒 Unlock Graviton Tractor or Solar-Lance Melter Beam at the Depot first!', 'info');
+        }
+      }
+      if (input.armMultiTogglePressed && saveData.upgrades.armTier >= 4) {
+        const allOn = armSystem.toggleMultiArm();
+        audio.playGrabClank();
+        hud.showToast(
+          allOn
+            ? saveData.upgrades.armTier >= 5
+              ? '🕷️ QUAD SERVO-TENDRILS DEPLOYED! ([J/RB] Jump • Boost Spider-Sprint • Climb Walls!)'
+              : '🦾 DUAL SERVO-TENDRILS DEPLOYED!'
+            : '🦾 Classic Single Servo Arm Mode',
+          'info'
+        );
+      }
+    }
     const nearbyDoorway =
       onFootPlayer.isActive() &&
       !insideBuilding &&
@@ -3071,17 +3367,17 @@ function bootstrap(): void {
           const dRes = hopperContents.dumpDeliverMatchingPassengers('launch_pad');
           if (dRes.deliveredCount > 0) {
             dumpDelivered = true;
-            const earned = dRes.deliveredCount * 185;
+            const earned = dRes.deliveredCount * 260;
             saveData.bankCash += earned;
             sideJobPayThisShift += earned;
             saveProgress(saveData);
-            adjustMenace(dRes.incapacitatedCount > 0 ? 12 : -10);
+            adjustMenace(dRes.incapacitatedCount > 0 ? 12 : -12);
             incrementObjective('side_jobs', 1);
             sideJobsManager.scheduleRespawn('launch_pad');
             audio.playAlienChatter();
             audio.playCashRegister();
-            spawnWorldPopup(`ALIEN LAUNCH! +$${earned}`, wPos, 'cyan');
-            hud.showToast(`🛸 DUMP-SMUGGLED ${dRes.deliveredCount} ALIEN(S) TO LAUNCH PAD FOR +$${earned}!`, 'cash');
+            spawnWorldPopup(`🪐 XENON-9 HOME! +$${earned}`, wPos, 'cyan');
+            hud.showToast(`🪐 SMUGGLED ${dRes.deliveredCount} ALIEN(S) HOME TO PLANET XENON-9 FOR +$${earned}!`, 'cash');
           }
         } else if (inContainmentZone && hopperContents.hasRelevantPassengers('containment')) {
           const dRes = hopperContents.dumpDeliverMatchingPassengers('containment');
@@ -3190,6 +3486,16 @@ function bootstrap(): void {
           suppressOnFootJump = true;
           armInput = { ...armInput, armActionPressed: false };
         }
+      } else if (nearbyChangeRoom) {
+        activeWardrobeRoomLabel = nearbyChangeRoom.label;
+        hud.openWardrobeModal({
+          bankCash: saveData.bankCash,
+          ownedOutfits: [...(saveData.ownedOutfits ?? ['default'])],
+          equippedOutfit: saveData.equippedOutfit ?? 'default',
+          roomLabel: nearbyChangeRoom.label,
+        });
+        suppressOnFootJump = true;
+        armInput = { ...armInput, armActionPressed: false };
       } else if (nearbyDoorway) {
         interiorManager.beginEnter(nearbyDoorway);
         suppressOnFootJump = true;
@@ -3198,7 +3504,8 @@ function bootstrap(): void {
         area51Manager.tryInteract(
           onFootPlayer.getWorldPosition(),
           Boolean(saveData.singularityBlueprintsStolen),
-          Boolean(saveData.energyWeaponTechStolen)
+          Boolean(saveData.energyWeaponTechStolen),
+          Boolean(saveData.ufoTractorBlueprintsStolen)
         )
       ) {
         suppressOnFootJump = true;
@@ -3331,7 +3638,15 @@ function bootstrap(): void {
     const focusX = onFootTelemetry.active ? onFootTelemetry.worldPosition.x : activeTelemetry.worldPosition.x;
     const focusZ = onFootTelemetry.active ? onFootTelemetry.worldPosition.z : activeTelemetry.worldPosition.z;
     const focusPos = onFootTelemetry.active ? onFootTelemetry.worldPosition : activeTelemetry.worldPosition;
-    const isOnAlienPlanet = Boolean(layout.area51?.alienPlanet && focusZ < -340);
+    const isOnAlienPlanet = Boolean(layout.area51?.alienPlanet && focusZ < -400);
+
+    // 100% visibility isolation between Earth Sector 51 & Planet Xenon-9!
+    if (layout.area51?.earthWorldGroup) {
+      layout.area51.earthWorldGroup.visible = !isOnAlienPlanet;
+    }
+    if (layout.area51?.alienPlanetGroup) {
+      layout.area51.alienPlanetGroup.visible = isOnAlienPlanet;
+    }
 
     atmosphere.setAlienPlanetMode(isOnAlienPlanet);
     const atmo = atmosphere.update(dt, focusPos);
@@ -3368,12 +3683,27 @@ function bootstrap(): void {
       for (let i = 0; i < houseGrabbables.length; i++) combinedGrabbables.push(houseGrabbables[i]);
     }
 
-    // 5. Update Hydraulic Arm
+    // 5. Update Hydraulic Arm (with camera for Graviton Tractor / Solar-Lance aim reticle!)
     const armEffectiveInput =
       onFootTelemetry.active || mechController.isActive() || borrowedVehicle.isActive() || flyableUfo.isActive()
-        ? { ...armInput, armActionPressed: false, yeetPressed: false, compactPressed: false }
+        ? {
+            ...armInput,
+            armActionPressed: false,
+            yeetPressed: false,
+            compactPressed: false,
+            armBeamAimHeld: false,
+            armBeamFireHeld: false,
+            quadJumpPressed: false,
+          }
         : armInput;
-    const armTelemetry = armSystem.update(dt, armEffectiveInput, combinedGrabbables);
+    const armTelemetry = armSystem.update(dt, armEffectiveInput, combinedGrabbables, camera);
+    if (armTelemetry.hopperFill <= 1) {
+      hopperHasRadioactive = false;
+    }
+    audio.setBeamHum(
+      !isPaused && isDrivingBinTruck ? armSystem.getBeamMode() : 'none',
+      !isPaused && isDrivingBinTruck && armSystem.isBeamFiring()
+    );
 
     // 6. Update World Systems (BEFORE hopperContents.update!)
     if (!isPaused) {
@@ -3506,9 +3836,80 @@ function bootstrap(): void {
         }
       }
 
-      // Update Miniature Black Hole (Turbo Boost breaks free; pulls ALL nearby props, people & cars; grows each crush!)
+      // Update Miniature Black Hole (Turbo Boost breaks free; pulls ALL nearby props, people, cars & on-foot player!)
       const isTruckBoosting = isDrivingBinTruck && activeTelemetry.isBoosting;
-      blackHole.update(dt, truckBody, blackHoleTargets, isTruckBoosting);
+      blackHole.update(
+        dt,
+        truckBody,
+        blackHoleTargets,
+        isTruckBoosting,
+        onFootTelemetry.active && !insideBuilding ? onFootPlayer.getBody() : null
+      );
+
+      // --- Radiation Exposure, Geiger Counter & Hazmat Protection ---
+      if (stargateRadTimer > 0) {
+        stargateRadTimer = Math.max(0, stargateRadTimer - dt);
+      }
+      if (radVomitCooldown > 0) {
+        radVomitCooldown = Math.max(0, radVomitCooldown - dt);
+      }
+      const curHopperManifest = hopperContents.getManifest();
+      const hazmatCountInHopper = curHopperManifest.hazmatScientists ?? 0;
+      let radSourceRate = 0;
+      let geigerRateHz = 0;
+      if (isDrivingBinTruck && hazmatCountInHopper > 0) {
+        radSourceRate += 14 * hazmatCountInHopper;
+        geigerRateHz = Math.max(geigerRateHz, 8 + hazmatCountInHopper * 4);
+      }
+      if (isDrivingBinTruck && hopperHasRadioactive) {
+        radSourceRate += 12;
+        geigerRateHz = Math.max(geigerRateHz, 9);
+      }
+      if (!insideBuilding && layout.area51?.enabled) {
+        for (let i = 0; i < combinedGrabbables.length; i++) {
+          const g = combinedGrabbables[i];
+          if (g.isInHopper || !g.mesh.visible) continue;
+          if (g.kind === 'radioactive_barrel' || propsManager.isEntityRadioactive(g)) {
+            const dSq =
+              (g.body.position.x - focusX) * (g.body.position.x - focusX) +
+              (g.body.position.z - focusZ) * (g.body.position.z - focusZ);
+            if (dSq < 20.25) {
+              radSourceRate += 10;
+              geigerRateHz = Math.max(geigerRateHz, 11);
+              break;
+            }
+          }
+        }
+      }
+      if (stargateRadTimer > 0) {
+        geigerRateHz = Math.max(geigerRateHz, 16 + (stargateRadTimer / 7.5) * 12);
+        radiationLevel = Math.max(radiationLevel, 45 + (stargateRadTimer / 7.5) * 45);
+      } else if (radSourceRate > 0) {
+        radiationLevel = Math.min(100, radiationLevel + radSourceRate * dt);
+      } else {
+        radiationLevel = Math.max(0, radiationLevel - 14 * dt);
+      }
+      audio.setGeigerRate(isPaused ? 0 : geigerRateHz);
+      onFootPlayer.setRadiationLevel(radiationLevel);
+
+      if (!onFootPlayer.isRadiationImmune() && radiationLevel >= 40 && !modalOpen && !shiftEndedByCurfewOrWreck) {
+        const intensity = (radiationLevel - 35) / 65;
+        radDamageAccum += (2.4 + intensity * 4.2) * dt;
+        if (radDamageAccum >= 4.0) {
+          const dmg = Math.floor(radDamageAccum);
+          radDamageAccum -= dmg;
+          onFootPlayer.takeDamage(dmg, 'Radiation Sickness');
+        }
+        if (radiationLevel >= 68 && radVomitCooldown <= 0) {
+          radVomitCooldown = 9.0;
+          vomitTimer = 2.2;
+          audio.playVomit();
+          onFootPlayer.triggerVomit();
+          hud.showToast('☢️🤮 RADIATION SICKNESS! Put on a Hazmat Suit at the Depot or Change Room!', 'menace');
+        }
+      } else {
+        radDamageAccum = 0;
+      }
 
       // Rip nearby static fences, streetlamps, trees & houses into flying debris toward the singularity!
       const activeHoles = blackHole.getActiveHoles();
@@ -3828,7 +4229,7 @@ function bootstrap(): void {
             activeTelemetry.worldQuaternion
           );
           if (res.escapedCount > 0) {
-            const earned = res.escapedCount * 185;
+            const earned = res.escapedCount * 260;
             saveData.bankCash += earned;
             sideJobPayThisShift += earned;
             saveProgress(saveData);
@@ -3837,21 +4238,21 @@ function bootstrap(): void {
             sideJobsManager.scheduleRespawn('launch_pad');
             audio.playAlienChatter();
             audio.playCashRegister();
-            spawnWorldPopup(`🛸 BEAMED UP! +$${earned}`, activeTelemetry.worldPosition, 'cyan');
+            spawnWorldPopup(`🪐 HOME ON XENON-9! +$${earned}`, activeTelemetry.worldPosition, 'cyan');
             hud.showToast(
               res.stuckCount > 0
-                ? `👽 ALIEN SMUGGLE PAID +$${earned}! (${res.stuckCount} stuck — dump hopper [Shift+Q] to deliver!)`
-                : `🛸 ROSWELL ALIEN SMUGGLE PAID +$${earned}! (-12 Menace)`,
+                ? `🪐 ALIEN SMUGGLED HOME +$${earned}! (${res.stuckCount} stuck — dump hopper [Shift+Q] to deliver!)`
+                : `🪐 SMUGGLED ALIEN(S) HOME TO PLANET XENON-9 +$${earned}! (-12 Menace)`,
               'cash'
             );
           } else {
             hud.showToast(
-              `⚠ Alien couldn't climb out! Dump the entire hopper [Shift+Q] / [LB+X] at the UFO Launch Pad to deliver!`,
+              `⚠ Alien couldn't climb out! Dump the entire hopper [Shift+Q] / [LB+X] on Planet Xenon-9 to deliver!`,
               'info'
             );
           }
         } else {
-          hud.showToast('STOP ON THE UFO LAUNCH PAD TO BEAM ALIENS UP!', 'info');
+          hud.showToast('STOP ON THE PLANET XENON-9 ARRIVAL PLAZA TO LET ALIENS OUT!', 'info');
         }
       } else if (inContainmentZone && hopperContents.hasRelevantPassengers('containment')) {
         if (activeTelemetry.speedKmh < 6.0) {
@@ -4086,6 +4487,8 @@ function bootstrap(): void {
       cash: saveData.bankCash,
       debt: saveData.debt,
       drunkLevel,
+      radiationLevel,
+      geigerActive: radiationLevel >= 10 || stargateRadTimer > 0 || hopperHasRadioactive || (manifest.hazmatScientists ?? 0) > 0,
       isVomiting: vomitTimer > 0,
       indoorActivityLabel: onFootTelemetry.active ? onFootPlayer.getActivityLabel() : null,
       menace,
@@ -4132,10 +4535,21 @@ function bootstrap(): void {
       isFlyingUfo: flyableUfo.isActive(),
       canBoardUfo: canBoardUfoNow,
       ufoAltitude: flyableUfo.isActive() ? Math.round(flyableUfo.getAltitude()) : undefined,
+      ufoCargoFill: flyableUfo.isActive() ? Math.round(flyableUfo.getCargoFill()) : undefined,
+      ufoCargoCount: flyableUfo.isActive() ? flyableUfo.getCargoCount() : undefined,
       area51Prompt: area51InteractPrompt,
       singularityBlueprintsStolen: Boolean(saveData.singularityBlueprintsStolen),
       energyWeaponTechStolen: Boolean(saveData.energyWeaponTechStolen),
+      ufoTractorBlueprintsStolen: Boolean(saveData.ufoTractorBlueprintsStolen),
       isOnAlienPlanet,
+      armBeamMode: armSystem.getBeamMode(),
+      armMultiDeployed: armSystem.isMultiArmDeployed(),
+      armBeamAiming: armSystem.isBeamAiming(),
+      quadClimbing: armSystem.isQuadClimbing(),
+      wheelBinPrompt,
+      isWheelingBin: onFootPlayer.isWheelingBin() || carriedInteriorBin !== null,
+      changeRoomPrompt: nearbyChangeRoom ? `🧥 [E] Open ${nearbyChangeRoom.label}` : null,
+      equippedOutfit: saveData.equippedOutfit ?? 'default',
       ridingSkiLift: alpineManager.isTruckRidingLift(),
       onIce,
       inServoZone,
